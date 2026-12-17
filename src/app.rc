@@ -1,0 +1,3 @@
+// app.rc —— 应用图标资源，编译进 exe
+// 1 号图标即 Explorer / 任务栏显示的程序图标
+1 ICON "app.ico"
