@@ -1,0 +1,11 @@
+# 构建产物与本地运行缓存（源码可直接用 build.ps1 重新编译）
+build/
+*.exe
+*.dll
+*.o
+*.log
+*.bak
+*.tmp
+shader_cache/
+online_cache/
+.workbuddy/
