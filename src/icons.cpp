@@ -2731,6 +2731,12 @@ int DesktopIcons::EndDrag(float px, float py)
     return idx;
 }
 
+std::wstring DesktopIcons::ItemPath(int idx) const
+{
+    if (idx < 0 || idx >= (int)m_items.size()) return std::wstring();
+    return m_items[(size_t)idx].path;
+}
+
 void DesktopIcons::Launch(int idx) const
 {
     if (idx < 0 || idx >= (int)m_items.size()) return;

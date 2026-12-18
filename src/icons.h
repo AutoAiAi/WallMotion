@@ -85,6 +85,7 @@ public:
     void DragTo(float px, float py);
     int  EndDrag(float px, float py);      // 松手吸附（可跨栅栏换分类）
     void Launch(int idx) const;
+    std::wstring ItemPath(int idx) const;
     void ShowItemMenu(int idx);            // 右键菜单：移动分类 / 打开
     void ShowShellMenu(int idx, HWND owner);   // 右键：系统原生文件菜单
     void DetachIcon(int idx, float px, float py);   // 放到桌面上（不属于任何框）

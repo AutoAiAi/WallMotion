@@ -1921,6 +1921,85 @@ static void ChooseImageAndApply()
 
 static void PostDesktopContextMenu(POINT screen);
 
+// 把拖入的文件移动/复制到某个文件夹（同盘移动 / 跨盘或按住 Ctrl 复制，可撤销）
+static void DropFilesToFolder(const std::vector<std::wstring>& files, const std::wstring& folder)
+{
+    if (files.empty() || folder.empty()) return;
+    wchar_t dstRoot[MAX_PATH] = {};
+    GetVolumePathNameW(folder.c_str(), dstRoot, MAX_PATH);
+    std::wstring from;
+    bool sameDrive = true;
+    for (const auto& f : files) {
+        wchar_t srcRoot[MAX_PATH] = {};
+        GetVolumePathNameW(f.c_str(), srcRoot, MAX_PATH);
+        if (_wcsicmp(srcRoot, dstRoot) != 0) sameDrive = false;
+        from += f;
+        from.push_back(0);
+    }
+    from.push_back(0);
+    std::wstring to = folder;
+    to.push_back(0);
+    to.push_back(0);
+    const bool copyMode = !sameDrive || (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    SHFILEOPSTRUCTW op = {};
+    op.hwnd = g.hwnd;
+    op.wFunc = copyMode ? FO_COPY : FO_MOVE;
+    op.pFrom = from.c_str();
+    op.pTo = to.c_str();
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
+    SHFileOperationW(&op);
+}
+
+// 解析 .lnk 快捷方式的目标程序
+static bool ResolveLnkTarget(const std::wstring& lnk, std::wstring& target)
+{
+    target.clear();
+    IShellLinkW* sl = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_IShellLinkW, (void**)&sl)) || !sl) return false;
+    bool ok = false;
+    IPersistFile* pf = nullptr;
+    if (SUCCEEDED(sl->QueryInterface(IID_IPersistFile, (void**)&pf)) && pf) {
+        if (SUCCEEDED(pf->Load(lnk.c_str(), STGM_READ))) {
+            wchar_t buf[MAX_PATH * 4] = {};
+            if (SUCCEEDED(sl->GetPath(buf, MAX_PATH * 4, nullptr, 0)) && buf[0]) {
+                target = buf;
+                ok = true;
+            }
+        }
+        pf->Release();
+    }
+    sl->Release();
+    return ok;
+}
+
+// 文件拖到图标上：和 Windows 原版桌面一样，用该图标对应的程序打开被拖入的文件
+static bool OpenFilesWithIcon(const std::wstring& iconPath, const std::vector<std::wstring>& files)
+{
+    if (iconPath.empty() || files.empty()) return false;
+    const DWORD attr = GetFileAttributesW(iconPath.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES) return false;
+    if (attr & FILE_ATTRIBUTE_DIRECTORY) {
+        DropFilesToFolder(files, iconPath);    // 拖到文件夹图标：移进/复制进这个文件夹
+        return true;
+    }
+    std::wstring app = iconPath;
+    const size_t dot = iconPath.find_last_of(L'.');
+    if (dot != std::wstring::npos && _wcsicmp(iconPath.c_str() + dot, L".lnk") == 0) {
+        std::wstring tgt;
+        if (ResolveLnkTarget(iconPath, tgt)) app = tgt;
+    }
+    std::wstring args;
+    for (const auto& f : files) {
+        if (!args.empty()) args += L' ';
+        args += L'"';
+        args += f;
+        args += L'"';
+    }
+    const HINSTANCE r = ShellExecuteW(nullptr, L"open", app.c_str(), args.c_str(), nullptr, SW_SHOWNORMAL);
+    return (INT_PTR)r > 32;
+}
+
 // 在资源管理器的「桌面背景」右键菜单里挂一项「新建 3A 桌面格子」（走系统原版右键菜单）
 static void RegisterDesktopNewFenceVerb()
 {
@@ -2748,38 +2827,30 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == 2) dwsearch::OpenWindow(g.inst, nullptr);
         return 0;
     case WM_DROPFILES: {
-        // 文件拖到桌面：和 Windows 原版桌面一样，同盘移动 / 跨盘复制 / 按住 Ctrl 复制
+        // 文件拖到桌面：拖到图标上 = 用该图标程序打开（原版 Win 行为）；拖到空白 = 同盘移动/跨盘复制
         HDROP hd = (HDROP)wp;
         const UINT n = DragQueryFileW(hd, 0xFFFFFFFF, nullptr, 0);
-        wchar_t desk[MAX_PATH] = {};
-        if (n > 0 && SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desk) == S_OK) {
-            std::wstring from, to(desk);
-            bool sameDrive = true;
-            wchar_t deskRoot[MAX_PATH] = {};
-            GetVolumePathNameW(desk, deskRoot, MAX_PATH);
-            for (UINT i = 0; i < n; ++i) {
-                wchar_t path[MAX_PATH * 4] = {};
-                if (!DragQueryFileW(hd, i, path, MAX_PATH * 4)) continue;
-                wchar_t srcRoot[MAX_PATH] = {};
-                GetVolumePathNameW(path, srcRoot, MAX_PATH);
-                if (_wcsicmp(srcRoot, deskRoot) != 0) sameDrive = false;
-                from += path;
-                from.push_back(0);
-            }
-            from.push_back(0);
-            to.push_back(0);
-            to.push_back(0);
-            const bool copyMode = !sameDrive || (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-            SHFILEOPSTRUCTW op = {};
-            op.hwnd = hwnd;
-            op.wFunc = copyMode ? FO_COPY : FO_MOVE;
-            op.pFrom = from.c_str();
-            op.pTo = to.c_str();
-            op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
-            SHFileOperationW(&op);
-            g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
-            InvalidateRect(hwnd, nullptr, FALSE);
+        std::vector<std::wstring> files;
+        for (UINT i = 0; i < n; ++i) {
+            wchar_t path[MAX_PATH * 4] = {};
+            if (DragQueryFileW(hd, i, path, MAX_PATH * 4)) files.push_back(path);
         }
+        POINT pt = {};
+        DragQueryPoint(hd, &pt);
+        bool handled = false;
+        const int hit = g.icons.HitTest((float)pt.x, (float)pt.y);
+        if (hit >= 0 && !files.empty()) {
+            handled = OpenFilesWithIcon(g.icons.ItemPath(hit), files);
+            if (handled) g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
+        }
+        if (!handled && !files.empty()) {
+            wchar_t desk[MAX_PATH] = {};
+            if (SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desk) == S_OK) {
+                DropFilesToFolder(files, desk);
+                g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
+            }
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
         DragFinish(hd);
         return 0;
     }
@@ -2950,6 +3021,18 @@ static bool OtherAppForeground()
     return true;
 }
 
+// 告诉任务栏：本全屏窗口不是「全屏应用」，点击时系统不要把任务栏缩下去再弹出来
+static void MarkNotFullscreenApp(HWND h)
+{
+    ITaskbarList2* tbl = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_ALL,
+                                   IID_ITaskbarList2, (void**)&tbl)) && tbl) {
+        tbl->HrInit();
+        tbl->MarkFullscreenWindow(h, FALSE);
+        tbl->Release();
+    }
+}
+
 static bool CreateWallpaperWindow()
 {
     POINT origin = { 0, 0 };
@@ -2966,6 +3049,7 @@ static bool CreateWallpaperWindow()
         nullptr, nullptr, g.inst, nullptr);
     if (!h) return false;
     DragAcceptFiles(h, TRUE);
+    MarkNotFullscreenApp(h);
     ChangeWindowMessageFilterEx(h, WM_DROPFILES, MSGFLT_ALLOW, nullptr);
     ChangeWindowMessageFilterEx(h, 0x0049 /*WM_COPYGLOBALDATA*/, MSGFLT_ALLOW, nullptr);
     g.hwnd = h;
@@ -3238,6 +3322,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         }
 
         PollKeys();
+        {   // 切换回 Windows 桌面时重新声明非全屏应用，避免任务栏被系统闪缩
+            static int lastMacVis = -1;
+            const int mv = macbar::Visible() ? 1 : 0;
+            if (mv != lastMacVis) {
+                lastMacVis = mv;
+                if (!mv) MarkNotFullscreenApp(g.hwnd);
+            }
+        }
 
         // ---- 省 GPU：① 看不见就不画 ② 静止时降帧 ③ 精确节流
         // 光标只要在动，就按 60fps 跑（拖图标 / 悬停 Dock / 翻 Launchpad 要跟手）；
