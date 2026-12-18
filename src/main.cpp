@@ -1593,11 +1593,12 @@ static bool PromptFenceRename(HWND owner, const std::wstring& oldName, std::wstr
 
 // 右键“格子”（整理框）上的菜单：菜单在后台线程弹出（TrackPopupMenu 模态，不能在主线程阻塞），
 // 选中项 PostMessage 回主线程执行。
-enum { FM_LOCK = 9101, FM_COLLAPSE, FM_RENAME, FM_VIEW_GRID, FM_VIEW_LIST, FM_TIDY };
+enum { FM_LOCK = 9101, FM_COLLAPSE, FM_RENAME, FM_VIEW_GRID, FM_VIEW_LIST, FM_TIDY, FM_DISSOLVE };
 
 static void HandleFenceMenuCommand(int idx, int cmd)
 {
     if (cmd == FM_TIDY)                 g.icons.TidyFence(idx);
+    else if (cmd == FM_DISSOLVE)        g.icons.DissolveFence(idx);
     else if (cmd == FM_LOCK)            g.icons.ToggleFenceLock(idx);
     else if (cmd == FM_COLLAPSE)        g.icons.ToggleFenceCollapse(idx);
     else if (cmd == FM_VIEW_GRID)       g.icons.SetFenceViewMode(idx, 0);
@@ -1634,6 +1635,7 @@ static DWORD WINAPI FenceMenuThread(LPVOID param)
     AppendMenuW(m, MF_STRING, FM_RENAME, L"重命名…");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, FM_TIDY, L"整理这个格子");
+    AppendMenuW(m, MF_STRING, FM_DISSOLVE, L"解散格子（图标散放到桌面）");
     AppendMenuW(m, MF_STRING, IDM_RESET_LAYOUT, L"整理框复位");
     AppendMenuW(m, MF_STRING, IDM_RESCAN, L"重新扫描图标");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
