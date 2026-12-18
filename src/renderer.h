@@ -45,6 +45,8 @@ public:
     }
     // 柔和外阴影（在矩形外扩 pad 范围内衰减）
     void DrawShadow(float x, float y, float w, float h, float radius, float pad, float a);
+    void SetClip(float x, float y, float w, float h);   // 裁剪矩形（屏幕像素坐标）
+    void ClearClip();
     void DrawTexture(ID3D11ShaderResourceView* srv, float x, float y, float w, float h, float alpha);
     void DrawText(const TextLayer& layer, float x, float y, float alpha);
 
@@ -71,6 +73,7 @@ private:
     bool CreateSizedResources(int w, int h);
     void ReleaseSized();
     void DrawFullscreen();
+    void ApplyRaster();
     bool CreateBgTexture();
     void ReleaseBgTexture();
 
@@ -125,6 +128,9 @@ private:
     ID3D11BlendState*        m_addBlend = nullptr;
     ID3D11BlendState*        m_alphaBlend = nullptr;
     ID3D11RasterizerState*   m_raster = nullptr;
+    ID3D11RasterizerState*   m_rasterClip = nullptr;
+    bool m_clipOn = false;
+    RECT m_clipRect = { 0, 0, 0, 0 };
     ID3D11SamplerState*      m_sampler = nullptr;
     ID3D11Texture2D*         m_solidTex = nullptr;
     ID3D11ShaderResourceView* m_solidSRV = nullptr;
