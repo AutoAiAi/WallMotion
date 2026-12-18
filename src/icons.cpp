@@ -1052,20 +1052,15 @@ void DesktopIcons::LayoutFences()
             }
             cols = std::max(1, std::min(cols, maxCols));
 
-            if (resizing) {
-                // 拖拽缩放中：按当前像素尺寸摆放，不吸附（吸附在松手时做）
-                cols = std::max(1, std::min((int)((fn.w - m_pad * 2) / m_cellW), maxCols));
-                rows = (n + cols - 1) / cols;
-                const int visR = std::max(1, (int)((fn.h - m_titleH - m_pad - 4) / m_cellH));
-                rows = std::min(maxRows, std::max(rows, visR));
-                fn.w = (float)(m_pad * 2 + cols * m_cellW);
-                fn.h = (float)(m_titleH + m_pad + rows * m_cellH + 4);
-            } else if (fn.custom) {
-                // 用户调过尺寸的格子：宽高保持用户设定，放不下就在格子内部滚动，绝不自动加大格子
+            if (fn.custom || resizing) {
+                // 用户调过尺寸 / 正在拖动缩放：宽高完全跟随用户，不再自动吸附或加高，
+                // 图标放不下就在格子内部滚动（右侧滚动条 + 滚轮）
                 const float minW = (float)(m_pad * 2 + m_cellW);
                 const float minH = (float)(m_titleH + m_pad + m_cellH + 4);
-                fn.w = ClampF(fn.w, minW, std::max(minW, workW - m_marginX * 2));
-                fn.h = ClampF(fn.h, minH, std::max(minH, workH - m_marginY * 2));
+                const float maxW = std::max(minW, std::min(workW - m_marginX * 2, workL + workW - fn.x - 4.0f));
+                const float maxH = std::max(minH, std::min(workH - m_marginY * 2, workT + workH - fn.y - 4.0f));
+                fn.w = ClampF(fn.w, minW, maxW);
+                fn.h = ClampF(fn.h, minH, maxH);
                 cols = std::max(1, std::min((int)((fn.w - m_pad * 2) / m_cellW), maxCols));
                 rows = (n + cols - 1) / cols;
                 const int visRows = std::max(1, (int)((fn.h - m_titleH - m_pad - 4) / m_cellH));
@@ -2429,7 +2424,7 @@ int DesktopIcons::FenceTitleAt(float px, float py) const
 int DesktopIcons::FenceCornerAt(float px, float py) const
 {
     if (m_style == 1) return -1;
-    const float k = 16.0f;
+    const float k = 20.0f;
     for (int i = 0; i < (int)m_fences.size(); ++i) {
         const IconFence& fn = m_fences[i];
         if ((fn.items.empty() && !fn.custom) || fn.w <= 0.0f) continue;
@@ -2516,6 +2511,21 @@ void DesktopIcons::RenameFence(int idx, const std::wstring& newName)
     SaveMap();
 }
 
+void DesktopIcons::DissolveFence(int idx)
+{
+    if (idx < 0 || idx >= (int)m_fences.size()) return;
+    if (m_dragFence == idx) { m_dragFence = -1; m_dragMode = 0; }
+    for (auto& it : m_items) {
+        if (it.group == idx) { it.group = -1; it.manual = false; it.selected = false; it.dragging = false; }
+        else if (it.group > idx) --it.group;
+    }
+    m_fences.erase(m_fences.begin() + idx);
+    LayoutFences();
+    if (m_style == 1) ArrangeMacAll();
+    else if (m_autoLoose) ArrangeLoose();
+    SaveMap();
+}
+
 void DesktopIcons::FenceMoveTo(float px, float py)
 {
     if (m_dragFence < 0 || m_dragMode != 1) return;
@@ -2537,8 +2547,10 @@ void DesktopIcons::FenceResizeTo(float px, float py)
     fn.custom = true;
     const float west = (m_workW > 0.0f) ? m_workW : (float)m_screenW;
     const float hest = (m_workH > 0.0f) ? m_workH : (float)m_screenH;
-    fn.w = ClampF(fn.w + (px - m_grabDX), 120.0f, std::max(120.0f, (float)m_workL + west - fn.x));
-    fn.h = ClampF(fn.h + (py - m_grabDY), 90.0f, std::max(90.0f, (float)m_workT + hest - fn.y));
+    fn.w = ClampF(fn.w + (px - m_grabDX), (float)(m_pad * 2 + m_cellW),
+                  std::max((float)(m_pad * 2 + m_cellW), (float)m_workL + west - fn.x));
+    fn.h = ClampF(fn.h + (py - m_grabDY), (float)(m_titleH + m_pad + m_cellH + 4),
+                  std::max((float)(m_titleH + m_pad + m_cellH + 4), (float)m_workT + hest - fn.y));
     m_grabDX = px;
     m_grabDY = py;
     LayoutFences();
