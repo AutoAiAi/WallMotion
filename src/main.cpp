@@ -451,7 +451,7 @@ static void ShowHelpBox()
 //     完成后「立即更新」→ 新 exe 的 --apply-update 等旧进程退出、覆盖、重启
 //   · 官网：https://autoaiai.com/wallmotion/
 //   · 交流群：GitHub Issues（问题反馈与功能建议）
-static const wchar_t* kAppVersion  = L"1.0.6";
+static const wchar_t* kAppVersion  = L"1.0.7";
 static const wchar_t* kWmSiteUrl   = L"https://autoaiai.com/wallmotion/";
 static const wchar_t* kWmGroupUrl  = L"https://github.com/AutoAiAi/WallMotion/issues";
 // 更新源：GitHub Releases 为主（latest/download 自动指向最新版本），官网作为备用镜像
@@ -2300,12 +2300,21 @@ static void SaveWindowShot(const std::wstring& path)
 
 // 全局滚轮监听（桌面图标覆盖层是点击穿透窗口，收不到 WM_MOUSEWHEEL，只能挂低级鼠标钩子）
 static volatile LONG g_wheelAccum = 0;
+static volatile LONG g_hookClicks = 0;
+static volatile LONG g_hookClickX = 0, g_hookClickY = 0;
 static HHOOK g_wheelHook = nullptr;
 static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
 {
-    if (code == HC_ACTION && wp == WM_MOUSEWHEEL) {
+    if (code == HC_ACTION) {
         MSLLHOOKSTRUCT* ms = (MSLLHOOKSTRUCT*)lp;
-        InterlockedExchangeAdd(&g_wheelAccum, GET_WHEEL_DELTA_WPARAM(ms->mouseData));
+        if (wp == WM_MOUSEWHEEL) {
+            InterlockedExchangeAdd(&g_wheelAccum, GET_WHEEL_DELTA_WPARAM(ms->mouseData));
+        } else if (wp == WM_LBUTTONDOWN || wp == WM_LBUTTONDBLCLK) {
+            // 低帧率下轮询可能漏掉快速点击：用低级钩子记下点击坐标
+            InterlockedExchange(&g_hookClickX, ms->pt.x);
+            InterlockedExchange(&g_hookClickY, ms->pt.y);
+            InterlockedIncrement(&g_hookClicks);
+        }
     }
     return CallNextHookEx(nullptr, code, wp, lp);
 }
@@ -2408,6 +2417,19 @@ static void Frame(float dt)
         else if (g.icons.FenceTitleAt(hx, hy) >= 0)   SetCursor(curMove);
     }
     g.mouseClicked = g.mouseDown && !g.mousePrev;
+    if (InterlockedExchange(&g_hookClicks, 0) > 0) {
+        POINT origin = { 0, 0 };
+        ClientToScreen(g.hwnd, &origin);
+        g.mousePos.x = (LONG)g_hookClickX - origin.x;
+        g.mousePos.y = (LONG)g_hookClickY - origin.y;
+        g.mouseInside = g.mousePos.x >= 0 && g.mousePos.y >= 0 &&
+                        g.mousePos.x < g.width && g.mousePos.y < g.height;
+        g.overWallpaper = CursorOverWallpaper(g);
+        if (!g.mouseClicked) {
+            g.mouseClicked = true;
+            g.mousePrev = true;
+        }
+    }
 
     // ---- Launchpad 打开时独占：点图标启动、点空白关闭、Esc 关闭；回车启动搜索第一个结果
     if (g.icons.LaunchpadOpen()) {
@@ -3157,7 +3179,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     LogA("scene applied");
     InitTray(inst);
     LogA("tray ok");
-    { HANDLE st = CreateThread(nullptr, 0, SortWatchThread, nullptr, 0, nullptr); if (st) CloseHandle(st); }
     macbar::Init(inst, OnMacBarClick);
     if (g.shotBar) { macbar::SetVisible(true); g.icons.SetStyle(1); }
     SyncTrayIconWithMacBar();        // 菜单栏可见时收起右下角托盘图标（macOS 只在右上角显示）
@@ -3211,8 +3232,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
                 lastMoveTick = GetTickCount();
             }
         }
-        const bool otherFg = OtherAppForeground();
-        const bool interacting = !otherFg && (g.dragIdx >= 0 || g.fenceIdx >= 0 || g.icons.MarqueeActive());
+        // 只有前台是别的窗口「且光标在别的窗口上」时才降帧；光标在桌面上（即便别的窗口仍是前台，
+        // 因为本窗口是 NOACTIVATE 不会抢前台）必须保持正常帧率，否则桌面点击/拖动会失灵
+        const bool otherFgSlow = OtherAppForeground() && !g.overWallpaper;
+        const bool cursorActive = (DWORD)(GetTickCount() - lastMoveTick) < 1200;
+        const bool interacting = !otherFgSlow && (g.dragIdx >= 0 || g.fenceIdx >= 0 ||
+                                                  g.icons.MarqueeActive() || (g.overWallpaper && cursorActive));
 
         LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
@@ -3245,7 +3270,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 
         // 前台是别的应用（尤其拖动窗口时）大幅降帧，避免全屏壁纸抢占 GPU 导致窗口拖动卡顿
         const int baseFps = g.cfg.fps < 15 ? 30 : g.cfg.fps;
-        const int targetFps = otherFg ? 8 : (interacting ? 60 : baseFps);
+        const int targetFps = otherFgSlow ? 8 : (interacting ? 60 : baseFps);
         QueryPerformanceCounter(&now);
         const double used = (double)(now.QuadPart - prev.QuadPart) / (double)freq.QuadPart;
         const double budget = 1.0 / (double)targetFps;
