@@ -381,6 +381,8 @@ bool Renderer::CreatePipelines()
         rd.CullMode = D3D11_CULL_NONE;
         rd.DepthClipEnable = TRUE;
         if (FAILED(m_device->CreateRasterizerState(&rd, &m_raster))) return false;
+        rd.ScissorEnable = TRUE;
+        if (FAILED(m_device->CreateRasterizerState(&rd, &m_rasterClip))) return false;
     }
 
     // 采样器
@@ -801,9 +803,42 @@ void Renderer::DrawProps(const float* instances, int count, float time)
     m_ctx->DrawInstanced(4, (UINT)count, 0, 0);
 }
 
+void Renderer::SetClip(float x, float y, float w, float h)
+{
+    m_clipOn = true;
+    m_clipRect.left = (LONG)x;
+    m_clipRect.top = (LONG)y;
+    m_clipRect.right = (LONG)(x + w);
+    m_clipRect.bottom = (LONG)(y + h);
+}
+
+void Renderer::ClearClip()
+{
+    m_clipOn = false;
+}
+
+void Renderer::ApplyRaster()
+{
+    if (!m_ctx) return;
+    if (m_clipOn) {
+        D3D11_RECT rc = m_clipRect;
+        if (rc.left < 0) rc.left = 0;
+        if (rc.top < 0) rc.top = 0;
+        if (rc.right > m_w) rc.right = m_w;
+        if (rc.bottom > m_h) rc.bottom = m_h;
+        if (rc.right < rc.left) rc.right = rc.left;
+        if (rc.bottom < rc.top) rc.bottom = rc.top;
+        m_ctx->RSSetState(m_rasterClip);
+        m_ctx->RSSetScissorRects(1, &rc);
+    } else {
+        m_ctx->RSSetState(m_raster);
+    }
+}
+
 void Renderer::DrawRect(float x, float y, float w, float h, float r, float g, float b, float a)
 {
     if (!m_ready || a <= 0.0f) return;
+    ApplyRaster();
 
     UINT32 px = ((UINT32)(a * 255) << 24) | ((UINT32)(r * 255) << 16) |
                 ((UINT32)(g * 255) << 8) | (UINT32)(b * 255);
@@ -859,6 +894,7 @@ void Renderer::DrawRoundRect(float x, float y, float w, float h, float radius,
                              float borderA)
 {
     if (!m_ready || w <= 0.0f || h <= 0.0f) return;
+    ApplyRaster();
     if (radius > w * 0.5f) radius = w * 0.5f;
     if (radius > h * 0.5f) radius = h * 0.5f;
 
@@ -884,6 +920,7 @@ void Renderer::DrawShadow(float x, float y, float w, float h, float radius,
                           float pad, float a)
 {
     if (!m_ready || w <= 0.0f || h <= 0.0f || a <= 0.0f || pad <= 0.0f) return;
+    ApplyRaster();
 
     ID3D11RenderTargetView* rtv = m_backRTV;
     m_ctx->OMSetRenderTargets(1, &rtv, nullptr);
@@ -1016,6 +1053,7 @@ void Renderer::DrawTexture(ID3D11ShaderResourceView* srv, float x, float y,
                           float w, float h, float alpha)
 {
     if (!m_ready || !srv || alpha <= 0.0f) return;
+    ApplyRaster();
 
     ID3D11RenderTargetView* rtv = m_backRTV;
     m_ctx->OMSetRenderTargets(1, &rtv, nullptr);
@@ -1041,6 +1079,7 @@ void Renderer::DrawTexture(ID3D11ShaderResourceView* srv, float x, float y,
 void Renderer::DrawText(const TextLayer& layer, float x, float y, float alpha)
 {
     if (!m_ready || !layer.srv || alpha <= 0.0f) return;
+    ApplyRaster();
 
     ID3D11RenderTargetView* rtv = m_backRTV;
     m_ctx->OMSetRenderTargets(1, &rtv, nullptr);
@@ -1076,6 +1115,7 @@ bool Renderer::Present()
 void Renderer::ClearBack()
 {
     if (!m_ready || !m_backRTV) return;
+    m_clipOn = false;
     ID3D11RenderTargetView* rtv = m_backRTV;
     m_ctx->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp = { 0, 0, (float)m_w, (float)m_h, 0, 1 };
