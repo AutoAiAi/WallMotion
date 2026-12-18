@@ -21,6 +21,7 @@ struct DeskIcon {
     float x = 0, y = 0;     // 图标左上角（像素）
     bool  manual  = false;   // 用户手工归类的项，整理时不动
     bool  dragging = false;
+    bool  selected = false;  // 多选 / 框选选中
     float dragDX = 0, dragDY = 0;
 };
 
@@ -33,6 +34,7 @@ struct IconFence {
     bool  locked = false;          // 锁定位置与大小（不能拖动 / 缩放）
     bool  collapsed = false;       // 缩小（折叠）：只显示标题条
     int   viewMode = 0;            // 显示方式：0 大图标网格  1 紧凑列表
+    int   scroll = 0;              // 固定大小的格子内容滚动偏移（像素，向下为正）
 };
 
 class DesktopIcons {
@@ -79,6 +81,27 @@ public:
     void ShowItemMenu(int idx);            // 右键菜单：移动分类 / 打开
     void ShowShellMenu(int idx, HWND owner);   // 右键：系统原生文件菜单
     void DetachIcon(int idx, float px, float py);   // 放到桌面上（不属于任何框）
+    // ---- 多选 / 框选 / 删除 / 新建 / 同步 / 滚动
+    void ClearSelection();
+    void SelectOnly(int idx);
+    void ToggleSelection(int idx);
+    bool IsSelected(int idx) const;
+    int  SelectedCount() const;
+    int  FirstSelected() const;
+    bool AnySelected() const { return FirstSelected() >= 0; }
+    bool BeginMarquee(float px, float py);
+    void MarqueeTo(float px, float py);
+    bool EndMarquee(bool add);                 // 松手：选中与矩形相交的图标
+    bool MarqueeActive() const { return m_mqActive; }
+    void MarqueeRect(float& x, float& y, float& w, float& h) const;
+    int  DeleteSelected();                     // 移到回收站（可撤销），返回删除数量
+    bool DeleteAt(int idx);
+    bool IsRecycleAt(float px, float py);       // 该位置是不是回收站（Dock 回收站 / 桌面回收站图标）
+    bool IsRecycleItem(int idx) const;
+    bool NewDesktopItem(int kind);              // 0=文件夹 1=文本文档
+    bool AddFenceAt(float px, float py);        // 在指定位置新建一个整理格子
+    bool WheelAt(float px, float py, int delta); // 鼠标滚轮在格子上滚动内容，返回是否已处理
+    void SyncCheck();                           // 桌面文件变化时自动重新同步（主循环周期调用）
     void OnResize(int screenW, int screenH);
     void ArrangeLoose();                            // 桌面散放图标自动排列（列优先填空）
     bool AutoLoose() const { return m_autoLoose; }
@@ -152,6 +175,7 @@ private:
     void GetWorkArea(float& L, float& T, float& W, float& H) const;
     void PlaceLooseAt(int idx, float px, float py);   // 散放图标吸附到最近的空格子
     void DrawMacIcons(Renderer& r);                   // macOS 风格图标（大图标 + 居中名字，无框）
+    void DrawMarqueeOverlay(Renderer& r);
 
         struct DockCell { int idx; float x, y, w, h; };
     void LayoutDock(int W, int H, std::vector<DockCell>& out);
@@ -178,6 +202,12 @@ private:
     int   m_dragMode  = 0;        // 1 移动  2 改大小
     float m_grabDX = 0, m_grabDY = 0;
     bool  m_autoLoose = true;     // 桌面散放图标是否自动整齐排列
+    float m_hoverX = 0, m_hoverY = 0;   // 最近一次鼠标位置（新建格子定位用）
+    bool  m_mqActive = false;      // 框选中
+    bool  m_mqAdd = false;
+    float m_mqX0 = 0, m_mqY0 = 0, m_mqX1 = 0, m_mqY1 = 0;
+    unsigned long long m_deskSig = 0;   // 桌面目录签名（检测桌面文件变化）
+    static unsigned long long CalcDeskSig();
     bool  m_searchBox = true;     // 桌面右下角搜索框
     int   m_style = 0;            // 0 栅栏收纳  1 macOS 桌面
     ID3D11Device* m_dev = nullptr;   // 最近一次刷新时的 D3D 设备（改名重建标题贴图用）
