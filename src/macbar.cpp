@@ -178,13 +178,29 @@ static void ClearAutoHideFlagInRegistry()
 void ApplyTaskbar(bool hide)
 {
     // 模式规则（硬约定）：
-    //   · Windows 桌面：任务栏永远保留，一个字节都不碰它；
+    //   · Windows 桌面：任务栏永远保留，绝不收起/隐藏它（仅把自动隐藏状态还原为正常显示）；
     //   · macOS 桌面：默认收起底部 Windows 任务栏（Dock 才是底部栏）。
-    if (hide && !g_on) { g_taskbarHidden = false; return; }
+    if (!g_on) {
+        g_taskbarHidden = false;
+        HWND tb = FindTaskbar();
+        if (tb) {
+            APPBARDATA abd = {};
+            abd.cbSize = sizeof(abd);
+            abd.hWnd   = tb;
+            abd.lParam = ABS_ALWAYSONTOP;
+            SHAppBarMessage(ABM_SETSTATE, &abd);
+        }
+        if (g_touchedAutoHide) { ClearAutoHideFlagInRegistry(); g_touchedAutoHide = false; }
+        if (g_wnd) KillTimer(g_wnd, 4);
+        if (tb && !IsWindowVisible(tb)) { ShowWindow(tb, SW_SHOW); ShowWindowAsync(tb, SW_SHOW); }
+        return;
+    }
     g_taskbarHidden = hide;
 
     HWND tray = FindTaskbar();
-    if (tray && g_on) {
+    if (tray) {
+        // Windows 桌面模式下也强制还原为「始终显示」，绝不把任务栏留在自动隐藏状态
+        //（否则点桌面刷新 / 切窗口时任务栏就会莫名缩下去一下）
         APPBARDATA abd = {};
         abd.cbSize = sizeof(abd);
         abd.hWnd   = tray;
@@ -207,11 +223,13 @@ void ApplyTaskbar(bool hide)
         // 不看旧缓存（可能已过期 / 多显示器副栏新出现），重新枚举一遍逐个显示
         RefreshTaskbarCache();
         for (int i = 0; i < g_tbCount; ++i) {
-            ShowWindow(g_tbList[i], SW_SHOW);
-            ShowWindowAsync(g_tbList[i], SW_SHOW);
+            if (!IsWindowVisible(g_tbList[i])) {
+                ShowWindow(g_tbList[i], SW_SHOW);
+                ShowWindowAsync(g_tbList[i], SW_SHOW);
+            }
         }
         g_tbCount = 0;
-        if (tray) { ShowWindow(tray, SW_SHOW); ShowWindowAsync(tray, SW_SHOW); }
+        if (tray && !IsWindowVisible(tray)) { ShowWindow(tray, SW_SHOW); ShowWindowAsync(tray, SW_SHOW); }
     }
 }
 
@@ -2915,7 +2933,7 @@ LRESULT CALLBACK BarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_TIMER:
         if (wp == 2) { DelayedWorkAreaFix(hwnd, (UINT_PTR)wp); return 0; }
         if (wp == 5) {                              // 诊断 + 自愈：任务栏不该消失却消失了，立刻还回去
-            if (g_taskbarHidden && !g_on) g_taskbarHidden = false;   // 状态自纠：Windows 桌面下绝不算「我们藏了」
+            if (!g_on) { g_taskbarHidden = false; return 0; }   // Windows 桌面：任务栏完全归系统管，我们一律不碰（避免刷新/操作时跳动）
             HWND tb = FindTaskbar();
             if (tb) {
                 const bool v = IsWindowVisible(tb) != FALSE;
@@ -2973,7 +2991,7 @@ LRESULT CALLBACK BarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == ABN_FULLSCREENAPP) {
             // shell 认为「有全屏程序」时会自己把任务栏藏起来。我们没打算藏它的时候要顶回去，
             // 不然用户点一下全屏/最大化的窗口，任务栏就闪没了。
-            if (!lp && !g_taskbarHidden) {           // lParam = FALSE 表示全屏结束
+            if (!lp && !g_taskbarHidden && g_on) {           // lParam = FALSE 表示全屏结束（仅 macOS 桌面模式才管任务栏）
                 RefreshTaskbarCache();
                 for (int i = 0; i < g_tbCount; ++i)
                     if (IsWindow(g_tbList[i]) && !IsWindowVisible(g_tbList[i]))
