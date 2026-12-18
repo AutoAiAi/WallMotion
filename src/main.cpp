@@ -724,8 +724,20 @@ static DWORD WINAPI AboutDownloadThread(LPVOID param)
     HWND hwnd = (HWND)param;
     std::wstring err;
     const std::wstring path = wmupd::NewExePath();
-    bool ok = wmupd::Download(kWmUpdateUrl, path, &g_about.dlPct, &g_about.dlDone, &g_about.dlTotal,
-                              &g_about.dlCancel, &err, 8);
+    bool ok = false;
+    // GitHub CDN 偶尔会有一条连接卡住不动：本轮中断后自动从 .part 断点续传重试，最多 4 轮
+    for (int attempt = 0; attempt < 4 && !g_about.dlCancel; ++attempt) {
+        if (attempt > 0) {
+            g_about.status = L"下载连接卡住，正在自动续传…";
+            if (IsWindow(hwnd)) InvalidateRect(hwnd, nullptr, FALSE);
+            LogA("about: auto resume download");
+            Sleep(400);
+        }
+        ok = wmupd::Download(kWmUpdateUrl, path, &g_about.dlPct, &g_about.dlDone, &g_about.dlTotal,
+                             &g_about.dlCancel, &err, 8);
+        if (ok || g_about.dlCancel) break;
+        if (err.find(L"中断") == std::wstring::npos) break;   // 不是卡顿型中断就不再空转重试
+    }
     if (!ok && !g_about.dlCancel) {
         LogA("about: github download failed, try mirror");
         ok = wmupd::Download(kWmUpdateMirror, path, &g_about.dlPct, &g_about.dlDone, &g_about.dlTotal,
