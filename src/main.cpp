@@ -16,6 +16,8 @@
 #include <windows.h>
 #include <winreg.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
 #include <commdlg.h>
 #include <wininet.h>
 #include <windowsx.h>
@@ -449,7 +451,7 @@ static void ShowHelpBox()
 //     完成后「立即更新」→ 新 exe 的 --apply-update 等旧进程退出、覆盖、重启
 //   · 官网：https://autoaiai.com/wallmotion/
 //   · 交流群：GitHub Issues（问题反馈与功能建议）
-static const wchar_t* kAppVersion  = L"1.0.4";
+static const wchar_t* kAppVersion  = L"1.0.5";
 static const wchar_t* kWmSiteUrl   = L"https://autoaiai.com/wallmotion/";
 static const wchar_t* kWmGroupUrl  = L"https://github.com/AutoAiAi/WallMotion/issues";
 // 更新源：GitHub Releases 为主（latest/download 自动指向最新版本），官网作为备用镜像
@@ -465,7 +467,7 @@ static const AboutSource kAboutSources[] = {
 };
 static const int kAboutSourceCount = (int)(sizeof(kAboutSources) / sizeof(kAboutSources[0]));
 static const wchar_t* kAboutClass   = L"WallMotionAboutWnd";
-static const int      kAboutW = 480, kAboutH = 512;
+static const int      kAboutW = 480, kAboutH = 476;
 #define WM_ABOUT_UPDATE (WM_APP + 91)
 #define WM_ABOUT_DL     (WM_APP + 92)
 
@@ -546,7 +548,6 @@ static int AboutHit(POINT p)
     if (AboutDlBtnVisible() && PtInRect(&g_about.rcDownload, p)) return 3;
     if (PtInRect(&g_about.rcSite, p)) return 4;
     if (PtInRect(&g_about.rcGroup, p)) return 5;
-    if (PtInRect(&g_about.rcSource, p)) return 6;
     return 0;
 }
 
@@ -612,19 +613,10 @@ static void AboutPaint(HWND hwnd, HDC dc0)
         AboutRoundButton(mem, g_about.rcDownload, dlLabel,
                          g_about.hover == 3, g_about.press == 3, g_about.fBtn);
     }
-    // 更新源（下载慢时可切换；点击循环切换并记住选择）
-    tr = { 24, 188, 118, 212 };
-    SelectObject(mem, g_about.fText);
-    SetTextColor(mem, kText);
-    DrawTextW(mem, L"更新源", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    {
-        std::wstring srcLabel = kAboutSources[g_about.source].label;
-        srcLabel += L"  （点击切换）";
-        AboutRoundButton(mem, g_about.rcSource, srcLabel.c_str(), g_about.hover == 6, g_about.press == 6, g_about.fBtn);
-    }
+
     if (!g_about.status.empty()) {
         const int ph = g_about.phase;
-        tr = { 24, 260, kAboutW - 24, 280 };
+        tr = { 24, 222, kAboutW - 24, 242 };
         SelectObject(mem, g_about.fSmall);
         SetTextColor(mem, (ph == 3 || ph == 7) ? kAccent :
                           (ph == 4 || ph == 8) ? RGB(214, 72, 62) :
@@ -633,7 +625,7 @@ static void AboutPaint(HWND hwnd, HDC dc0)
     }
     if (g_about.phase >= 5) {
         // 下载进度条（phase 5 下载中 / 6 中断 / 7 完成 / 8 失败）
-        RECT bar = { 24, 245, kAboutW - 24, 252 };
+        RECT bar = { 24, 207, kAboutW - 24, 214 };
         AboutFillRect(mem, bar.left, bar.top, bar.right, bar.bottom, RGB(230, 234, 241));
         int pct = (int)InterlockedCompareExchange(&g_about.dlPct, 0, 0);
         if (pct < 0) pct = 0;
@@ -644,26 +636,26 @@ static void AboutPaint(HWND hwnd, HDC dc0)
     }
 
     // ---- 官网
-    tr = { 24, 260, kAboutW - 24, 280 };
+    tr = { 24, 222, kAboutW - 24, 242 };
     SelectObject(mem, g_about.fSect);
     SetTextColor(mem, kAccent);
     DrawTextW(mem, L"官网", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    tr = { 24, 284, kAboutW - 24, 304 };
+    tr = { 24, 246, kAboutW - 24, 266 };
     SelectObject(mem, g_about.fText);
     SetTextColor(mem, kText);
     DrawTextW(mem, kWmSiteUrl, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     AboutRoundButton(mem, g_about.rcSite, L"访问官网", g_about.hover == 4, g_about.press == 4, g_about.fBtn);
 
     // ---- 交流群
-    tr = { 24, 358, kAboutW - 24, 378 };
+    tr = { 24, 320, kAboutW - 24, 340 };
     SelectObject(mem, g_about.fSect);
     SetTextColor(mem, kAccent);
     DrawTextW(mem, L"交流群", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    tr = { 24, 382, kAboutW - 24, 400 };
+    tr = { 24, 344, kAboutW - 24, 362 };
     SelectObject(mem, g_about.fText);
     SetTextColor(mem, kText);
     DrawTextW(mem, L"问题反馈与功能建议（GitHub Issues）", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    tr = { 24, 400, kAboutW - 24, 418 };
+    tr = { 24, 362, kAboutW - 24, 380 };
     SelectObject(mem, g_about.fSmall);
     SetTextColor(mem, kDim);
     DrawTextW(mem, kWmGroupUrl, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -705,7 +697,7 @@ static DWORD WINAPI AboutUpdateThread(LPVOID param)
 
     wmupd::RemoteInfo info;
     {
-        const int start = g_about.source;
+        const int start = 0;   // 自动选择更新源
         for (int k = 0; k < kAboutSourceCount; ++k) {
             const int i = (start + k) % kAboutSourceCount;
             wmupd::RemoteInfo r = wmupd::CheckRemote(kAboutSources[i].url);
@@ -762,8 +754,8 @@ static DWORD WINAPI AboutDownloadThread(LPVOID param)
     std::wstring err;
     const std::wstring path = wmupd::NewExePath();
     bool ok = false;
-    const int start = g_about.source;
-    // 从当前选择的更新源开始；每个源遇到卡顿自动断点续传最多 4 轮，失败后自动换下一个源
+    const int start = 0;   // 自动选择更新源
+    // 从自动选出的更新源开始；每个源遇到卡顿自动断点续传最多 4 轮，失败后自动换下一个源
     for (int si = 0; si < kAboutSourceCount && !ok && !g_about.dlCancel; ++si) {
         const int idx = (start + si) % kAboutSourceCount;
         const std::wstring url = kAboutSources[idx].url;
@@ -921,11 +913,9 @@ static LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
         g_about.rcCheck    = { 24, 152, 24 + 104, 152 + 30 };
         g_about.rcDownload = { 138, 152, 138 + 96, 152 + 30 };
-        g_about.rcSource   = { 122, 186, kAboutW - 24, 214 };
-        g_about.rcSite     = { 24, 310, 24 + 104, 310 + 30 };
-        g_about.rcGroup    = { 24, 426, 24 + 104, 426 + 30 };
-        g_about.rcClose    = { kAboutW - 24 - 88, 468, kAboutW - 24, 498 };
-        AboutLoadSource();
+        g_about.rcSite     = { 24, 272, 24 + 104, 272 + 30 };
+        g_about.rcGroup    = { 24, 388, 24 + 104, 388 + 30 };
+        g_about.rcClose    = { kAboutW - 24 - 88, 430, kAboutW - 24, 460 };
 
         // 本机 exe 构建日期
         wchar_t exe[MAX_PATH] = {};
@@ -2716,6 +2706,42 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_HOTKEY:
         if (wp == 2) dwsearch::OpenWindow(g.inst, nullptr);
         return 0;
+    case WM_DROPFILES: {
+        // 文件拖到桌面：和 Windows 原版桌面一样，同盘移动 / 跨盘复制 / 按住 Ctrl 复制
+        HDROP hd = (HDROP)wp;
+        const UINT n = DragQueryFileW(hd, 0xFFFFFFFF, nullptr, 0);
+        wchar_t desk[MAX_PATH] = {};
+        if (n > 0 && SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desk) == S_OK) {
+            std::wstring from, to(desk);
+            bool sameDrive = true;
+            wchar_t deskRoot[MAX_PATH] = {};
+            GetVolumePathNameW(desk, deskRoot, MAX_PATH);
+            for (UINT i = 0; i < n; ++i) {
+                wchar_t path[MAX_PATH * 4] = {};
+                if (!DragQueryFileW(hd, i, path, MAX_PATH * 4)) continue;
+                wchar_t srcRoot[MAX_PATH] = {};
+                GetVolumePathNameW(path, srcRoot, MAX_PATH);
+                if (_wcsicmp(srcRoot, deskRoot) != 0) sameDrive = false;
+                from += path;
+                from.push_back(0);
+            }
+            from.push_back(0);
+            to.push_back(0);
+            to.push_back(0);
+            const bool copyMode = !sameDrive || (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            SHFILEOPSTRUCTW op = {};
+            op.hwnd = hwnd;
+            op.wFunc = copyMode ? FO_COPY : FO_MOVE;
+            op.pFrom = from.c_str();
+            op.pTo = to.c_str();
+            op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
+            SHFileOperationW(&op);
+            g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        DragFinish(hd);
+        return 0;
+    }
     case WM_APP + 77:          // 第二实例 / 桌面右键「打开 3A 桌面整理」：弹出主菜单
         ShowTrayMenu(false);
         return 0;
@@ -2806,6 +2832,69 @@ static bool WallpaperHidden()
     return true;
 }
 
+// 读取系统桌面当前「排序方式」（名称/大小/项目类型/日期 + 升降序），供整理格子里图标跟随排序
+static bool QueryDesktopSort(int& key, bool& desc)
+{
+    key = -1; desc = false;
+    IShellWindows* windows = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_ALL, IID_IShellWindows,
+                                (void**)&windows)) || !windows) return false;
+    bool ok = false;
+    VARIANT v; VariantInit(&v); v.vt = VT_I4; v.lVal = CSIDL_DESKTOP;
+    VARIANT e; VariantInit(&e);
+    long hwnd = 0;
+    IDispatch* disp = nullptr;
+    if (SUCCEEDED(windows->FindWindowSW(&v, &e, SWC_DESKTOP, &hwnd, SWFO_NEEDDISPATCH, &disp)) && disp) {
+        IServiceProvider* sp = nullptr;
+        if (SUCCEEDED(disp->QueryInterface(IID_IServiceProvider, (void**)&sp)) && sp) {
+            IShellBrowser* sb = nullptr;
+            if (SUCCEEDED(sp->QueryService(SID_STopLevelBrowser, IID_IShellBrowser, (void**)&sb)) && sb) {
+                IShellView* sv = nullptr;
+                if (SUCCEEDED(sb->QueryActiveShellView(&sv)) && sv) {
+                    IFolderView2* fv = nullptr;
+                    if (SUCCEEDED(sv->QueryInterface(IID_IFolderView2, (void**)&fv)) && fv) {
+                        SORTCOLUMN cols[4] = {};
+                        const int cnt = fv->GetSortColumns(cols, 4);
+                        if (cnt > 0) {
+                            static const GUID gName = {0xB725F130,0x47EF,0x101A,{0xA5,0xF1,0x02,0x60,0x8C,0x9E,0xEB,0xAC}};
+                            static const GUID gType = {0x28636AA6,0x953D,0x11D2,{0xB5,0xD6,0x00,0xC0,0x4F,0xD9,0x18,0xD0}};
+                            const PROPERTYKEY& pk = cols[0].propkey;
+                            if (IsEqualGUID(pk.fmtid, gName)) {
+                                if (pk.pid == 10) key = 0;
+                                else if (pk.pid == 12) key = 1;
+                                else if (pk.pid == 14) key = 3;
+                            } else if (IsEqualGUID(pk.fmtid, gType) && (pk.pid == 4 || pk.pid == 7)) {
+                                key = 2;
+                            }
+                            desc = (cols[0].direction == SORT_DESCENDING);
+                            ok = (key >= 0);
+                        }
+                        fv->Release();
+                    }
+                    sv->Release();
+                }
+                sb->Release();
+            }
+            sp->Release();
+        }
+        disp->Release();
+    }
+    windows->Release();
+    return ok;
+}
+
+static bool OtherAppForeground()
+{
+    HWND fg = GetForegroundWindow();
+    if (!fg || fg == g.hwnd) return false;
+    wchar_t cls[64] = {};
+    GetClassNameW(fg, cls, 64);
+    if (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") ||
+        !wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd") ||
+        !wcscmp(cls, L"Windows.UI.Core.CoreWindow")) return false;
+    return true;
+}
+
 static bool CreateWallpaperWindow()
 {
     POINT origin = { 0, 0 };
@@ -2821,6 +2910,9 @@ static bool CreateWallpaperWindow()
         mi.rcMonitor.left, mi.rcMonitor.top, g.width, g.height,
         nullptr, nullptr, g.inst, nullptr);
     if (!h) return false;
+    DragAcceptFiles(h, TRUE);
+    ChangeWindowMessageFilterEx(h, WM_DROPFILES, MSGFLT_ALLOW, nullptr);
+    ChangeWindowMessageFilterEx(h, 0x0049 /*WM_COPYGLOBALDATA*/, MSGFLT_ALLOW, nullptr);
     g.hwnd = h;
     g.embedded = false;
     return true;
@@ -3101,7 +3193,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
                 lastMoveTick = GetTickCount();
             }
         }
-        const bool interacting = (DWORD)(GetTickCount() - lastMoveTick) < 1200;
+        const bool otherFg = OtherAppForeground();
+        const bool interacting = !otherFg && (DWORD)(GetTickCount() - lastMoveTick) < 1200;
 
         LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
@@ -3131,7 +3224,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 
         Frame(dt);
 
-        const int targetFps = interacting ? 60 : (g.cfg.fps < 15 ? 30 : g.cfg.fps);
+        {   // 跟随 Windows 原生桌面「排序方式」菜单
+            static DWORD lastSortPoll = 0;
+            const DWORD tk = GetTickCount();
+            if (tk - lastSortPoll > 1500) {
+                lastSortPoll = tk;
+                int sk = -1; bool sd = false;
+                if (QueryDesktopSort(sk, sd)) g.icons.SetExplorerSort(sk, sd);
+            }
+        }
+
+        // 前台是别的应用（尤其拖动窗口时）大幅降帧，避免全屏壁纸抢占 GPU 导致窗口拖动卡顿
+        const int baseFps = g.cfg.fps < 15 ? 30 : g.cfg.fps;
+        const int targetFps = otherFg ? 8 : (interacting ? 60 : baseFps);
         QueryPerformanceCounter(&now);
         const double used = (double)(now.QuadPart - prev.QuadPart) / (double)freq.QuadPart;
         const double budget = 1.0 / (double)targetFps;
