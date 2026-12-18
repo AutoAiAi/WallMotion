@@ -1662,6 +1662,53 @@ static void ShowFenceMenu(int idx)
     if (th) CloseHandle(th); else delete job;
 }
 
+// ---------------------------------------------------------------- 桌面空白处右键：新建格子 / 新建文件夹 / 文本文档 / 整理 / 刷新 / 原生菜单
+enum { DM_NEW_FENCE = 9201, DM_NEW_FOLDER, DM_NEW_TXT, DM_TIDY, DM_RESCAN, DM_NATIVE };
+
+static void ShowDesktopMenu(POINT screenPt)
+{
+    struct Job { POINT pt; };
+    Job* job = new Job{ screenPt };
+    HANDLE th = CreateThread(nullptr, 0, [](LPVOID param) -> DWORD {
+        Job* j = (Job*)param;
+        POINT pt = j->pt;
+        delete j;
+        HMENU m = CreatePopupMenu();
+        AppendMenuW(m, MF_STRING, DM_NEW_FENCE,  L"新建格子");
+        AppendMenuW(m, MF_STRING, DM_NEW_FOLDER, L"新建文件夹");
+        AppendMenuW(m, MF_STRING, DM_NEW_TXT,    L"新建文本文档");
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(m, MF_STRING, DM_TIDY,       L"全部整理");
+        AppendMenuW(m, MF_STRING, DM_RESCAN,     L"刷新桌面图标");
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(m, MF_STRING, DM_NATIVE,     L"Windows 原生右键菜单…");
+        int cmd = 0;
+        WNDCLASSEXW wc = {};
+        wc.cbSize        = sizeof(wc);
+        wc.lpfnWndProc   = MenuHostProc;
+        wc.hInstance     = g.inst;
+        wc.lpszClassName = L"WallMotionMenuHost";
+        RegisterClassExW(&wc);
+        HWND host = CreateWindowExW(WS_EX_TOOLWINDOW, L"WallMotionMenuHost", L"", WS_POPUP,
+                                    0, 0, 1, 1, nullptr, nullptr, g.inst, nullptr);
+        if (host) {
+            MenuHostState st = { false, GetTickCount() };
+            SetWindowLongPtrW(host, GWLP_USERDATA, (LONG_PTR)&st);
+            SetForegroundWindow(host);
+            SetTimer(host, 1, 40, nullptr);
+            cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, host, nullptr);
+            KillTimer(host, 1);
+            PostMessageW(host, WM_NULL, 0, 0);
+            SetWindowLongPtrW(host, GWLP_USERDATA, 0);
+            DestroyWindow(host);
+        }
+        DestroyMenu(m);
+        if (cmd > 0 && g.trayHost) PostMessageW(g.trayHost, WM_APP + 80, (WPARAM)cmd, 0);
+        return 0;
+    }, job, 0, nullptr);
+    if (th) CloseHandle(th); else delete job;
+}
+
 // 菜单栏开着时把右下角托盘图标收起来：菜单栏右上角已经有同一枚图标。
 // 否则同一个程序会在「右下角通知区」和「右上角菜单栏」各出现一次。
 static void SyncTrayIconWithMacBar()
@@ -1800,6 +1847,8 @@ static void ChooseImageAndApply()
     LogA("image wallpaper set");
 }
 
+static void PostDesktopContextMenu(POINT screen);
+
 static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
     switch (msg) {
     case WM_TRAYICON:
@@ -1813,6 +1862,17 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         return 0;
     case WM_APP + 79:          // 整理框右键菜单选中项（wp=命令, lp=框序号），由菜单线程投递回来
         HandleFenceMenuCommand((int)lp, (int)wp);
+        return 0;
+    case WM_APP + 80:          // 桌面空白处右键菜单选中项
+        switch ((int)wp) {
+        case DM_NEW_FENCE:  g.icons.AddFenceAt((float)g.mousePos.x, (float)g.mousePos.y); break;
+        case DM_NEW_FOLDER: g.icons.NewDesktopItem(0); break;
+        case DM_NEW_TXT:    g.icons.NewDesktopItem(1); break;
+        case DM_TIDY:       g.icons.Organize(); break;
+        case DM_RESCAN:     g.icons.Refresh(g.renderer.Device(), g.width, g.height); break;
+        case DM_NATIVE:     { POINT cp = {}; GetCursorPos(&cp); PostDesktopContextMenu(cp); } break;
+        default: break;
+        }
         return 0;
     case WM_COMMAND:
         switch (LOWORD(wp)) {
@@ -2008,6 +2068,12 @@ static void HandleHotkeys()
     if (KeyPressed(VK_F4)) SetDensity(g.cfg.density + 0.15f);
     if (KeyPressed(VK_SPACE)) g.paused = !g.paused;
     if (KeyPressed(VK_F9)) g.running = false;
+    // Delete 键：把选中的桌面图标移到回收站（可还原）
+    if (KeyPressed(VK_DELETE) && g.overWallpaper && !g.icons.LaunchpadOpen() &&
+        !g.icons.DockDragActive() && g.icons.SelectedCount() > 0) {
+        const int nd = g.icons.DeleteSelected();
+        if (nd > 0) LogA("desktop delete (Delete key)");
+    }
 
     for (int i = 0; i < kPaletteCount; ++i) {
         if (KeyPressed('1' + i)) {
@@ -2125,9 +2191,37 @@ static void SaveWindowShot(const std::wstring& path)
     DeleteObject(bmp);
 }
 
+// 全局滚轮监听（桌面图标覆盖层是点击穿透窗口，收不到 WM_MOUSEWHEEL，只能挂低级鼠标钩子）
+static volatile LONG g_wheelAccum = 0;
+static HHOOK g_wheelHook = nullptr;
+static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
+{
+    if (code == HC_ACTION && wp == WM_MOUSEWHEEL) {
+        MSLLHOOKSTRUCT* ms = (MSLLHOOKSTRUCT*)lp;
+        InterlockedExchangeAdd(&g_wheelAccum, GET_WHEEL_DELTA_WPARAM(ms->mouseData));
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
 static void Frame(float dt)
 {
     UpdateMouse();
+    if (!g_wheelHook)
+        g_wheelHook = SetWindowsHookExW(WH_MOUSE_LL, WheelHookProc, nullptr, 0);
+    {
+        const LONG wd = InterlockedExchange(&g_wheelAccum, 0);
+        if (wd != 0 && g.overWallpaper && !g.icons.LaunchpadOpen())
+            g.icons.WheelAt((float)g.mousePos.x, (float)g.mousePos.y, (int)wd);
+    }
+    // 桌面文件变化同步：每 2 秒比对一次桌面文件夹签名，有新文件/删除就自动重扫
+    {
+        static float s_syncT = 0.0f;
+        s_syncT += dt;
+        if (s_syncT > 2.0f) {
+            s_syncT = 0.0f;
+            if (!g.icons.DockDragActive() && !g.icons.MarqueeActive()) g.icons.SyncCheck();
+        }
+    }
     HandleHotkeys();
     SyncLaunchpadHook();
     if (!g.running) return;
@@ -2270,11 +2364,22 @@ static void Frame(float dt)
                 } else {
                     const int hit = g.icons.HitTest(mx, my);
                     if (hit >= 0) {
+                        const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                        if (ctrl) g.icons.ToggleSelection(hit);
+                        else if (!g.icons.IsSelected(hit)) g.icons.SelectOnly(hit);
                         g.dragIdx = hit;
                         g.icons.BeginDrag(hit, mx, my);
+                    } else {
+                        g.icons.BeginMarquee(mx, my);          // 空白处按下：开始框选
                     }
                 }
             }
+        }
+
+        // 框选拖拽：按住移动更新框，松开选中与框相交的图标
+        if (g.icons.MarqueeActive()) {
+            if (g.mouseDown) g.icons.MarqueeTo(mx, my);
+            else g.icons.EndMarquee((GetKeyState(VK_CONTROL) & 0x8000) != 0);
         }
 
         if (g.fenceIdx >= 0) {
@@ -2321,10 +2426,15 @@ static void Frame(float dt)
             if (!g.mouseDown) {
                 const int moved = abs(g.mousePos.x - g.pressPos.x) + abs(g.mousePos.y - g.pressPos.y);
                 const int idx = g.dragIdx;
+                // 拖到回收站（Dock 回收站 / 桌面回收站图标）松手 = 移到回收站
+                const bool onRecycle = g.icons.IsRecycleAt(mx, my);
                 // 拖到 Dock 面板上松手 = 把这个桌面图标加进 Dock（图标本身仍留在桌面）
                 const bool onDock = g.icons.DockOn() && g.icons.Style() == 1 && g.icons.DockArea(mx, my);
                 g.icons.EndDrag(mx, my);
-                if (onDock && g.icons.AddToDock(idx, mx, my)) {
+                if (onRecycle) {
+                    g.icons.DeleteAt(idx);
+                    LogA("desktop move to recycle bin");
+                } else if (onDock && g.icons.AddToDock(idx, mx, my)) {
                     LogA("dock add");
                 } else if (moved < 6) {
                     const DWORD now = GetTickCount();
@@ -2395,8 +2505,8 @@ static void Frame(float dt)
             } else if (dock >= 0) {
                 g.icons.ShowShellMenu(dock, g.trayHost);  // Dock 图标右键同样是原生菜单
             } else {
-                // 交还给系统桌面：直接把右键投递给桌面图标视图，弹出原生右键菜单
-                PostDesktopContextMenu(g.mousePos);
+                // 桌面空白处右键：先给「新建格子 / 新建文件夹 / 文本文档 / 整理 / 刷新」，最后一项才是 Windows 原生菜单
+                ShowDesktopMenu(g.mousePos);
             }
         }
         g.rmbPrev = rmb;
