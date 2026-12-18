@@ -719,20 +719,19 @@ struct TrayItem {
     DWORD missingSince = 0;
 };
 
-// 图标位置必须绝对稳定：8 个槽位固定不动（锚定在右侧小鱼左边），一个程序占了哪个槽，
-// 只要它还在运行就永远在那个横坐标上。
-// 之前虽然按首次发现的顺序固定了列表，但「新程序插到前面 / 旧程序退出」仍会让整排左右平移：
-// 点火绒打开 HipsMain 后，HipsMain 作为新程序插进第 2 格，后面每个图标都右移一格，
-// 用户照原来的位置再点，点到的是别的软件（看着像点开假死 / 点错软件）。
-// 现在新程序只填进空槽（从最右往左找），已有图标绝不平移。
-TrayItem g_traySlots[kTrayMax];
+// 图标自动排列（不留空隙）：只把「当前正在运行」的程序紧凑地从右往左排（靠小鱼的那格在最右），
+// 某个程序退出后后面的图标立即补位，新程序排到队尾——不再保留已退出程序的固定空槽。
+// 上一轮 / 上次启动记住的顺序（tray_order.txt）只用来决定同一批运行中程序的相对先后，不占空位。
+TrayItem g_traySlots[kTrayMax];      // 始终紧凑：0..n-1 全是当前运行中的程序，其余为空
 std::wstring g_trayDebug;
 DWORD g_trayScan = 0;
 RECT  g_trayRects[kTrayMax] = {};
 int   g_trayCount = 0;             // 当前实际画出来的图标数（诊断用）
+// 绘制那一刻每个位置对应哪个程序（点击时按它解析，避免 3 秒扫描换序后点到隔壁）
+std::wstring g_trayHitKey[kTrayMax];
+HWND  g_trayHitHwnd[kTrayMax] = {};
 
-// 槽位还要跨启动记住：某个程序关掉再开、或者开机重启后，还回到原来那一格。
-// 否则程序一开一关，整排图标就会重新排队，用户按位置点就会点到隔壁软件。
+// 相对顺序跨启动记住：同一批运行中的程序按上次的顺序排（不保留空位）。
 std::vector<std::wstring> g_trayOrderSaved;
 bool g_trayOrderLoaded = false;
 
@@ -1155,56 +1154,61 @@ static void EnsureTrayAppsBody()
         g_trayDebug += L"[ok:" + exe + L"]";
     }
 
-    // 槽位制（见 g_traySlots 的说明）：已有槽位只更新句柄 / 图标，位置永远不动；
-    // 新程序从最右（靠小鱼）的空槽往左分配；槽位满了就等空出来再说，绝不去挪动已有图标。
-    // 程序短暂没扫到（切窗口 / 扫描间隙）先保留槽位并隐藏图标，持续 9 秒都找不到才释放。
-    const DWORD nowTick = g_trayScan;
-    bool dirty = false;
+    // 自动排列（无空隙）：只保留本轮扫描到的运行中程序。
+    // 相对顺序：沿用上一轮列表里的先后 → 其次按上次记下的顺序（tray_order.txt）→ 新程序排到队尾。
+    // 程序退出后不留空槽，后面的图标立即补位；新程序直接从右侧接上。
+    std::vector<TrayItem> next;
+    next.reserve(kTrayMax);
+    auto savedRank = [](const std::wstring& key) -> size_t {
+        for (size_t i = 0; i < g_trayOrderSaved.size(); ++i)
+            if (g_trayOrderSaved[i] == key) return i;
+        return g_trayOrderSaved.size() + 1;
+    };
     for (int i = 0; i < kTrayMax; ++i) {
         TrayItem& s = g_traySlots[i];
         if (s.key.empty()) continue;
         const Found* hit = nullptr;
         for (const Found& f : found) if (f.key == s.key) { hit = &f; break; }
-        if (hit) {
-            s.present = true;
-            s.missingSince = 0;
-            s.hwnd = hit->hwnd;          // 同一程序换了窗口（隐藏/托盘）也没关系，点击时再解析主窗口
-            s.exe  = hit->exe;
-            if (s.px.empty() && !GetTrayIcon(s.key, hit->exe, s.px)) s.present = false;
-        } else {
-            if (!s.missingSince) s.missingSince = nowTick ? nowTick : 1;
-            s.present = false;
-            if ((DWORD)(nowTick - s.missingSince) > 9000) { s = TrayItem(); dirty = true; }
-        }
+        if (!hit) continue;                  // 已退出：直接丢弃，不留空位
+        s.present = true;
+        s.missingSince = 0;
+        s.hwnd = hit->hwnd;
+        s.exe  = hit->exe;
+        if (s.px.empty() && !GetTrayIcon(s.key, hit->exe, s.px)) continue;
+        next.push_back(s);
     }
+    // 新出现的程序：按「上次记下的顺序」排一下再追加到队尾（没有记录的保持发现顺序）
+    std::vector<const Found*> fresh;
     for (const Found& f : found) {
         bool have = false;
-        for (int i = 0; i < kTrayMax; ++i) if (g_traySlots[i].key == f.key) { have = true; break; }
-        if (have) continue;
-        // 先回到「上次记下来的那一格」，那格空着就用它（位置从此不再变）
-        int slot = -1;
-        for (size_t i = 0; i < g_trayOrderSaved.size() && i < (size_t)kTrayMax; ++i) {
-            if (g_trayOrderSaved[i] == f.key && g_traySlots[i].key.empty()) { slot = (int)i; break; }
-        }
-        for (int i = kTrayMax - 1; i >= 0 && slot < 0; --i) if (g_traySlots[i].key.empty()) { slot = i; break; }
-        if (slot < 0) break;
-        TrayItem& s = g_traySlots[slot];
-        s = TrayItem();
-        s.key = f.key;
-        s.exe = f.exe;
-        s.hwnd = f.hwnd;
+        for (const TrayItem& s : next) if (s.key == f.key) { have = true; break; }
+        if (!have) fresh.push_back(&f);
+    }
+    std::stable_sort(fresh.begin(), fresh.end(), [&](const Found* a, const Found* b) {
+        return savedRank(a->key) < savedRank(b->key);
+    });
+    for (const Found* f : fresh) {
+        if ((int)next.size() >= kTrayMax) break;
+        TrayItem s;
+        s.key = f->key;
+        s.exe = f->exe;
+        s.hwnd = f->hwnd;
         s.present = true;
-        if (!GetTrayIcon(f.key, f.exe, s.px)) {
-            ++nnoicon; g_trayDebug += L"[noicon:" + f.exe + L"]";
-            s = TrayItem();              // 没图标的程序不占槽
-        } else {
-            dirty = true;
+        if (!GetTrayIcon(f->key, f->exe, s.px)) {
+            ++nnoicon; g_trayDebug += L"[noicon:" + f->exe + L"]";
+            continue;                        // 没图标的程序不占位
         }
+        next.push_back(s);
+    }
+    bool dirty = false;
+    for (int i = 0; i < kTrayMax; ++i) {
+        TrayItem want;
+        if (i < (int)next.size()) want = next[(size_t)i];
+        if (want.key != g_traySlots[i].key) dirty = true;
+        g_traySlots[i] = want;
     }
     if (dirty) SaveTrayOrder();
-    g_trayCount = 0;
-    for (int i = 0; i < kTrayMax; ++i)
-        if (!g_traySlots[i].key.empty() && g_traySlots[i].present) ++g_trayCount;
+    g_trayCount = (int)next.size();
     {
         wchar_t b[160] = {};
         swprintf(b, 160, L" [self=%d noexe=%d dup=%d noicon=%d host=%d systitle=%d]",
@@ -2361,32 +2365,36 @@ static LRESULT CALLBACK TrayMsgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     if (msg == TRAY_MSG) {
         const int k = (int)wp;
         if (k < 0 || k >= kTrayMax) return 0;
-        const TrayItem& s = g_traySlots[k];
+        // 用「绘制那一刻」记录下来的程序（自动排列后位置会变，不能按实时下标取）
+        const std::wstring key = g_trayHitKey[k];
+        const HWND hwnd = g_trayHitHwnd[k];
         if (lp == WM_RBUTTONUP) {
             // 右键：和真实托盘一样弹窗口的系统菜单。
             // 必须在有消息循环的线程里做（TrackPopupMenu 要泵消息），所以放在这里而不是后台线程。
-            if (!s.key.empty() && s.present && s.hwnd && IsWindow(s.hwnd)) {
-                ShowAppSystemMenu(s.hwnd);
-            } else if (!s.key.empty()) {
-                HWND w = BestWindowByExe(s.key);
+            if (!key.empty() && hwnd && IsWindow(hwnd)) {
+                ShowAppSystemMenu(hwnd);
+            } else if (!key.empty()) {
+                HWND w = BestWindowByExe(key);
                 if (w) ShowAppSystemMenu(w);
             }
             return 0;
         }
         {
             char b[200];
-            sprintf(b, "tray: TRAY_MSG slot=%d hwnd=%p key=%d", k, (void*)s.hwnd, (int)!s.key.empty());
+            sprintf(b, "tray: TRAY_MSG pos=%d hwnd=%p key=%d", k, (void*)hwnd, (int)!key.empty());
             LogLine(b);
         }
         // 左键：句柄失效也能靠 key（exe 路径）重新找回窗口，不会"点了没反应"
         // 同一个图标的连击去抖：鼠标按下/抬起或用户手抖会送进来两次，
         // 第一次把程序叫出来、第二次又把它收起来，看起来就是"点了闪一下又没了"。
-        static DWORD s_lastClick[kTrayMax] = {};
+        static std::wstring s_lastKey;
+        static DWORD s_lastTick = 0;
         const DWORD nowTick = GetTickCount();
-        if (s_lastClick[k] && nowTick - s_lastClick[k] < 400) return 0;
-        s_lastClick[k] = nowTick;
-        if (!s.key.empty() || (s.hwnd && IsWindow(s.hwnd)))
-            PostTrayJob((s.hwnd && IsWindow(s.hwnd)) ? s.hwnd : nullptr, false, s.key);
+        if (!key.empty() && key == s_lastKey && s_lastTick && nowTick - s_lastTick < 400) return 0;
+        s_lastKey = key;
+        s_lastTick = nowTick;
+        if (!key.empty() || (hwnd && IsWindow(hwnd)))
+            PostTrayJob((hwnd && IsWindow(hwnd)) ? hwnd : nullptr, false, key);
         return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);
@@ -2689,20 +2697,23 @@ void PaintBar(HWND hwnd)
     }
 
     // 通知区（运行中的软件）图标：默认显示，彩色小图标，点一下前置该窗口。
-    // 8 个槽位固定锚定在右侧（小鱼左边），空槽留白：图标之间的相对位置永远不变。
+    // 自动排列：只画当前运行中的程序，紧凑地从右（靠小鱼）往左排，不留空槽。
     g_trayCount = 0;
-    for (int i = 0; i < kTrayMax; ++i) g_trayRects[i] = RECT{ 0, 0, 0, 0 };
+    for (int i = 0; i < kTrayMax; ++i) { g_trayRects[i] = RECT{ 0, 0, 0, 0 }; g_trayHitKey[i].clear(); g_trayHitHwnd[i] = nullptr; }
     if (g_trayOn) {
         EnsureTrayApps();
-        const int left = trayRight - kTrayMax * kTrayStride;
-        for (int i = 0; i < kTrayMax; ++i) {
+        int n = 0;
+        for (int i = 0; i < kTrayMax; ++i) if (!g_traySlots[i].key.empty()) ++n;
+        const int left = trayRight - n * kTrayStride;
+        for (int i = 0; i < n; ++i) {
             const TrayItem& s = g_traySlots[i];
-            if (s.key.empty()) continue;
             const int ix = left + i * kTrayStride + (kTrayStride - kTrayIconSize) / 2;
             if (ix < cursor + 8) continue;                     // 别压到左边的菜单名
             const int iy = (h - kTrayIconSize) / 2;
             g_trayRects[i] = { ix, iy, ix + kTrayIconSize, iy + kTrayIconSize };
-            // 命中区只看槽位，不看图标像素有没有取到：图标是异步取的，取慢了就不能点，
+            g_trayHitKey[i] = s.key;
+            g_trayHitHwnd[i] = s.hwnd;
+            // 命中区只看位置，不看图标像素有没有取到：图标是异步取的，取慢了就不能点，
             // 用户感知就是「图标明明在那儿，点了一点反应都没有」。
             g_hits[g_hitCount++] = { ix - 2, kTrayIconSize + 4, MK_TRAY0 + i };
             ++g_trayCount;
@@ -2855,11 +2866,10 @@ LRESULT CALLBACK BarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 }
                 if (a >= MK_TRAY0 && a < MK_TRAY0 + kTrayMax) {
                     const int k = a - MK_TRAY0;
-                    const TrayItem& s = g_traySlots[k];
                     // 不再要求缓存的句柄还有效：窗口重启过后旧句柄会失效，
                     // 以前这种情况点击被直接吞掉，看着就是「点了没反应」。
                     // 这里只发一条 TRAY_MSG 就返回，处理在专用消息窗口里（菜单栏不会卡）。
-                    if (!s.key.empty() || (s.hwnd && IsWindow(s.hwnd)))
+                    if (!g_trayHitKey[k].empty() || (g_trayHitHwnd[k] && IsWindow(g_trayHitHwnd[k])))
                         PostTrayClick(k, WM_LBUTTONUP);
                     return 0;
                 }
@@ -2879,8 +2889,7 @@ LRESULT CALLBACK BarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (a < MK_TRAY0 || a >= MK_TRAY0 + kTrayMax) continue;
             if (mx < g_hits[i].x || mx > g_hits[i].x + g_hits[i].w) continue;
             const int k = a - MK_TRAY0;
-            const TrayItem& s = g_traySlots[k];
-            if (!s.key.empty() || (s.hwnd && IsWindow(s.hwnd)))
+            if (!g_trayHitKey[k].empty() || (g_trayHitHwnd[k] && IsWindow(g_trayHitHwnd[k])))
                 PostTrayClick(k, WM_RBUTTONUP);   // 同样走消息：菜单在消息窗口线程里弹
             return 0;
         }
