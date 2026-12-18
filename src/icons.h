@@ -66,6 +66,7 @@ public:
     void ToggleFenceCollapse(int idx);
     void SetFenceViewMode(int idx, int mode);
     void RenameFence(int idx, const std::wstring& newName);
+    void DissolveFence(int idx);      // 解散格子：里面的图标散放回桌面，格子本身删除
     void BeginFenceMove(int idx, float px, float py);
     void FenceMoveTo(float px, float py);
     void BeginFenceResize(int idx, float px, float py);
