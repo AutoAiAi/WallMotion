@@ -451,7 +451,9 @@ static void ShowHelpBox()
 static const wchar_t* kAppVersion  = L"1.0.1";
 static const wchar_t* kWmSiteUrl   = L"https://autoaiai.com/wallmotion/";
 static const wchar_t* kWmGroupUrl  = L"https://github.com/AutoAiAi/WallMotion/issues";
-static const wchar_t* kWmUpdateUrl = L"https://autoaiai.com/wallmotion/3A-WallMotion.exe";
+// 更新源：GitHub Releases 为主（latest/download 自动指向最新版本），官网作为备用镜像
+static const wchar_t* kWmUpdateUrl    = L"https://github.com/AutoAiAi/WallMotion/releases/latest/download/3A-WallMotion.exe";
+static const wchar_t* kWmUpdateMirror = L"https://autoaiai.com/wallmotion/3A-WallMotion.exe";
 static const wchar_t* kAboutClass   = L"WallMotionAboutWnd";
 static const int      kAboutW = 480, kAboutH = 476;
 #define WM_ABOUT_UPDATE (WM_APP + 91)
@@ -644,30 +646,60 @@ static void AboutPaint(HWND hwnd, HDC dc0)
 
 struct AboutUpdateResult { int phase; std::wstring text; };
 
-// 后台线程：探测官网 exe（Range 0-0 拿总大小 + Last-Modified，跟本机 exe 时间比，见 update.cpp）
+// 版本号比较：1.0.1 vs 1.0.2 → -1 / 0 / 1（"v" 前缀忽略）
+static int AboutCompareVer(const std::wstring& a, const std::wstring& b)
+{
+    const wchar_t* pa = a.c_str(); const wchar_t* pb = b.c_str();
+    if (*pa == L'v' || *pa == L'V') ++pa;
+    if (*pb == L'v' || *pb == L'V') ++pb;
+    for (int i = 0; i < 4; ++i) {
+        long va = wcstol(pa, (wchar_t**)&pa, 10);
+        long vb = wcstol(pb, (wchar_t**)&pb, 10);
+        if (va != vb) return va < vb ? -1 : 1;
+        if (*pa == L'.') ++pa;
+        if (*pb == L'.') ++pb;
+    }
+    return 0;
+}
+
 static DWORD WINAPI AboutUpdateThread(LPVOID param)
 {
     HWND hwnd = (HWND)param;
     int phase = 4;
     std::wstring text = L"检查更新失败，请检查网络后重试";
 
-    wmupd::RemoteInfo info = wmupd::CheckRemote(kWmUpdateUrl);
+    wmupd::RemoteInfo info;
+    wmupd::RemoteInfo infoGh = wmupd::CheckRemote(kWmUpdateUrl);
+    if (infoGh.ok) info = infoGh;
+    else {
+        LogA("about: github update source failed, try mirror");
+        wmupd::RemoteInfo infoMir = wmupd::CheckRemote(kWmUpdateMirror);
+        if (infoMir.ok) info = infoMir;
+    }
     if (info.ok) {
-        if (info.newer) {
+        // GitHub 源能拿到明确的版本标签：直接比较版本号（不依赖文件时间）；
+        // 镜像源没有标签时退回 Last-Modified 比较。
+        bool newer = info.newer;
+        if (!info.remoteTag.empty()) newer = (AboutCompareVer(info.remoteTag, kAppVersion) > 0);
+        if (newer) {
             phase = 3;
             wchar_t buf[160] = {};
-            swprintf(buf, 160, L"发现新版本（官网 %04d-%02d-%02d %02d:%02d 更新，%.1f MB）",
-                     info.remoteTime.wYear, info.remoteTime.wMonth, info.remoteTime.wDay,
-                     info.remoteTime.wHour, info.remoteTime.wMinute,
-                     info.total / 1048576.0);
+            if (!info.remoteTag.empty()) {
+                std::wstring tag = info.remoteTag;
+                if (!tag.empty() && (tag[0] == L'v' || tag[0] == L'V')) tag.erase(0, 1);
+                swprintf(buf, 160, L"发现新版本 v%ls（%.1f MB）", tag.c_str(), info.total / 1048576.0);
+            } else {
+                swprintf(buf, 160, L"发现新版本（%04d-%02d-%02d 更新，%.1f MB）",
+                         info.remoteTime.wYear, info.remoteTime.wMonth, info.remoteTime.wDay,
+                         info.total / 1048576.0);
+            }
             text = buf;
         } else {
             phase = 2;
             text = L"已是最新版本";
             wchar_t buf[160] = {};
-            swprintf(buf, 160, L"已是最新版本（官网版本 %04d-%02d-%02d）",
-                     info.remoteTime.wYear, info.remoteTime.wMonth, info.remoteTime.wDay);
-            if (info.remoteTime.wYear >= 2000) text = buf;
+            swprintf(buf, 160, L"已是最新版本（当前 v%ls）", kAppVersion);
+            if (!info.remoteTag.empty() || info.remoteTime.wYear >= 2000) text = buf;
         }
     }
     if (IsWindow(hwnd)) {
@@ -694,6 +726,11 @@ static DWORD WINAPI AboutDownloadThread(LPVOID param)
     const std::wstring path = wmupd::NewExePath();
     bool ok = wmupd::Download(kWmUpdateUrl, path, &g_about.dlPct, &g_about.dlDone, &g_about.dlTotal,
                               &g_about.dlCancel, &err, 8);
+    if (!ok && !g_about.dlCancel) {
+        LogA("about: github download failed, try mirror");
+        ok = wmupd::Download(kWmUpdateMirror, path, &g_about.dlPct, &g_about.dlDone, &g_about.dlTotal,
+                             &g_about.dlCancel, &err, 8);
+    }
     InterlockedExchange(&s_dlRunning, 0);
     if (IsWindow(hwnd)) {
         AboutDlResult* r = new AboutDlResult{ ok, err, 0 };
@@ -2672,7 +2709,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         return 0;
     }
 
-    g.cfgPath = JoinPath(ExeDir(), L"wallpaper.ini");
+    g.cfgPath = UserCfgFile(L"wallpaper.ini");
     LoadConfig(g.cfgPath, g.cfg);
 
     // 开机启动项已开启时顺便刷新为当前 exe 路径；桌面右键菜单同样每次刷新
