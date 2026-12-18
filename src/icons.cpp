@@ -384,7 +384,7 @@ static bool IconToTexture(ID3D11Device* dev, const std::wstring& path,
 
 std::wstring DesktopIcons::IniPath() const
 {
-    return JoinPath(ExeDir(), L"icons.ini");
+    return UserCfgFile(L"icons.ini");
 }
 
 static std::wstring Utf8ToWide(const char* s, int len)
