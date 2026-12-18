@@ -23,6 +23,10 @@ struct DeskIcon {
     bool  dragging = false;
     bool  selected = false;  // 多选 / 框选选中
     float dragDX = 0, dragDY = 0;
+    long long sortSize = 0;            // 文件大小（排序用）
+    unsigned long long sortTime = 0;   // 修改时间（排序用）
+    std::wstring sortType;             // 项目类型（排序用）
+    bool  isFolder = false;
 };
 
 struct IconFence {
@@ -48,6 +52,7 @@ public:
     void Release();
 
     void Organize();                       // 自动分类 + 排布
+    void SetExplorerSort(int key, bool desc); // 跟随系统桌面排序：0 名称 1 大小 2 类型 3 日期
     void LayoutFences();
     void Draw(Renderer& r, int screenW, int screenH);
 
@@ -203,6 +208,8 @@ private:
     int   m_dragMode  = 0;        // 1 移动  2 改大小
     float m_grabDX = 0, m_grabDY = 0;
     bool  m_autoLoose = true;     // 桌面散放图标是否自动整齐排列
+    int   m_sortKey = -1;         // 跟随系统桌面的排序字段（-1=默认按名称）
+    bool  m_sortDesc = false;
     float m_hoverX = 0, m_hoverY = 0;   // 最近一次鼠标位置（新建格子定位用）
     bool  m_mqActive = false;      // 框选中
     bool  m_mqAdd = false;
