@@ -449,14 +449,23 @@ static void ShowHelpBox()
 //     完成后「立即更新」→ 新 exe 的 --apply-update 等旧进程退出、覆盖、重启
 //   · 官网：https://autoaiai.com/wallmotion/
 //   · 交流群：GitHub Issues（问题反馈与功能建议）
-static const wchar_t* kAppVersion  = L"1.0.3";
+static const wchar_t* kAppVersion  = L"1.0.4";
 static const wchar_t* kWmSiteUrl   = L"https://autoaiai.com/wallmotion/";
 static const wchar_t* kWmGroupUrl  = L"https://github.com/AutoAiAi/WallMotion/issues";
 // 更新源：GitHub Releases 为主（latest/download 自动指向最新版本），官网作为备用镜像
 static const wchar_t* kWmUpdateUrl    = L"https://github.com/AutoAiAi/WallMotion/releases/latest/download/3A-WallMotion.exe";
 static const wchar_t* kWmUpdateMirror = L"https://autoaiai.com/wallmotion/3A-WallMotion.exe";
+// 可选更新源（下载慢时可在「关于」里切换；选择会保存到配置）
+struct AboutSource { const wchar_t* label; const wchar_t* url; };
+static const AboutSource kAboutSources[] = {
+    { L"GitHub 官方",      L"https://github.com/AutoAiAi/WallMotion/releases/latest/download/3A-WallMotion.exe" },
+    { L"GitHub 镜像 gh-proxy", L"https://gh-proxy.com/https://github.com/AutoAiAi/WallMotion/releases/latest/download/3A-WallMotion.exe" },
+    { L"GitHub 镜像 ghfast",   L"https://ghfast.top/https://github.com/AutoAiAi/WallMotion/releases/latest/download/3A-WallMotion.exe" },
+    { L"官网",             L"https://autoaiai.com/wallmotion/3A-WallMotion.exe" },
+};
+static const int kAboutSourceCount = (int)(sizeof(kAboutSources) / sizeof(kAboutSources[0]));
 static const wchar_t* kAboutClass   = L"WallMotionAboutWnd";
-static const int      kAboutW = 480, kAboutH = 476;
+static const int      kAboutW = 480, kAboutH = 512;
 #define WM_ABOUT_UPDATE (WM_APP + 91)
 #define WM_ABOUT_DL     (WM_APP + 92)
 
@@ -469,7 +478,8 @@ struct AboutUi {
                           // 5 下载中 / 6 下载未完成(可继续) / 7 已下载待更新 / 8 下载失败
     std::wstring status;  // 状态行
     std::wstring localDate;  // 本机 exe 构建日期 2026-12-17
-    RECT  rcClose{}, rcCheck{}, rcDownload{}, rcSite{}, rcGroup{};
+    int   source = 0;        // 当前更新源下标（kAboutSources）
+    RECT  rcClose{}, rcCheck{}, rcDownload{}, rcSource{}, rcSite{}, rcGroup{};
     bool  tracking = false;
     volatile LONG dlPct = 0;       // 0..100
     volatile LONG dlCancel = 0;
@@ -516,6 +526,19 @@ static bool AboutDlBtnVisible()
            g_about.phase == 7 || g_about.phase == 8;
 }
 
+static void AboutSaveSource()
+{
+    WritePrivateProfileStringW(L"Update", L"Source",
+        std::to_wstring(g_about.source).c_str(), g.cfgPath.c_str());
+}
+
+static void AboutLoadSource()
+{
+    int idx = (int)GetPrivateProfileIntW(L"Update", L"Source", 0, g.cfgPath.c_str());
+    if (idx < 0 || idx >= kAboutSourceCount) idx = 0;
+    g_about.source = idx;
+}
+
 static int AboutHit(POINT p)
 {
     if (PtInRect(&g_about.rcClose, p)) return 1;
@@ -523,6 +546,7 @@ static int AboutHit(POINT p)
     if (AboutDlBtnVisible() && PtInRect(&g_about.rcDownload, p)) return 3;
     if (PtInRect(&g_about.rcSite, p)) return 4;
     if (PtInRect(&g_about.rcGroup, p)) return 5;
+    if (PtInRect(&g_about.rcSource, p)) return 6;
     return 0;
 }
 
@@ -588,9 +612,19 @@ static void AboutPaint(HWND hwnd, HDC dc0)
         AboutRoundButton(mem, g_about.rcDownload, dlLabel,
                          g_about.hover == 3, g_about.press == 3, g_about.fBtn);
     }
+    // 更新源（下载慢时可切换；点击循环切换并记住选择）
+    tr = { 24, 188, 118, 212 };
+    SelectObject(mem, g_about.fText);
+    SetTextColor(mem, kText);
+    DrawTextW(mem, L"更新源", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    {
+        std::wstring srcLabel = kAboutSources[g_about.source].label;
+        srcLabel += L"  （点击切换）";
+        AboutRoundButton(mem, g_about.rcSource, srcLabel.c_str(), g_about.hover == 6, g_about.press == 6, g_about.fBtn);
+    }
     if (!g_about.status.empty()) {
         const int ph = g_about.phase;
-        tr = { 24, 184, kAboutW - 24, 204 };
+        tr = { 24, 260, kAboutW - 24, 280 };
         SelectObject(mem, g_about.fSmall);
         SetTextColor(mem, (ph == 3 || ph == 7) ? kAccent :
                           (ph == 4 || ph == 8) ? RGB(214, 72, 62) :
@@ -599,7 +633,7 @@ static void AboutPaint(HWND hwnd, HDC dc0)
     }
     if (g_about.phase >= 5) {
         // 下载进度条（phase 5 下载中 / 6 中断 / 7 完成 / 8 失败）
-        RECT bar = { 24, 207, kAboutW - 24, 214 };
+        RECT bar = { 24, 245, kAboutW - 24, 252 };
         AboutFillRect(mem, bar.left, bar.top, bar.right, bar.bottom, RGB(230, 234, 241));
         int pct = (int)InterlockedCompareExchange(&g_about.dlPct, 0, 0);
         if (pct < 0) pct = 0;
@@ -610,26 +644,26 @@ static void AboutPaint(HWND hwnd, HDC dc0)
     }
 
     // ---- 官网
-    tr = { 24, 222, kAboutW - 24, 242 };
+    tr = { 24, 260, kAboutW - 24, 280 };
     SelectObject(mem, g_about.fSect);
     SetTextColor(mem, kAccent);
     DrawTextW(mem, L"官网", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    tr = { 24, 246, kAboutW - 24, 266 };
+    tr = { 24, 284, kAboutW - 24, 304 };
     SelectObject(mem, g_about.fText);
     SetTextColor(mem, kText);
     DrawTextW(mem, kWmSiteUrl, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     AboutRoundButton(mem, g_about.rcSite, L"访问官网", g_about.hover == 4, g_about.press == 4, g_about.fBtn);
 
     // ---- 交流群
-    tr = { 24, 320, kAboutW - 24, 340 };
+    tr = { 24, 358, kAboutW - 24, 378 };
     SelectObject(mem, g_about.fSect);
     SetTextColor(mem, kAccent);
     DrawTextW(mem, L"交流群", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    tr = { 24, 344, kAboutW - 24, 362 };
+    tr = { 24, 382, kAboutW - 24, 400 };
     SelectObject(mem, g_about.fText);
     SetTextColor(mem, kText);
     DrawTextW(mem, L"问题反馈与功能建议（GitHub Issues）", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    tr = { 24, 362, kAboutW - 24, 380 };
+    tr = { 24, 400, kAboutW - 24, 418 };
     SelectObject(mem, g_about.fSmall);
     SetTextColor(mem, kDim);
     DrawTextW(mem, kWmGroupUrl, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -670,12 +704,14 @@ static DWORD WINAPI AboutUpdateThread(LPVOID param)
     std::wstring text = L"检查更新失败，请检查网络后重试";
 
     wmupd::RemoteInfo info;
-    wmupd::RemoteInfo infoGh = wmupd::CheckRemote(kWmUpdateUrl);
-    if (infoGh.ok) info = infoGh;
-    else {
-        LogA("about: github update source failed, try mirror");
-        wmupd::RemoteInfo infoMir = wmupd::CheckRemote(kWmUpdateMirror);
-        if (infoMir.ok) info = infoMir;
+    {
+        const int start = g_about.source;
+        for (int k = 0; k < kAboutSourceCount; ++k) {
+            const int i = (start + k) % kAboutSourceCount;
+            wmupd::RemoteInfo r = wmupd::CheckRemote(kAboutSources[i].url);
+            if (r.ok && !r.remoteTag.empty()) { info = r; break; }   // 能拿到版本标签的最优先
+            if (r.ok && !info.ok) info = r;
+        }
     }
     if (info.ok) {
         // GitHub 源能拿到明确的版本标签：直接比较版本号（不依赖文件时间）；
@@ -726,23 +762,32 @@ static DWORD WINAPI AboutDownloadThread(LPVOID param)
     std::wstring err;
     const std::wstring path = wmupd::NewExePath();
     bool ok = false;
-    // GitHub CDN 偶尔会有一条连接卡住不动：本轮中断后自动从 .part 断点续传重试，最多 4 轮
-    for (int attempt = 0; attempt < 4 && !g_about.dlCancel; ++attempt) {
-        if (attempt > 0) {
-            g_about.status = L"下载连接卡住，正在自动续传…";
+    const int start = g_about.source;
+    // 从当前选择的更新源开始；每个源遇到卡顿自动断点续传最多 4 轮，失败后自动换下一个源
+    for (int si = 0; si < kAboutSourceCount && !ok && !g_about.dlCancel; ++si) {
+        const int idx = (start + si) % kAboutSourceCount;
+        const std::wstring url = kAboutSources[idx].url;
+        if (si > 0) {
+            wchar_t sbuf[160] = {};
+            swprintf(sbuf, 160, L"当前源下载失败，正在切换：%ls", kAboutSources[idx].label);
+            g_about.status = sbuf;
             if (IsWindow(hwnd)) InvalidateRect(hwnd, nullptr, FALSE);
-            LogA("about: auto resume download");
-            Sleep(400);
+            LogA("about: switch download source");
+            Sleep(300);
         }
-        ok = wmupd::Download(kWmUpdateUrl, path, &g_about.dlPct, &g_about.dlDone, &g_about.dlTotal,
-                             &g_about.dlCancel, &err, 8);
-        if (ok || g_about.dlCancel) break;
-        if (err.find(L"中断") == std::wstring::npos) break;   // 不是卡顿型中断就不再空转重试
-    }
-    if (!ok && !g_about.dlCancel) {
-        LogA("about: github download failed, try mirror");
-        ok = wmupd::Download(kWmUpdateMirror, path, &g_about.dlPct, &g_about.dlDone, &g_about.dlTotal,
-                             &g_about.dlCancel, &err, 8);
+        for (int attempt = 0; attempt < 4 && !g_about.dlCancel; ++attempt) {
+            if (attempt > 0) {
+                g_about.status = L"下载连接卡住，正在自动续传…";
+                if (IsWindow(hwnd)) InvalidateRect(hwnd, nullptr, FALSE);
+                LogA("about: auto resume download");
+                Sleep(400);
+            }
+            err.clear();
+            ok = wmupd::Download(url, path, &g_about.dlPct, &g_about.dlDone, &g_about.dlTotal,
+                                 &g_about.dlCancel, &err, 8);
+            if (ok || g_about.dlCancel) break;
+            if (err.find(L"中断") == std::wstring::npos) break;   // 不是卡顿型中断就不再空转重试
+        }
     }
     InterlockedExchange(&s_dlRunning, 0);
     if (IsWindow(hwnd)) {
@@ -835,6 +880,20 @@ static void AboutClick(HWND hwnd, int id)
         break;
     case 4: ShellExecuteW(nullptr, L"open", kWmSiteUrl, nullptr, nullptr, SW_SHOWNORMAL); break;
     case 5: ShellExecuteW(nullptr, L"open", kWmGroupUrl, nullptr, nullptr, SW_SHOWNORMAL); break;
+    case 6:
+        if (g_about.phase == 5) break;      // 下载中不切换
+        g_about.source = (g_about.source + 1) % kAboutSourceCount;
+        AboutSaveSource();
+        g_about.phase = 0;
+        {
+            std::wstring s = L"已切换更新源：";
+            s += kAboutSources[g_about.source].label;
+            s += L"，请点击「检查更新」";
+            g_about.status = s;
+        }
+        LogA("about: update source switched");
+        InvalidateRect(hwnd, nullptr, FALSE);
+        break;
     }
 }
 
@@ -862,9 +921,11 @@ static LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
         g_about.rcCheck    = { 24, 152, 24 + 104, 152 + 30 };
         g_about.rcDownload = { 138, 152, 138 + 96, 152 + 30 };
-        g_about.rcSite     = { 24, 272, 24 + 104, 272 + 30 };
-        g_about.rcGroup    = { 24, 388, 24 + 104, 388 + 30 };
-        g_about.rcClose    = { kAboutW - 24 - 88, 430, kAboutW - 24, 460 };
+        g_about.rcSource   = { 122, 186, kAboutW - 24, 214 };
+        g_about.rcSite     = { 24, 310, 24 + 104, 310 + 30 };
+        g_about.rcGroup    = { 24, 426, 24 + 104, 426 + 30 };
+        g_about.rcClose    = { kAboutW - 24 - 88, 468, kAboutW - 24, 498 };
+        AboutLoadSource();
 
         // 本机 exe 构建日期
         wchar_t exe[MAX_PATH] = {};
