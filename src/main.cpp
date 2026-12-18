@@ -451,7 +451,7 @@ static void ShowHelpBox()
 //     完成后「立即更新」→ 新 exe 的 --apply-update 等旧进程退出、覆盖、重启
 //   · 官网：https://autoaiai.com/wallmotion/
 //   · 交流群：GitHub Issues（问题反馈与功能建议）
-static const wchar_t* kAppVersion  = L"1.0.5";
+static const wchar_t* kAppVersion  = L"1.0.6";
 static const wchar_t* kWmSiteUrl   = L"https://autoaiai.com/wallmotion/";
 static const wchar_t* kWmGroupUrl  = L"https://github.com/AutoAiAi/WallMotion/issues";
 // 更新源：GitHub Releases 为主（latest/download 自动指向最新版本），官网作为备用镜像
@@ -1959,6 +1959,9 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
     case WM_APP + 79:          // 整理框右键菜单选中项（wp=命令, lp=框序号），由菜单线程投递回来
         HandleFenceMenuCommand((int)lp, (int)wp);
         return 0;
+    case WM_APP + 82:          // 后台线程读到系统桌面排序方式
+        if ((int)wp >= 0) g.icons.SetExplorerSort((int)wp, lp != 0);
+        return 0;
     case WM_APP + 81:          // 资源管理器桌面右键「新建 3A 桌面格子」/ --new-fence
         {
             POINT cp = {};
@@ -2883,6 +2886,20 @@ static bool QueryDesktopSort(int& key, bool& desc)
     return ok;
 }
 
+static DWORD WINAPI SortWatchThread(LPVOID)
+{
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    for (;;) {
+        if (g.trayHost) {
+            int k = -1; bool d = false;
+            if (QueryDesktopSort(k, d))
+                PostMessageW(g.trayHost, WM_APP + 82, (WPARAM)k, (LPARAM)(d ? 1 : 0));
+        }
+        Sleep(1500);
+    }
+    return 0;
+}
+
 static bool OtherAppForeground()
 {
     HWND fg = GetForegroundWindow();
@@ -3140,6 +3157,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     LogA("scene applied");
     InitTray(inst);
     LogA("tray ok");
+    { HANDLE st = CreateThread(nullptr, 0, SortWatchThread, nullptr, 0, nullptr); if (st) CloseHandle(st); }
     macbar::Init(inst, OnMacBarClick);
     if (g.shotBar) { macbar::SetVisible(true); g.icons.SetStyle(1); }
     SyncTrayIconWithMacBar();        // 菜单栏可见时收起右下角托盘图标（macOS 只在右上角显示）
@@ -3194,7 +3212,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             }
         }
         const bool otherFg = OtherAppForeground();
-        const bool interacting = !otherFg && (DWORD)(GetTickCount() - lastMoveTick) < 1200;
+        const bool interacting = !otherFg && (g.dragIdx >= 0 || g.fenceIdx >= 0 || g.icons.MarqueeActive());
 
         LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
@@ -3224,15 +3242,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 
         Frame(dt);
 
-        {   // 跟随 Windows 原生桌面「排序方式」菜单
-            static DWORD lastSortPoll = 0;
-            const DWORD tk = GetTickCount();
-            if (tk - lastSortPoll > 1500) {
-                lastSortPoll = tk;
-                int sk = -1; bool sd = false;
-                if (QueryDesktopSort(sk, sd)) g.icons.SetExplorerSort(sk, sd);
-            }
-        }
 
         // 前台是别的应用（尤其拖动窗口时）大幅降帧，避免全屏壁纸抢占 GPU 导致窗口拖动卡顿
         const int baseFps = g.cfg.fps < 15 ? 30 : g.cfg.fps;
