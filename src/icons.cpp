@@ -516,7 +516,7 @@ void DesktopIcons::LoadMap(ID3D11Device* dev)
             float lx = 0, ly = 0;
             if (bar2 != std::string::npos && sscanf_s(rest.c_str() + bar2 + 1, "%f|%f", &lx, &ly) == 2) {
                 for (auto& it : m_items) {
-                    if (it.name == name) { it.group = -1; it.manual = true; it.x = lx; it.y = ly; break; }
+                    if (it.name == name) { it.group = -1; it.manual = true; it.x = lx; it.y = ly; it.hasPos = true; break; }
                 }
             }
             continue;
@@ -930,6 +930,7 @@ void DesktopIcons::DetachIcon(int idx, float px, float py)
     it.manual = true;
     it.x = ClampF(px - m_cellW * 0.5f, wl, wl + ww - m_cellW);
     it.y = ClampF(py - m_cellH * 0.5f, wt, wt + wh - m_cellH);
+    it.hasPos = true;
     if (!m_autoLoose) PlaceLooseAt(idx, px, py);
     LayoutFences();
 }
@@ -974,7 +975,7 @@ void DesktopIcons::LayoutFences()
             if (m_sortDesc) c = -c;
             if (c != 0) return c < 0;
         }
-        return ia.name < ib.name;
+        return false;   // 未指定排序方式时保持原有排列顺序
     });
 
     for (int i : order) {
@@ -1194,10 +1195,7 @@ void DesktopIcons::ArrangeLoose()
     for (int i = 0; i < (int)m_items.size(); ++i)
         if (m_items[i].group < 0) loose.push_back(i);
     if (loose.empty()) return;
-
-    std::stable_sort(loose.begin(), loose.end(), [&](int a, int b) {
-        return _wcsicmp(m_items[a].name.c_str(), m_items[b].name.c_str()) < 0;
-    });
+    // 保持原有排列：已有坐标的散放图标不排序、不挪动，只给新出现的图标找空位
 
     float L = 0, T = 0, W = (float)m_screenW, H = (float)m_screenH;
     GetWorkArea(L, T, W, H);
@@ -1222,8 +1220,17 @@ void DesktopIcons::ArrangeLoose()
         }
     }
 
+    // 已保存位置的散放图标先占位（保持原排列不动）
+    for (int idx : loose) {
+        if (!m_items[idx].hasPos) continue;
+        const int c = (int)floorf((m_items[idx].x - baseX) / cw + 0.5f);
+        const int r = (int)floorf((m_items[idx].y - baseY) / ch + 0.5f);
+        if (c >= 0 && c < cols && r >= 0 && r < rows) used[(size_t)r * cols + c] = 1;
+    }
+
     int searchC = 0, searchR = 0;
     for (int idx : loose) {
+        if (m_items[idx].hasPos) continue;   // 保留原有位置
         bool placed = false;
         for (int c = searchC; c < cols && !placed; ++c) {
             const int r0 = (c == searchC) ? searchR : 0;
@@ -1233,6 +1240,7 @@ void DesktopIcons::ArrangeLoose()
                 m_items[idx].y = baseY + r * ch;
                 used[(size_t)r * cols + c] = 1;
                 searchC = c; searchR = r;
+                m_items[idx].hasPos = true;
                 placed = true;
                 break;
             }
@@ -1293,6 +1301,7 @@ void DesktopIcons::PlaceLooseAt(int idx, float px, float py)
 
     m_items[idx].x = bx;
     m_items[idx].y = by;
+    m_items[idx].hasPos = true;
 }
 
 void DesktopIcons::SetAutoLoose(bool on)
@@ -2801,7 +2810,7 @@ bool DesktopIcons::EndMarquee(bool add)
             if (it.y + (float)m_cellH <= fn.y + (float)m_titleH + 2.0f || it.y >= fn.y + fn.h - 2.0f) continue;
         }
         const float ix0 = it.x, iy0 = it.y;
-        const float iw = (float)m_cellW - 4.0f, ih = (float)m_cellH - 4.0f;
+        const float iw = (float)m_cellW, ih = (float)m_cellH;
         if (ix0 < x1 && ix0 + iw > x0 && iy0 < y1 && iy0 + ih > y0) {
             it.selected = true;
             any = true;
@@ -3415,6 +3424,10 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
         const float iconW = 54.0f, iconH = 54.0f;
         const float ix = it.x + (m_cellW - iconW) * 0.5f;
         const float iy = it.y + 1.0f;
+        if (it.selected)
+            r.DrawRoundRect(it.x - 1.0f, it.y - 1.0f, (float)m_cellW - 2.0f, (float)m_cellH - 2.0f, 8.0f,
+                            0.30f, 0.62f, 1.0f, 0.36f, 0.30f, 0.62f, 1.0f, 0.36f,
+                            1.0f, 0.62f, 0.86f, 1.0f, 0.65f);
         if (it.dragging)
             r.DrawRect(it.x, it.y, (float)m_cellW - 4.0f, (float)m_cellH - 4.0f,
                        0.30f, 0.70f, 0.95f, 0.26f);

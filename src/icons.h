@@ -27,6 +27,7 @@ struct DeskIcon {
     unsigned long long sortTime = 0;   // 修改时间（排序用）
     std::wstring sortType;             // 项目类型（排序用）
     bool  isFolder = false;
+    bool  hasPos = false;              // 散放坐标已确定（保持原有排列不再自动挪动）
 };
 
 struct IconFence {
