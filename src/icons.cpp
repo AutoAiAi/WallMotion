@@ -682,7 +682,22 @@ bool DesktopIcons::RefreshBegin(ID3D11Device* dev, int screenW, int screenH)
                 DeskIcon item;
                 item.name = nameBuf;
                 item.path = pathBuf;
-                item.cat  = CategoryOf(pathBuf, (attr & FILE_ATTRIBUTE_DIRECTORY) != 0);
+                item.isFolder = (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+                item.cat  = CategoryOf(pathBuf, item.isFolder);
+                {
+                    WIN32_FILE_ATTRIBUTE_DATA fad = {};
+                    if (GetFileAttributesExW(pathBuf, GetFileExInfoStandard, &fad)) {
+                        item.sortSize = ((long long)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+                        item.sortTime = ((unsigned long long)fad.ftLastWriteTime.dwHighDateTime << 32) |
+                                        fad.ftLastWriteTime.dwLowDateTime;
+                    }
+                    if (item.isFolder) item.sortType = L"文件夹";
+                    else {
+                        const wchar_t* dot = wcsrchr(nameBuf, L'.');
+                        if (dot && dot[1]) item.sortType = dot + 1;
+                        else item.sortType = L"文件";
+                    }
+                }
                 m_items.push_back(std::move(item));   // 位图稍后由 TextureStep 增量提取
             }
             CoTaskMemFree(pidl);
@@ -927,6 +942,14 @@ void DesktopIcons::Organize()
     else              LayoutFences();
 }
 
+void DesktopIcons::SetExplorerSort(int key, bool desc)
+{
+    if (key == m_sortKey && desc == m_sortDesc) return;
+    m_sortKey = key;
+    m_sortDesc = desc;
+    LayoutFences();
+}
+
 void DesktopIcons::LayoutFences()
 {
     if (m_style == 1) {                 // macOS 显示方式：不摆框，图标由 ArrangeMacAll 摆
@@ -939,8 +962,19 @@ void DesktopIcons::LayoutFences()
     std::vector<int> order(m_items.size());
     for (int i = 0; i < (int)order.size(); ++i) order[i] = i;
     std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
-        if (m_items[a].group != m_items[b].group) return m_items[a].group < m_items[b].group;
-        return m_items[a].name < m_items[b].name;
+        const DeskIcon& ia = m_items[a];
+        const DeskIcon& ib = m_items[b];
+        if (ia.group != ib.group) return ia.group < ib.group;
+        if (m_sortKey >= 0) {
+            int c = 0;
+            if (m_sortKey == 0) c = StrCmpLogicalW(ia.name.c_str(), ib.name.c_str());
+            else if (m_sortKey == 1) c = (ia.sortSize < ib.sortSize) ? -1 : (ia.sortSize > ib.sortSize ? 1 : 0);
+            else if (m_sortKey == 2) c = _wcsicmp(ia.sortType.c_str(), ib.sortType.c_str());
+            else if (m_sortKey == 3) c = (ia.sortTime < ib.sortTime) ? -1 : (ia.sortTime > ib.sortTime ? 1 : 0);
+            if (m_sortDesc) c = -c;
+            if (c != 0) return c < 0;
+        }
+        return ia.name < ib.name;
     });
 
     for (int i : order) {
@@ -3306,6 +3340,7 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
         const int maxScroll = std::max(0, (totalRows - visRows) * rowH);
         const float clipTop = fn.y + (float)m_titleH + 2.0f;
         const float clipBot = fn.y + fh - 2.0f;
+        r.SetClip(fn.x + 1.0f, clipTop, fn.w - 2.0f, clipBot - clipTop);
 
         if (listView) {
             // 紧凑列表：每行 30px，小图标 + 名称，悬停整行浅色高亮
@@ -3354,6 +3389,8 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
                                it.y + iconH + 4.0f, 0.94f);
             }
         }
+
+        r.ClearClip();
 
         // 右侧滚动条（内容超出一屏才显示）
         if (maxScroll > 0) {
