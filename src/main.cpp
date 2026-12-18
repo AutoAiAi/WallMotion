@@ -253,7 +253,8 @@ static void EnterOverlay()
 
     SetWindowLongPtrW(g.hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
     SetWindowLongPtrW(g.hwnd, GWL_EXSTYLE,
-                      WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
+                      WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_ACCEPTFILES);
+    DragAcceptFiles(g.hwnd, TRUE);
 
     POINT origin = { 0, 0 };
     HMONITOR mon = MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
@@ -2837,6 +2838,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         POINT pt = {};
         DragQueryPoint(hd, &pt);
+        ClientToScreen(hwnd, &pt);
         bool handled = false;
         const int hit = g.icons.HitTest((float)pt.x, (float)pt.y);
         if (hit >= 0 && !files.empty()) {
@@ -2966,8 +2968,8 @@ static bool QueryDesktopSort(int& key, bool& desc)
                     IFolderView2* fv = nullptr;
                     if (SUCCEEDED(sv->QueryInterface(IID_IFolderView2, (void**)&fv)) && fv) {
                         SORTCOLUMN cols[4] = {};
-                        const int cnt = fv->GetSortColumns(cols, 4);
-                        if (cnt > 0) {
+                        const HRESULT shr = fv->GetSortColumns(cols, 1);
+                        if (SUCCEEDED(shr)) {
                             static const GUID gName = {0xB725F130,0x47EF,0x101A,{0xA5,0xF1,0x02,0x60,0x8C,0x9E,0xEB,0xAC}};
                             static const GUID gType = {0x28636AA6,0x953D,0x11D2,{0xB5,0xD6,0x00,0xC0,0x4F,0xD9,0x18,0xD0}};
                             const PROPERTYKEY& pk = cols[0].propkey;
@@ -3279,6 +3281,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     LogA("scene applied");
     InitTray(inst);
     LogA("tray ok");
+    { HANDLE st = CreateThread(nullptr, 0, SortWatchThread, nullptr, 0, nullptr); if (st) CloseHandle(st); }
     { HANDLE mh = CreateThread(nullptr, 0, MouseHookThread, nullptr, 0, nullptr); if (mh) CloseHandle(mh); }
     macbar::Init(inst, OnMacBarClick);
     if (g.shotBar) { macbar::SetVisible(true); g.icons.SetStyle(1); }
