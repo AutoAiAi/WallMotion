@@ -83,6 +83,7 @@ struct App {
     int   dragIdx = -1;
     int   dockSlot = -1;      // 正在拖动的 Dock 收藏槽位（-1 = 没在拖）
     int   fenceIdx = -1;      // 正在拖动/缩放的整理框下标
+    bool  newFenceAtStart = false;   // --new-fence：启动后在鼠标处新建一个格子
     int   fenceMode = 0;      // 1 移动  2 改大小
     POINT pressPos = { 0, 0 };
     DWORD lastClickTick = 0;
@@ -286,7 +287,7 @@ enum {
     IDM_OCEAN = 1001,
     IDM_DENS_UP, IDM_DENS_DOWN, IDM_DENS_RESET,
     IDM_PAUSE, IDM_HELP, IDM_EXIT,
-    IDM_TIDY, IDM_RESCAN, IDM_RESET_LAYOUT, IDM_SEARCH, IDM_AUTOLOOSE,
+    IDM_TIDY, IDM_RESCAN, IDM_RESET_LAYOUT, IDM_SEARCH, IDM_AUTOLOOSE, IDM_NEW_FENCE,
     IDM_STYLE_WIN, IDM_STYLE_MAC, IDM_DOCK, IDM_LAUNCHPAD, IDM_MACBAR, IDM_DOCK_RESET,
     IDM_MACBAR_TRAY, IDM_MODE_WIN = 1030, IDM_MODE_MAC = 1031, IDM_SEARCHBOX = 1032,
     IDM_PICK_VIDEO = 1033, IDM_PICK_IMAGE = 1034, IDM_SEARCHBOX_RESET = 1035, IDM_WP_AUTO = 1036,
@@ -1256,6 +1257,9 @@ static HMENU BuildTrayMenu()
     AppendMenuW(m, MF_STRING, IDM_SEARCH, L"本地搜索");
     AppendMenuW(m, MF_STRING | (g.icons.SearchBoxOn() ? MF_CHECKED : 0), IDM_SEARCHBOX, L"桌面搜索框");
     AppendMenuW(m, MF_STRING, IDM_SEARCHBOX_RESET, L"搜索框位置复位");
+    AppendMenuW(m, MF_STRING, IDM_NEW_FENCE, L"新建桌面格子");
+    AppendMenuW(m, MF_STRING, IDM_TIDY, L"整理桌面图标");
+    AppendMenuW(m, MF_STRING, IDM_RESCAN, L"刷新桌面图标");
 
     HMENU wpMenu = CreatePopupMenu();
     AppendMenuW(wpMenu, MF_STRING | (g.sceneIndex == 0 ? MF_CHECKED : 0), IDM_WP_OCEAN,  L"海底世界");
@@ -1593,12 +1597,13 @@ static bool PromptFenceRename(HWND owner, const std::wstring& oldName, std::wstr
 
 // 右键“格子”（整理框）上的菜单：菜单在后台线程弹出（TrackPopupMenu 模态，不能在主线程阻塞），
 // 选中项 PostMessage 回主线程执行。
-enum { FM_LOCK = 9101, FM_COLLAPSE, FM_RENAME, FM_VIEW_GRID, FM_VIEW_LIST, FM_TIDY, FM_DISSOLVE };
+enum { FM_LOCK = 9101, FM_COLLAPSE, FM_RENAME, FM_VIEW_GRID, FM_VIEW_LIST, FM_TIDY, FM_DISSOLVE, FM_NEW_FENCE };
 
 static void HandleFenceMenuCommand(int idx, int cmd)
 {
     if (cmd == FM_TIDY)                 g.icons.TidyFence(idx);
     else if (cmd == FM_DISSOLVE)        g.icons.DissolveFence(idx);
+    else if (cmd == FM_NEW_FENCE)       g.icons.AddFenceAt((float)(g.mousePos.x + 40), (float)(g.mousePos.y + 40));
     else if (cmd == FM_LOCK)            g.icons.ToggleFenceLock(idx);
     else if (cmd == FM_COLLAPSE)        g.icons.ToggleFenceCollapse(idx);
     else if (cmd == FM_VIEW_GRID)       g.icons.SetFenceViewMode(idx, 0);
@@ -1626,6 +1631,8 @@ static DWORD WINAPI FenceMenuThread(LPVOID param)
     const int  viewMode  = g.icons.FenceViewMode(idx);
 
     HMENU m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING, FM_NEW_FENCE, L"新建格子");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | (locked ? MF_CHECKED : 0), FM_LOCK, L"锁定位置");
     AppendMenuW(m, MF_STRING | (collapsed ? MF_CHECKED : 0), FM_COLLAPSE, collapsed ? L"展开" : L"缩小");
     HMENU vm = CreatePopupMenu();
@@ -1863,6 +1870,30 @@ static void ChooseImageAndApply()
 
 static void PostDesktopContextMenu(POINT screen);
 
+// 在资源管理器的「桌面背景」右键菜单里挂一项「新建 3A 桌面格子」（走系统原版右键菜单）
+static void RegisterDesktopNewFenceVerb()
+{
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    HKEY k = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\Directory\\Background\\shell\\3ANewFence",
+                        0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) == ERROR_SUCCESS) {
+        const wchar_t* title = L"新建 3A 桌面格子";
+        RegSetValueExW(k, nullptr, 0, REG_SZ, (const BYTE*)title,
+                       (DWORD)((wcslen(title) + 1) * sizeof(wchar_t)));
+        RegCloseKey(k);
+        HKEY ik = nullptr;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER,
+                            L"Software\\Classes\\Directory\\Background\\shell\\3ANewFence\\command",
+                            0, nullptr, 0, KEY_WRITE, nullptr, &ik, nullptr) == ERROR_SUCCESS) {
+            std::wstring cmd = L"\"" + std::wstring(exe) + L"\" --new-fence";
+            RegSetValueExW(ik, nullptr, 0, REG_SZ, (const BYTE*)cmd.c_str(),
+                           (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
+            RegCloseKey(ik);
+        }
+    }
+}
+
 static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
     switch (msg) {
     case WM_TRAYICON:
@@ -1876,6 +1907,13 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         return 0;
     case WM_APP + 79:          // 整理框右键菜单选中项（wp=命令, lp=框序号），由菜单线程投递回来
         HandleFenceMenuCommand((int)lp, (int)wp);
+        return 0;
+    case WM_APP + 81:          // 资源管理器桌面右键「新建 3A 桌面格子」/ --new-fence
+        {
+            POINT cp = {};
+            GetCursorPos(&cp);
+            g.icons.AddFenceAt((float)cp.x, (float)cp.y);
+        }
         return 0;
     case WM_APP + 80:          // 桌面空白处右键菜单选中项
         switch ((int)wp) {
@@ -1904,6 +1942,7 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_DENS_RESET:   SetDensity(1.0f); break;
         case IDM_PAUSE:        g.paused = !g.paused; break;
         case IDM_TIDY:         g.icons.Organize(); break;
+        case IDM_NEW_FENCE:    g.icons.AddFenceAt((float)(g.mousePos.x + 40), (float)(g.mousePos.y + 40)); break;
         case IDM_RESCAN:       g.icons.Refresh(g.renderer.Device(), g.width, g.height); break;
         case IDM_RESET_LAYOUT: g.icons.ResetLayout(); break;
         case IDM_AUTOLOOSE:    g.icons.SetAutoLoose(!g.icons.AutoLoose()); break;
@@ -2220,6 +2259,12 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
 static void Frame(float dt)
 {
     UpdateMouse();
+    if (g.newFenceAtStart && g.time > 1.0f) {
+        g.newFenceAtStart = false;
+        POINT cp = {};
+        GetCursorPos(&cp);
+        g.icons.AddFenceAt((float)cp.x, (float)cp.y);
+    }
     if (!g_wheelHook)
         g_wheelHook = SetWindowsHookExW(WH_MOUSE_LL, WheelHookProc, nullptr, 0);
     {
@@ -2519,8 +2564,8 @@ static void Frame(float dt)
             } else if (dock >= 0) {
                 g.icons.ShowShellMenu(dock, g.trayHost);  // Dock 图标右键同样是原生菜单
             } else {
-                // 桌面空白处右键：先给「新建格子 / 新建文件夹 / 文本文档 / 整理 / 刷新」，最后一项才是 Windows 原生菜单
-                ShowDesktopMenu(g.mousePos);
+                // 桌面空白处右键：默认就是 Windows 原版右键菜单（新建格子已加入菜单项/格子菜单/托盘菜单）
+                PostDesktopContextMenu(g.mousePos);
             }
         }
         g.rmbPrev = rmb;
@@ -2791,6 +2836,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     g.shotLp  = (wcsstr(GetCommandLineW(), L"--shot-lp") != nullptr) ||
                 (wcsstr(GetCommandLineW(), L"--shot-desk") != nullptr);
     g.shotDesk = (wcsstr(GetCommandLineW(), L"--shot-desk") != nullptr);
+    g.newFenceAtStart = (wcsstr(GetCommandLineW(), L"--new-fence") != nullptr);
     SetProcessDPIAware();
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
@@ -2825,7 +2871,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
         // 已经有一个实例在跑（比如从桌面右键「打开 3A 桌面整理」）：把它的菜单弹出来
         if (HWND existing = FindWindowW(kClassName, nullptr)) {
-            PostMessageW(existing, WM_APP + 77, 0, 0);
+            PostMessageW(existing, g.newFenceAtStart ? (WM_APP + 81) : (WM_APP + 77), 0, 0);
             return 0;
         }
         MessageBoxW(nullptr, L"3A动态桌面已经在运行（右下角托盘图标或右上角白色小鱼图标）。",
@@ -2833,6 +2879,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         return 0;
     }
 
+    RegisterDesktopNewFenceVerb();
     g.cfgPath = UserCfgFile(L"wallpaper.ini");
     LoadConfig(g.cfgPath, g.cfg);
 
