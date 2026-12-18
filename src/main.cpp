@@ -1198,8 +1198,10 @@ static HMENU BuildTrayMenu()
     // 两个主选项：点一下整套界面（图标布局 / Dock / 菜单栏 / 任务栏 / 默认壁纸）一次到位
     AppendMenuW(m, MF_STRING | (!macMode ? MF_CHECKED : 0), IDM_MODE_WIN, L"Windows 桌面");
     AppendMenuW(m, MF_STRING | (macMode ? MF_CHECKED : 0),  IDM_MODE_MAC, L"macOS 桌面");
-    AppendMenuW(m, MF_STRING | (!macbar::HideTaskbarOn() ? MF_CHECKED : 0), IDM_TASKBAR_KEEP,
-                L"保留 Windows 任务栏");
+    // Windows 桌面：任务栏固定保留（菜单项恒为勾选且置灰）；macOS 桌面：默认收起，可按需保留
+    AppendMenuW(m, MF_STRING | (macMode ? 0 : (MF_CHECKED | MF_GRAYED)) |
+                    ((macMode && !macbar::HideTaskbarOn()) ? MF_CHECKED : 0),
+                IDM_TASKBAR_KEEP, L"保留 Windows 任务栏");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
 
     AppendMenuW(m, MF_STRING, IDM_SEARCH, L"本地搜索");
@@ -1808,7 +1810,7 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
                                break;
         case IDM_MACBAR_TRAY:  macbar::SetTrayIconsOn(!macbar::TrayIconsOn()); break;
         // Windows 任务栏：勾上就保留（不让程序藏它），取消就换成 macOS 那种「彻底不显示」
-        case IDM_TASKBAR_KEEP: macbar::SetTaskbarAutoHide(!macbar::HideTaskbarOn()); break;
+        case IDM_TASKBAR_KEEP: if (macbar::Visible()) macbar::SetTaskbarAutoHide(!macbar::HideTaskbarOn()); break;
         case IDM_SEARCH:       dwsearch::OpenWindow(g.inst, nullptr); break;
         case IDM_SEARCHBOX:    g.icons.SetSearchBoxOn(!g.icons.SearchBoxOn()); break;
         case IDM_SEARCHBOX_RESET: g.icons.ResetSearchBoxPos(); break;

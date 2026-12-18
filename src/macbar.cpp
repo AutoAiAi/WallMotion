@@ -179,10 +179,14 @@ static void ClearAutoHideFlagInRegistry()
 
 void ApplyTaskbar(bool hide)
 {
+    // 模式规则（硬约定）：
+    //   · Windows 桌面：任务栏永远保留，一个字节都不碰它；
+    //   · macOS 桌面：默认收起底部 Windows 任务栏（Dock 才是底部栏）。
+    if (hide && !g_on) { g_taskbarHidden = false; return; }
     g_taskbarHidden = hide;
 
     HWND tray = FindTaskbar();
-    if (tray) {
+    if (tray && g_on) {
         APPBARDATA abd = {};
         abd.cbSize = sizeof(abd);
         abd.hWnd   = tray;
@@ -193,15 +197,13 @@ void ApplyTaskbar(bool hide)
     else if (g_touchedAutoHide) { ClearAutoHideFlagInRegistry(); g_touchedAutoHide = false; }
 
     if (hide) {
-        // 只有菜单栏开着（macOS 桌面）才允许藏任务栏。Windows 桌面下一个字节都不碰它，
-        // 否则就会出现「点一下窗口/图标，任务栏跟着闪一下」这种莫名其妙的现象。
-        if (!g_on) { g_taskbarHidden = false; return; }
-        // 只用 shell 官方的「自动隐藏」把它收下去。
-        // 千万别再 ShowWindow(SW_HIDE) 硬藏 + 定时看门狗反复藏：
-        // explorer 每次收到窗口显隐变化都会把任务栏重新放出来，两边对拉就成了
-        // 「任务栏一下跳出来又缩回去」，而且它跳出来那一下正好盖住底部 Dock，点击全被它吃掉。
+        // macOS 桌面：只开「自动隐藏」有时要等鼠标移开才收下去，这里直接藏掉并挂看门狗维持
+        // （explorer 重启 / 按 Win 键 / Win+D 把它放出来后 150ms 内再收回去）。
+        // Windows 桌面绝不会走到这里（上面已经提前返回）。
         RefreshTaskbarCache();
         g_tbHidByUs = GetTickCount();
+        HideTaskbars();
+        if (g_wnd) SetTimer(g_wnd, 4, 150, nullptr);
     } else {
         if (g_wnd) KillTimer(g_wnd, 4);
         // 不看旧缓存（可能已过期 / 多显示器副栏新出现），重新枚举一遍逐个显示
@@ -3122,7 +3124,8 @@ void SetTaskbarAutoHide(bool on)
 {
     g_hideTaskbar = on;          // 记住用户的选择（menu 里的「隐藏 Windows 任务栏」）
     SaveFlag();
-    ApplyTaskbar(on);
+    // 只有 macOS 桌面才会收起任务栏；Windows 桌面下始终保留，这里只保证它可见
+    ApplyTaskbar(on && g_on);
 }
 
 bool TaskbarHidden() { return g_taskbarHidden; }
