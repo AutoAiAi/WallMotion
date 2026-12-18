@@ -112,9 +112,6 @@ const wchar_t* kGetHdr = L"Accept-Encoding: identity\r\n";
 RemoteInfo CheckRemote(const std::wstring& url)
 {
     RemoteInfo r;
-    UrlParts u;
-    if (!CrackUrl(url, u)) { r.err = L"更新地址格式不对"; return r; }
-
     HINTERNET net = InternetOpenW(kAgent, INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
     if (!net) { r.err = L"无法初始化网络"; return r; }
     DWORD t = 10000;
@@ -122,69 +119,110 @@ RemoteInfo CheckRemote(const std::wstring& url)
     InternetSetOptionW(net, INTERNET_OPTION_SEND_TIMEOUT, &t, sizeof(t));
     InternetSetOptionW(net, INTERNET_OPTION_RECEIVE_TIMEOUT, &t, sizeof(t));
 
-    HINTERNET con = InternetConnectW(net, u.host.c_str(), u.port, nullptr, nullptr,
-                                     INTERNET_SERVICE_HTTP, 0, 0);
-    if (con) {
+    // GitHub Release 下载地址会 302 跳转到 CDN；WinINet 自动跟随会丢掉 Range 头，
+    // 所以这里手动跟重定向（最多 6 跳），并把最终地址交给下载线程。
+    std::wstring cur = url;
+    bool done = false;
+    for (int hop = 0; hop < 6 && !done; ++hop) {
+        UrlParts u;
+        if (!CrackUrl(cur, u)) { r.err = L"更新地址格式不对"; break; }
+        HINTERNET con = InternetConnectW(net, u.host.c_str(), u.port, nullptr, nullptr,
+                                         INTERNET_SERVICE_HTTP, 0, 0);
+        if (!con) { r.err = L"连不上官网"; break; }
         DWORD flags = INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE |
-                      INTERNET_FLAG_PRAGMA_NOCACHE | INTERNET_FLAG_NO_UI;
+                      INTERNET_FLAG_PRAGMA_NOCACHE | INTERNET_FLAG_NO_UI |
+                      INTERNET_FLAG_NO_AUTO_REDIRECT;
         if (u.https) flags |= INTERNET_FLAG_SECURE;
         HINTERNET req = HttpOpenRequestW(con, L"GET", u.path.c_str(), nullptr, nullptr, nullptr,
                                          flags, 0);
-        if (req) {
-            const wchar_t* hdr = L"Range: bytes=0-0\r\nAccept-Encoding: identity\r\n";
-            if (HttpSendRequestW(req, hdr, (DWORD)-1, nullptr, 0)) {
-                DWORD code = 0, cl = sizeof(code);
-                HttpQueryInfoW(req, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &code, &cl, nullptr);
-                if (code == 206) {
-                    wchar_t cr[128] = {};
-                    DWORD cb = sizeof(cr);
-                    if (HttpQueryInfoW(req, HTTP_QUERY_CONTENT_RANGE, cr, &cb, nullptr)) {
-                        const wchar_t* slash = wcschr(cr, L'/');
-                        if (slash) r.total = _wtoi64(slash + 1);
+        if (!req) { r.err = L"请求官网失败"; InternetCloseHandle(con); break; }
+        const wchar_t* hdr = L"Range: bytes=0-0\r\nAccept-Encoding: identity\r\n";
+        if (HttpSendRequestW(req, hdr, (DWORD)-1, nullptr, 0)) {
+            DWORD code = 0, cl = sizeof(code);
+            HttpQueryInfoW(req, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &code, &cl, nullptr);
+            if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308)) {
+                wchar_t loc[2048] = {};
+                DWORD lb = sizeof(loc);
+                if (HttpQueryInfoW(req, HTTP_QUERY_LOCATION, loc, &lb, nullptr) && loc[0]) {
+                    // GitHub Release：/releases/download/v1.0.1/xxx.exe → 解析出版本标签
+                    const wchar_t* rp = wcsstr(loc, L"/releases/download/");
+                    if (rp) {
+                        rp += wcslen(L"/releases/download/");
+                        std::wstring tag;
+                        while (*rp && *rp != L'/' && *rp != L'?') tag.push_back(*rp++);
+                        if (!tag.empty()) r.remoteTag = tag;
                     }
-                    r.ranges = (r.total > 0);
-                    r.ok = (r.total > 0);
-                } else if (code == 200) {
-                    wchar_t lb[64] = {};
-                    DWORD ll = sizeof(lb);
-                    if (HttpQueryInfoW(req, HTTP_QUERY_CONTENT_LENGTH, lb, &ll, nullptr))
-                        r.total = _wtoi64(lb);
-                    r.ok = (r.total > 0);
-                    r.ranges = false;
+                    std::wstring next = loc;
+                    if (next[0] == L'/') {
+                        // 相对地址：拼回当前 host
+                        std::wstring base = u.https ? L"https://" : L"http://";
+                        base += u.host;
+                        if ((u.https && u.port != 443) || (!u.https && u.port != 80)) {
+                            wchar_t pb[16] = {};
+                            swprintf(pb, 16, L":%u", (unsigned)u.port);
+                            base += pb;
+                        }
+                        next = base + next;
+                    } else if (next.rfind(L"http://", 0) != 0 && next.rfind(L"https://", 0) != 0) {
+                        next = L"https://" + u.host + L"/" + next;
+                    }
+                    cur = next;
+                } else {
+                    r.err = L"HTTP 重定向地址缺失";
+                    done = true;
                 }
-                if (r.ok) {
-                    SYSTEMTIME st = {};
-                    DWORD sl = sizeof(st);
-                    FILETIME rft = {};
-                    bool haveRemote = false;
-                    if (HttpQueryInfoW(req, HTTP_QUERY_LAST_MODIFIED | HTTP_QUERY_FLAG_SYSTEMTIME,
-                                       &st, &sl, nullptr) &&
-                        SystemTimeToFileTime(&st, &rft)) {
-                        r.remoteTime = st;
-                        haveRemote = true;
-                    }
-                    if (haveRemote) {
-                        wchar_t exe[MAX_PATH] = {};
-                        GetModuleFileNameW(nullptr, exe, MAX_PATH);
-                        WIN32_FILE_ATTRIBUTE_DATA fad = {};
-                        if (GetFileAttributesExW(exe, GetFileExInfoStandard, &fad))
-                            r.newer = (CompareFileTime(&rft, &fad.ftLastWriteTime) > 0);
-                    }
-                } else if (code != 0) {
-                    wchar_t b[64] = {};
-                    swprintf(b, 64, L"HTTP %lu", (unsigned long)code);
-                    r.err = b;
+            } else if (code == 206) {
+                wchar_t cr[128] = {};
+                DWORD cb = sizeof(cr);
+                if (HttpQueryInfoW(req, HTTP_QUERY_CONTENT_RANGE, cr, &cb, nullptr)) {
+                    const wchar_t* slash = wcschr(cr, L'/');
+                    if (slash) r.total = _wtoi64(slash + 1);
                 }
-            } else {
-                r.err = L"请求官网失败";
+                r.ranges = (r.total > 0);
+                r.ok = (r.total > 0);
+                done = true;
+            } else if (code == 200) {
+                wchar_t lb2[64] = {};
+                DWORD ll = sizeof(lb2);
+                if (HttpQueryInfoW(req, HTTP_QUERY_CONTENT_LENGTH, lb2, &ll, nullptr))
+                    r.total = _wtoi64(lb2);
+                r.ok = (r.total > 0);
+                r.ranges = false;
+                done = true;
+            } else if (code != 0) {
+                wchar_t b[64] = {};
+                swprintf(b, 64, L"HTTP %lu", (unsigned long)code);
+                r.err = b;
+                done = true;
             }
-            InternetCloseHandle(req);
+            if (r.ok) {
+                SYSTEMTIME st = {};
+                DWORD sl = sizeof(st);
+                FILETIME rft = {};
+                bool haveRemote = false;
+                if (HttpQueryInfoW(req, HTTP_QUERY_LAST_MODIFIED | HTTP_QUERY_FLAG_SYSTEMTIME,
+                                   &st, &sl, nullptr) &&
+                    SystemTimeToFileTime(&st, &rft)) {
+                    r.remoteTime = st;
+                    haveRemote = true;
+                }
+                if (haveRemote) {
+                    wchar_t exe[MAX_PATH] = {};
+                    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+                    WIN32_FILE_ATTRIBUTE_DATA fad = {};
+                    if (GetFileAttributesExW(exe, GetFileExInfoStandard, &fad))
+                        r.newer = (CompareFileTime(&rft, &fad.ftLastWriteTime) > 0);
+                }
+            }
+        } else {
+            r.err = L"请求官网失败";
+            done = true;
         }
+        InternetCloseHandle(req);
         InternetCloseHandle(con);
-    } else {
-        r.err = L"连不上官网";
     }
     InternetCloseHandle(net);
+    if (r.ok) r.finalUrl = cur;
     LogLine(L"check: ok=%d newer=%d total=%I64d ranges=%d time=%04d-%02d-%02d %02d:%02d err=%ls",
             r.ok ? 1 : 0, r.newer ? 1 : 0, r.total, r.ranges ? 1 : 0,
             r.remoteTime.wYear, r.remoteTime.wMonth, r.remoteTime.wDay,
@@ -613,9 +651,11 @@ bool Download(const std::wstring& url, const std::wstring& path, volatile LONG* 
     }
     const long long total = info.total;
     if (totalOut) InterlockedExchange64(totalOut, total);
+    // 重定向跟随后的实际地址（GitHub Release → CDN）；Range 分块必须直接打 CDN
+    const std::wstring dlUrl = info.finalUrl.empty() ? url : info.finalUrl;
     if (!info.ranges || total < 64 * 1024 || threads < 2) {
         LogLine(L"dl: 退回单连接续传 total=%I64d ranges=%d", total, info.ranges ? 1 : 0);
-        return DownloadSingleResume(url, path, pct, doneOut, totalOut, cancel, err);
+        return DownloadSingleResume(dlUrl, path, pct, doneOut, totalOut, cancel, err);
     }
 
     if (threads > 24) threads = 24;
@@ -688,7 +728,7 @@ bool Download(const std::wstring& url, const std::wstring& path, volatile LONG* 
                 total ? resumedBytes * 100 / total : 0);
 
     UrlParts u;
-    if (!CrackUrl(url, u)) { if (err) *err = L"下载地址解析失败"; return false; }
+    if (!CrackUrl(dlUrl, u)) { if (err) *err = L"下载地址解析失败"; return false; }
 
     std::deque<size_t> q;
     for (long long k = 0; k < count; ++k) {
