@@ -11,6 +11,8 @@ struct RemoteInfo {
     long long total = 0;        // 官网 exe 大小（字节）
     bool ranges = false;        // 服务器支持 Range 分段
     SYSTEMTIME remoteTime = {}; // 官网 Last-Modified（UTC）
+    std::wstring finalUrl;      // 跟随重定向后的最终地址（GitHub Release 会 302 到 CDN）
+    std::wstring remoteTag;     // 从 GitHub Release 跳转地址里解析出的版本标签（如 v1.0.1），没有则为空
     std::wstring err;
 };
 
