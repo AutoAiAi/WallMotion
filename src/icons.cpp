@@ -946,8 +946,37 @@ void DesktopIcons::Organize()
 void DesktopIcons::SetExplorerSort(int key, bool desc)
 {
     if (key == m_sortKey && desc == m_sortDesc) return;
+    if (m_items.empty()) return;   // 图标尚未加载完成，别提前记住状态
     m_sortKey = key;
     m_sortDesc = desc;
+    // 散放在桌面上的图标也按同一排序规则重排到原有位置（保持桌面网格位置不变，只换图标顺序）
+    auto lessByKey = [&](int a, int b) {
+        const DeskIcon& ia = m_items[a];
+        const DeskIcon& ib = m_items[b];
+        int c = 0;
+        if (key == 0) c = StrCmpLogicalW(ia.name.c_str(), ib.name.c_str());
+        else if (key == 1) c = (ia.sortSize < ib.sortSize) ? -1 : (ia.sortSize > ib.sortSize ? 1 : 0);
+        else if (key == 2) c = _wcsicmp(ia.sortType.c_str(), ib.sortType.c_str());
+        else if (key == 3) c = (ia.sortTime < ib.sortTime) ? -1 : (ia.sortTime > ib.sortTime ? 1 : 0);
+        if (desc) c = -c;
+        if (c != 0) return c < 0;
+        return ia.name < ib.name;
+    };
+    std::vector<int> loose;
+    for (int i = 0; i < (int)m_items.size(); ++i)
+        if (m_items[i].group < 0 && m_items[i].hasPos) loose.push_back(i);
+    std::vector<std::pair<float, float>> slots;
+    slots.reserve(loose.size());
+    for (int i : loose) slots.push_back({ m_items[i].x, m_items[i].y });
+    std::sort(slots.begin(), slots.end(), [](const std::pair<float, float>& a, const std::pair<float, float>& b) {
+        if (std::fabs(a.second - b.second) > 20.0f) return a.second < b.second;
+        return a.first < b.first;
+    });
+    std::stable_sort(loose.begin(), loose.end(), lessByKey);
+    for (size_t i = 0; i < loose.size() && i < slots.size(); ++i) {
+        m_items[loose[i]].x = slots[i].first;
+        m_items[loose[i]].y = slots[i].second;
+    }
     LayoutFences();
 }
 
