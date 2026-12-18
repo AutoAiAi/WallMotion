@@ -21,6 +21,10 @@ struct Config {
 };
 
 std::wstring ExeDir();
+// 用户配置目录：%LOCALAPPDATA%\3A Wall Motion\config
+// 配置放这里而不是 exe 同目录——升级 / 换版本 / 重新下载 exe 到别的目录时，已经设置好的
+// 桌面模式、壁纸、图标布局、macbar 开关都保留，不用每次重新设置。
+std::wstring UserCfgFile(const wchar_t* name);   // 返回配置目录下文件；首次自动从 exe 同目录迁移旧文件
 std::wstring JoinPath(const std::wstring& dir, const std::wstring& name);
 std::wstring Utf8ToWide(const std::string& s);
 std::string  WideToUtf8(const std::wstring& s);

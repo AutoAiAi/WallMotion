@@ -1,5 +1,6 @@
 // macbar.cpp —— macOS 风格顶部菜单栏
 #include "macbar.h"
+#include "config.h"
 
 #include <shellapi.h>
 #include <shlwapi.h>
@@ -52,10 +53,7 @@ bool g_hideTaskbar = true;
 
 std::wstring IniPath()
 {
-    wchar_t p[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, p, MAX_PATH);
-    for (int i = (int)wcslen(p) - 1; i > 0; --i) if (p[i] == L'\\') { p[i + 1] = 0; break; }
-    return std::wstring(p) + L"macbar.ini";
+    return UserCfgFile(L"macbar.ini");
 }
 
 void LoadFlag()
@@ -739,10 +737,7 @@ bool g_trayOrderLoaded = false;
 
 std::wstring TrayOrderPath()
 {
-    wchar_t p[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, p, MAX_PATH);
-    for (int i = (int)wcslen(p) - 1; i > 0; --i) if (p[i] == L'\\') { p[i + 1] = 0; break; }
-    return std::wstring(p) + L"tray_order.txt";
+    return UserCfgFile(L"tray_order.txt");
 }
 
 void LoadTrayOrder()
