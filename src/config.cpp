@@ -1,6 +1,7 @@
 #include "config.h"
 
 #include <windows.h>
+#include <shlobj.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -21,6 +22,32 @@ std::wstring JoinPath(const std::wstring& dir, const std::wstring& name)
     wchar_t last = dir[dir.size() - 1];
     if (last == L'\\' || last == L'/') return dir + name;
     return dir + L"\\" + name;
+}
+
+// 配置统一放 %LOCALAPPDATA%\3A Wall Motion\config（与 exe 位置解耦，升级版本 / 换目录运行都不丢设置）
+std::wstring UserCfgFile(const wchar_t* name)
+{
+    wchar_t appdata[MAX_PATH] = {};
+    std::wstring dir;
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, appdata)))
+        dir = std::wstring(appdata) + L"\\3A Wall Motion\\config";
+    else
+        dir = ExeDir();
+    std::wstring cur;
+    for (size_t i = 0; i < dir.size(); ++i) {
+        cur.push_back(dir[i]);
+        if (dir[i] == L'\\' && cur.size() > 3) CreateDirectoryW(cur.c_str(), nullptr);
+    }
+    CreateDirectoryW(dir.c_str(), nullptr);
+    std::wstring dst = JoinPath(dir, name);
+    // 首次运行：把旧版留在 exe 同目录的配置迁过来（之后一律以用户配置目录为准）
+    if (GetFileAttributesW(dst.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        std::wstring src = JoinPath(ExeDir(), name);
+        DWORD a = GetFileAttributesW(src.c_str());
+        if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY))
+            CopyFileW(src.c_str(), dst.c_str(), FALSE);
+    }
+    return dst;
 }
 
 std::wstring Utf8ToWide(const std::string& s)
