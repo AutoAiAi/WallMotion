@@ -1,5 +1,5 @@
 ﻿#define MyAppName "3A动态桌面"
-#define MyAppVersion "1.0.6"
+#define MyAppVersion "1.0.7"
 #define MyAppPublisher "AutoAiAi"
 #define MyAppURL "https://autoaiai.com/wallmotion/"
 #define MyAppExeName "3A Wall Motion.exe"
