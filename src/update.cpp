@@ -118,6 +118,8 @@ RemoteInfo CheckRemote(const std::wstring& url)
     InternetSetOptionW(net, INTERNET_OPTION_CONNECT_TIMEOUT, &t, sizeof(t));
     InternetSetOptionW(net, INTERNET_OPTION_SEND_TIMEOUT, &t, sizeof(t));
     InternetSetOptionW(net, INTERNET_OPTION_RECEIVE_TIMEOUT, &t, sizeof(t));
+    InternetSetOptionW(net, INTERNET_OPTION_DATA_RECEIVE_TIMEOUT, &t, sizeof(t));
+    InternetSetOptionW(net, INTERNET_OPTION_DATA_SEND_TIMEOUT, &t, sizeof(t));
 
     // GitHub Release 下载地址会 302 跳转到 CDN；WinINet 自动跟随会丢掉 Range 头，
     // 所以这里手动跟重定向（最多 6 跳），并把最终地址交给下载线程。
@@ -345,6 +347,8 @@ bool DownloadSingleResume(const std::wstring& url, const std::wstring& path,
         InternetSetOptionW(net, INTERNET_OPTION_CONNECT_TIMEOUT, &t, sizeof(t));
         InternetSetOptionW(net, INTERNET_OPTION_SEND_TIMEOUT, &t, sizeof(t));
         InternetSetOptionW(net, INTERNET_OPTION_RECEIVE_TIMEOUT, &t, sizeof(t));
+    InternetSetOptionW(net, INTERNET_OPTION_DATA_RECEIVE_TIMEOUT, &t, sizeof(t));
+    InternetSetOptionW(net, INTERNET_OPTION_DATA_SEND_TIMEOUT, &t, sizeof(t));
 
         bool got416 = false, finished = false, failed = false;
         HINTERNET con = InternetConnectW(net, u.host.c_str(), u.port, nullptr, nullptr,
@@ -549,7 +553,12 @@ long long PullChunkOnce(HINTERNET con, const UrlParts& u, HANDLE file, long long
                 if (!InternetReadFile(req, buf.data(), ask, &got) || got == 0) break;
                 if ((cancel && *cancel) || (abortNow && *abortNow)) break;
                 DWORD wrote = 0;
-                if (!WriteFile(file, buf.data(), got, &wrote, nullptr) || wrote != got) break;
+                // 用显式偏移写盘：多个下载线程共用同一个文件句柄，不能依赖共享的文件指针
+                OVERLAPPED ov = {};
+                const long long at = from + written;
+                ov.Offset = (DWORD)(at & 0xFFFFFFFFull);
+                ov.OffsetHigh = (DWORD)((unsigned long long)at >> 32);
+                if (!WriteFile(file, buf.data(), got, &wrote, &ov) || wrote != got) break;
                 written += got;
                 InterlockedExchangeAdd64(shared, (LONG64)got);
             }
@@ -579,6 +588,8 @@ DWORD WINAPI DlWorker(LPVOID p)
     InternetSetOptionW(net, INTERNET_OPTION_CONNECT_TIMEOUT, &t, sizeof(t));
     InternetSetOptionW(net, INTERNET_OPTION_SEND_TIMEOUT, &t, sizeof(t));
     InternetSetOptionW(net, INTERNET_OPTION_RECEIVE_TIMEOUT, &t, sizeof(t));
+    InternetSetOptionW(net, INTERNET_OPTION_DATA_RECEIVE_TIMEOUT, &t, sizeof(t));
+    InternetSetOptionW(net, INTERNET_OPTION_DATA_SEND_TIMEOUT, &t, sizeof(t));
     HINTERNET con = nullptr;
     volatile LONG badStatus = 0;
 
@@ -788,8 +799,8 @@ bool Download(const std::wstring& url, const std::wstring& path, volatile LONG* 
                 lastSave = now;
             }
             if (d > lastD) { lastD = d; lastMove = now; }
-            else if (now - lastMove > 20000) {
-                LogLine(L"dl: 20 秒没有新数据，保留进度退出本轮");
+            else if (now - lastMove > 15000) {
+                LogLine(L"dl: 15 秒没有新数据（连接卡住），保留进度退出本轮");
                 InterlockedExchange(&abortNow, 1);
                 break;
             }
