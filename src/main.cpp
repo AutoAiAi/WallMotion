@@ -451,7 +451,7 @@ static void ShowHelpBox()
 //     完成后「立即更新」→ 新 exe 的 --apply-update 等旧进程退出、覆盖、重启
 //   · 官网：https://autoaiai.com/wallmotion/
 //   · 交流群：GitHub Issues（问题反馈与功能建议）
-static const wchar_t* kAppVersion  = L"1.0.7";
+static const wchar_t* kAppVersion  = L"1.0.8";
 static const wchar_t* kWmSiteUrl   = L"https://autoaiai.com/wallmotion/";
 static const wchar_t* kWmGroupUrl  = L"https://github.com/AutoAiAi/WallMotion/issues";
 // 更新源：GitHub Releases 为主（latest/download 自动指向最新版本），官网作为备用镜像
@@ -2303,6 +2303,23 @@ static volatile LONG g_wheelAccum = 0;
 static volatile LONG g_hookClicks = 0;
 static volatile LONG g_hookClickX = 0, g_hookClickY = 0;
 static HHOOK g_wheelHook = nullptr;
+static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp);
+
+static DWORD WINAPI MouseHookThread(LPVOID)
+{
+    // 独立线程安装低级鼠标钩子：钩子回调不经过主渲染线程，
+    // 主线程再忙也不会拖慢系统鼠标/桌面操作。
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    g_wheelHook = SetWindowsHookExW(WH_MOUSE_LL, WheelHookProc, nullptr, 0);
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    if (g_wheelHook) { UnhookWindowsHookEx(g_wheelHook); g_wheelHook = nullptr; }
+    return 0;
+}
+
 static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
 {
     if (code == HC_ACTION) {
@@ -2328,8 +2345,7 @@ static void Frame(float dt)
         GetCursorPos(&cp);
         g.icons.AddFenceAt((float)cp.x, (float)cp.y);
     }
-    if (!g_wheelHook)
-        g_wheelHook = SetWindowsHookExW(WH_MOUSE_LL, WheelHookProc, nullptr, 0);
+
     {
         const LONG wd = InterlockedExchange(&g_wheelAccum, 0);
         if (wd != 0 && g.overWallpaper && !g.icons.LaunchpadOpen())
@@ -3179,6 +3195,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     LogA("scene applied");
     InitTray(inst);
     LogA("tray ok");
+    { HANDLE mh = CreateThread(nullptr, 0, MouseHookThread, nullptr, 0, nullptr); if (mh) CloseHandle(mh); }
     macbar::Init(inst, OnMacBarClick);
     if (g.shotBar) { macbar::SetVisible(true); g.icons.SetStyle(1); }
     SyncTrayIconWithMacBar();        // 菜单栏可见时收起右下角托盘图标（macOS 只在右上角显示）
