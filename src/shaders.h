@@ -2287,6 +2287,8 @@ cbuffer Panel : register(b0)
     float4 gParams;
     float4 gBorder;
 };
+Texture2D gBack : register(t0);
+SamplerState gSmp : register(s0);
 struct PSIn { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 
 float RoundBoxSDF(float2 px, float4 box, float r)
@@ -2300,6 +2302,21 @@ float4 PSMain(PSIn i) : SV_Target
 {
     float2 px = gRect.xy + i.uv * gRect.zw;
     float  d  = RoundBoxSDF(px, gBox, gParams.x);
+
+    if (gParams.w > 1.5) {                       // 真毛玻璃：模糊背景 + 染色渐变 + 细亮边
+        float4 tint = lerp(gFillA, gFillB, saturate(i.uv.y));
+        float3 bg   = gBack.Sample(gSmp, px / gRes.xy).rgb;
+        float3 col  = lerp(bg, tint.rgb, saturate(tint.a));
+        float fillCov = 1.0 - smoothstep(-0.75, 0.75, d);
+        float bw = gParams.y;
+        if (bw > 0.0) {
+            float outer = smoothstep(-bw - 0.75, -bw + 0.75, d);
+            float inner = smoothstep(-0.75, 0.75, d);
+            float ring  = saturate(outer - inner) * gBorder.a;
+            col = lerp(col, gBorder.rgb, ring);
+        }
+        return float4(col, fillCov * gRes.z);
+    }
 
     if (gParams.w > 0.5) {                       // 柔和外阴影
         float a = 1.0 - smoothstep(0.0, max(gParams.z, 0.001), d);
@@ -2319,5 +2336,28 @@ float4 PSMain(PSIn i) : SV_Target
         a = max(a, ring * gBorder.a);
     }
     return float4(col.rgb, a * gRes.z);
+}
+)";
+
+// ---------------------------------------------------------------- 背景模糊（毛玻璃卡片用）
+// 两遍可分离高斯：全分辨率画面拷贝 → 半分辨率 A（水平 + 缩小）→ 半分辨率 B（垂直）
+static const char* kBlurPS = R"(
+cbuffer Blur : register(b0)
+{
+    float4 gDir;    // xy = 方向（1,0 水平 / 0,1 垂直），z = 扩散倍数
+    float4 gTexel;  // xy = 源图 1/宽, 1/高
+};
+Texture2D src : register(t0);
+SamplerState smp : register(s0);
+struct PSIn { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+float4 PSMain(PSIn i) : SV_Target
+{
+    float2 step = gDir.xy * gTexel.xy * gDir.z;
+    float3 c = src.Sample(smp, i.uv).rgb * 0.2270270;
+    c += (src.Sample(smp, i.uv + step * 1.0).rgb + src.Sample(smp, i.uv - step * 1.0).rgb) * 0.1945946;
+    c += (src.Sample(smp, i.uv + step * 2.0).rgb + src.Sample(smp, i.uv - step * 2.0).rgb) * 0.1216216;
+    c += (src.Sample(smp, i.uv + step * 3.0).rgb + src.Sample(smp, i.uv - step * 3.0).rgb) * 0.0540540;
+    c += (src.Sample(smp, i.uv + step * 4.0).rgb + src.Sample(smp, i.uv - step * 4.0).rgb) * 0.0162160;
+    return float4(c, 1.0);
 }
 )";

@@ -411,6 +411,106 @@ static std::wstring Utf8ToWide(const char* s, int len)
     return out;
 }
 
+static std::vector<std::string> SplitBar(const std::string& s)
+{
+    std::vector<std::string> out;
+    size_t a = 0;
+    for (;;) {
+        const size_t b = s.find('|', a);
+        if (b == std::string::npos) { out.push_back(s.substr(a)); break; }
+        out.push_back(s.substr(a, b - a));
+        a = b + 1;
+    }
+    return out;
+}
+
+// 规则匹配：填了的条件全部满足才算命中（扩展名/关键词分号分隔，任一命中即可）
+static bool RuleMatches(const AutoRule& r, const DeskIcon& it)
+{
+    const std::wstring lowName = LowerStr(it.name);
+    if (!r.exts.empty()) {
+        if (it.isFolder) return false;
+        std::wstring ext;
+        const size_t dot = it.name.find_last_of(L'.');
+        if (dot != std::wstring::npos) ext = LowerStr(it.name.substr(dot + 1));
+        if (ext.empty()) return false;
+        bool hit = false;
+        std::wstring list = r.exts;
+        for (wchar_t& c : list) if (c == L',' || c == L';' || c == L'\x3001' || c == L' ') c = L';';
+        size_t a = 0;
+        while (a <= list.size() && !hit) {
+            const size_t b = list.find(L';', a);
+            std::wstring one = (b == std::wstring::npos) ? list.substr(a) : list.substr(a, b - a);
+            while (!one.empty() && one.front() == L'.') one.erase(one.begin());
+            if (!one.empty() && one == ext) hit = true;
+            if (b == std::wstring::npos) break;
+            a = b + 1;
+        }
+        if (!hit) return false;
+    }
+    if (!r.keywords.empty()) {
+        bool hit = false;
+        std::wstring list = LowerStr(r.keywords);
+        size_t a = 0;
+        while (a <= list.size() && !hit) {
+            const size_t b = list.find_first_of(L";,，、", a);
+            std::wstring one = (b == std::wstring::npos) ? list.substr(a) : list.substr(a, b - a);
+            while (!one.empty() && one.front() == L' ') one.erase(one.begin());
+            while (!one.empty() && one.back() == L' ') one.pop_back();
+            if (!one.empty() && lowName.find(one) != std::wstring::npos) hit = true;
+            if (b == std::wstring::npos) break;
+            a = b + 1;
+        }
+        if (!hit) return false;
+    }
+    if (r.minBytes > 0 && it.sortSize < r.minBytes) return false;
+    if (r.maxAgeDays > 0) {
+        if (it.sortTime == 0) return false;
+        FILETIME nowFt = {};
+        GetSystemTimeAsFileTime(&nowFt);
+        const unsigned long long now = ((unsigned long long)nowFt.dwHighDateTime << 32) | nowFt.dwLowDateTime;
+        if (now <= it.sortTime) return true;
+        const unsigned long long age100ns = now - it.sortTime;
+        const unsigned long long limit = (unsigned long long)r.maxAgeDays * 86400ULL * 10000000ULL;
+        if (age100ns > limit) return false;
+    }
+    return true;
+}
+
+void DesktopIcons::LoadRulesFromIni()
+{
+    FILE* f = _wfopen(IniPath().c_str(), L"rb");
+    if (!f) return;
+    char line[2048];
+    while (fgets(line, sizeof(line), f)) {
+        std::string t(line);
+        while (!t.empty() && (t.back() == '\n' || t.back() == '\r')) t.pop_back();
+        if (t.rfind("@rule|", 0) != 0) continue;
+        const std::vector<std::string> tk = SplitBar(t);
+        // @rule|target|exts|keywords|minBytes|maxAgeDays
+        if (tk.size() < 3) continue;
+        AutoRule r;
+        r.target = Utf8ToWide(tk[1].c_str(), (int)tk[1].size());
+        if (r.target.empty()) continue;
+        if (tk.size() > 2) r.exts = Utf8ToWide(tk[2].c_str(), (int)tk[2].size());
+        if (tk.size() > 3) r.keywords = Utf8ToWide(tk[3].c_str(), (int)tk[3].size());
+        if (tk.size() > 4) r.minBytes = _strtoi64(tk[4].c_str(), nullptr, 10);
+        if (tk.size() > 5) r.maxAgeDays = atoi(tk[5].c_str());
+        if (r.minBytes < 0) r.minBytes = 0;
+        if (r.maxAgeDays < 0) r.maxAgeDays = 0;
+        m_rules.push_back(std::move(r));
+    }
+    fclose(f);
+}
+
+// 统一成反斜杠路径：Shell 解析（SHCreateItemFromParsingName）对正斜杠路径会失败，
+// 门户 / 规则从配置读入时也要容错（用户手改 icons.ini 常见写成 C:/...）。
+static std::wstring WinPath(std::wstring p)
+{
+    for (wchar_t& c : p) if (c == L'/') c = L'\\';
+    return p;
+}
+
 void DesktopIcons::LoadMap(ID3D11Device* dev)
 {
     m_dockSaved.clear();      // 重新读盘：避免多次 Refresh 累积重复项
@@ -425,6 +525,7 @@ void DesktopIcons::LoadMap(ID3D11Device* dev)
         while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
         const size_t bar = s.find('|');
         if (bar == std::string::npos) continue;
+        if (s.rfind("@rule|", 0) == 0) continue;   // 规则由 LoadRulesFromIni 单独读取
 
         // "@dock|0/1" —— 底部 Dock 栏
         if (s.rfind("@dock|", 0) == 0) {
@@ -474,17 +575,12 @@ void DesktopIcons::LoadMap(ID3D11Device* dev)
             continue;
         }
 
-        // "#分类名|x|y|w|h" —— 栅栏的自定义位置与尺寸
+        // "#分类名|x|y|w|h|lk|cl|vm|sk|sd[|portalPath|portalView]" —— 栅栏的自定义位置 / 尺寸 / 门户
         if (s[0] == '#') {
-            char gname[256] = {};
-            float gx = 0, gy = 0, gw = 0, gh = 0;
-            int lk = 0, cl = 0, vm = 0;
-            const std::string rest = s.substr(1);
-            const int got = sscanf_s(rest.c_str(), "%255[^|]|%f|%f|%f|%f|%d|%d|%d",
-                                     gname, (unsigned)sizeof(gname), &gx, &gy, &gw, &gh,
-                                     &lk, &cl, &vm);
-            if (got >= 5) {
-                const std::wstring g = Utf8ToWide(gname, (int)strlen(gname));
+            const std::vector<std::string> tk = SplitBar(s.substr(1));
+            if (tk.size() >= 5) {
+                const std::wstring g = Utf8ToWide(tk[0].c_str(), (int)tk[0].size());
+                if (g.empty()) continue;
                 int gi = GroupByName(g);
                 if (gi < 0) {
                     IconFence fn;
@@ -495,10 +591,21 @@ void DesktopIcons::LoadMap(ID3D11Device* dev)
                 }
                 IconFence& fn = m_fences[gi];
                 fn.custom = true;
-                fn.x = gx; fn.y = gy; fn.w = gw; fn.h = gh;
-                fn.locked    = (got >= 6 && lk != 0);
-                fn.collapsed = (got >= 7 && cl != 0);
-                fn.viewMode  = (got >= 8 && vm == 1) ? 1 : 0;
+                fn.x = (float)atof(tk[1].c_str()); fn.y = (float)atof(tk[2].c_str());
+                fn.w = (float)atof(tk[3].c_str()); fn.h = (float)atof(tk[4].c_str());
+                const int lk = tk.size() > 5 ? atoi(tk[5].c_str()) : 0;
+                const int cl = tk.size() > 6 ? atoi(tk[6].c_str()) : 0;
+                const int vm = tk.size() > 7 ? atoi(tk[7].c_str()) : 0;
+                const int sk = tk.size() > 8 ? atoi(tk[8].c_str()) : -1;
+                const int sd = tk.size() > 9 ? atoi(tk[9].c_str()) : 0;
+                fn.locked    = (lk != 0);
+                fn.collapsed = (cl != 0);
+                fn.viewMode  = (vm == 1) ? 1 : 0;
+                fn.sortKey   = (sk >= 0 && sk <= 3) ? sk : -1;
+                fn.sortDesc  = (sd != 0);
+                if (tk.size() > 10) fn.portalPath = WinPath(Utf8ToWide(tk[10].c_str(), (int)tk[10].size()));
+                if (tk.size() > 11) fn.portalView = WinPath(Utf8ToWide(tk[11].c_str(), (int)tk[11].size()));
+                if (!fn.portalPath.empty() && fn.portalView.empty()) fn.portalView = fn.portalPath;
             }
             continue;
         }
@@ -548,6 +655,14 @@ void DesktopIcons::SaveMap() const
     if (m_sbPosSet && m_screenW > 0 && m_screenH > 0)
         fprintf(f, "@searchboxpos|%.6f|%.6f\n", m_sbX / (float)m_screenW, m_sbY / (float)m_screenH);
     fprintf(f, "@dock|%d\n", m_dockOn ? 1 : 0);
+    // 自动归类规则（先于图标映射写入，下次启动 RefreshBegin 一开始就加载）
+    for (const auto& r : m_rules) {
+        char tgt[256] = {}, ext[512] = {}, kw[512] = {};
+        WideCharToMultiByte(CP_UTF8, 0, r.target.c_str(), -1, tgt, sizeof(tgt), nullptr, nullptr);
+        WideCharToMultiByte(CP_UTF8, 0, r.exts.c_str(), -1, ext, sizeof(ext), nullptr, nullptr);
+        WideCharToMultiByte(CP_UTF8, 0, r.keywords.c_str(), -1, kw, sizeof(kw), nullptr, nullptr);
+        fprintf(f, "@rule|%s|%s|%s|%lld|%d\n", tgt, ext, kw, r.minBytes, r.maxAgeDays);
+    }
     // Dock 自定义顺序：拖过之后严格按这里存的顺序显示（用户删掉的图标不会自己长回来）
     fprintf(f, "@dockcustom|%d\n", m_dockCustom ? 1 : 0);
     for (const auto& p : m_dockSaved) {
@@ -555,15 +670,24 @@ void DesktopIcons::SaveMap() const
         WideCharToMultiByte(CP_UTF8, 0, p.c_str(), -1, pathU, sizeof(pathU), nullptr, nullptr);
         fprintf(f, "@dockitem|%s\n", pathU);
     }
-    // 栅栏自定义几何：以 # 开头，避免和“图标|分类”冲突
+    // 栅栏自定义几何：以 # 开头，避免和“图标|分类”冲突；门户格子追加 |portalPath|portalView
     for (const auto& fn : m_fences) {
-        if (!fn.custom && !fn.locked && !fn.collapsed && fn.viewMode == 0) continue;
+        if (!fn.custom && !fn.locked && !fn.collapsed && fn.viewMode == 0 && fn.sortKey < 0 && fn.portalPath.empty()) continue;
         char nameU[256] = {};
         WideCharToMultiByte(CP_UTF8, 0, fn.name.c_str(), -1, nameU, sizeof(nameU), nullptr, nullptr);
-        fprintf(f, "#%s|%.0f|%.0f|%.0f|%.0f|%d|%d|%d\n", nameU, fn.x, fn.y, fn.w, fn.h,
-                fn.locked ? 1 : 0, fn.collapsed ? 1 : 0, fn.viewMode);
+        if (!fn.portalPath.empty()) {
+            char pp[1024] = {}, pv[1024] = {};
+            WideCharToMultiByte(CP_UTF8, 0, fn.portalPath.c_str(), -1, pp, sizeof(pp), nullptr, nullptr);
+            WideCharToMultiByte(CP_UTF8, 0, fn.portalView.c_str(), -1, pv, sizeof(pv), nullptr, nullptr);
+            fprintf(f, "#%s|%.0f|%.0f|%.0f|%.0f|%d|%d|%d|%d|%d|%s|%s\n", nameU, fn.x, fn.y, fn.w, fn.h,
+                    fn.locked ? 1 : 0, fn.collapsed ? 1 : 0, fn.viewMode, fn.sortKey, fn.sortDesc ? 1 : 0, pp, pv);
+        } else {
+            fprintf(f, "#%s|%.0f|%.0f|%.0f|%.0f|%d|%d|%d|%d|%d\n", nameU, fn.x, fn.y, fn.w, fn.h,
+                    fn.locked ? 1 : 0, fn.collapsed ? 1 : 0, fn.viewMode, fn.sortKey, fn.sortDesc ? 1 : 0);
+        }
     }
     for (const auto& it : m_items) {
+        if (it.portal) continue;   // 门户内容是源文件夹的实时映射，不写进桌面归属
         char nameU[1024] = {}, grpU[256] = {};
         if (it.group < 0) {
             // 散放在桌面上的图标：记录自由坐标
@@ -589,6 +713,8 @@ bool DesktopIcons::RefreshBegin(ID3D11Device* dev, int screenW, int screenH)
     m_screenH = screenH;
     m_seen = m_textured = 0;
     m_texCursor = 0;
+    m_rules.clear();
+    LoadRulesFromIni();        // 规则要先于 AssignByType / LoadMap 读入，新文件才能按规则归类
 
     IShellFolder* desk = nullptr;
     if (FAILED(SHGetDesktopFolder(&desk)) || !desk) return false;
@@ -621,6 +747,9 @@ bool DesktopIcons::RefreshBegin(ID3D11Device* dev, int screenW, int screenH)
     };
     std::wstring roots[2] = { norm(knownPath(FOLDERID_Desktop)),
                               norm(knownPath(FOLDERID_PublicDesktop)) };
+    // 桌面上的「用户文件夹」图标（显示名 = 用户名，解析路径 C:\Users\<名>，不是 Desktop 目录也不是 CLSID）：
+    // 以前被过滤掉了，模型少这一项 → 真桌面摆放时它一直占着左上角第一格，把「此电脑」挤得整列错位。
+    const std::wstring profileDir = norm(knownPath(FOLDERID_Profile));
     auto onRealDesktop = [&](const std::wstring& p) -> bool {
         for (const std::wstring& root : roots) {
             if (root.empty() || p.size() <= root.size()) continue;
@@ -628,7 +757,20 @@ bool DesktopIcons::RefreshBegin(ID3D11Device* dev, int screenW, int screenH)
         }
         return false;
     };
-    auto nsOnDesktop = [](const std::wstring& p) -> bool {
+    auto nsOnDesktop = [&](const std::wstring& p) -> bool {
+        if (!profileDir.empty() && p == profileDir) {
+            // 「显示用户文件」被用户在桌面图标设置里关掉时（HideDesktopIcons 里 UserFiles 的 CLSID = 1）不显示
+            HKEY k = nullptr;
+            DWORD val = 0, sz = sizeof(val), type = 0;
+            const wchar_t* sub = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\"
+                                 L"HideDesktopIcons\\NewStartPanel";
+            if (RegOpenKeyExW(HKEY_CURRENT_USER, sub, 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+                const LSTATUS st = RegQueryValueExW(k, L"{59031a47-3f72-44a7-89c5-5595fe6b30ee}", nullptr, &type, (LPBYTE)&val, &sz);
+                RegCloseKey(k);
+                if (st == ERROR_SUCCESS && type == REG_DWORD && val == 1) return false;
+            }
+            return true;
+        }
         if (!IsNamespacePath(p)) return false;
         static const wchar_t* ids[] = {
             L"{20d04fe0-3aea-1069-a2d8-08002b30309d}",   // 此电脑
@@ -721,10 +863,19 @@ bool DesktopIcons::RefreshBegin(ID3D11Device* dev, int screenW, int screenH)
         m_sbText.Build(dev, L"搜索本地文件或云文件", 15, 260, 0, 0.88f, 0.93f, 1.0f, false, false);
     if (dev && !m_sbHint.srv)
         m_sbHint.Build(dev, L"Ctrl+Alt+F", 12, 120, 0, 0.62f, 0.72f, 0.86f, false, false);
+    if (dev && !m_mqHint.srv)
+        m_mqHint.Build(dev, L"松手新建整理框", 15, 240, 0, 0.72f, 0.86f, 1.0f, false, false);
     m_lpTextDirty = true;
 
     AssignByType();
     LoadMap(dev);
+    ScanPortals();             // 文件夹门户：按配置读入源目录当前内容（归属已加载后才排进去）
+    // 新文件自动归类：icons.ini 里没有记录（manual 仍是 false）的图标就是刚出现在桌面上的，
+    // AssignByType 已按规则/扩展名/文件夹把它归到对应分类框。记下名字交给主循环：
+    // 真桌面模式下立刻 Tidy 把真图标摆进框里，免得归属同步把它当成"拖出框"变成散放。
+    m_newAuto.clear();
+    for (const auto& it : m_items)
+        if (!it.manual && !it.portal && it.group >= 0) m_newAuto.push_back(it.name);
     LayoutFences();
     if (m_style == 1) ArrangeMacAll();
     m_deskSig = CalcDeskSig();
@@ -849,14 +1000,17 @@ bool DesktopIcons::Refresh(ID3D11Device* dev, int screenW, int screenH)
     return ok;
 }
 
+void DesktopIcons::ReleaseItem(DeskIcon& it)
+{
+    it.label.Release();
+    it.labelShadow.Release();
+    if (it.srv) { it.srv->Release(); it.srv = nullptr; }
+    if (it.tex) { it.tex->Release(); it.tex = nullptr; }
+}
+
 void DesktopIcons::Release()
 {
-    for (auto& it : m_items) {
-        it.label.Release();
-        it.labelShadow.Release();
-        if (it.srv) { it.srv->Release(); it.srv = nullptr; }
-        if (it.tex) { it.tex->Release(); it.tex = nullptr; }
-    }
+    for (auto& it : m_items) ReleaseItem(it);
     m_items.clear();
     for (auto& ap : m_apps) {
         if (ap.srv) { ap.srv->Release(); ap.srv = nullptr; }
@@ -872,6 +1026,9 @@ void DesktopIcons::Release()
     m_lpEmpty.Release();
     m_sbText.Release();
     m_sbHint.Release();
+    m_mqHint.Release();
+    m_roll = -1;
+    m_mqCreate = false;
     m_lpView.clear();
     m_lpQuery.clear();
     m_lpTextDirty = true;
@@ -897,15 +1054,262 @@ int DesktopIcons::GroupByName(const std::wstring& n) const
     return -1;
 }
 
+int DesktopIcons::GroupByNameCreate(const std::wstring& n)
+{
+    int gi = GroupByName(n);
+    if (gi >= 0) return gi;
+    IconFence fn;
+    fn.name = n;
+    if (m_dev) fn.title.Build(m_dev, n.c_str(), 14, 240, 0, 0.92f, 0.98f, 1.0f, true, false);
+    m_fences.push_back(fn);
+    return (int)m_fences.size() - 1;
+}
+
 void DesktopIcons::AssignByType()
 {
     for (auto& it : m_items) {
-        if (it.manual) continue;
-        int gi = GroupByName(it.cat);
+        if (it.manual || it.portal) continue;
+        // 先按用户规则（icons.ini @rule，顺序优先），没命中再走内置按类型分类
+        int gi = -1;
+        for (const auto& r : m_rules) {
+            if (!RuleMatches(r, it)) continue;
+            gi = GroupByNameCreate(r.target);
+            break;
+        }
+        if (gi < 0) gi = GroupByName(it.cat);
         if (gi < 0) gi = GroupByName(L"其他");
         if (gi < 0) gi = 0;
         it.group = gi;
     }
+}
+
+bool DesktopIcons::AddRule(const std::wstring& target, const std::wstring& exts,
+                           const std::wstring& keywords, long long minBytes, int maxAgeDays)
+{
+    if (target.empty()) return false;
+    AutoRule r;
+    r.target   = target;
+    r.exts     = exts;
+    r.keywords = keywords;
+    r.minBytes = minBytes < 0 ? 0 : minBytes;
+    r.maxAgeDays = maxAgeDays < 0 ? 0 : maxAgeDays;
+    m_rules.push_back(r);
+    const int gi = GroupByNameCreate(target);
+    // 立刻让桌面上当前还没被手工拖过的、符合新规则的图标归位
+    int moved = 0;
+    for (auto& it : m_items) {
+        if (it.portal || it.manual) continue;
+        if (!RuleMatches(r, it)) continue;
+        it.group = gi;
+        ++moved;
+    }
+    LayoutFences();
+    SaveMap();
+    char b[256];
+    char tgt[128] = {};
+    WideCharToMultiByte(CP_UTF8, 0, target.c_str(), -1, tgt, sizeof(tgt), nullptr, nullptr);
+    sprintf(b, "rule: added -> '%s' (matched %d existing loose/new icons, total rules %d)", tgt, moved, (int)m_rules.size());
+    FenceDbg("%s\n", b);
+    return true;
+}
+
+void DesktopIcons::ApplyRules()
+{
+    AssignByType();
+    LayoutFences();
+    SaveMap();
+}
+
+bool DesktopIcons::SetRule(int idx, const AutoRule& in)
+{
+    if (idx < 0 || idx >= (int)m_rules.size() || in.target.empty()) return false;
+    AutoRule r = in;
+    if (r.minBytes < 0) r.minBytes = 0;
+    if (r.maxAgeDays < 0) r.maxAgeDays = 0;
+    m_rules[idx] = r;
+    const int gi = GroupByNameCreate(r.target);
+    // 规则变了：没被手工拖过的图标里，现在命中这条规则的都收进新目标格（不反向移出，避免误伤）
+    int moved = 0;
+    for (auto& it : m_items) {
+        if (it.portal || it.manual) continue;
+        if (!RuleMatches(r, it)) continue;
+        if (it.group != gi) { it.group = gi; ++moved; }
+    }
+    LayoutFences();
+    SaveMap();
+    FenceDbg("rule: updated -> index %d (matched %d icons, total rules %d)\n", idx, moved, (int)m_rules.size());
+    return true;
+}
+
+bool DesktopIcons::RemoveRule(int idx)
+{
+    if (idx < 0 || idx >= (int)m_rules.size()) return false;
+    m_rules.erase(m_rules.begin() + idx);
+    SaveMap();
+    FenceDbg("rule: removed -> index %d (total rules %d)\n", idx, (int)m_rules.size());
+    return true;
+}
+
+bool DesktopIcons::MoveRule(int from, int to)
+{
+    const int n = (int)m_rules.size();
+    if (from < 0 || from >= n || to < 0 || to >= n || from == to) return false;
+    AutoRule r = m_rules[from];
+    m_rules.erase(m_rules.begin() + from);
+    m_rules.insert(m_rules.begin() + to, r);
+    // 优先级变了：让还没被手工摆放过的图标按新顺序重新匹配（icons.ini 里记录过的归属不受影响）
+    AssignByType();
+    LayoutFences();
+    SaveMap();
+    FenceDbg("rule: moved %d -> %d (total rules %d)\n", from, to, (int)m_rules.size());
+    return true;
+}
+
+// ---------------------------------------------------------------- 文件夹门户
+
+void DesktopIcons::ClearPortalItems()
+{
+    bool any = false;
+    for (auto& it : m_items) if (it.portal) { ReleaseItem(it); any = true; }
+    if (!any) return;
+    m_items.erase(std::remove_if(m_items.begin(), m_items.end(),
+                                 [](const DeskIcon& d) { return d.portal; }),
+                  m_items.end());
+}
+
+void DesktopIcons::ScanPortals()
+{
+    ClearPortalItems();
+    int firstNew = -1;
+    for (int fi = 0; fi < (int)m_fences.size(); ++fi) {
+        IconFence& fn = m_fences[fi];
+        if (fn.portalPath.empty()) continue;
+        std::wstring dir = WinPath(fn.portalView.empty() ? fn.portalPath : fn.portalView);
+        DWORD attr = GetFileAttributesW(dir.c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            if (dir != fn.portalPath) { fn.portalView = fn.portalPath; dir = fn.portalPath; attr = GetFileAttributesW(dir.c_str()); }
+            if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        }
+        WIN32_FIND_DATAW fd = {};
+        HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+            if (fd.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) continue;
+            DeskIcon it;
+            std::wstring disp = fd.cFileName;
+            const size_t dot = disp.find_last_of(L'.');
+            std::wstring extLow;
+            if (dot != std::wstring::npos) {
+                extLow = LowerStr(disp.substr(dot + 1));
+                if (extLow == L"lnk" || extLow == L"url") disp = disp.substr(0, dot);
+            }
+            it.name = disp;
+            it.path = dir + L"\\" + fd.cFileName;
+            it.isFolder = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            it.group = fi;
+            it.manual = true;
+            it.portal = true;
+            it.cat = CategoryOf(it.path, it.isFolder);
+            it.sortSize = ((long long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+            it.sortTime = ((unsigned long long)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
+            if (it.isFolder) it.sortType = L"文件夹";
+            else it.sortType = extLow.empty() ? L"文件" : extLow;
+            if (firstNew < 0) firstNew = (int)m_items.size();
+            m_items.push_back(std::move(it));
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    if (firstNew >= 0 && m_texCursor > firstNew) m_texCursor = firstNew;
+}
+
+bool DesktopIcons::AddPortalFence(const std::wstring& rawPath, float px, float py)
+{
+    std::wstring path = WinPath(rawPath);
+    while (path.size() > 3 && (path.back() == L'\\' || path.back() == L'/')) path.pop_back();
+    DWORD attr = GetFileAttributesW(path.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    // 名称取路径最后一段（盘符根目录用盘符）
+    std::wstring base = path;
+    const size_t pos = base.find_last_of(L"\\/");
+    if (pos != std::wstring::npos && pos + 1 < base.size()) base = base.substr(pos + 1);
+    if (base.empty()) base = L"文件夹门户";
+    std::wstring nm = base;
+    for (int n = 2; GroupByName(nm) >= 0 && n < 500; ++n) {
+        wchar_t b[320] = {};
+        swprintf(b, 320, L"%ls (%d)", base.c_str(), n);
+        nm = b;
+    }
+    IconFence fn;
+    fn.name = nm;
+    fn.custom = true;
+    fn.portalPath = path;
+    fn.portalView = path;
+    fn.w = (float)(m_pad * 2 + 3 * m_cellW);
+    fn.h = (float)m_titleH + CellTopGap() + 2 * m_cellH + CellBotGap();
+    fn.x = ClampF(px - fn.w * 0.5f, (float)m_marginX, std::max((float)m_marginX, (float)m_screenW - fn.w - (float)m_marginX));
+    fn.y = ClampF(py - fn.h * 0.5f, (float)(m_marginY + m_titleH), std::max((float)m_marginY, (float)m_screenH - fn.h - (float)m_marginY));
+    if (m_dev) fn.title.Build(m_dev, nm.c_str(), 14, 240, 0, 0.92f, 0.98f, 1.0f, true, false);
+    m_fences.push_back(fn);
+    ScanPortals();
+    LayoutFences();
+    SaveMap();
+    return true;
+}
+
+bool DesktopIcons::SetFencePortal(int idx, const std::wstring& rawPath)
+{
+    if (idx < 0 || idx >= (int)m_fences.size()) return false;
+    std::wstring path = WinPath(rawPath);
+    while (path.size() > 3 && (path.back() == L'\\' || path.back() == L'/')) path.pop_back();
+    DWORD attr = GetFileAttributesW(path.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    IconFence& fn = m_fences[idx];
+    // 原格子里的桌面图标放回桌面（不删文件），之后由门户内容接管这个格子
+    for (auto& it : m_items) if (!it.portal && it.group == idx) { it.group = -1; it.manual = false; }
+    fn.portalPath = path;
+    fn.portalView = path;
+    fn.custom = true;
+    ScanPortals();
+    LayoutFences();
+    SaveMap();
+    return true;
+}
+
+void DesktopIcons::ClearFencePortal(int idx)
+{
+    if (idx < 0 || idx >= (int)m_fences.size()) return;
+    m_fences[idx].portalPath.clear();
+    m_fences[idx].portalView.clear();
+    ScanPortals();
+    LayoutFences();
+    SaveMap();
+}
+
+bool DesktopIcons::PortalBack(int idx)
+{
+    if (idx < 0 || idx >= (int)m_fences.size()) return false;
+    IconFence& fn = m_fences[idx];
+    if (fn.portalPath.empty()) return false;
+    std::wstring v = fn.portalView.empty() ? fn.portalPath : fn.portalView;
+    if (v.size() <= fn.portalPath.size()) return false;
+    const size_t p = v.find_last_of(L"\\/");
+    if (p == std::wstring::npos) return false;
+    std::wstring up = v.substr(0, p);
+    if (up.size() < fn.portalPath.size()) up = fn.portalPath;
+    if (up == v) return false;
+    fn.portalView = up;
+    ScanPortals();
+    LayoutFences();
+    SaveMap();
+    return true;
+}
+
+void DesktopIcons::PortalOpenRoot(int idx) const
+{
+    if (idx < 0 || idx >= (int)m_fences.size()) return;
+    const IconFence& fn = m_fences[idx];
+    if (!fn.portalPath.empty()) ShellOpenPath(fn.portalPath);
 }
 
 void DesktopIcons::MoveItemToGroup(int idx, int group)
@@ -980,11 +1384,77 @@ void DesktopIcons::SetExplorerSort(int key, bool desc)
     LayoutFences();
 }
 
+// ---------------------------------------------------------------- explorer 图标格网
+// explorer 手动摆放图标时，会把 LVM_SETITEMPOSITION 的坐标吸附到它自己的格网：x = ox + gw*k, y = oy + gh*r
+// （本机实测 gw/gh = 76/98，原点 (14,2)；自动排列开着时读回来是另一套相位 (0,5)，所以必须先关掉再读）。
+// 模型里所有坐标（框位置、框内格子、散放格子）都直接摆在这套格点上：Tidy 写过去是精确命中，零偏移。
+float DesktopIcons::GridSnapX(float x) const
+{
+    if (!m_gridValid || m_cellW <= 0) return x;
+    return (float)m_gridOX + (float)m_cellW * floorf((x - (float)m_gridOX) / (float)m_cellW + 0.5f);
+}
+
+float DesktopIcons::GridSnapY(float y) const
+{
+    if (!m_gridValid || m_cellH <= 0) return y;
+    return (float)m_gridOY + (float)m_cellH * floorf((y - (float)m_gridOY) / (float)m_cellH + 0.5f);
+}
+
+void DesktopIcons::SetExplorerGrid(int ox, int oy, int gw, int gh)
+{
+    if (gw < 48 || gw > 240 || gh < 48 || gh > 260) return;
+    const int nox = ((ox % gw) + gw) % gw;
+    const int noy = ((oy % gh) + gh) % gh;
+    const bool changed = (!m_gridValid || m_cellW != gw || m_cellH != gh || m_gridOX != nox || m_gridOY != noy);
+    m_cellW = gw;
+    m_cellH = gh;
+    m_gridOX = nox;
+    m_gridOY = noy;
+    m_gridValid = true;
+    if (!changed) return;          // 格网没变：模型不用动（Tidy 每次都会调用这里，不能每次都重排）
+
+    // 格网变了（首次实测 / 间距随工作区变化，例如 76x98 → 76x102）：旧坐标全部失效——
+    // 只把旧坐标往新格网上吸会两个图标吸进同一格（实测 786/884 都吸到 842），
+    // 所以散放图标按新格网整体重排（和启动时 ReflowLoose 同一套逻辑），框内坐标由 LayoutFences 重算。
+    if (m_style == 0) {
+        ReflowLoose();     // 先按新格网重排散放图标（旧坐标这时已不可信，不能再拿来给框避让）
+        LayoutFences();    // 再重算框的尺寸、位置和框内图标格点
+    }
+}
+
+// 图标排序比较器（key：0 名称 1 大小 2 类型 3 修改时间；desc 降序；同值按名称兜底保证稳定）
+static bool DeskIconLess(const DeskIcon& ia, const DeskIcon& ib, int key, bool desc)
+{
+    int c = 0;
+    if (key == 1) c = (ia.sortSize < ib.sortSize) ? -1 : (ia.sortSize > ib.sortSize ? 1 : 0);
+    else if (key == 2) c = _wcsicmp(ia.sortType.c_str(), ib.sortType.c_str());
+    else if (key == 3) c = (ia.sortTime < ib.sortTime) ? -1 : (ia.sortTime > ib.sortTime ? 1 : 0);
+    else c = StrCmpLogicalW(ia.name.c_str(), ib.name.c_str());
+    if (c == 0) return StrCmpLogicalW(ia.name.c_str(), ib.name.c_str()) < 0;
+    return desc ? c > 0 : c < 0;
+}
+
+// 自动排列用的排序键：优先跟随系统桌面的「排序方式」，没设就按名称升序
+static void AutoArrangeSortKey(int sysKey, bool sysDesc, int& key, bool& desc)
+{
+    key  = (sysKey >= 0) ? sysKey : 0;
+    desc = (sysKey >= 0) ? sysDesc : false;
+}
+
 void DesktopIcons::LayoutFences()
 {
     if (m_style == 1) {                 // macOS 显示方式：不摆框，图标由 ArrangeMacAll 摆
         GetWorkArea(m_workL, m_workT, m_workW, m_workH);
         return;
+    }
+
+    // 真桌面（native）模式：图标是 explorer 的真图标，没法被我们藏起来或压成 30px 列表行。
+    // 「缩小」「紧凑列表」在这个模式下没有意义还会把图标摆乱，一律按普通展开的网格框处理。
+    if (m_native) {
+        for (auto& fn : m_fences) {
+            fn.collapsed = false;
+            if (fn.viewMode != 0) fn.viewMode = 0;
+        }
     }
 
     for (auto& fn : m_fences) fn.items.clear();
@@ -1015,6 +1485,23 @@ void DesktopIcons::LayoutFences()
         m_fences[gi].items.push_back(i);
     }
 
+    // 每个格子自己的排序方式（右键 → 排序方式，存 icons.ini 的 # 行第 9/10 列）：
+    // 只影响本格 items 的先后顺序 → 落到格子里哪一格由它决定（真桌面模式下就是真图标摆到哪）。
+    // Windows「自动排列图标」勾着时（m_autoArrange），没单独设排序的格子也按系统排序（默认名称）排齐。
+    for (auto& fn : m_fences) {
+        if (fn.items.size() < 2) continue;
+        int key = fn.sortKey;
+        bool desc = fn.sortDesc;
+        if (key < 0) {
+            if (!m_autoArrange) continue;
+            AutoArrangeSortKey(m_sortKey, m_sortDesc, key, desc);
+        }
+        std::stable_sort(fn.items.begin(), fn.items.end(), [&](int a, int b) {
+            return DeskIconLess(m_items[a], m_items[b], key, desc);
+        });
+        for (size_t k = 0; k < fn.items.size(); ++k) m_items[fn.items[k]].slot = (int)k;
+    }
+
     // 统一宽度、逐行铺排；所有盒子都限制在“工作区”内（不含任务栏），且互不重叠
     float workL = 0.0f, workT = 0.0f, workW = (float)m_screenW, workH = (float)m_screenH;
     GetWorkArea(workL, workT, workW, workH);
@@ -1022,8 +1509,26 @@ void DesktopIcons::LayoutFences()
     workH -= m_topInset;
     m_workL = workL; m_workT = workT; m_workW = workW; m_workH = workH;
 
+    // 真桌面模式：explorer 的「将图标与网格对齐」(FWF_SNAPTOGRID) 已由 main.cpp 统一关闭，
+    // LVM_SETITEMPOSITION 写过去的任意坐标都不会再被吸附。于是模型不需要迁就 explorer 的格点，
+    // 直接用和自绘模式同一套布局（框从工作区顶部 marginY 起排、散放图标也从顶部起排），
+    // 不再为了把框底对齐 explorer 整行格点而把框/图标整体往下推一整行（顶部 60~100px 空白）。
+    const bool lattice = false;
+    const float gTop = CellTopGap();
+    const float gBot = CellBotGap();
+    // 框左上角吸附：让框里第一个图标格落在 (m_gridOX + k*gw, m_gridOY + r*gh)
+    auto snapBoxX = [&](float bx) {
+        if (!lattice) return bx;
+        return (float)m_gridOX + (float)m_cellW * floorf((bx + (float)m_pad - (float)m_gridOX) / (float)m_cellW + 0.5f) - (float)m_pad;
+    };
+    auto snapBoxY = [&](float by) {
+        if (!lattice) return by;
+        return (float)m_gridOY + (float)m_cellH * floorf((by + (float)m_titleH + gTop - (float)m_gridOY) / (float)m_cellH + 0.5f)
+               - (float)m_titleH - gTop;
+    };
+
     const int maxCols = std::max(1, (int)((workW - m_marginX * 2 + m_gap) / (m_cellW + m_gap)));
-    const int maxRows = std::max(1, (int)((workH - m_marginY * 2 - m_titleH - m_pad - 4) / m_cellH));
+    const int maxRows = std::max(1, (int)((workH - m_marginY * 2 - m_titleH - gTop - gBot) / m_cellH));
 
     const float boxW = (float)(m_pad * 2 + m_perRow * m_cellW);
     float colX = workL + m_marginX;
@@ -1040,6 +1545,15 @@ void DesktopIcons::LayoutFences()
         for (const Box& b : placed)
             if (x < b.x + b.w + 6.0f && x + w + 6.0f > b.x &&
                 y < b.y + b.h + 6.0f && y + h + 6.0f > b.y) return false;
+        // 真桌面模式：还要避开散放图标占着的格子。否则新出现的自动分类框（例如第一次收到 mp4 时的"影音"）
+        // 会被放到左上角散放列上——框里图标和散放图标在模型里抢同一个格子，explorer 互相挤，Tidy 永远不收敛。
+        if (m_native) {
+            for (const auto& it : m_items) {
+                if (it.group >= 0 || !it.hasPos) continue;
+                if (x < it.x + m_cellW + 4.0f && x + w + 4.0f > it.x &&
+                    y < it.y + m_cellH + 4.0f && y + h + 4.0f > it.y) return false;
+            }
+        }
         return true;
     };
 
@@ -1057,13 +1571,26 @@ void DesktopIcons::LayoutFences()
             const float d = dx * dx + dy * dy;
             if (!found || d < bestD) { bestD = d; bestX = x; bestY = y; found = true; }
         };
-        tryAt(wantX, wantY);
-        const int cols = std::max(1, (int)((workW - m_marginX * 2) / m_cellW) + 1);
-        const int rows = std::max(1, (int)((workH - m_marginY * 2) / m_cellH) + 1);
-        for (int r = 0; r < rows; ++r)
-            for (int c = 0; c < cols; ++c)
-                tryAt(workL + m_marginX + c * (float)m_cellW,
-                      workT + m_marginY + r * (float)m_cellH);
+        if (lattice) {
+            // native：候选落点 = 框左上角的格网相位 + 整数格步进（整框吸附，框和图标同相位）
+            const float sx = snapBoxX(wantX), sy = snapBoxY(wantY);
+            tryAt(sx, sy);
+            const float bx0 = (float)m_gridOX - (float)m_pad;
+            const float by0 = (float)m_gridOY - (float)m_titleH - gTop;
+            const int cols = std::max(1, (int)(workW / (float)m_cellW) + 3);
+            const int rows = std::max(1, (int)(workH / (float)m_cellH) + 3);
+            for (int r = 0; r < rows; ++r)
+                for (int c = 0; c < cols; ++c)
+                    tryAt(bx0 + c * (float)m_cellW, by0 + r * (float)m_cellH);
+        } else {
+            tryAt(wantX, wantY);
+            const int cols = std::max(1, (int)((workW - m_marginX * 2) / m_cellW) + 1);
+            const int rows = std::max(1, (int)((workH - m_marginY * 2) / m_cellH) + 1);
+            for (int r = 0; r < rows; ++r)
+                for (int c = 0; c < cols; ++c)
+                    tryAt(workL + m_marginX + c * (float)m_cellW,
+                          workT + m_marginY + r * (float)m_cellH);
+        }
         outX = found ? bestX : wantX;
         outY = found ? bestY : wantY;
     };
@@ -1084,7 +1611,7 @@ void DesktopIcons::LayoutFences()
         if (n == 0 && fn.custom) {
             // 新建的空格子：保持尺寸可见
             if (fn.w <= 0) fn.w = (float)(m_pad * 2 + 2 * m_cellW);
-            if (fn.h <= 0) fn.h = (float)(m_titleH + m_pad + m_cellH + 4);
+            if (fn.h <= 0) fn.h = (float)m_titleH + gTop + m_cellH + gBot;
         }
 
         const bool listView = (fn.viewMode == 1);
@@ -1104,30 +1631,60 @@ void DesktopIcons::LayoutFences()
                 if (!resizing)
                     fn.h = ClampF(fn.h, (float)(m_titleH + m_pad + 30 + 4),
                                   std::max((float)(m_titleH + m_pad + 30 + 4), workH - m_marginY * 2));
-                const float contentH = fn.h - (float)m_titleH - 4.0f - (float)m_pad;
+                const float contentH = fn.h - (float)m_titleH - gTop - gBot;
                 const int visRows = std::max(1, (int)(contentH / 30.0f));
                 const int maxScroll = std::max(0, (rows - visRows) * 30);
                 fn.scroll = std::max(0, std::min(fn.scroll, maxScroll));
             }
         } else {
             if (fn.custom) {
-                const int cw = (int)((fn.w - m_pad * 2) / m_cellW);
-                if (cw >= 1) cols = cw;
+                if (lattice) {
+                    // 整列吸附：宽 = pad*2 + cols*gw（四舍五入到最近的整数列）
+                    cols = std::max(1, (int)llround((fn.w - (float)(m_pad * 2)) / (float)m_cellW));
+                } else {
+                    const int cw = (int)((fn.w - m_pad * 2) / m_cellW);
+                    if (cw >= 1) cols = cw;
+                }
             }
             cols = std::max(1, std::min(cols, maxCols));
 
-            if (fn.custom || resizing) {
+            if (lattice) {
+                // ---- 真桌面：框按整列 / 整行吸附，尺寸只由列数、行数决定 ----
+                // 先按可用宽度收窄列数，保证框不超出工作区
+                const float maxW = workW - m_marginX * 2;
+                while (cols > 1 && (float)(m_pad * 2) + cols * (float)m_cellW > maxW) --cols;
+
+                int rowsWanted = 1;
+                if (fn.custom) {
+                    // 用户框高决定的容量行数（整行吸附）；图标装不下就自动加高到装得下（真图标没法裁剪）
+                    const int capRows = std::max(1, (int)floorf((fn.h - (float)m_titleH - gTop - gBot + 0.5f) / (float)m_cellH));
+                    rowsWanted = std::max(capRows, (n + cols - 1) / cols);
+                } else {
+                    rowsWanted = (n + cols - 1) / cols;
+                    if (rowsWanted > maxRows) {        // 放不下就往宽里长，保证所有图标都看得见
+                        cols = std::min(maxCols, (n + maxRows - 1) / maxRows);
+                        rowsWanted = (n + cols - 1) / cols;
+                    }
+                }
+                const float roomH = std::max((float)(m_titleH + gTop + m_cellH + gBot),
+                                             std::min(workH - (float)(m_marginY * 2), workT + workH - fn.y - (float)m_marginY));
+                const int rowsFit = std::max(1, (int)floorf((roomH - (float)m_titleH - gTop - gBot + 0.5f) / (float)m_cellH));
+                rows = std::max(1, std::min(rowsWanted, rowsFit));
+                fn.w = (float)(m_pad * 2 + cols * m_cellW);
+                fn.h = (float)m_titleH + gTop + (float)rows * m_cellH + gBot;
+                fn.scroll = 0;
+            } else if (fn.custom || resizing) {
                 // 用户调过尺寸 / 正在拖动缩放：宽高完全跟随用户，不再自动吸附或加高，
                 // 图标放不下就在格子内部滚动（右侧滚动条 + 滚轮）
                 const float minW = (float)(m_pad * 2 + m_cellW);
-                const float minH = (float)(m_titleH + m_pad + m_cellH + 4);
+                const float minH = (float)m_titleH + gTop + m_cellH + gBot;
                 const float maxW = std::max(minW, std::min(workW - m_marginX * 2, workL + workW - fn.x - 4.0f));
                 const float maxH = std::max(minH, std::min(workH - m_marginY * 2, workT + workH - fn.y - 4.0f));
                 fn.w = ClampF(fn.w, minW, maxW);
                 fn.h = ClampF(fn.h, minH, maxH);
                 cols = std::max(1, std::min((int)((fn.w - m_pad * 2) / m_cellW), maxCols));
                 rows = (n + cols - 1) / cols;
-                const int visRows = std::max(1, (int)((fn.h - m_titleH - m_pad - 4) / m_cellH));
+                const int visRows = std::max(1, (int)((fn.h - m_titleH - gTop - gBot) / m_cellH));
                 const int maxScroll = std::max(0, (rows - visRows) * m_cellH);
                 fn.scroll = std::max(0, std::min(fn.scroll, maxScroll));
             } else {
@@ -1137,7 +1694,7 @@ void DesktopIcons::LayoutFences()
                     rows = (n + cols - 1) / cols;
                 }
                 fn.w = (float)(m_pad * 2 + cols * m_cellW);
-                fn.h = (float)(m_titleH + m_pad + rows * m_cellH + 4);
+                fn.h = (float)m_titleH + gTop + rows * m_cellH + gBot;
                 fn.scroll = 0;
             }
         }
@@ -1149,6 +1706,11 @@ void DesktopIcons::LayoutFences()
         if (fn.locked) {
             fn.x = ClampF(fn.x, workL, workL + workW - fn.w);
             fn.y = ClampF(fn.y, workT, workT + workH - effH);
+            if (lattice) {
+                // 锁定的旧配置也对齐格网；对齐后如果压到了别的框就保持原样，别把锁定框挪坏
+                const float sx = snapBoxX(fn.x), sy = snapBoxY(fn.y);
+                if (boxFree(sx, sy, fn.w, effH)) { fn.x = sx; fn.y = sy; }
+            }
             // 正常情况锁定框先落位必然空闲；仅修复旧配置里两个锁定框本身就重叠的异常
             if (!boxFree(fn.x, fn.y, fn.w, effH)) {
                 float px = fn.x, py = fn.y;
@@ -1161,7 +1723,7 @@ void DesktopIcons::LayoutFences()
                 curY = workT + m_marginY;
             }
             if (colX + fn.w > workL + workW) { colX = workL + m_marginX; curY = workT + m_marginY; }
-            float px = colX, py = curY;
+            float px = snapBoxX(colX), py = snapBoxY(curY);
             findSpot(px, py, fn.w, effH, px, py);
             fn.x = px;
             fn.y = py;
@@ -1172,8 +1734,8 @@ void DesktopIcons::LayoutFences()
             const float x0 = fn.x, y0 = fn.y;
             const bool moving = (m_dragMode == 1 && m_dragFence >= 0 &&
                                  &fn == &m_fences[m_dragFence]);
-            float px = x0, py = y0;
-            if (!moving) findSpot(x0, y0, fn.w, effH, px, py);   // 拖动时先跟随，松手再避让
+            float px = snapBoxX(x0), py = snapBoxY(y0);
+            if (!moving) findSpot(px, py, fn.w, effH, px, py);   // 拖动时先跟随，松手再避让
             fn.x = px;
             fn.y = py;
         }
@@ -1187,7 +1749,7 @@ void DesktopIcons::LayoutFences()
             } else {
                 const int r = i / cols, c = i % cols;
                 it.x = fn.x + m_pad + c * m_cellW;
-                it.y = fn.y + m_titleH + (float)m_pad * 0.5f + r * m_cellH - (float)fn.scroll;
+                it.y = fn.y + m_titleH + gTop + r * m_cellH - (float)fn.scroll;
             }
         }
         if (n == 0) { /* empty custom fence stays visible at its own size */ }
@@ -1198,7 +1760,9 @@ void DesktopIcons::LayoutFences()
     // 桌面上的散放图标也一起排整齐
     bool draggingIcon = false;
     for (const auto& it : m_items) if (it.dragging) { draggingIcon = true; break; }
-    if (m_autoLoose && !draggingIcon && m_dragFence < 0) ArrangeLoose();
+    if (draggingIcon || m_dragFence >= 0) return;
+    if (m_autoArrange) ReflowLoose();       // 自动排列：散放图标也按排序键紧凑排齐（绕开整理框）
+    else if (m_autoLoose) ArrangeLoose();   // 手动模式：只给新出现的散放图标找空位
 }
 
 // ---------------------------------------------------------------- 桌面散放图标排列
@@ -1216,6 +1780,19 @@ void DesktopIcons::GetWorkArea(float& L, float& T, float& W, float& H) const
     if (W < 200.0f || H < 200.0f) { L = 0.0f; T = 0.0f; W = (float)m_screenW; H = (float)m_screenH; }
 }
 
+// 桌面散放格网的起点与行列数：原生桌面（native）对齐 explorer 吸附格网，保证格子落在真图标格点上；
+// 非 native 沿用旧的 margin 起点（自绘图标，不需要对齐 explorer）。
+void DesktopIcons::LooseGrid(float L, float T, float W, float H,
+                             float& baseX, float& baseY, int& cols, int& rows) const
+{
+    const float cw = (float)m_cellW, ch = (float)m_cellH;
+    // 两种模式统一从工作区左上角 margin 起排（真桌面已关闭 explorer 吸附，见 LayoutFences 注释）
+    baseX = L + (float)m_marginX;
+    baseY = T + (float)m_marginY;
+    cols = std::max(1, (int)((W - m_marginX) / cw));
+    rows = std::max(1, (int)((H - m_marginY) / ch));
+}
+
 // 桌面散放图标自动排列：像 Windows「自动排列图标」那样，从上往下填满一列再换下一列，
 // 绕开所有整理框，不出工作区、彼此不重叠。
 void DesktopIcons::ArrangeLoose()
@@ -1230,9 +1807,9 @@ void DesktopIcons::ArrangeLoose()
     GetWorkArea(L, T, W, H);
 
     const float cw = (float)m_cellW, ch = (float)m_cellH;
-    const int cols = std::max(1, (int)((W - m_marginX) / cw));
-    const int rows = std::max(1, (int)((H - m_marginY) / ch));
-    const float baseX = L + m_marginX, baseY = T + m_marginY;
+    float baseX = 0, baseY = 0;
+    int cols = 1, rows = 1;
+    LooseGrid(L, T, W, H, baseX, baseY, cols, rows);
 
     std::vector<char> used((size_t)cols * rows, 0);
 
@@ -1281,6 +1858,61 @@ void DesktopIcons::ArrangeLoose()
     }
 }
 
+// 散放图标强制重排：不管原来有没有坐标，全部按「列优先从上到下」收进空格子（绕开整理框）。
+// 和 ArrangeLoose（只给新图标找位、不挪已有）区别：这个是「整理」，会把散落的图标摆齐。
+void DesktopIcons::ReflowLoose()
+{
+    std::vector<int> loose;
+    for (int i = 0; i < (int)m_items.size(); ++i)
+        if (m_items[i].group < 0) loose.push_back(i);
+    if (loose.empty()) return;
+
+    float L = 0, T = 0, W = (float)m_screenW, H = (float)m_screenH;
+    GetWorkArea(L, T, W, H);
+
+    const float cw = (float)m_cellW, ch = (float)m_cellH;
+    float baseX = 0, baseY = 0;
+    int cols = 1, rows = 1;
+    LooseGrid(L, T, W, H, baseX, baseY, cols, rows);
+
+    std::vector<char> used((size_t)cols * rows, 0);
+    // 整理框占住的格子先标掉
+    for (const auto& fn : m_fences) {
+        if (fn.w <= 1.0f || fn.h <= 1.0f) continue;
+        for (int r = 0; r < rows; ++r) {
+            for (int c = 0; c < cols; ++c) {
+                const float x = baseX + c * cw, y = baseY + r * ch;
+                if (x + cw > fn.x - 2.0f && x < fn.x + fn.w + 2.0f &&
+                    y + ch > fn.y - 2.0f && y < fn.y + fn.h + 2.0f)
+                    used[(size_t)r * cols + c] = 1;
+            }
+        }
+    }
+    // 按模型顺序（名称排序）列优先填空；Windows「自动排列图标」勾着时按排序键（默认名称）排
+    if (m_autoArrange && loose.size() > 1) {
+        int key = 0;
+        bool desc = false;
+        AutoArrangeSortKey(m_sortKey, m_sortDesc, key, desc);
+        std::stable_sort(loose.begin(), loose.end(), [&](int a, int b) {
+            return DeskIconLess(m_items[a], m_items[b], key, desc);
+        });
+    }
+    size_t k = 0;
+    for (int c = 0; c < cols && k < loose.size(); ++c) {
+        for (int r = 0; r < rows && k < loose.size(); ++r) {
+            if (used[(size_t)r * cols + c]) continue;
+            m_items[loose[k]].x = baseX + c * cw;
+            m_items[loose[k]].y = baseY + r * ch;
+            m_items[loose[k]].hasPos = true;
+            used[(size_t)r * cols + c] = 1;
+            ++k;
+        }
+    }
+    char dbg[96];
+    sprintf(dbg, "reflow loose n=%d (cols=%d rows=%d)", (int)loose.size(), cols, rows);
+    Dbg(dbg);
+}
+
 // 手动摆放时：吸附到最近的空格子（避开整理框和别的散放图标）
 void DesktopIcons::PlaceLooseAt(int idx, float px, float py)
 {
@@ -1290,9 +1922,9 @@ void DesktopIcons::PlaceLooseAt(int idx, float px, float py)
     GetWorkArea(L, T, W, H);
 
     const float cw = (float)m_cellW, ch = (float)m_cellH;
-    const int cols = std::max(1, (int)((W - m_marginX) / cw));
-    const int rows = std::max(1, (int)((H - m_marginY) / ch));
-    const float baseX = L + m_marginX, baseY = T + m_marginY;
+    float baseX = 0, baseY = 0;
+    int cols = 1, rows = 1;
+    LooseGrid(L, T, W, H, baseX, baseY, cols, rows);
 
     std::vector<char> used((size_t)cols * rows, 0);
     for (const auto& fn : m_fences) {
@@ -1338,6 +1970,22 @@ void DesktopIcons::SetAutoLoose(bool on)
     m_autoLoose = on;
     if (on && m_style == 0) ArrangeLoose();
     SaveMap();
+}
+
+// Windows 桌面右键「查看 → 自动排列图标」：立刻把所有整理格子（按本格排序键 / 系统排序 / 名称）
+// 和桌面散放图标（列优先紧凑铺排、绕开整理框）全部自动排齐。
+// 调用前/后由调用方用 SetAutoArrange 决定是否持续保持（勾着 = 一直保持，之后每次布局都自动排）。
+void DesktopIcons::AutoArrangeAll()
+{
+    if (m_style == 1) { ArrangeMacAll(); return; }   // macOS 桌面本来就固定成列
+    const bool saved = m_autoArrange;
+    m_autoArrange = true;
+    for (auto& fn : m_fences) fn.scroll = 0;         // 自动排列后内容回到顶部
+    LayoutFences();                                  // 格子内按排序键排齐；内部会调用 ReflowLoose 排齐散放图标
+    m_autoArrange = saved;
+    char dbg[96];
+    sprintf(dbg, "auto arrange n=%d fences=%d", (int)m_items.size(), (int)m_fences.size());
+    Dbg(dbg);
 }
 
 // ---------------------------------------------------------------- macOS 显示方式
@@ -2290,7 +2938,7 @@ void DesktopIcons::RebuildLaunchpadView()
     }
 }
 
-bool DesktopIcons::LaunchpadLaunch(int viewIdx) const
+bool DesktopIcons::LaunchpadLaunch(int viewIdx)
 {
     if (viewIdx < 0 || viewIdx >= (int)m_lpView.size()) return false;
     const LpEntry& e = m_lpView[(size_t)viewIdx];
@@ -2461,11 +3109,12 @@ int DesktopIcons::LaunchpadHitTest(float px, float py)
 
 int DesktopIcons::FenceAt(float px, float py) const
 {
-    if (m_style == 1) return -1;
+    if (m_style == 1 || m_hidden) return -1;
     for (int i = (int)m_fences.size() - 1; i >= 0; --i) {
         const IconFence& fn = m_fences[i];
         if ((fn.items.empty() && !fn.custom) || fn.w <= 0.0f) continue;
-        const float hh = fn.collapsed ? (float)m_titleH + 4.0f : fn.h;
+        const bool rolled = fn.collapsed && i == m_roll;
+        const float hh = (fn.collapsed && !rolled) ? (float)m_titleH + 4.0f : fn.h;
         if (px >= fn.x && px <= fn.x + fn.w && py >= fn.y && py <= fn.y + hh) return i;
     }
     return -1;
@@ -2484,7 +3133,7 @@ void DesktopIcons::TidyFence(int idx)
 
 int DesktopIcons::FenceTitleAt(float px, float py) const
 {
-    if (m_style == 1) return -1;
+    if (m_style == 1 || m_hidden) return -1;
     for (int i = 0; i < (int)m_fences.size(); ++i) {
         const IconFence& fn = m_fences[i];
         if ((fn.items.empty() && !fn.custom) || fn.w <= 0.0f) continue;
@@ -2495,12 +3144,12 @@ int DesktopIcons::FenceTitleAt(float px, float py) const
 
 int DesktopIcons::FenceCornerAt(float px, float py) const
 {
-    if (m_style == 1) return -1;
+    if (m_style == 1 || m_hidden) return -1;
     const float k = 20.0f;
     for (int i = 0; i < (int)m_fences.size(); ++i) {
         const IconFence& fn = m_fences[i];
         if ((fn.items.empty() && !fn.custom) || fn.w <= 0.0f) continue;
-        if (fn.locked || fn.collapsed) continue;
+        if (fn.locked || (fn.collapsed && i != m_roll)) continue;
         if (px >= fn.x + fn.w - k && px <= fn.x + fn.w &&
             py >= fn.y + fn.h - k && py <= fn.y + fn.h) return i;
     }
@@ -2510,7 +3159,7 @@ int DesktopIcons::FenceCornerAt(float px, float py) const
 // 标题条上的小按钮：1 = 缩小/展开（左侧箭头），2 = 锁定/解锁
 int DesktopIcons::FenceButtonAt(float px, float py) const
 {
-    if (m_style == 1) return -1;
+    if (m_style == 1 || m_hidden) return -1;
     for (int i = (int)m_fences.size() - 1; i >= 0; --i) {
         const IconFence& fn = m_fences[i];
         if ((fn.items.empty() && !fn.custom) || fn.w <= 0.0f) continue;
@@ -2557,6 +3206,7 @@ void DesktopIcons::ToggleFenceLock(int idx)
 void DesktopIcons::ToggleFenceCollapse(int idx)
 {
     if (idx < 0 || idx >= (int)m_fences.size()) return;
+    if (m_native) return;          // 真图标模式：藏不住 explorer 的图标，「缩小」不可用
     m_fences[idx].collapsed = !m_fences[idx].collapsed;
     LayoutFences();
     SaveMap();
@@ -2566,8 +3216,30 @@ void DesktopIcons::SetFenceViewMode(int idx, int mode)
 {
     if (idx < 0 || idx >= (int)m_fences.size()) return;
     const int m = (mode == 1) ? 1 : 0;
+    if (m_native && m == 1) return;   // 真图标没法压成紧凑列表（30px 行距会和 101px 图标格打架）
     if (m_fences[idx].viewMode == m) return;
     m_fences[idx].viewMode = m;
+    LayoutFences();
+    SaveMap();
+}
+
+void DesktopIcons::SetFenceSort(int idx, int key, int descMode)
+{
+    if (idx < 0 || idx >= (int)m_fences.size()) return;
+    IconFence& fn = m_fences[idx];
+    if (descMode == 1) {
+        // 显式切换升降序（菜单「降序排列」）：没有排序键时按名称降序起步
+        if (fn.sortKey < 0) fn.sortKey = 0;
+        fn.sortDesc = !fn.sortDesc;
+    } else if (key < 0) {
+        fn.sortKey = -1;
+        fn.sortDesc = false;
+    } else if (fn.sortKey == key) {
+        fn.sortDesc = !fn.sortDesc;      // 再点同一个键：升/降序互换
+    } else {
+        fn.sortKey = key;
+        fn.sortDesc = false;             // 换了键：从升序开始
+    }
     LayoutFences();
     SaveMap();
 }
@@ -2587,11 +3259,13 @@ void DesktopIcons::DissolveFence(int idx)
 {
     if (idx < 0 || idx >= (int)m_fences.size()) return;
     if (m_dragFence == idx) { m_dragFence = -1; m_dragMode = 0; }
+    ClearPortalItems();                     // 门户映射项是只读显示项，跟着框一起消失
     for (auto& it : m_items) {
         if (it.group == idx) { it.group = -1; it.manual = false; it.selected = false; it.dragging = false; }
         else if (it.group > idx) --it.group;
     }
     m_fences.erase(m_fences.begin() + idx);
+    ScanPortals();                          // 其余门户挂在新的框下标上
     LayoutFences();
     if (m_style == 1) ArrangeMacAll();
     else if (m_autoLoose) ArrangeLoose();
@@ -2604,10 +3278,40 @@ void DesktopIcons::FenceMoveTo(float px, float py)
     IconFence& fn = m_fences[m_dragFence];
     if (fn.locked) return;
     fn.custom = true;
-    const float west = (m_workW > 0.0f) ? m_workW : (float)m_screenW;
-    const float hest = (m_workH > 0.0f) ? m_workH : (float)m_screenH;
-    fn.x = ClampF(px - m_grabDX, 0.0f, std::max(0.0f, (float)m_workL + (float)west - fn.w));
-    fn.y = ClampF(py - m_grabDY, 0.0f, std::max(0.0f, (float)m_workT + (float)hest - fn.h));
+    const float workL = (m_workW > 0.0f) ? (float)m_workL : 0.0f;
+    const float workT = (m_workH > 0.0f) ? (float)m_workT : 0.0f;
+    const float workW = (m_workW > 0.0f) ? (float)m_workW : (float)m_screenW;
+    const float workH = (m_workH > 0.0f) ? (float)m_workH : (float)m_screenH;
+    float nx = ClampF(px - m_grabDX, workL, std::max(workL, workL + workW - fn.w));
+    float ny = ClampF(py - m_grabDY, workT, std::max(workT, workT + workH - fn.h));
+    // 对齐吸附（8px）：贴屏幕/工作区边缘、对齐其它框的左右/上下边、或与其它框保持 8px 间距
+    const float S = 8.0f;
+    std::vector<float> xs, ys;
+    xs.push_back(workL); xs.push_back(workL + workW - fn.w);
+    ys.push_back(workT); ys.push_back(workT + workH - fn.h);
+    for (int i = 0; i < (int)m_fences.size(); ++i) {
+        if (i == m_dragFence) continue;
+        const IconFence& o = m_fences[i];
+        if ((o.items.empty() && !o.custom) || o.w <= 0.0f) continue;
+        const float oh = o.collapsed ? (float)m_titleH + 4.0f : o.h;
+        xs.push_back(o.x); xs.push_back(o.x + o.w - fn.w);
+        xs.push_back(o.x + o.w + 8.0f); xs.push_back(o.x - fn.w - 8.0f);
+        ys.push_back(o.y); ys.push_back(o.y + oh - fn.h);
+        ys.push_back(o.y + oh + 8.0f); ys.push_back(o.y - fn.h - 8.0f);
+    }
+    auto snapTo = [&](float v, const std::vector<float>& lines) {
+        float best = v, bd = S + 0.01f;
+        for (float l : lines) {
+            const float d = std::fabs(v - l);
+            if (d < bd) { bd = d; best = l; }
+        }
+        return best;
+    };
+    nx = ClampF(snapTo(nx, xs), workL, std::max(workL, workL + workW - fn.w));
+    ny = ClampF(snapTo(ny, ys), workT, std::max(workT, workT + workH - fn.h));
+    fn.x = nx;
+    fn.y = ny;
+    // 真桌面已关闭 explorer 吸附，拖动时不再按格点整格跳（与自绘模式一致连续跟随，松手由 LayoutFences 落位）
     LayoutFences();
 }
 
@@ -2617,14 +3321,44 @@ void DesktopIcons::FenceResizeTo(float px, float py)
     IconFence& fn = m_fences[m_dragFence];
     if (fn.locked || fn.collapsed) return;
     fn.custom = true;
-    const float west = (m_workW > 0.0f) ? m_workW : (float)m_screenW;
-    const float hest = (m_workH > 0.0f) ? m_workH : (float)m_screenH;
-    fn.w = ClampF(fn.w + (px - m_grabDX), (float)(m_pad * 2 + m_cellW),
-                  std::max((float)(m_pad * 2 + m_cellW), (float)m_workL + west - fn.x));
-    fn.h = ClampF(fn.h + (py - m_grabDY), (float)(m_titleH + m_pad + m_cellH + 4),
-                  std::max((float)(m_titleH + m_pad + m_cellH + 4), (float)m_workT + hest - fn.y));
+    const float workL = (m_workW > 0.0f) ? (float)m_workL : 0.0f;
+    const float workT = (m_workH > 0.0f) ? (float)m_workT : 0.0f;
+    const float workW = (m_workW > 0.0f) ? (float)m_workW : (float)m_screenW;
+    const float workH = (m_workH > 0.0f) ? (float)m_workH : (float)m_screenH;
+    const float minW = (float)(m_pad * 2 + m_cellW);
+    const float minH = (float)m_titleH + CellTopGap() + (float)m_cellH + CellBotGap();
+    float nw = ClampF(fn.w + (px - m_grabDX), minW, std::max(minW, workL + workW - fn.x));
+    float nh = ClampF(fn.h + (py - m_grabDY), minH, std::max(minH, workT + workH - fn.y));
+    // 右/下边对齐吸附（8px）：贴工作区边缘或对齐其它框的边/间距
+    const float S = 8.0f;
+    std::vector<float> xs, ys;
+    xs.push_back(workL + workW);
+    ys.push_back(workT + workH);
+    for (int i = 0; i < (int)m_fences.size(); ++i) {
+        if (i == m_dragFence) continue;
+        const IconFence& o = m_fences[i];
+        if ((o.items.empty() && !o.custom) || o.w <= 0.0f) continue;
+        const float oh = o.collapsed ? (float)m_titleH + 4.0f : o.h;
+        xs.push_back(o.x - 8.0f); xs.push_back(o.x + o.w);
+        ys.push_back(o.y - 8.0f); ys.push_back(o.y + oh);
+    }
+    auto snapEdge = [&](float edge, const std::vector<float>& lines) {
+        float best = edge, bd = S + 0.01f;
+        for (float l : lines) {
+            const float d = std::fabs(edge - l);
+            if (d < bd) { bd = d; best = l; }
+        }
+        return best;
+    };
+    const float rx = snapEdge(fn.x + nw, xs);
+    const float ry = snapEdge(fn.y + nh, ys);
+    if (rx - fn.x >= minW) nw = std::min(rx - fn.x, std::max(minW, workL + workW - fn.x));
+    if (ry - fn.y >= minH) nh = std::min(ry - fn.y, std::max(minH, workT + workH - fn.y));
+    fn.w = nw;
+    fn.h = nh;
     m_grabDX = px;
     m_grabDY = py;
+    // 真桌面已关闭 explorer 吸附，缩放连续跟随（尺寸变化由 LayoutFences 按整列/整行重算）
     LayoutFences();
 }
 
@@ -2669,13 +3403,47 @@ void DesktopIcons::OnResize(int screenW, int screenH)
 
 // ---------------------------------------------------------------- 交互
 
-int DesktopIcons::HitTest(float px, float py) const
+void DesktopIcons::FenceTitleRect(int idx, RECT& out) const
 {
+    if (idx < 0 || idx >= (int)m_fences.size()) { SetRectEmpty(&out); return; }
+    const IconFence& fn = m_fences[idx];
+    out.left   = (LONG)fn.x;
+    out.top    = (LONG)fn.y;
+    out.right  = (LONG)(fn.x + fn.w);
+    out.bottom = (LONG)(fn.y + (float)m_titleH);
+}
+
+void DesktopIcons::FenceRect(int idx, RECT& out) const
+{
+    if (idx < 0 || idx >= (int)m_fences.size()) { SetRectEmpty(&out); return; }
+    const IconFence& fn = m_fences[idx];
+    out.left   = (LONG)fn.x;
+    out.top    = (LONG)fn.y;
+    out.right  = (LONG)(fn.x + fn.w);
+    out.bottom = (LONG)(fn.y + (fn.collapsed ? (float)m_titleH : fn.h));
+}
+
+// 真桌面把图标拖进/拖出框之后，把归属同步过来（Fences 语义：只记归属，不动文件）
+void DesktopIcons::SetItemFence(int idx, int fenceIdx, float px, float py)
+{
+    if (idx < 0 || idx >= (int)m_items.size()) return;
+    if (fenceIdx >= 0) {
+        if (fenceIdx >= (int)m_fences.size()) return;
+        if (m_items[idx].group == fenceIdx) return;
+        MoveItemToGroup(idx, fenceIdx);
+    } else {
+        if (m_items[idx].group < 0) return;
+        DetachIcon(idx, px, py);
+    }
+}
+
+int DesktopIcons::HitTest(float px, float py) const
+{    if (m_native || m_hidden) return -1;   // 桌面分层：图标是 explorer 的真图标，点击不该由我们接管
     for (int i = 0; i < (int)m_items.size(); ++i) {
         const DeskIcon& it = m_items[i];
         if (m_style == 0 && it.group >= 0 && it.group < (int)m_fences.size()) {
             const IconFence& fn = m_fences[it.group];
-            if (fn.collapsed) continue;                 // 折叠框里的图标不响应
+            if (fn.collapsed && it.group != m_roll) continue;   // 折叠框里的图标不响应（悬停展开时除外）
             // 超出格子可视区域（滚动到外面）的图标不参与命中
             const float clipTop = fn.y + (float)m_titleH + 2.0f;
             const float clipBot = fn.y + fn.h - 2.0f;
@@ -2695,65 +3463,91 @@ int DesktopIcons::HitTest(float px, float py) const
 
 void DesktopIcons::BeginDrag(int idx, float px, float py)
 {
+    if (m_native) return;
     if (idx < 0 || idx >= (int)m_items.size()) return;
-    DeskIcon& it = m_items[idx];
-    it.dragging = true;
-    it.dragDX = px - it.x;
-    it.dragDY = py - it.y;
+    if (m_items[idx].portal) return;   // 文件夹门户里的项目只读映射，不支持拖进/拖出框
+    for (auto& it : m_items) it.dragging = false;
+    // 多选状态下按住任一已选中的图标 → 整组一起拖（保持相互位置）；否则只拖按下的那个
+    const bool batch = m_items[idx].selected && SelectedCount() > 1;
+    if (batch) {
+        for (auto& it : m_items) {
+            if (!it.selected || it.portal) continue;
+            it.dragging = true;
+            it.dragDX = px - it.x;
+            it.dragDY = py - it.y;
+        }
+    } else {
+        DeskIcon& it = m_items[idx];
+        it.dragging = true;
+        it.dragDX = px - it.x;
+        it.dragDY = py - it.y;
+    }
 }
 
 void DesktopIcons::DragTo(float px, float py)
 {
+    const float maxX = (float)m_screenW - m_cellW;
+    const float maxY = (float)m_screenH - m_cellH;
     for (auto& it : m_items) {
         if (!it.dragging) continue;
-        it.x = px - it.dragDX;
-        it.y = py - it.dragDY;
+        it.x = ClampF(px - it.dragDX, 0.0f, maxX > 0.0f ? maxX : 0.0f);
+        it.y = ClampF(py - it.dragDY, 0.0f, maxY > 0.0f ? maxY : 0.0f);
     }
 }
 
 int DesktopIcons::EndDrag(float px, float py)
 {
-    int idx = -1;
+    std::vector<int> dragged;
+    for (int i = 0; i < (int)m_items.size(); ++i)
+        if (m_items[i].dragging) dragged.push_back(i);
+    if (dragged.empty()) return -1;
+    const int idx = dragged[0];
     bool changedGroup = false;
 
-    for (int i = 0; i < (int)m_items.size(); ++i) {
-        DeskIcon& it = m_items[i];
-        if (!it.dragging) continue;
-        it.dragging = false;
-        idx = i;
-
-        if (m_style == 1) {
-            // macOS 方式：吸附到与 ArrangeMacAll 完全一致的「右侧起列」网格。
-            // 之前这里用左侧起点 L+m_marginX，和布局时的右侧起点 L+W-m_marginX 不一致，
-            // 导致每次点击（BeginDrag→EndDrag，即使没真的拖动）都会把图标重吸到错误格子而漂移。
-            float L = 0, T = 0, W = (float)m_screenW, H = (float)m_screenH;
-            GetWorkArea(L, T, W, H);
-            T += m_topInset;
-            H -= m_topInset;
-            if (m_dockOn) H -= 112.0f;
-            const float right = L + W - m_marginX;
+    if (m_style == 1) {
+        // macOS 方式：吸附到与 ArrangeMacAll 完全一致的「右侧起列」网格。
+        // 之前这里用左侧起点 L+m_marginX，和布局时的右侧起点 L+W-m_marginX 不一致，
+        // 导致每次点击（BeginDrag→EndDrag，即使没真的拖动）都会把图标重吸到错误格子而漂移。
+        float L = 0, T = 0, W = (float)m_screenW, H = (float)m_screenH;
+        GetWorkArea(L, T, W, H);
+        T += m_topInset;
+        H -= m_topInset;
+        if (m_dockOn) H -= 112.0f;
+        const float right = L + W - m_marginX;
+        for (int i : dragged) {
+            DeskIcon& it = m_items[i];
+            it.dragging = false;
             const float gx = right - floorf((right - it.x) / m_cellW + 0.5f) * m_cellW;
             const float gy = T + m_marginY + floorf((it.y - (T + m_marginY)) / m_cellH + 0.5f) * m_cellH;
             it.x = ClampF(gx, L, L + W - m_cellW);
             it.y = ClampF(gy, T, T + H - m_cellH);
-            break;
+            it.hasPos = true;
         }
+        LayoutFences();
+        if (changedGroup) SaveMap();
+        return idx;
+    }
 
-        const int f = FenceAt(px, py);
+    // 松手位置落在哪个整理框：整组一起进/出该框（框外就是散放到桌面）
+    const int f = FenceAt(px, py);
+    for (int i : dragged) {
+        DeskIcon& it = m_items[i];
+        it.dragging = false;
         if (f >= 0) {
             if (f != it.group) { it.group = f; it.manual = true; changedGroup = true; }
         } else {
             // 落在框外 → 直接摆在桌面上
             it.group  = -1;
             it.manual = true;
+            it.hasPos = true;
             changedGroup = true;
         }
-        break;
     }
 
-    if (m_style == 0 && idx >= 0 && m_items[idx].group < 0 && !m_autoLoose) {
-        // 手动模式：吸附到最近的空格子，不让图标叠在一起
-        PlaceLooseAt(idx, px, py);
+    if (m_style == 0 && !m_autoLoose) {
+        // 手动模式：吸附到最近的空格子，不让图标叠在一起（多选则逐个找相邻空位）
+        for (int i : dragged)
+            if (m_items[i].group < 0) PlaceLooseAt(i, px, py);
     }
     LayoutFences();
     if (changedGroup) SaveMap();
@@ -2766,10 +3560,20 @@ std::wstring DesktopIcons::ItemPath(int idx) const
     return m_items[(size_t)idx].path;
 }
 
-void DesktopIcons::Launch(int idx) const
+void DesktopIcons::Launch(int idx)
 {
     if (idx < 0 || idx >= (int)m_items.size()) return;
-    EnqueueOpenAsync(m_items[(size_t)idx].path);
+    DeskIcon& it = m_items[idx];
+    if (it.portal && it.isFolder && it.group >= 0 && it.group < (int)m_fences.size() &&
+        !m_fences[it.group].portalPath.empty()) {
+        // 文件夹门户里双击子文件夹：在门户内向下浏览（像资源管理器一样），不是弹出一个窗口
+        m_fences[it.group].portalView = it.path;
+        ScanPortals();
+        LayoutFences();
+        SaveMap();
+        return;
+    }
+    EnqueueOpenAsync(it.path);
 }
 
 // ---------------------------------------------------------------- 多选 / 框选 / 删除 / 新建 / 滚动 / 同步
@@ -2810,10 +3614,13 @@ int DesktopIcons::FirstSelected() const
 
 bool DesktopIcons::BeginMarquee(float px, float py)
 {
+    if (m_native) return false;   // 框选交还 explorer
     m_mqActive = true;
     m_mqAdd = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     m_mqX0 = m_mqX1 = px;
     m_mqY0 = m_mqY1 = py;
+    // 从空白处起拖：如果框选没碰到任何图标，松手就按这个矩形新建整理框
+    m_mqCreate = (m_style == 0 && FenceAt(px, py) < 0 && HitTest(px, py) < 0);
     return true;
 }
 
@@ -2828,6 +3635,8 @@ bool DesktopIcons::EndMarquee(bool add)
 {
     if (!m_mqActive) return false;
     m_mqActive = false;
+    const bool wantCreate = m_mqCreate;
+    m_mqCreate = false;
     float x0 = std::min(m_mqX0, m_mqX1), x1 = std::max(m_mqX0, m_mqX1);
     float y0 = std::min(m_mqY0, m_mqY1), y1 = std::max(m_mqY0, m_mqY1);
     if (x1 - x0 < 3.0f && y1 - y0 < 3.0f) {        // 只是点了一下空白：清空选择
@@ -2841,7 +3650,7 @@ bool DesktopIcons::EndMarquee(bool add)
         // 折叠/滚出视野的跳过
         if (m_style == 0 && it.group >= 0 && it.group < (int)m_fences.size()) {
             const IconFence& fn = m_fences[it.group];
-            if (fn.collapsed) continue;
+            if (fn.collapsed && it.group != m_roll) continue;
             if (it.y + (float)m_cellH <= fn.y + (float)m_titleH + 2.0f || it.y >= fn.y + fn.h - 2.0f) continue;
         }
         const float ix0 = it.x, iy0 = it.y;
@@ -2850,6 +3659,11 @@ bool DesktopIcons::EndMarquee(bool add)
             it.selected = true;
             any = true;
         }
+    }
+    // 空白起拖、没框到任何图标 → 按拖出的矩形新建整理框（Fences/PecoFence 的「拖出栅栏」交互）
+    if (!any && wantCreate && (x1 - x0) >= 90.0f && (y1 - y0) >= 70.0f) {
+        AddFenceRect(x0, y0, x1 - x0, y1 - y0);
+        return true;
     }
     return any;
 }
@@ -2867,11 +3681,22 @@ void DesktopIcons::DrawMarqueeOverlay(Renderer& r)
     if (!m_mqActive) return;
     float x, y, w, h;
     MarqueeRect(x, y, w, h);
-    r.DrawRect(x, y, w, h, 0.30f, 0.62f, 1.0f, 0.16f);
-    r.DrawRect(x, y, w, 1.0f, 0.55f, 0.82f, 1.0f, 0.85f);
-    r.DrawRect(x, y + h - 1.0f, w, 1.0f, 0.55f, 0.82f, 1.0f, 0.85f);
-    r.DrawRect(x, y, 1.0f, h, 0.55f, 0.82f, 1.0f, 0.85f);
-    r.DrawRect(x + w - 1.0f, y, 1.0f, h, 0.55f, 0.82f, 1.0f, 0.85f);
+    bool create = m_mqCreate && w >= 90.0f && h >= 70.0f;
+    if (create) {
+        // 矩形里碰到任何图标就变成普通框选
+        for (const auto& it : m_items) {
+            if (it.x < x + w && it.x + (float)m_cellW > x &&
+                it.y < y + h && it.y + (float)m_cellH > y) { create = false; break; }
+        }
+    }
+    const float cr = create ? 0.45f : 0.30f, cg = create ? 0.85f : 0.62f, cb = 1.0f;
+    r.DrawRect(x, y, w, h, cr, cg, cb, 0.14f);
+    r.DrawRect(x, y, w, 1.0f, 0.65f, 0.88f, 1.0f, 0.90f);
+    r.DrawRect(x, y + h - 1.0f, w, 1.0f, 0.65f, 0.88f, 1.0f, 0.90f);
+    r.DrawRect(x, y, 1.0f, h, 0.65f, 0.88f, 1.0f, 0.90f);
+    r.DrawRect(x + w - 1.0f, y, 1.0f, h, 0.65f, 0.88f, 1.0f, 0.90f);
+    if (create && m_mqHint.srv)
+        r.DrawText(m_mqHint, x + 8.0f, y + h + 6.0f, 0.95f);
 }
 
 static bool DesktopIcons_IsRecycleName(const std::wstring& n)
@@ -2923,7 +3748,7 @@ int DesktopIcons::DeleteSelected()
 {
     std::vector<std::wstring> paths;
     for (const auto& it : m_items) {
-        if (!it.selected) continue;
+        if (!it.selected || it.portal) continue;   // 门户项目不属于桌面，不跟着删除键进回收站
         if (IsNamespacePath(it.path)) continue;
         paths.push_back(it.path);
     }
@@ -2936,6 +3761,7 @@ int DesktopIcons::DeleteSelected()
 bool DesktopIcons::DeleteAt(int idx)
 {
     if (idx < 0 || idx >= (int)m_items.size()) return false;
+    if (m_items[idx].portal) return false;
     if (IsNamespacePath(m_items[idx].path)) return false;
     std::vector<std::wstring> paths{ m_items[idx].path };
     if (!DesktopIcons_RecyclePaths(paths)) return false;
@@ -3003,11 +3829,38 @@ bool DesktopIcons::AddFenceAt(float px, float py)
     fn.name = nm;
     fn.custom = true;
     fn.w = (float)(m_pad * 2 + 3 * m_cellW);
-    fn.h = (float)(m_titleH + m_pad + 2 * m_cellH + 4);
+    fn.h = (float)m_titleH + CellTopGap() + 2 * m_cellH + CellBotGap();
     fn.x = ClampF(px - fn.w * 0.5f, (float)m_marginX, std::max((float)m_marginX, (float)m_screenW - fn.w - (float)m_marginX));
     fn.y = ClampF(py - fn.h * 0.5f, (float)(m_marginY + m_titleH), std::max((float)m_marginY, (float)m_screenH - fn.h - (float)m_marginY));
     if (m_dev)
         fn.title.Build(m_dev, fn.name.c_str(), 14, 240, 0, 0.92f, 0.98f, 1.0f, true, false);
+    m_fences.push_back(fn);
+    LayoutFences();
+    SaveMap();
+    return true;
+}
+
+bool DesktopIcons::AddFenceRect(float x, float y, float w, float h)
+{
+    float workL = 0, workT = 0, workW = (float)m_screenW, workH = (float)m_screenH;
+    GetWorkArea(workL, workT, workW, workH);
+    const float minW = (float)(m_pad * 2 + m_cellW);
+    const float minH = (float)m_titleH + CellTopGap() + (float)m_cellH + CellBotGap();
+    w = ClampF(w, minW, workW - m_marginX * 2);
+    h = ClampF(h, minH, workH - m_marginY * 2);
+    x = ClampF(x, workL + m_marginX, workL + workW - w - m_marginX);
+    y = ClampF(y, workT + m_marginY, workT + workH - h - m_marginY);
+    std::wstring nm = L"新格子";
+    for (int n = 2; GroupByName(nm) >= 0 && n < 500; ++n) {
+        wchar_t b[64] = {};
+        swprintf(b, 64, L"新格子 %d", n);
+        nm = b;
+    }
+    IconFence fn;
+    fn.name = nm;
+    fn.custom = true;
+    fn.x = x; fn.y = y; fn.w = w; fn.h = h;
+    if (m_dev) fn.title.Build(m_dev, nm.c_str(), 14, 240, 0, 0.92f, 0.98f, 1.0f, true, false);
     m_fences.push_back(fn);
     LayoutFences();
     SaveMap();
@@ -3026,7 +3879,7 @@ bool DesktopIcons::WheelAt(float px, float py, int delta)
     const int rowH = listView ? 30 : m_cellH;
     const int cols = listView ? 1 : std::max(1, (int)((fn.w - (float)(m_pad * 2)) / (float)m_cellW));
     const int rows = listView ? n : (n + cols - 1) / cols;
-    const int visRows = std::max(1, (int)((fn.h - (float)m_titleH - (float)m_pad - 4.0f) / (float)rowH));
+    const int visRows = std::max(1, (int)((fn.h - (float)m_titleH - CellTopGap() - CellBotGap()) / (float)rowH));
     const int maxScroll = std::max(0, (rows - visRows) * rowH);
     if (maxScroll <= 0) return false;
     int step = (delta / 120) * rowH;
@@ -3064,6 +3917,12 @@ unsigned long long DesktopIcons::CalcDeskSig()
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_PublicDesktop, 0, nullptr, &p)) && p) { pub = p; CoTaskMemFree(p); }
     mix((unsigned long long)scan(user));
     mix((unsigned long long)scan(pub));
+    // 文件夹门户：源目录内容变化也要触发重新同步（新增/删除/改名实时反映到桌面格子里）
+    for (const auto& fn : m_fences) {
+        if (fn.portalPath.empty()) continue;
+        std::wstring dir = fn.portalView.empty() ? fn.portalPath : fn.portalView;
+        mix((unsigned long long)scan(dir));
+    }
     return h;
 }
 
@@ -3258,26 +4117,36 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
     if (m_items.empty()) return;
     OnResize(screenW, screenH);
 
+    if (m_hidden) { m_roll = -1; return; }   // 双击桌面空白隐藏图标：框和自绘图标全部不画（真图标由 main 隐藏 explorer 列表）
     if (m_style == 1) { DrawMacIcons(r); DrawMarqueeOverlay(r); return; }
-
-    static const float kDots[8][3] = {
-        {0.36f, 0.78f, 1.00f},   // 文件夹
-        {0.42f, 0.92f, 0.72f},   // 快捷方式
-        {1.00f, 0.80f, 0.36f},   // 程序
-        {0.98f, 0.58f, 0.76f},   // 图片
-        {0.72f, 0.70f, 0.98f},   // 文档
-        {0.98f, 0.62f, 0.45f},   // 影音
-        {0.66f, 0.72f, 0.78f},   // 其他
-        {0.55f, 0.95f, 0.90f}    // 常用 / 自定义
-    };
 
     POINT mp = {};
     GetCursorPos(&mp);
     const float mx = (float)mp.x, my = (float)mp.y;
 
+    // 悬停卷起展开：鼠标移到折叠后的标题条（或展开区域）上就临时按完整高度画出来，移开自动收回
+    m_roll = -1;
+    for (int i = (int)m_fences.size() - 1; i >= 0; --i) {
+        const IconFence& f = m_fences[i];
+        if (!f.collapsed || f.w <= 0.0f || (f.items.empty() && !f.custom)) continue;
+        if (mx >= f.x - 2.0f && mx <= f.x + f.w + 2.0f && my >= f.y - 2.0f && my <= f.y + f.h + 2.0f) {
+            m_roll = i;
+            break;
+        }
+    }
+
     if ((int)m_order.size() != (int)m_fences.size()) {
         m_order.clear();
         for (int i = 0; i < (int)m_fences.size(); ++i) m_order.push_back(i);
+    }
+
+    // 毛玻璃卡片：此刻画面上只有壁纸（还没画任何图标/卡片），先拷出模糊背景备用
+    {
+        bool anyCard = false;
+        for (const auto& f : m_fences) {
+            if ((!f.items.empty() || f.custom) && f.w > 0.0f) { anyCard = true; break; }
+        }
+        if (anyCard) r.CaptureBlurBackdrop(2.2f);
     }
 
     for (int oi = 0; oi < (int)m_order.size(); ++oi) {
@@ -3287,44 +4156,67 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
         if ((fn.items.empty() && !fn.custom) || fn.w <= 0.0f) continue;
 
         const bool listView = (fn.viewMode == 1);
-        const float fh = fn.collapsed ? (float)m_titleH + 4.0f : fn.h;
+        const bool rolled = fn.collapsed && fi == m_roll;
+        const float fh = (fn.collapsed && !rolled) ? (float)m_titleH + 4.0f : fn.h;
         const bool locked = fn.locked;
 
-        // 底板 / 边框：普通为冷色玻璃；锁定后转为暖琥珀色描边作为状态提示
+        // ---- 腾讯桌面整理(DeskGo) 风格卡片 ----
+        // 1px 细白描边圆角矩形、内部透明（直接透出壁纸）；标题居中，无圆点、无标题底色、无分隔线；
+        // 缩小/锁定按钮平时隐藏，鼠标移到标题条上才浮现。
+        const float cardR = 8.0f;
+        const bool titleHot = (mx >= fn.x - 2.0f && mx <= fn.x + fn.w + 2.0f &&
+                               my >= fn.y - 2.0f && my <= fn.y + (float)m_titleH + 4.0f);
         if (locked) {
-            r.DrawRect(fn.x, fn.y, fn.w, fh, 0.14f, 0.11f, 0.06f, 0.34f);
-            const float br = 1.00f, bg = 0.78f, bb = 0.42f, ba = 0.38f;
-            r.DrawRect(fn.x, fn.y, fn.w, 1.0f, br, bg, bb, ba);
-            r.DrawRect(fn.x, fn.y + fh - 1.0f, fn.w, 1.0f, br, bg, bb, ba * 0.8f);
-            r.DrawRect(fn.x, fn.y, 1.0f, fh, br, bg, bb, ba * 0.8f);
-            r.DrawRect(fn.x + fn.w - 1.0f, fn.y, 1.0f, fh, br, bg, bb, ba * 0.8f);
+            // 锁定状态：同样毛玻璃底 + 暖琥珀色细边提示
+            r.DrawShadow(fn.x, fn.y + 1.5f, fn.w, fh, cardR, 14.0f, 0.10f);
+            if (r.BlurBackdropReady()) {
+                r.DrawGlassRoundRect(fn.x, fn.y, fn.w, fh, cardR,
+                                     1.0f, 1.0f, 1.0f, 0.16f,
+                                     0.94f, 0.97f, 1.0f, 0.08f,
+                                     1.0f, 1.0f, 0.80f, 0.44f, 0.46f);
+            } else {
+                r.DrawRoundRect(fn.x, fn.y, fn.w, fh, cardR,
+                                1.0f, 0.80f, 0.42f, 0.04f, 1.0f, 0.80f, 0.42f, 0.04f,
+                                1.0f, 1.0f, 0.80f, 0.42f, 0.42f);
+            }
+        } else if (fi == m_dropHi) {
+            // 拖动悬停在此格上：亮边走一圈 + 淡蓝底，提示「松手就归进这个格子」
+            r.DrawRoundRect(fn.x, fn.y, fn.w, fh, cardR,
+                            0.50f, 0.80f, 1.0f, 0.12f, 0.50f, 0.80f, 1.0f, 0.12f,
+                            2.0f, 0.62f, 0.90f, 1.0f, 0.95f);
         } else {
-            r.DrawRect(fn.x, fn.y, fn.w, fh, 0.03f, 0.10f, 0.15f, 0.30f);
-            r.DrawRect(fn.x, fn.y, fn.w, 1.0f, 0.55f, 0.86f, 1.0f, 0.22f);
-            r.DrawRect(fn.x, fn.y + fh - 1.0f, fn.w, 1.0f, 0.55f, 0.86f, 1.0f, 0.16f);
-            r.DrawRect(fn.x, fn.y, 1.0f, fh, 0.55f, 0.86f, 1.0f, 0.16f);
-            r.DrawRect(fn.x + fn.w - 1.0f, fn.y, 1.0f, fh, 0.55f, 0.86f, 1.0f, 0.16f);
+            // 毛玻璃卡片：柔和投影 + 真实模糊背景 + 白色染色渐变 + 细亮边；悬停/卷起展开时更实一些
+            r.DrawShadow(fn.x, fn.y + 1.5f, fn.w, fh, cardR, 14.0f, rolled ? 0.20f : 0.11f);
+            if (r.BlurBackdropReady()) {
+                r.DrawGlassRoundRect(fn.x, fn.y, fn.w, fh, cardR,
+                                     1.0f, 1.0f, 1.0f, rolled ? 0.26f : 0.16f,
+                                     0.94f, 0.97f, 1.0f, rolled ? 0.16f : 0.08f,
+                                     1.0f, 0.90f, 0.97f, 1.0f, (rolled || titleHot) ? 0.55f : 0.32f);
+            } else {
+                // 模糊背景不可用时退回普通半透明卡片
+                r.DrawRoundRect(fn.x, fn.y, fn.w, fh, cardR,
+                                1.0f, 1.0f, 1.0f, rolled ? 0.15f : 0.055f,
+                                1.0f, 1.0f, 1.0f, rolled ? 0.11f : 0.035f,
+                                1.0f, 0.86f, 0.94f, 1.0f, (rolled || titleHot) ? 0.42f : 0.20f);
+            }
         }
 
-        // 标题条
-        if (locked)
-            r.DrawRect(fn.x + 1.0f, fn.y + 1.0f, fn.w - 2.0f, (float)m_titleH - 2.0f, 0.20f, 0.15f, 0.07f, 0.50f);
-        else
-            r.DrawRect(fn.x + 1.0f, fn.y + 1.0f, fn.w - 2.0f, (float)m_titleH - 2.0f, 0.05f, 0.16f, 0.23f, 0.42f);
-        r.DrawRect(fn.x + 1.0f, fn.y + (float)m_titleH - 1.0f, fn.w - 2.0f, 1.0f,
-                   0.55f, 0.86f, 1.0f, locked ? 0.12f : 0.14f);
+        // 标题居中（DeskGo：白字居中于框顶，无彩色圆点）
+        if (fn.title.srv)
+            r.DrawText(fn.title, fn.x + (fn.w - (float)fn.title.w) * 0.5f,
+                       fn.y + ((float)m_titleH - (float)fn.title.h) * 0.5f, 0.96f);
 
-        // 标题条按钮：左「缩小/展开」（−/+），右「锁定」（锁形）
+        // 标题条按钮：仅悬停标题条时浮现（左「缩小/展开」−/+，右「锁定」锁形）
         const float btnCy = fn.y + (float)m_titleH * 0.5f;
-        const bool colHot = mx >= fn.x + 8.0f && mx <= fn.x + 26.0f &&
+        const bool colHot = titleHot && mx >= fn.x + 8.0f && mx <= fn.x + 26.0f &&
                             my >= fn.y + 4.0f && my <= fn.y + (float)m_titleH - 2.0f;
-        const bool lockHot = mx >= fn.x + 28.0f && mx <= fn.x + 48.0f &&
+        const bool lockHot = titleHot && mx >= fn.x + 28.0f && mx <= fn.x + 48.0f &&
                              my >= fn.y + 4.0f && my <= fn.y + (float)m_titleH - 2.0f;
 
         if (colHot)
             r.DrawRoundRect(fn.x + 8.0f, fn.y + 5.0f, 18.0f, 22.0f, 6.0f,
                             1.0f, 1.0f, 1.0f, 0.16f);
-        {
+        if (titleHot) {
             const float cx = fn.x + 17.0f;
             const float cr = fn.collapsed ? 0.62f : 0.80f;
             const float cg = fn.collapsed ? 0.90f : 0.84f;
@@ -3338,7 +4230,7 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
         if (lockHot)
             r.DrawRoundRect(fn.x + 28.0f, fn.y + 5.0f, 20.0f, 22.0f, 6.0f,
                             1.0f, 1.0f, 1.0f, 0.16f);
-        {
+        if (titleHot) {
             const float cx = fn.x + 38.0f;
             const float lr = locked ? 1.00f : (lockHot ? 0.95f : 0.74f);
             const float lg = locked ? 0.78f : (lockHot ? 0.95f : 0.80f);
@@ -3355,23 +4247,17 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
             }
         }
 
-        const float* dot = kDots[fi % 8];
-        r.DrawRoundRect(fn.x + 54.0f, fn.y + ((float)m_titleH - 7.0f) * 0.5f,
-                        7.0f, 7.0f, 3.5f, dot[0], dot[1], dot[2], 0.95f);
-        // 标题文字按贴图实际高度居中（原先固定 +7 会略偏下）
-        if (fn.title.srv)
-            r.DrawText(fn.title, fn.x + 66.0f,
-                       fn.y + ((float)m_titleH - fn.title.h) * 0.5f, 0.98f);
+        // 折叠（缩小）后只保留标题条（悬停展开时继续画内容）
+        if (fn.collapsed && !rolled) continue;
 
-        // 折叠（缩小）后只保留标题条
-        if (fn.collapsed) continue;
-
-        // 右下角抓手（可拖拽改大小；锁定时不显示）
-        if (!locked) {
+        // 右下角抓手（可拖拽改大小；锁定时不显示；平时隐藏，鼠标靠近右下角才浮现）
+        const bool gripHot = !locked && mx >= fn.x + fn.w - 28.0f && mx <= fn.x + fn.w + 2.0f &&
+                             my >= fn.y + fn.h - 28.0f && my <= fn.y + fn.h + 2.0f;
+        if (gripHot) {
             for (int k = 0; k < 3; ++k) {
                 const float s = 2.0f + k * 3.0f;
-                r.DrawRect(fn.x + fn.w - 6.0f - k * 4.0f, fn.y + fn.h - 6.0f, s, 2.0f, 0.75f, 0.92f, 1.0f, 0.30f);
-                r.DrawRect(fn.x + fn.w - 6.0f, fn.y + fn.h - 6.0f - k * 4.0f, 2.0f, s, 0.75f, 0.92f, 1.0f, 0.30f);
+                r.DrawRect(fn.x + fn.w - 6.0f - k * 4.0f, fn.y + fn.h - 6.0f, s, 2.0f, 0.75f, 0.92f, 1.0f, 0.42f);
+                r.DrawRect(fn.x + fn.w - 6.0f, fn.y + fn.h - 6.0f - k * 4.0f, 2.0f, s, 0.75f, 0.92f, 1.0f, 0.42f);
             }
         }
 
@@ -3380,12 +4266,13 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
         const int rowH = listView ? 30 : m_cellH;
         const int gCols = listView ? 1 : std::max(1, (int)((fn.w - (float)(m_pad * 2)) / (float)m_cellW));
         const int totalRows = listView ? nItems : (nItems + gCols - 1) / gCols;
-        const int visRows = std::max(1, (int)((fn.h - (float)m_titleH - (float)m_pad - 4.0f) / (float)rowH));
+        const int visRows = std::max(1, (int)((fn.h - (float)m_titleH - CellTopGap() - CellBotGap()) / (float)rowH));
         const int maxScroll = std::max(0, (totalRows - visRows) * rowH);
         const float clipTop = fn.y + (float)m_titleH + 2.0f;
         const float clipBot = fn.y + fh - 2.0f;
         r.SetClip(fn.x + 1.0f, clipTop, fn.w - 2.0f, clipBot - clipTop);
 
+        if (!m_native) {
         if (listView) {
             // 紧凑列表：每行 30px，小图标 + 名称，悬停整行浅色高亮
             for (int idx = 0; idx < nItems; ++idx) {
@@ -3433,6 +4320,7 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
                                it.y + iconH + 4.0f, 0.94f);
             }
         }
+        }
 
         r.ClearClip();
 
@@ -3456,6 +4344,7 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
     // 散放在桌面上的图标（不属于任何框）
     for (const DeskIcon& it : m_items) {
         if (it.group >= 0 || !it.srv) continue;
+        if (m_native) break;   // 桌面分层：散放图标也是 explorer 的真图标，不再自绘
         const float iconW = 54.0f, iconH = 54.0f;
         const float ix = it.x + (m_cellW - iconW) * 0.5f;
         const float iy = it.y + 1.0f;
@@ -3477,6 +4366,7 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
 // 现代 macOS 风格图标：无整理框，大图标居中，白色标签带柔和暗影；悬停有浅色圆角高亮。
 void DesktopIcons::DrawMacIcons(Renderer& r)
 {
+    if (m_native) return;
     const float iconS = 64.0f;
 
     POINT mp = {};
@@ -3516,8 +4406,8 @@ void DesktopIcons::DrawMacIcons(Renderer& r)
 // ---------------------------------------------------------------- 桌面搜索框
 // macOS Spotlight 风格悬浮胶囊：顶部居中（有菜单栏时让开菜单栏），点击打开本地搜索窗。
 
-static const float kSbW = 322.0f;
-static const float kSbH = 40.0f;
+static const float kSbW = 256.0f;
+static const float kSbH = 42.0f;
 
 float DesktopIcons::SearchBoxX(int screenW) const
 {
@@ -3525,7 +4415,8 @@ float DesktopIcons::SearchBoxX(int screenW) const
         const float maxX = std::max(4.0f, (float)screenW - kSbW - 4.0f);
         return ClampF(m_sbX, 4.0f, maxX);
     }
-    return ((float)screenW - kSbW) * 0.5f;
+    if (m_style == 1) return ((float)screenW - kSbW) * 0.5f;
+    return std::max(4.0f, (float)screenW - kSbW - 12.0f);   // 对标腾讯桌面整理：默认放右下角
 }
 
 float DesktopIcons::SearchBoxY(int screenH) const
@@ -3553,6 +4444,16 @@ bool DesktopIcons::SearchBoxHitTest(float px, float py) const
     if (!m_searchBox) return false;
     const float x = SearchBoxX(m_screenW), y = SearchBoxY(m_screenH);
     return px >= x && px <= x + kSbW && py >= y && py <= y + kSbH;
+}
+
+bool DesktopIcons::SearchBoxRect(RECT& out) const
+{
+    out = {};
+    if (!m_searchBox) return false;
+    const float x = SearchBoxX(m_screenW), y = SearchBoxY(m_screenH);
+    out.left = (LONG)x; out.top = (LONG)y;
+    out.right = (LONG)(x + kSbW); out.bottom = (LONG)(y + kSbH);
+    return out.right > out.left && out.bottom > out.top;
 }
 
 void DesktopIcons::SetSearchBoxOn(bool on)
@@ -3614,43 +4515,33 @@ void DesktopIcons::DrawSearchBox(Renderer& r, int screenW, int screenH)
     const float mx = (float)mp.x, my = (float)mp.y;
     const bool hot = m_sbDrag || (mx >= x && mx <= x + w && my >= y && my <= y + h);
 
-    // 柔和投影 + 毛玻璃胶囊（上亮下暗）+ 1px 高光描边
-    r.DrawShadow(x, y + 3.0f, w, h - 4.0f, h * 0.5f, 22.0f, hot ? 0.34f : 0.24f);
-    r.DrawRoundRect(x, y, w, h, h * 0.5f,
-                    0.96f, 0.98f, 1.00f, hot ? 0.24f : 0.17f,
-                    0.70f, 0.79f, 0.93f, hot ? 0.18f : 0.12f,
-                    1.0f, 1.0f, 1.0f, hot ? 0.46f : 0.28f);
-    // 顶部内侧高光细线
-    r.DrawRoundRect(x + 16.0f, y + 1.5f, w - 32.0f, 1.0f, 0.5f,
-                    1.0f, 1.0f, 1.0f, hot ? 0.30f : 0.18f);
+    // 腾讯桌面整理(DeskGo) 风格：1px 细边圆角矩形、内部透明（无胶囊填充、无投影、无顶部高光）；
+    // 放大镜 + 占位文字作为一组水平居中，不显示快捷键提示。
+    const float rad = 6.0f;
+    r.DrawRoundRect(x, y, w, h, rad,
+                    1.0f, 1.0f, 1.0f, hot ? 0.05f : 0.0f,
+                    1.0f, 1.0f, 1.0f, hot ? 0.05f : 0.0f,
+                    1.0f, 0.82f, 0.88f, 0.98f, hot ? 0.36f : 0.20f);
 
-    // 放大镜图标：圆环 + 斜向手柄
-    const float cx = x + 23.0f, cy = y + h * 0.5f;
-    r.DrawRoundRect(cx - 6.0f, cy - 6.0f, 11.5f, 11.5f, 5.75f,
-                    0.82f, 0.88f, 0.96f, 0.0f,
-                    0.82f, 0.88f, 0.96f, 0.0f,
-                    1.7f, 0.88f, 0.93f, 1.0f, hot ? 0.98f : 0.82f);
+    // 放大镜图标（16px 视觉尺寸）+ 文字整体居中
+    const float iconW = 20.0f, gap = 8.0f;
+    const float tw = m_sbText.srv ? (float)m_sbText.w : 0.0f;
+    const float total = iconW + (tw > 0.0f ? gap + tw : 0.0f);
+    const float sx = x + (w - total) * 0.5f;
+    const float cy = y + h * 0.5f;
+    const float gx = sx + 2.0f, gy = cy - 2.0f;      // 镜片圆心
+    r.DrawRoundRect(gx - 6.0f, gy - 6.5f, 12.0f, 12.0f, 6.0f,
+                    0.86f, 0.92f, 1.0f, 0.0f,
+                    0.86f, 0.92f, 1.0f, 0.0f,
+                    1.6f, 0.86f, 0.92f, 1.0f, hot ? 0.98f : 0.86f);
     for (int k = 0; k < 4; ++k) {
-        const float s = 2.0f - k * 0.25f;
-        r.DrawRoundRect(cx + 3.2f + k * 1.15f, cy + 3.2f + k * 1.15f, s, s, s * 0.5f,
-                        0.88f, 0.93f, 1.0f, hot ? 0.98f : 0.82f);
+        const float s = 2.2f - k * 0.28f;
+        r.DrawRoundRect(gx + 3.4f + k * 1.15f, gy + 3.4f + k * 1.15f, s, s, s * 0.5f,
+                        0.86f, 0.92f, 1.0f, hot ? 0.98f : 0.86f);
     }
 
-    // 占位文字
     if (m_sbText.srv) {
         const float ty = y + (h - (float)m_sbText.h) * 0.5f;
-        r.DrawText(m_sbText, x + 40.0f, ty, hot ? 0.86f : 0.72f);
-    }
-
-    // 右侧快捷键提示（键帽样式胶囊）
-    if (m_sbHint.srv) {
-        const float hw = (float)m_sbHint.w + 18.0f;
-        const float hh = 22.0f;
-        const float hx = x + w - 12.0f - hw;
-        const float hy = y + (h - hh) * 0.5f;
-        r.DrawRoundRect(hx, hy, hw, hh, 6.0f,
-                        1.0f, 1.0f, 1.0f, 0.10f, 1.0f, 1.0f, 1.0f, 0.06f,
-                        1.0f, 1.0f, 1.0f, 1.0f, 0.22f);
-        r.DrawText(m_sbHint, hx + 9.0f, hy + (hh - (float)m_sbHint.h) * 0.5f, 0.78f);
+        r.DrawText(m_sbText, sx + iconW + gap, ty, hot ? 0.95f : 0.90f);
     }
 }

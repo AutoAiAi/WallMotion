@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <ctime>
 #include <algorithm>
+#include <cmath>
 #include <thread>
 
 #pragma comment(lib, "comctl32.lib")
@@ -455,21 +456,78 @@ static RECT s_rcField = {}, s_rcList = {}, s_rcClose = {}, s_rcCard = {}, s_rcHe
 static RECT s_pillRect[9] = {};
 static int  s_col0 = 320;
 
-static void SetDark(HWND h)
+// ---------------------------------------------------------------- 浅色玻璃主题
+// 说明：试过 SetWindowCompositionAttribute(ACCENT_ENABLE_ACRYLICBLURBEHIND) 让窗口真亚克力透出壁纸，
+// 但亚克力窗口的红定向表面与 GDI 文字 / EDIT / ListView 子控件合成时文字会整片丢失（实测：子控件文字变透明/发白，
+// PrimeAlpha 之类的补丁也不稳定）。这里改为不透明绘制：整窗铺浅色渐变底，再叠半透明白色圆角卡片做「玻璃」层次，
+// 所有 GDI 文字与子控件都能稳定显示。
+
+// 圆角矩形（支持半透明填充/描边、抗锯齿）：画到 32bpp 预乘 DIB 再 AlphaBlend 到 dc。
+// 半透明元素叠在不透明浅色底上，得到柔和的毛玻璃层次。
+// 圆角矩形（支持半透明填充/描边，抗锯齿）：画到 32bpp 预乘 DIB 再 AlphaBlend 到 dc。
+// 半透明元素压在亚克力底上会透出模糊的背景色，得到“毛玻璃面板”的质感。
+static void BlendRound(HDC dc, const RECT& r, int rad, COLORREF fill, int fillAlpha,
+                       COLORREF border, int borderAlpha, int bw = 1)
 {
-    typedef HRESULT (WINAPI *PFN)(HWND, DWORD, LPCVOID, DWORD);
-    static PFN pfn = nullptr;
-    static bool tried = false;
-    if (!tried) {
-        tried = true;
-        HMODULE dw = LoadLibraryW(L"dwmapi.dll");
-        if (dw) pfn = (PFN)GetProcAddress(dw, "DwmSetWindowAttribute");
+    const int w = r.right - r.left, h = r.bottom - r.top;
+    if (w <= 0 || h <= 0) return;
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth       = w;
+    bi.bmiHeader.biHeight      = -h;
+    bi.bmiHeader.biPlanes      = 1;
+    bi.bmiHeader.biBitCount    = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!bmp || !bits) { if (bmp) DeleteObject(bmp); if (mem) DeleteDC(mem); return; }
+    HGDIOBJ old = SelectObject(mem, bmp);
+    memset(bits, 0, (size_t)w * h * 4);
+
+    const float fr = (float)GetRValue(fill), fg = (float)GetGValue(fill), fb = (float)GetBValue(fill);
+    const float br = (float)GetRValue(border), bg = (float)GetGValue(border), bb = (float)GetBValue(border);
+    const float radF = (float)rad;
+    const float cx = w * 0.5f, cy = h * 0.5f;
+    const float hx = std::max(0.0f, w * 0.5f - radF), hy = std::max(0.0f, h * 0.5f - radF);
+    const float fa = (float)fillAlpha / 255.0f, ba = (float)borderAlpha / 255.0f;
+    BYTE* p = (BYTE*)bits;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            float qx = fabsf((float)x + 0.5f - cx) - hx;
+            float qy = fabsf((float)y + 0.5f - cy) - hy;
+            if (qx < 0) qx = 0;
+            if (qy < 0) qy = 0;
+            const float dist = sqrtf(qx * qx + qy * qy) - radF;      // 负值在内部
+            float covO = 0.5f - dist;
+            if (covO <= 0) continue;
+            if (covO > 1) covO = 1;
+            float covI = 0.5f - (dist + (float)bw);
+            if (covI < 0) covI = 0;
+            if (covI > 1) covI = 1;
+            // 填充覆盖在「外」上，描边覆盖在「填充」上（都是 source-over 预乘合成）
+            float a = covO * fa;
+            float pr = fr * a, pg = fg * a, pb = fb * a;
+            const float a2 = (covO - covI) * ba;
+            if (a2 > 0.0f) {
+                pr = br * a2 + pr * (1.0f - a2);
+                pg = bg * a2 + pg * (1.0f - a2);
+                pb = bb * a2 + pb * (1.0f - a2);
+                a = a2 + a * (1.0f - a2);
+            }
+            if (a <= 0.0f) continue;
+            BYTE* q = p + ((size_t)y * w + x) * 4;
+            q[0] = (BYTE)(pb > 255 ? 255 : pb);
+            q[1] = (BYTE)(pg > 255 ? 255 : pg);
+            q[2] = (BYTE)(pr > 255 ? 255 : pr);
+            q[3] = (BYTE)(a * 255.0f > 255 ? 255 : a * 255.0f);
+        }
     }
-    if (!pfn) return;
-    BOOL one = TRUE;
-    pfn(h, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &one, sizeof(one));
-    DWORD corner = 2;                     // DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND
-    pfn(h, 33, &corner, sizeof(corner));
+    BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    AlphaBlend(dc, r.left, r.top, w, h, mem, 0, 0, w, h, bf);
+    SelectObject(mem, old);
+    DeleteObject(bmp);
+    DeleteDC(mem);
 }
 
 static void FillRound(HDC dc, const RECT& r, int rad, COLORREF fill, COLORREF border, int bw = 1)
@@ -610,7 +668,7 @@ static LRESULT CALLBACK EditProc(HWND h, UINT m, WPARAM w, LPARAM l)
             GetClientRect(h, &rc);
             HGDIOBJ of = SelectObject(dc, s_font);
             SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, RGB(112, 124, 146));
+            SetTextColor(dc, RGB(148, 163, 184));
             RECT rt = { 4, 0, rc.right - 4, rc.bottom };
             DrawTextW(dc, L"搜索本地文件、文件夹、程序…", -1, &rt,
                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -670,9 +728,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     switch (m) {
     case WM_CREATE: {
-        s_bg      = CreateSolidBrush(RGB(18, 21, 29));
-        s_bgEdit  = CreateSolidBrush(RGB(38, 44, 58));
-        s_bgPanel = CreateSolidBrush(RGB(22, 26, 36));
+        s_bg      = CreateSolidBrush(RGB(244, 248, 253));
+        s_bgEdit  = CreateSolidBrush(RGB(255, 255, 255));
+        s_bgPanel = CreateSolidBrush(RGB(241, 245, 249));
         s_font      = CreateFontW(-16, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
                                   CLEARTYPE_QUALITY, 0, L"Microsoft YaHei UI");
         s_fontT     = CreateFontW(-14, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
@@ -704,11 +762,11 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
                                  0, 0, 10, 10, h, (HMENU)ID_LIST, nullptr, nullptr);
         SendMessageW(s_list, WM_SETFONT, (WPARAM)s_fontT, TRUE);
         ListView_SetExtendedListViewStyle(s_list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_INFOTIP);
-        ListView_SetBkColor(s_list, RGB(22, 26, 36));
-        ListView_SetTextBkColor(s_list, RGB(22, 26, 36));
-        ListView_SetTextColor(s_list, RGB(230, 236, 246));
+        ListView_SetBkColor(s_list, RGB(255, 255, 255));
+        ListView_SetTextBkColor(s_list, RGB(255, 255, 255));
+        ListView_SetTextColor(s_list, RGB(30, 41, 59));
         if (s_imgs) ListView_SetImageList(s_list, s_imgs, LVSIL_SMALL);
-        SetWindowTheme(s_list, L"DarkMode_Explorer", nullptr);
+        SetWindowTheme(s_list, L"Explorer", nullptr);   // 浅色滚动条 / 默认浅色交互
         {
             LVCOLUMNW c = {};
             c.mask = LVCF_TEXT | LVCF_WIDTH;
@@ -741,20 +799,13 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
         GetClientRect(h, &rc);
         const int W = rc.right, H = rc.bottom;
 
-        // 纵向渐变背景（分带填充，无需额外图形库）
+        // 铺浅色渐变底（不透明：保证所有 GDI 文字/子控件正常显示），再在上面叠半透明圆角卡片
         {
-            const int bands = 64;
-            for (int i = 0; i < bands; ++i) {
-                const int y0 = H * i / bands, y1 = H * (i + 1) / bands;
-                const float t = (i + 0.5f) / (float)bands;
-                const int r = (int)(27.0f + (13.0f - 27.0f) * t);
-                const int g = (int)(31.0f + (15.0f - 31.0f) * t);
-                const int b = (int)(44.0f + (23.0f - 44.0f) * t);
-                HBRUSH br = CreateSolidBrush(RGB(r, g, b));
-                RECT lr = { 0, y0, W, y1 };
-                FillRect(dc, &lr, br);
-                DeleteObject(br);
-            }
+            TRIVERTEX v[2] = {};
+            v[0].x = 0; v[0].y = 0; v[0].Red = 0xF7 << 8; v[0].Green = 0xFA << 8; v[0].Blue = 0xFD << 8;
+            v[1].x = W; v[1].y = H; v[1].Red = 0xE6 << 8; v[1].Green = 0xEE << 8; v[1].Blue = 0xF9 << 8;
+            GRADIENT_RECT gr = { 0, 1 };
+            GradientFill(dc, v, 2, &gr, 1, GRADIENT_FILL_RECT_V);
         }
 
         SetBkMode(dc, TRANSPARENT);
@@ -762,7 +813,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
         // 顶栏：蓝色放大镜徽标 + 标题 + 说明
         {
             RECT lg = { 24, 16, 54, 46 };
-            FillRound(dc, lg, 9, RGB(52, 118, 245), RGB(92, 148, 255));
+            FillRound(dc, lg, 9, RGB(37, 99, 235), RGB(96, 165, 250));
             HPEN pen = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
             HPEN old = (HPEN)SelectObject(dc, pen);
             HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
@@ -774,11 +825,11 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
             DeleteObject(pen);
 
             HGDIOBJ of = SelectObject(dc, s_fontBold);
-            SetTextColor(dc, RGB(240, 245, 252));
+            SetTextColor(dc, RGB(23, 32, 46));
             RECT rt = { 64, 10, W - 60, 38 };
             DrawTextW(dc, L"本地搜索", -1, &rt, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             SelectObject(dc, s_fontSmall);
-            SetTextColor(dc, RGB(126, 140, 164));
+            SetTextColor(dc, RGB(82, 96, 118));
             RECT rs = { 65, 38, W - 60, 58 };
             DrawTextW(dc, L"桌面 · 文档 · 下载 · 图片 · 视频 · 应用程序", -1, &rs,
                       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -787,11 +838,11 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 
         // 关闭按钮（手绘 ×，避免字体缺字）
         if (s_hoverClose)
-            FillRound(dc, s_rcClose, 8, RGB(56, 64, 82), RGB(80, 90, 112));
+            BlendRound(dc, s_rcClose, 8, RGB(255, 255, 255), 190, RGB(255, 255, 255), 235);
         {
             const int cx = (s_rcClose.left + s_rcClose.right) / 2;
             const int cy = (s_rcClose.top + s_rcClose.bottom) / 2;
-            HPEN pen = CreatePen(PS_SOLID, 2, s_hoverClose ? RGB(255, 255, 255) : RGB(176, 188, 208));
+            HPEN pen = CreatePen(PS_SOLID, 2, s_hoverClose ? RGB(15, 23, 42) : RGB(71, 85, 105));
             HPEN old = (HPEN)SelectObject(dc, pen);
             MoveToEx(dc, cx - 5, cy - 5, nullptr);
             LineTo(dc, cx + 6, cy + 6);
@@ -801,13 +852,13 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
             DeleteObject(pen);
         }
 
-        // 搜索输入框：圆角胶囊 + 放大镜
+        // 搜索输入框：浅白圆角胶囊 + 放大镜（批复给 EDIT 的纯色底与胶囊内部一致）
         {
             const bool focus = (GetFocus() == s_edit);
-            FillRound(dc, s_rcField, 14, RGB(38, 44, 58),
-                      focus ? RGB(84, 140, 250) : RGB(66, 76, 98), focus ? 1 : 1);
+            FillRound(dc, s_rcField, 14, RGB(255, 255, 255),
+                      focus ? RGB(59, 130, 246) : RGB(214, 222, 233), 1);
             const int cx = s_rcField.left + 27, cy = s_rcField.top + 23;
-            HPEN pen = CreatePen(PS_SOLID, 2, RGB(150, 166, 192));
+            HPEN pen = CreatePen(PS_SOLID, 2, RGB(100, 116, 139));
             HPEN old = (HPEN)SelectObject(dc, pen);
             HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
             Ellipse(dc, cx - 7, cy - 7, cx + 5, cy + 5);
@@ -818,39 +869,38 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
             DeleteObject(pen);
         }
 
-        // 分类胶囊
+        // 分类胶囊（半透明玻璃片，透出底下的模糊背景）
         {
             HGDIOBJ of = SelectObject(dc, s_fontT);
             for (int i = 0; i < kPillCount; ++i) {
                 const bool active = (i == s_filter);
                 const bool hot = (i == s_hoverPill);
-                COLORREF fill = active ? RGB(50, 116, 244) : (hot ? RGB(44, 52, 70) : RGB(31, 37, 50));
-                COLORREF bord = active ? RGB(96, 150, 255) : (hot ? RGB(72, 84, 108) : RGB(48, 57, 74));
-                FillRound(dc, s_pillRect[i], 15, fill, bord);
+                if (active)
+                    BlendRound(dc, s_pillRect[i], 15, RGB(37, 99, 235), 235, RGB(255, 255, 255), 120);
+                else if (hot)
+                    BlendRound(dc, s_pillRect[i], 15, RGB(255, 255, 255), 215, RGB(255, 255, 255), 240);
+                else
+                    BlendRound(dc, s_pillRect[i], 15, RGB(255, 255, 255), 140, RGB(255, 255, 255), 205);
                 SetTextColor(dc, active ? RGB(255, 255, 255)
-                                        : (hot ? RGB(228, 235, 246) : RGB(166, 178, 198)));
+                                        : (hot ? RGB(15, 23, 42) : RGB(51, 65, 85)));
                 RECT r = s_pillRect[i];
                 DrawTextW(dc, kPillNames[i], -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
             SelectObject(dc, of);
         }
 
-        // 结果卡片（ListView 子窗口盖在中间）
-        FillRound(dc, s_rcCard, 12, RGB(22, 26, 36), RGB(50, 58, 78));
-        // 自绘深色表头：名称 / 位置 + 底部分隔线
+        // 结果卡片（浅白半透明玻璃面板；中间的 ListView 子窗口用同色纯色底）
+        BlendRound(dc, s_rcCard, 12, RGB(255, 255, 255), 235, RGB(203, 213, 225), 200);
+        // 表头：名称 / 位置 + 底部分隔线
         {
-            HBRUSH hb = CreateSolidBrush(RGB(28, 33, 46));
-            RECT hr = { s_rcCard.left + 1, s_rcCard.top + 1, s_rcCard.right - 1, s_rcList.top };
-            FillRect(dc, &hr, hb);
-            DeleteObject(hb);
-            HPEN pen = CreatePen(PS_SOLID, 1, RGB(46, 54, 72));
+            HPEN pen = CreatePen(PS_SOLID, 1, RGB(226, 232, 240));
             HPEN old = (HPEN)SelectObject(dc, pen);
             MoveToEx(dc, s_rcCard.left + 1, s_rcList.top - 1, nullptr);
             LineTo(dc, s_rcCard.right - 1, s_rcList.top - 1);
             SelectObject(dc, old);
             DeleteObject(pen);
             HGDIOBJ of = SelectObject(dc, s_fontSmall);
-            SetTextColor(dc, RGB(132, 146, 168));
+            SetTextColor(dc, RGB(100, 116, 139));
             RECT r0 = { s_rcList.left + 8, s_rcCard.top + 2, s_rcList.left + s_col0, s_rcList.top - 2 };
             DrawTextW(dc, L"名称", -1, &r0, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             RECT r1 = { s_rcList.left + s_col0 + 6, s_rcCard.top + 2, s_rcList.right - 4, s_rcList.top - 2 };
@@ -860,7 +910,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 
         // 底部状态栏
         {
-            HPEN pen = CreatePen(PS_SOLID, 1, RGB(42, 49, 64));
+            HPEN pen = CreatePen(PS_SOLID, 1, RGB(203, 213, 225));
             HPEN old = (HPEN)SelectObject(dc, pen);
             MoveToEx(dc, 24, H - 56, nullptr);
             LineTo(dc, W - 24, H - 56);
@@ -868,39 +918,31 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
             DeleteObject(pen);
 
             HGDIOBJ of = SelectObject(dc, s_fontSmall);
-            SetTextColor(dc, RGB(158, 172, 194));
+            SetTextColor(dc, RGB(51, 65, 85));
             RECT rl = { 24, H - 52, W - 280, H - 16 };
             DrawTextW(dc, s_status.c_str(), -1, &rl, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-            SetTextColor(dc, RGB(108, 120, 142));
+            SetTextColor(dc, RGB(100, 116, 139));
             RECT rr = { W - 290, H - 52, W - 24, H - 16 };
             DrawTextW(dc, L"Enter 打开 · 双击打开 · 右键更多", -1, &rr,
                       DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
             SelectObject(dc, of);
         }
 
-        // 外描边
-        {
-            HPEN pen = CreatePen(PS_SOLID, 1, RGB(58, 66, 86));
-            HPEN old = (HPEN)SelectObject(dc, pen);
-            HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
-            RoundRect(dc, 0, 0, W, H, 18, 18);
-            SelectObject(dc, ob);
-            SelectObject(dc, old);
-            DeleteObject(pen);
-        }
+        // 外描边（浅白高光细边，玻璃面板边缘）
+        BlendRound(dc, RECT{ 0, 0, W, H }, 18, RGB(255, 255, 255), 0, RGB(255, 255, 255), 200, 1);
         EndPaint(h, &ps);
         return 0;
     }
     case WM_CTLCOLOREDIT: {
         HDC dc = (HDC)w;
-        SetTextColor(dc, RGB(238, 243, 252));
-        SetBkColor(dc, RGB(38, 44, 58));
+        SetTextColor(dc, RGB(15, 23, 42));
+        SetBkColor(dc, RGB(255, 255, 255));
         return (LRESULT)s_bgEdit;
     }
     case WM_CTLCOLORSTATIC: {
         HDC dc = (HDC)w;
-        SetTextColor(dc, RGB(150, 165, 182));
-        SetBkColor(dc, RGB(18, 21, 29));
+        SetTextColor(dc, RGB(51, 65, 85));
+        SetBkColor(dc, RGB(244, 248, 253));
         return (LRESULT)s_bg;
     }
     case WM_MOUSEMOVE: {
@@ -945,6 +987,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_LBUTTONDOWN: {
         const POINT pt = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
         if (PtInRect(&s_rcClose, pt)) { DestroyWindow(h); return 0; }
+        if (PtInRect(&s_rcField, pt)) { SetFocus(s_edit); return 0; }
         for (int i = 0; i < kPillCount; ++i) {
             if (PtInRect(&s_pillRect[i], pt)) {
                 if (s_filter != i) {
@@ -986,8 +1029,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
             if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
                 const int row = (int)cd->nmcd.dwItemSpec;
                 const bool selected = (ListView_GetItemState(s_list, row, LVIS_SELECTED) & LVIS_SELECTED) != 0;
-                const COLORREF bg = selected ? RGB(44, 98, 208)
-                                             : ((row & 1) ? RGB(27, 32, 43) : RGB(22, 26, 36));
+                const COLORREF bg = selected ? RGB(219, 234, 254)
+                                             : ((row & 1) ? RGB(246, 249, 253) : RGB(255, 255, 255));
                 HBRUSH b = CreateSolidBrush(bg);
                 FillRect(cd->nmcd.hdc, &cd->nmcd.rc, b);
                 DeleteObject(b);
@@ -998,9 +1041,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
                 const int row = (int)cd->nmcd.dwItemSpec;
                 const bool selected = (ListView_GetItemState(s_list, row, LVIS_SELECTED) & LVIS_SELECTED) != 0;
                 if (cd->iSubItem == 1)
-                    cd->clrText = selected ? RGB(214, 226, 250) : RGB(134, 148, 170);
+                    cd->clrText = selected ? RGB(30, 64, 175) : RGB(100, 116, 139);
                 else
-                    cd->clrText = selected ? RGB(255, 255, 255) : RGB(230, 236, 246);
+                    cd->clrText = selected ? RGB(23, 58, 138) : RGB(30, 41, 59);
                 return CDRF_NEWFONT;
             }
             return CDRF_DODEFAULT;
@@ -1101,12 +1144,13 @@ static DWORD WINAPI ThreadProc(LPVOID)
     const int W = 760, H = 560;
     const int x = (GetSystemMetrics(SM_CXSCREEN) - W) / 2;
     const int y = (GetSystemMetrics(SM_CYSCREEN) - H) / 3;
+    // 必须带 WS_CLIPCHILDREN：否则父窗重绘（状态栏定时刷新等）会直接糊在 EDIT / ListView 子窗口上，
+    // 把占位提示和子控件背景整块盖成白色（实测）。
     HWND h = CreateWindowExW(WS_EX_TOOLWINDOW, L"DWFileSearchWnd", L"本地搜索",
-                             WS_POPUP | WS_VISIBLE, x, y, W, H,
+                             WS_POPUP | WS_CLIPCHILDREN, x, y, W, H,
                              nullptr, nullptr, wc.hInstance, nullptr);
     if (!h) { InterlockedExchange(&s_open, 0); CoUninitialize(); return 0; }
     s_wnd = h;
-    SetDark(h);
     // 圆角窗口区域（Win10 兜底；Win11 同时走 DWM 圆角）
     {
         HRGN rgn = CreateRoundRectRgn(0, 0, W + 1, H + 1, 18, 18);
@@ -1114,6 +1158,7 @@ static DWORD WINAPI ThreadProc(LPVOID)
     }
     ShowWindow(h, SW_SHOW);
     SetForegroundWindow(h);
+    SetFocus(s_edit);
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

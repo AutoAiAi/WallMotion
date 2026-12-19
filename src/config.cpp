@@ -107,6 +107,7 @@ bool LoadConfig(const std::wstring& path, Config& c)
         else if (!strcmp(key, "auto_wallpaper"))c.autoWallpaper = atoi(val) != 0;
         else if (!strcmp(key, "fps"))         { int v = atoi(val); c.fps = (v >= 15 && v <= 165) ? v : 30; }
         else if (!strcmp(key, "bg_scale"))    { int v = atoi(val); c.bgScale = (v >= 1 && v <= 4) ? v : 2; }
+        else if (!strcmp(key, "native_desktop")) c.nativeDesk = atoi(val) != 0;
     }
     fclose(f);
     return true;
@@ -131,5 +132,6 @@ void SaveConfig(const std::wstring& path, const Config& c)
     fprintf(f, "auto_wallpaper=%d\n", c.autoWallpaper ? 1 : 0);
     fprintf(f, "fps=%d\n", c.fps);
     fprintf(f, "bg_scale=%d\n", c.bgScale);
+    fprintf(f, "native_desktop=%d\n", c.nativeDesk ? 1 : 0);
     fclose(f);
 }

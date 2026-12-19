@@ -18,6 +18,7 @@ struct Config {
     bool  autoWallpaper = false; // 自动壁纸：每 30 秒自动切换一张联网精选美图（离线回退内置壁纸）
     int   fps         = 30;      // 壁纸目标帧率（24/30/60），只在桌面可见时才按这个跑
     int   bgScale     = 2;       // 程序化背景按 1/N 分辨率渲染再放大（1=全分辨率最高画质，2=默认半分辨率）
+    bool  nativeDesk  = false;   // 桌面分层：壁纸压到真图标之下，图标交还 explorer，自己只画栅栏/装饰
 };
 
 std::wstring ExeDir();

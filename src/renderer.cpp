@@ -217,6 +217,102 @@ bool Renderer::CreateCompositionSwap(HWND hwnd, int w, int h)
     return true;
 }
 
+// ---------------------------------------------------------------- 叠加层（Chrome 层）
+// 和壁纸共用一台设备、共用同一套贴图，只是多一条预乘 alpha 的合成交换链。
+// 这样 Dock / 菜单栏 / 搜索框可以画在"真桌面之上"，空白处真正透明，
+// 点击再靠窗口的 WM_NCHITTEST 返回 HTTRANSPARENT 穿透给桌面。
+bool Renderer::AttachOverlay(HWND hwnd, int w, int h)
+{
+    if (!m_device || !m_dcomp || !hwnd) return false;
+    ReleaseOverlay();
+
+    IDXGIDevice*  dxgiDev  = nullptr;
+    IDXGIAdapter* adapter  = nullptr;
+    IDXGIFactory2* factory = nullptr;
+    if (FAILED(m_device->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgiDev))) return false;
+    if (FAILED(dxgiDev->GetAdapter(&adapter))) { dxgiDev->Release(); return false; }
+    if (FAILED(adapter->GetParent(__uuidof(IDXGIFactory2), (void**)&factory))) {
+        adapter->Release(); dxgiDev->Release(); return false;
+    }
+
+    DXGI_SWAP_CHAIN_DESC1 sd = {};
+    sd.Width            = (UINT)(w > 0 ? w : 1);
+    sd.Height           = (UINT)(h > 0 ? h : 1);
+    sd.Format           = DXGI_FORMAT_R8G8B8A8_UNORM;
+    sd.SampleDesc.Count = 1;
+    sd.BufferUsage      = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    sd.BufferCount      = 2;
+    sd.Scaling          = DXGI_SCALING_STRETCH;
+    sd.SwapEffect       = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    sd.AlphaMode        = DXGI_ALPHA_MODE_PREMULTIPLIED;
+
+    HRESULT hr = factory->CreateSwapChainForComposition(m_device, &sd, nullptr, &m_ovSwap);
+    factory->Release(); adapter->Release(); dxgiDev->Release();
+    if (FAILED(hr) || !m_ovSwap) { m_ovSwap = nullptr; return false; }
+
+    if (FAILED(m_dcomp->CreateVisual(&m_ovVisual)) || !m_ovVisual) { ReleaseOverlay(); return false; }
+    m_ovVisual->SetContent(m_ovSwap);
+    if (FAILED(m_dcomp->CreateTargetForHwnd(hwnd, TRUE, &m_ovTarget)) || !m_ovTarget) {
+        ReleaseOverlay(); return false;
+    }
+    m_ovTarget->SetRoot(m_ovVisual);
+    m_dcomp->Commit();
+
+    ID3D11Texture2D* back = nullptr;
+    if (FAILED(m_ovSwap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back)) || !back) {
+        ReleaseOverlay(); return false;
+    }
+    hr = m_device->CreateRenderTargetView(back, nullptr, &m_ovRTV);
+    back->Release();
+    if (FAILED(hr)) { ReleaseOverlay(); return false; }
+
+    m_ovHwnd = hwnd;
+    return true;
+}
+
+void Renderer::ReleaseOverlay()
+{
+    if (m_inOverlay) { m_inOverlay = false; m_backRTV = m_savedRTV; m_savedRTV = nullptr; }
+    if (m_ovRTV)    { m_ovRTV->Release();    m_ovRTV = nullptr; }
+    if (m_ovTarget) { m_ovTarget->Release(); m_ovTarget = nullptr; }
+    if (m_ovVisual) { m_ovVisual->Release(); m_ovVisual = nullptr; }
+    if (m_ovSwap)   { m_ovSwap->Release();   m_ovSwap = nullptr; }
+    m_ovHwnd = nullptr;
+}
+
+void Renderer::BeginOverlay()
+{
+    if (!m_ovRTV || !m_ctx) return;
+    m_inOverlay = true;
+    m_savedRTV  = m_backRTV;
+    m_backRTV   = m_ovRTV;
+
+    ID3D11RenderTargetView* rtv = m_ovRTV;
+    m_ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    D3D11_VIEWPORT vp = { 0, 0, (float)m_w, (float)m_h, 0, 1 };
+    m_ctx->RSSetViewports(1, &vp);
+    m_ctx->RSSetState(m_raster);
+    const float clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };   // 预乘 alpha：全透明
+    m_ctx->ClearRenderTargetView(m_ovRTV, clear);
+    m_clipOn = false;
+}
+
+bool Renderer::EndOverlay()
+{
+    if (!m_inOverlay) return true;
+    m_inOverlay = false;
+
+    HRESULT hr = m_ovSwap ? m_ovSwap->Present(0, 0) : E_FAIL;
+    m_backRTV  = m_savedRTV;
+    m_savedRTV = nullptr;
+    if (m_backRTV) {
+        ID3D11RenderTargetView* rtv = m_backRTV;
+        m_ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    }
+    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) return false;
+    return SUCCEEDED(hr);
+}
+
 bool Renderer::CreatePipelines()
 {
     ID3DBlob* vs = nullptr;
@@ -295,6 +391,21 @@ bool Renderer::CreatePipelines()
         bd.BindFlags      = D3D11_BIND_CONSTANT_BUFFER;
         bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         if (FAILED(m_device->CreateBuffer(&bd, nullptr, &m_uiCB))) return false;
+    }
+
+    // 背景模糊（毛玻璃卡片）：全屏三角形 VS + 可分离高斯 PS
+    {
+        ID3DBlob* bps = Compile(kBlurPS, "PSMain", "ps_5_0");
+        if (!bps) return false;
+        m_device->CreatePixelShader(bps->GetBufferPointer(), bps->GetBufferSize(), nullptr, &m_blurPS);
+        bps->Release();
+
+        D3D11_BUFFER_DESC bd = {};
+        bd.Usage          = D3D11_USAGE_DYNAMIC;
+        bd.ByteWidth      = 32;    // 2 * float4
+        bd.BindFlags      = D3D11_BIND_CONSTANT_BUFFER;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (FAILED(m_device->CreateBuffer(&bd, nullptr, &m_blurCB))) return false;
     }
 
     // 单位四边形（triangle strip），粒子用 xy，HUD 用 xy+uv
@@ -551,8 +662,56 @@ void Renderer::ReleaseBgTexture()
     m_bgW = m_bgH = 0;
 }
 
+void Renderer::ReleaseBlurTargets()
+{
+    m_blurReady = false;
+    if (m_blurBSRV) { m_blurBSRV->Release(); m_blurBSRV = nullptr; }
+    if (m_blurBRTV) { m_blurBRTV->Release(); m_blurBRTV = nullptr; }
+    if (m_blurB)    { m_blurB->Release();    m_blurB = nullptr; }
+    if (m_blurASRV) { m_blurASRV->Release(); m_blurASRV = nullptr; }
+    if (m_blurARTV) { m_blurARTV->Release(); m_blurARTV = nullptr; }
+    if (m_blurA)    { m_blurA->Release();    m_blurA = nullptr; }
+    if (m_bdCopySRV){ m_bdCopySRV->Release();m_bdCopySRV = nullptr; }
+    if (m_bdCopy)   { m_bdCopy->Release();   m_bdCopy = nullptr; }
+    m_blurW = m_blurH = 0;
+}
+
+bool Renderer::CreateBlurTargets(int w, int h)
+{
+    ReleaseBlurTargets();
+    if (!m_device || w <= 0 || h <= 0) return false;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width            = (UINT)w;
+    td.Height           = (UINT)h;
+    td.MipLevels        = 1;
+    td.ArraySize        = 1;
+    td.Format           = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage            = D3D11_USAGE_DEFAULT;
+    td.BindFlags        = D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(m_device->CreateTexture2D(&td, nullptr, &m_bdCopy))) return false;
+    if (FAILED(m_device->CreateShaderResourceView(m_bdCopy, nullptr, &m_bdCopySRV))) return false;
+
+    int bw = w / 2, bh = h / 2;
+    if (bw < 4) bw = 4;
+    if (bh < 4) bh = 4;
+    td.Width     = (UINT)bw;
+    td.Height    = (UINT)bh;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(m_device->CreateTexture2D(&td, nullptr, &m_blurA))) return false;
+    if (FAILED(m_device->CreateRenderTargetView(m_blurA, nullptr, &m_blurARTV))) return false;
+    if (FAILED(m_device->CreateShaderResourceView(m_blurA, nullptr, &m_blurASRV))) return false;
+    if (FAILED(m_device->CreateTexture2D(&td, nullptr, &m_blurB))) return false;
+    if (FAILED(m_device->CreateRenderTargetView(m_blurB, nullptr, &m_blurBRTV))) return false;
+    if (FAILED(m_device->CreateShaderResourceView(m_blurB, nullptr, &m_blurBSRV))) return false;
+    m_blurW = bw;
+    m_blurH = bh;
+    return true;
+}
+
 void Renderer::ReleaseSized()
 {
+    ReleaseBlurTargets();
     ReleaseBgTexture();
     if (m_accSRV) { m_accSRV->Release(); m_accSRV = nullptr; }
     if (m_accRTV) { m_accRTV->Release(); m_accRTV = nullptr; }
@@ -941,6 +1100,120 @@ void Renderer::DrawShadow(float x, float y, float w, float h, float radius,
     m_ctx->Draw(4, 0);
 }
 
+// ---------------------------------------------------------------- 毛玻璃（背景模糊）
+static void FillBlurCB(ID3D11DeviceContext* ctx, ID3D11Buffer* cb,
+                       float dx, float dy, float spread, float tx, float ty)
+{
+    float d[8] = { dx, dy, spread, 0.0f, tx, ty, 0.0f, 0.0f };
+    D3D11_MAPPED_SUBRESOURCE ms = {};
+    if (SUCCEEDED(ctx->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
+        memcpy(ms.pData, d, sizeof(d));
+        ctx->Unmap(cb, 0);
+    }
+}
+
+bool Renderer::CaptureBlurBackdrop(float spread)
+{
+    m_blurReady = false;
+    if (!m_ready || m_inOverlay || !m_swap || !m_blurPS || !m_blurCB) return false;
+    if (!m_bdCopy || !m_blurA || !m_blurB) {
+        if (!CreateBlurTargets(m_w, m_h)) { ReleaseBlurTargets(); return false; }
+    }
+    ID3D11Texture2D* back = nullptr;
+    if (FAILED(m_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back)) || !back) return false;
+
+    // 拷贝当前画面（场景刚画完的壁纸）：先解绑输出，避免同一资源同时作拷贝源和渲染目标
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    m_ctx->OMSetRenderTargets(1, &nullRtv, nullptr);
+    m_ctx->CopyResource(m_bdCopy, back);
+    back->Release();
+
+    if (spread < 0.5f) spread = 0.5f;
+    if (spread > 6.0f) spread = 6.0f;
+
+    m_ctx->RSSetState(m_raster);
+    m_ctx->IASetInputLayout(nullptr);
+    m_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    m_ctx->VSSetShader(m_fsVS, nullptr, 0);
+    m_ctx->PSSetShader(m_blurPS, nullptr, 0);
+    m_ctx->PSSetConstantBuffers(0, 1, &m_blurCB);
+    m_ctx->PSSetSamplers(0, 1, &m_sampler);
+    m_ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+
+    // pass 1：全分辨率源 → 半分辨率 A（水平高斯 + 2x 缩小）
+    {
+        D3D11_VIEWPORT v = { 0, 0, (float)m_blurW, (float)m_blurH, 0, 1 };
+        m_ctx->RSSetViewports(1, &v);
+        ID3D11RenderTargetView* rtv = m_blurARTV;
+        m_ctx->OMSetRenderTargets(1, &rtv, nullptr);
+        ID3D11ShaderResourceView* srv = m_bdCopySRV;
+        m_ctx->PSSetShaderResources(0, 1, &srv);
+        FillBlurCB(m_ctx, m_blurCB, 1.0f, 0.0f, spread, 1.0f / (float)m_w, 1.0f / (float)m_h);
+        m_ctx->Draw(3, 0);
+    }
+    // pass 2：A → B（垂直高斯）
+    {
+        D3D11_VIEWPORT v = { 0, 0, (float)m_blurW, (float)m_blurH, 0, 1 };
+        m_ctx->RSSetViewports(1, &v);
+        ID3D11RenderTargetView* rtv = m_blurBRTV;
+        m_ctx->OMSetRenderTargets(1, &rtv, nullptr);
+        ID3D11ShaderResourceView* srv = m_blurASRV;
+        m_ctx->PSSetShaderResources(0, 1, &srv);
+        FillBlurCB(m_ctx, m_blurCB, 0.0f, 1.0f, spread, 1.0f / (float)m_blurW, 1.0f / (float)m_blurH);
+        m_ctx->Draw(3, 0);
+    }
+    ID3D11ShaderResourceView* nullSrv = nullptr;
+    m_ctx->PSSetShaderResources(0, 1, &nullSrv);
+
+    // 恢复主渲染目标与视口
+    if (m_backRTV) {
+        ID3D11RenderTargetView* rtv = m_backRTV;
+        m_ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    }
+    D3D11_VIEWPORT v = { 0, 0, (float)m_w, (float)m_h, 0, 1 };
+    m_ctx->RSSetViewports(1, &v);
+    m_blurReady = true;
+    return true;
+}
+
+void Renderer::DrawGlassRoundRect(float x, float y, float w, float h, float radius,
+                                  float tr, float tg, float tb, float ta,
+                                  float br, float bg, float bb, float ba,
+                                  float borderW, float borderR, float borderG, float borderB,
+                                  float borderA)
+{
+    if (!m_ready || w <= 0.0f || h <= 0.0f) return;
+    if (!m_blurReady || !m_blurBSRV) {          // 没有模糊背景：退化成普通半透明卡片
+        DrawRoundRect(x, y, w, h, radius, tr, tg, tb, ta, br, bg, bb, ba,
+                      borderW, borderR, borderG, borderB, borderA);
+        return;
+    }
+    ApplyRaster();
+    if (radius > w * 0.5f) radius = w * 0.5f;
+    if (radius > h * 0.5f) radius = h * 0.5f;
+
+    ID3D11RenderTargetView* rtv = m_backRTV;
+    m_ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    FillUIContext(m_ctx, m_uiCB, x, y, w, h, (float)m_w, (float)m_h, 1.0f,
+                  x, y, w, h, tr, tg, tb, ta, br, bg, bb, ba,
+                  radius, borderW, 2.0f, 2.0f, borderR, borderG, borderB, borderA);
+
+    UINT stride = sizeof(float) * 4, offset = 0;
+    m_ctx->IASetInputLayout(m_hudLayout);
+    m_ctx->IASetVertexBuffers(0, 1, &m_quadVB, &stride, &offset);
+    m_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    m_ctx->VSSetShader(m_uiVS, nullptr, 0);
+    m_ctx->VSSetConstantBuffers(0, 1, &m_uiCB);
+    m_ctx->PSSetShader(m_uiPS, nullptr, 0);
+    m_ctx->PSSetConstantBuffers(0, 1, &m_uiCB);
+    m_ctx->PSSetShaderResources(0, 1, &m_blurBSRV);
+    m_ctx->PSSetSamplers(0, 1, &m_sampler);
+    m_ctx->OMSetBlendState(m_alphaBlend, nullptr, 0xFFFFFFFF);
+    m_ctx->Draw(4, 0);
+    ID3D11ShaderResourceView* nullSrv = nullptr;
+    m_ctx->PSSetShaderResources(0, 1, &nullSrv);
+}
+
 bool Renderer::LoadBackdrop(const wchar_t* path)
 {
     if (!m_device || !path) return false;
@@ -1202,6 +1475,7 @@ void Renderer::DrawVideoCover(int vw, int vh)
 
 void Renderer::Shutdown()
 {
+    ReleaseOverlay();
     ReleaseSized();
     auto rel = [](auto*& p) { if (p) { p->Release(); p = nullptr; } };
     ClearBackdrop();
@@ -1217,6 +1491,7 @@ void Renderer::Shutdown()
     rel(m_partVS); rel(m_partPS);
     rel(m_hudVS); rel(m_hudPS);
     rel(m_uiVS); rel(m_uiPS); rel(m_uiCB);
+    rel(m_blurPS); rel(m_blurCB);
     rel(m_oceanBgPS); rel(m_nebulaBgPS);
     rel(m_auroraBgPS); rel(m_sakuraBgPS); rel(m_cyberBgPS); rel(m_forestBgPS);
     rel(m_propVS); rel(m_propPS);

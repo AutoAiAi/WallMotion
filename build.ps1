@@ -1,4 +1,4 @@
-# build.ps1 —— 一键编译（需要 MSYS2 MinGW64 的 g++）
+﻿# build.ps1 —— 一键编译（需要 MSYS2 MinGW64 的 g++）
 # 说明：gcc 在 Windows 下对非 ASCII 输出路径支持不佳，先编到临时 ASCII 目录再拷回。
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -24,9 +24,10 @@ $srcs = @(
   "$root\src\icons.cpp",
   "$root\src\search.cpp",
   "$root\src\macbar.cpp",
+  "$root\src\overlay.cpp",
   "$root\src\update.cpp"
 )
-$libs = @("-ld3d11","-ldxgi","-ldcomp","-ld3dcompiler","-lshell32","-luser32","-lgdi32","-lole32","-luuid","-lshlwapi","-luxtheme","-lcomctl32","-lcomdlg32","-loleaut32","-lwindowscodecs","-lmfplat","-lmfreadwrite","-lmfuuid","-lpropsys","-lwininet")
+$libs = @("-ld3d11","-ldxgi","-ldcomp","-ld3dcompiler","-lshell32","-luser32","-lgdi32","-lole32","-luuid","-lshlwapi","-luxtheme","-lcomctl32","-lcomdlg32","-loleaut32","-lwindowscodecs","-lmfplat","-lmfreadwrite","-lmfuuid","-lpropsys","-lwininet","-lmsimg32")
 $common = @("-std=c++17","-O2","-municode","-DNOMINMAX","-Wall","-Wno-unused-variable","-I","$root\src")
 
 $tmp = Join-Path $env:TEMP "nebula_build"
@@ -55,8 +56,23 @@ try {
   # 注意：发布产物的文件名里带空格（3A Wall Motion.exe），快捷方式和开机启动都指向它；
   # 之前脚本写成了不带空格的 3A WallMotion.exe，每次构建都写到了另一个文件，
   # 真正被启动的旧 exe 根本没被替换（改了代码却像没生效）。
-  Copy-Item "$tmp\3A WallMotion.exe"     "$root\build\3A Wall Motion.exe" -Force
-  Copy-Item "$tmp\3A WallMotion_dbg.exe" "$root\build\3A WallMotion_dbg.exe" -Force
+  # 目标 exe 偶尔被杀软/资源管理器短暂占用，Copy-Item 会静默跳过（实测：debug 更新了、release 还是旧文件）
+  # 所以拷贝后按文件长度校验，不一致就重试几次，仍失败直接报错，避免“编译成功但跑的是旧程序”。
+  function Copy-WithVerify([string]$src, [string]$dst) {
+    for ($try = 0; $try -lt 6; $try++) {
+      try { Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop } catch { }
+      if ((Test-Path -LiteralPath $dst) -and ((Get-Item -LiteralPath $dst).Length -eq (Get-Item -LiteralPath $src).Length)) { return $true }
+      Start-Sleep -Milliseconds 250
+    }
+    return $false
+  }
+  if (-not (Copy-WithVerify "$tmp\3A WallMotion.exe" "$root\build\3A Wall Motion.exe")) {
+    Write-Host "copy release exe FAILED (target locked?)"; exit 1
+  }
+  if (-not (Copy-WithVerify "$tmp\3A WallMotion_dbg.exe" "$root\build\3A WallMotion_dbg.exe")) {
+    Write-Host "copy debug exe FAILED (target locked?)"; exit 1
+  }
+  # 清理旧版本误写出的无空格文件名（历史 bug 留下的副本）
   Remove-Item "$root\build\3A WallMotion.exe" -ErrorAction SilentlyContinue
 
   # 预热着色器缓存：让用户第一次启动也不必等 500ms 的 HLSL 编译。

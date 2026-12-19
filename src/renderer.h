@@ -45,6 +45,17 @@ public:
     }
     // 柔和外阴影（在矩形外扩 pad 范围内衰减）
     void DrawShadow(float x, float y, float w, float h, float radius, float pad, float a);
+    // ---- 毛玻璃（背景模糊）卡片
+    // 在壁纸画完、卡片开始画之前调用：把当前后缓冲拷成模糊源，做两遍可分离高斯模糊。
+    // 成功返回 true，之后 DrawGlassRoundRect 可采样模糊背景；失败/不可用时回退普通半透明画法。
+    bool CaptureBlurBackdrop(float spread = 2.2f);
+    bool BlurBackdropReady() const { return m_blurReady; }
+    void DrawGlassRoundRect(float x, float y, float w, float h, float radius,
+                            float tr, float tg, float tb, float ta,
+                            float br, float bg, float bb, float ba,
+                            float borderW = 0.0f,
+                            float borderR = 1.0f, float borderG = 1.0f, float borderB = 1.0f,
+                            float borderA = 0.0f);
     void SetClip(float x, float y, float w, float h);   // 裁剪矩形（屏幕像素坐标）
     void ClearClip();
     void DrawTexture(ID3D11ShaderResourceView* srv, float x, float y, float w, float h, float alpha);
@@ -56,6 +67,16 @@ public:
     void ClearBack();                                       // 只把后缓冲清成纯黑
     void ClearBackRgb(float r, float g, float b);           // 把后缓冲清成指定颜色（本机壁纸纯色兜底）
     bool Present();
+
+    // ---- 叠加层（Chrome 层）：同一个 D3D 设备上的第二个透明合成目标。
+    // 壁纸留在桌面层，Dock / 菜单栏 / 搜索框这类"桌面之上"的 UI 画在这里，
+    // 用预乘 alpha 让空白处真正透出下面的真桌面，而不是盖一块不透明底。
+    bool AttachOverlay(HWND hwnd, int w, int h);
+    void ReleaseOverlay();
+    void BeginOverlay();          // 绑定叠加目标并把整张清成全透明
+    bool EndOverlay();            // 呈现叠加层，切回主目标
+    bool OverlayReady() const { return m_ovRTV != nullptr; }
+    bool InOverlay() const { return m_inOverlay; }
 
     int  Width()  const { return m_w; }
     int  Height() const { return m_h; }
@@ -76,6 +97,8 @@ private:
     void ApplyRaster();
     bool CreateBgTexture();
     void ReleaseBgTexture();
+    bool CreateBlurTargets(int w, int h);
+    void ReleaseBlurTargets();
 
     HWND                     m_hwnd = nullptr;
     ID3D11Device*            m_device = nullptr;
@@ -145,9 +168,32 @@ private:
     IDCompositionTarget* m_target = nullptr;
     IDCompositionVisual* m_visual = nullptr;
 
+    // 叠加层（Chrome 层）
+    HWND                     m_ovHwnd = nullptr;
+    IDXGISwapChain1*         m_ovSwap = nullptr;
+    IDCompositionTarget*     m_ovTarget = nullptr;
+    IDCompositionVisual*     m_ovVisual = nullptr;
+    ID3D11RenderTargetView*  m_ovRTV = nullptr;
+    ID3D11RenderTargetView*  m_savedRTV = nullptr;
+    bool m_inOverlay = false;
+
     int  m_w = 0, m_h = 0;
     int  m_instCapacity = 0;
     bool m_needClear = true;
     bool m_ready = false;
+
+    // 毛玻璃卡片：全屏画面拷贝 + 半分辨率模糊 A/B（水平 → 垂直）
+    ID3D11Texture2D*          m_bdCopy = nullptr;
+    ID3D11ShaderResourceView* m_bdCopySRV = nullptr;
+    ID3D11Texture2D*          m_blurA = nullptr;
+    ID3D11RenderTargetView*   m_blurARTV = nullptr;
+    ID3D11ShaderResourceView* m_blurASRV = nullptr;
+    ID3D11Texture2D*          m_blurB = nullptr;
+    ID3D11RenderTargetView*   m_blurBRTV = nullptr;
+    ID3D11ShaderResourceView* m_blurBSRV = nullptr;
+    int  m_blurW = 0, m_blurH = 0;
+    ID3D11PixelShader*        m_blurPS = nullptr;
+    ID3D11Buffer*             m_blurCB = nullptr;
+    bool m_blurReady = false;
     long m_lastHr = 0;
 };
