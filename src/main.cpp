@@ -436,7 +436,8 @@ enum {
     IDM_WP_OCEAN = 1021, IDM_WP_NEBULA = 1022, IDM_WP_VIDEO = 1023, IDM_WP_IMAGE = 1024,
     IDM_WP_AURORA = 1025, IDM_WP_SAKURA = 1026, IDM_WP_CYBER = 1027, IDM_WP_FOREST = 1028,
     IDM_WP_DESKTOP = 1029, IDM_AUTOSTART = 1037, IDM_TASKBAR_KEEP = 1038, IDM_ABOUT = 1039,
-    IDM_PORTAL = 1040, IDM_RULE = 1041, IDM_HIDE_ICONS = 1042, IDM_RULE_MGR = 1043
+    IDM_PORTAL = 1040, IDM_RULE = 1041, IDM_HIDE_ICONS = 1042, IDM_RULE_MGR = 1043,
+    IDM_WP_GALLERY = 1044
 };
 
 static HICON CreateFishIcon(int S)
@@ -1426,6 +1427,7 @@ static void OfferKantuDownload(HWND owner, const std::wstring& path)
 static void ChooseVideoAndApply();
 static void ChooseImageAndApply();
 static std::wstring ImageDisplayName();
+namespace wpgal { void Open(); }
 
 // ---------------------------------------------------------------- 弹出菜单（独立线程，不阻塞主循环）
 // TrackPopupMenu 是模态的：以前直接在主循环里弹菜单，菜单开着期间壁纸动画、图标拖拽、搜索热键全部停住，
@@ -1465,27 +1467,7 @@ static HMENU BuildTrayMenu()
     AppendMenuW(m, MF_STRING, IDM_TIDY, L"整理桌面图标");
     AppendMenuW(m, MF_STRING, IDM_RESCAN, L"刷新桌面图标");
 
-    HMENU wpMenu = CreatePopupMenu();
-    AppendMenuW(wpMenu, MF_STRING | (g.sceneIndex == 0 ? MF_CHECKED : 0), IDM_WP_OCEAN,  L"海底世界");
-    AppendMenuW(wpMenu, MF_STRING | (g.sceneIndex == 1 ? MF_CHECKED : 0), IDM_WP_NEBULA, L"星云磁场");
-    AppendMenuW(wpMenu, MF_STRING | (g.sceneIndex == 4 ? MF_CHECKED : 0), IDM_WP_AURORA, L"极光雪原");
-    AppendMenuW(wpMenu, MF_STRING | (g.sceneIndex == 5 ? MF_CHECKED : 0), IDM_WP_SAKURA, L"樱色黄昏");
-    AppendMenuW(wpMenu, MF_STRING | (g.sceneIndex == 6 ? MF_CHECKED : 0), IDM_WP_CYBER,  L"赛博霓虹");
-    AppendMenuW(wpMenu, MF_STRING | (g.sceneIndex == 7 ? MF_CHECKED : 0), IDM_WP_FOREST, L"萤火森林");
-    AppendMenuW(wpMenu, MF_STRING | (g.sceneIndex == 8 ? MF_CHECKED : 0), IDM_WP_DESKTOP, L"本机壁纸");
-    const std::wstring il = (g_imageScene && g_imageScene->IsOpen())
-        ? (L"图片壁纸（" + ImageDisplayName() + L"）")
-        : (g.cfg.image.empty() ? L"图片壁纸（点击选择图片…）" : L"图片壁纸（本地图片）");
-    AppendMenuW(wpMenu, MF_STRING | (g.sceneIndex == 3 ? MF_CHECKED : 0), IDM_WP_IMAGE, il.c_str());
-    const std::wstring vl = g.cfg.video.empty() ? L"视频壁纸（点击选择视频…）" : L"视频壁纸（本地视频）";
-    AppendMenuW(wpMenu, MF_STRING | (g.sceneIndex == 2 ? MF_CHECKED : 0), IDM_WP_VIDEO, vl.c_str());
-    AppendMenuW(wpMenu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(wpMenu, MF_STRING | (g.cfg.autoWallpaper ? MF_CHECKED : 0), IDM_WP_AUTO,
-                L"自动壁纸（联网美图，每 30 秒换一张）");
-    AppendMenuW(wpMenu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(wpMenu, MF_STRING, IDM_PICK_IMAGE, L"选择图片文件…");
-    AppendMenuW(wpMenu, MF_STRING, IDM_PICK_VIDEO, L"选择视频文件…");
-    AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)wpMenu, L"壁纸");
+    AppendMenuW(m, MF_STRING, IDM_WP_GALLERY, L"壁纸选择（图片预览 / 在线下载更多）…");
 
     HMENU densMenu = CreatePopupMenu();
     AppendMenuW(densMenu, MF_STRING, IDM_DENS_UP,    L"密度 +");
@@ -1679,7 +1661,7 @@ static void OpenMenuAsync(int kind, bool fromTop)
 }
 
 static void ShowTrayMenu(bool fromTop = false) { OpenMenuAsync(0, fromTop); }
-static void ShowWallpaperMenu() { OpenMenuAsync(1, false); }
+static void ShowWallpaperMenu() { wpgal::Open(); }   // 顶部菜单栏「壁纸」：直接弹出桌面壁纸选择器
 
 static void OnMacBarClick(int action)
 {
@@ -2524,6 +2506,987 @@ static void ChooseImageAndApply()
     LogA("image wallpaper set");
 }
 
+// ================================================================ 壁纸选择器（桌面弹出式壁纸画廊）
+// 点击托盘 / 顶部菜单栏「壁纸」弹出居中毛玻璃面板：
+//   · 动态壁纸：默认显示静态缩略图（首次打开时把 6 款内置动态壁纸各渲染一帧抓成图片），
+//               鼠标在卡片上停留约 0.4 秒 → 面板收起、整屏实时预览动画；点击卡片 = 设为壁纸
+//   · 在线壁纸：从必应每日壁纸历史下载缩略图列表（最多 15 张），点击卡片 = 后台下载原图并设为壁纸
+//   · 本地壁纸：本机壁纸 / 图片壁纸 / 视频壁纸 / 选择本地文件 / 自动壁纸开关
+namespace wpgal {
+
+struct DynDef { int scene; const wchar_t* name; };
+static const DynDef kDyn[] = {
+    { 0, L"海底世界" }, { 1, L"星云磁场" }, { 4, L"极光雪原" },
+    { 5, L"樱色黄昏" }, { 6, L"赛博霓虹" }, { 7, L"萤火森林" },
+};
+static const int kDynCount = (int)(sizeof(kDyn) / sizeof(kDyn[0]));
+
+enum { LC_DESKTOP = 0, LC_IMAGE, LC_VIDEO, LC_PICK_IMAGE, LC_PICK_VIDEO, LC_AUTO, LC_COUNT };
+
+struct GLayout {
+    float px, py, pw, ph;       // 面板
+    float cx, cy, cw, ch;       // 卡片内容区
+    float cardW, cardH, imgH, gap;
+    int   rows, per;
+};
+
+static bool   s_open = false;
+static int    s_tab = 0;
+static bool   s_preview = false;
+static int    s_previewScene = -1;
+static int    s_savedScene = 0;
+static Config s_savedCfg;
+static bool   s_minimized = false;   // 最小化到桌面小浮条：面板不再自动隐藏，浮条一直留着直到点展开/关闭
+static int    s_onlinePage = 0;
+static std::vector<onlinephotos::GalleryItem> s_online;
+static DWORD  s_onlineTick = 0;
+static std::wstring s_dlFile;
+static std::wstring s_msg;
+static DWORD  s_msgUntil = 0;
+
+static std::map<std::wstring, TextLayer> s_texts;
+static std::map<std::wstring, ID3D11ShaderResourceView*> s_texs;
+static std::map<int, ID3D11ShaderResourceView*> s_dynThumb;
+static bool   s_dynThumbTried = false;
+
+static bool InRect(float mx, float my, float x, float y, float w, float h)
+{
+    return mx >= x && mx <= x + w && my >= y && my <= y + h;
+}
+
+// ---------------------------------------------------------------- 布局
+static GLayout CalcLayout(int W, int H)
+{
+    GLayout L = {};
+    L.pw = (float)W - 120.0f;
+    if (L.pw > 1180.0f) L.pw = 1180.0f;
+    if (L.pw < 520.0f)  L.pw = (float)W - 24.0f;
+    L.ph = (float)H - 96.0f;
+    if (L.ph > 760.0f) L.ph = 760.0f;
+    if (L.ph < 420.0f) L.ph = (float)H - 40.0f;
+    if (L.pw < 100.0f) L.pw = 100.0f;
+    if (L.ph < 100.0f) L.ph = 100.0f;
+    L.px = ((float)W - L.pw) * 0.5f;
+    L.py = ((float)H - L.ph) * 0.5f;
+    L.cx = L.px + 28.0f;
+    L.cy = L.py + 72.0f;
+    L.cw = L.pw - 56.0f;
+    L.ch = L.ph - 72.0f - 64.0f;
+    L.gap = 16.0f;
+    L.cardW = (L.cw - 3.0f * L.gap) / 4.0f;
+    if (L.cardW < 80.0f) L.cardW = 80.0f;
+    L.imgH = (L.cardW - 12.0f) * 9.0f / 16.0f;
+    L.cardH = 6.0f + L.imgH + 4.0f + 24.0f;
+    int rows = (int)((L.ch + L.gap) / (L.cardH + L.gap));
+    if (rows < 1) rows = 1;
+    if (rows > 3) rows = 3;
+    L.rows = rows;
+    L.per = rows * 4;
+    return L;
+}
+
+static void CardPos(const GLayout& L, int slot, float& x, float& y)
+{
+    const int col = slot % 4, row = slot / 4;
+    x = L.cx + (float)col * (L.cardW + L.gap);
+    y = L.cy + (float)row * (L.cardH + L.gap);
+}
+
+static int HitCard(const GLayout& L, float mx, float my)
+{
+    if (mx < L.cx || my < L.cy || mx >= L.cx + L.cw || my >= L.cy + L.ch) return -1;
+    for (int i = 0; i < L.per; ++i) {
+        float x = 0, y = 0;
+        CardPos(L, i, x, y);
+        if (mx >= x && mx <= x + L.cardW && my >= y && my <= y + L.cardH) return i;
+    }
+    return -1;
+}
+
+static const wchar_t* kTabNames[3] = { L"动态壁纸", L"在线壁纸", L"本地壁纸" };
+static const float kTabW = 112.0f, kTabH = 34.0f;
+
+static void TabRect(const GLayout& L, int i, float& x, float& y)
+{
+    x = L.px + 132.0f + (float)i * (kTabW + 8.0f);
+    y = L.py + 16.0f;
+}
+
+static void CloseRect(const GLayout& L, float& x, float& y)
+{
+    x = L.px + L.pw - 52.0f;
+    y = L.py + 16.0f;
+}
+
+static void PreviewBarRect(int W, int H, float& bx, float& by, float& bw, float& bh)
+{
+    bw = (float)W - 80.0f;
+    if (bw > 1040.0f) bw = 1040.0f;
+    bh = 108.0f;
+    bx = ((float)W - bw) * 0.5f;
+    by = (float)H - bh - 42.0f;
+}
+
+static const float kMiniW = 84.0f, kMiniH = 47.25f, kMiniGap = 8.0f;
+
+static void PreviewMiniRect(float bx, float by, float bw, float bh, int i, float& x, float& y)
+{
+    x = bx + bw - 24.0f - (6.0f * kMiniW + 5.0f * kMiniGap) + (float)i * (kMiniW + kMiniGap);
+    y = by + (bh - kMiniH) * 0.5f;
+}
+
+// 预览条里的「返回列表」按钮
+static void PreviewBackRect(float bx, float by, float& x, float& y)
+{
+    x = bx + 150.0f;
+    y = by + 16.0f;
+}
+
+// 面板右上角的最小化按钮（放在关闭按钮左边）
+static void MinimizeRect(const GLayout& L, float& x, float& y)
+{
+    x = L.px + L.pw - 94.0f;
+    y = L.py + 16.0f;
+}
+
+// 动态壁纸卡片悬停时左上角的「预览」按钮
+static void PreviewBtnRect(const GLayout& L, int slot, float& x, float& y, float& w, float& h)
+{
+    float cx = 0, cy = 0;
+    CardPos(L, slot, cx, cy);
+    w = 82.0f; h = 26.0f;
+    x = cx + 16.0f; y = cy + 16.0f;
+}
+
+// 最小化后停在任务栏上方的常驻小浮条（不会自动隐藏）
+static void ChipRect(int W, int H, float& x, float& y, float& w, float& h)
+{
+    w = 360.0f; h = 56.0f;
+    x = ((float)W - w) * 0.5f;
+    y = (float)H - 48.0f - 24.0f - h;
+}
+
+// ---------------------------------------------------------------- 文本贴图缓存（白色文字；透明度在绘制时给）
+static void ReleaseTextCache()
+{
+    for (auto& kv : s_texts) kv.second.Release();
+    s_texts.clear();
+}
+
+static TextLayer* GetText(Renderer& r, const std::wstring& text, int px, bool bold = false)
+{
+    if (text.empty() || !r.Device()) return nullptr;
+    wchar_t suffix[48] = {};
+    swprintf_s(suffix, L"#%d#%d", px, bold ? 1 : 0);
+    const std::wstring key = text + suffix;
+    auto it = s_texts.find(key);
+    if (it == s_texts.end()) {
+        TextLayer tl;
+        if (!tl.Build(r.Device(), text.c_str(), px, 1200, 0, 1.0f, 1.0f, 1.0f, bold, false)) return nullptr;
+        it = s_texts.emplace(key, tl).first;
+    }
+    return &it->second;
+}
+
+static void TextAt(Renderer& r, const std::wstring& text, int px, float x, float y, float alpha, bool bold = false)
+{
+    if (TextLayer* t = GetText(r, text, px, bold)) r.DrawText(*t, x, y, alpha);
+}
+
+static void TextCenterAt(Renderer& r, const std::wstring& text, int px, float centerX, float centerY, float alpha, bool bold = false)
+{
+    if (TextLayer* t = GetText(r, text, px, bold))
+        r.DrawText(*t, centerX - (float)t->w * 0.5f, centerY - (float)t->h * 0.5f, alpha);
+}
+
+static void TextCenter(Renderer& r, const std::wstring& text, int px, float centerX, float y, float alpha, bool bold = false)
+{
+    if (TextLayer* t = GetText(r, text, px, bold))
+        r.DrawText(*t, centerX - (float)t->w * 0.5f, y, alpha);
+}
+
+static std::wstring Cut(const std::wstring& s, size_t maxChars)
+{
+    if (s.size() <= maxChars) return s;
+    return s.substr(0, maxChars) + L"…";
+}
+
+// ---------------------------------------------------------------- 缩略图纹理与在线列表
+static ID3D11ShaderResourceView* FileTex(const std::wstring& path)
+{
+    if (path.empty()) return nullptr;
+    auto it = s_texs.find(path);
+    if (it != s_texs.end()) return it->second;
+    ID3D11ShaderResourceView* srv = g.renderer.LoadFileTexture(path.c_str(), nullptr, nullptr);
+    if (srv) s_texs[path] = srv;
+    return srv;
+}
+
+static void RefreshOnline()
+{
+    s_online = onlinephotos::GalleryList();
+    s_onlineTick = GetTickCount();
+    if (s_online.empty()) s_onlineTick = 0;   // 还没拿到列表：保持 0 让刷新更勤快一点（但别每帧刷）
+}
+
+static int OnlinePages(const GLayout& L)
+{
+    const int n = (int)s_online.size();
+    if (n <= 0) return 1;
+    return (n + L.per - 1) / L.per;
+}
+
+// 6 款内置动态壁纸的静态封面：把每个场景渲染一帧到后缓冲后读回缩小成 384x216 纹理（只做一次）
+static void EnsureDynamicThumbs()
+{
+    if (s_dynThumbTried) return;
+    if (!g.renderer.Ready() || g.scenes.empty()) return;
+    s_dynThumbTried = true;
+    const int saveIdx = g.sceneIndex;
+    for (int i = 0; i < kDynCount; ++i) {
+        const int sceneIdx = kDyn[i].scene;
+        if (sceneIdx < 0 || sceneIdx >= (int)g.scenes.size()) continue;
+        g.sceneIndex = sceneIdx;
+        SceneInput in;
+        in.dt = 0.016f;
+        in.time = 8.0f;
+        in.mx = (float)g.width * 0.55f;
+        in.my = (float)g.height * 0.45f;
+        in.inside = false;
+        in.held = false;
+        in.clicked = false;
+        in.width = g.width;
+        in.height = g.height;
+        Scene* sc = g.scenes[sceneIdx];
+        sc->Update(in);
+        sc->Render(g.renderer, in);
+        ID3D11ShaderResourceView* srv = g.renderer.CaptureCurrentThumb(384, 216);
+        if (srv) s_dynThumb[sceneIdx] = srv;
+    }
+    g.sceneIndex = saveIdx;
+    LogA("wallgallery: dynamic thumbnail covers built");
+}
+
+// ---------------------------------------------------------------- 本地壁纸辅助
+static std::wstring OsWallpaperPath()
+{
+    wchar_t buf[MAX_PATH * 2] = {};
+    if (SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH * 2, buf, 0) && buf[0]) {
+        const DWORD a = GetFileAttributesW(buf);
+        if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) return buf;
+    }
+    return L"";
+}
+
+static void SetMsg(const std::wstring& m, DWORD ms = 3500)
+{
+    s_msg = m;
+    s_msgUntil = GetTickCount() + ms;
+}
+
+// ---------------------------------------------------------------- 应用 / 关闭 / 预览
+static void Finish(bool applied)
+{
+    if (!s_open) return;
+    if (!applied && s_preview) {
+        ApplyScene(s_savedScene);
+        g.cfg = s_savedCfg;
+        LogA("wallgallery: preview cancelled");
+    }
+    LogA(applied ? "wallgallery: applied & closed" : "wallgallery: closed (cancel)");
+    s_open = false;
+    s_preview = false;
+    s_previewScene = -1;
+    s_minimized = false;
+    s_dlFile.clear();
+    s_msg.clear();
+    ReleaseTextCache();
+}
+
+// 退出全屏实时预览，回到选择器列表（不改配置）
+static void CancelPreview()
+{
+    if (!s_preview) return;
+    s_preview = false;
+    s_previewScene = -1;
+    ApplyScene(s_savedScene);
+    g.cfg = s_savedCfg;
+    LogA("wallgallery: preview cancelled");
+}
+
+// 显式进入整屏实时预览（只有点卡片上的「预览」按钮才会进，不再悬停自动藏起面板）
+static void StartPreview(int scene)
+{
+    if (scene < 0 || scene >= (int)g.scenes.size()) return;
+    s_preview = true;
+    s_previewScene = scene;
+    ApplyScene(scene);          // 只临时切换，不写配置
+    LogA("wallgallery: preview start");
+}
+
+static void ApplyDynamic(int scene)
+{
+    if (scene < 0 || scene >= (int)g.scenes.size()) return;
+    ApplyScene(scene);
+    SaveConfig(g.cfgPath, g.cfg);
+    UpdateTrayTip();
+    Finish(true);
+}
+
+static bool ApplyOnlineFile(const std::wstring& path)
+{
+    if (!g_imageScene || path.empty()) return false;
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+    if (!g_imageScene->Open(g.renderer, path)) return false;
+    g.cfg.autoPhoto = WideToUtf8(path);
+    ApplyScene(3);
+    SaveConfig(g.cfgPath, g.cfg);
+    UpdateTrayTip();
+    return true;
+}
+
+static void LocalClick(int kind)
+{
+    switch (kind) {
+    case LC_DESKTOP:
+        ApplyScene(8);
+        SaveConfig(g.cfgPath, g.cfg);
+        UpdateTrayTip();
+        Finish(true);
+        break;
+    case LC_IMAGE:
+        if (g_imageScene && g_imageScene->IsOpen()) {
+            ApplyScene(3);
+            SaveConfig(g.cfgPath, g.cfg);
+            UpdateTrayTip();
+            Finish(true);
+        } else if (!g.cfg.image.empty()) {
+            const std::wstring p = Utf8ToWide(g.cfg.image);
+            if (g_imageScene && g_imageScene->Open(g.renderer, p)) {
+                ApplyScene(3);
+                SaveConfig(g.cfgPath, g.cfg);
+                UpdateTrayTip();
+                Finish(true);
+            } else {
+                Finish(false);
+                OfferKantuDownload(g.trayHost, p);
+            }
+        } else {
+            Finish(false);
+            ChooseImageAndApply();
+        }
+        break;
+    case LC_VIDEO:
+        if (g_videoScene && g_videoScene->IsOpen()) {
+            ApplyScene(2);
+            SaveConfig(g.cfgPath, g.cfg);
+            UpdateTrayTip();
+            Finish(true);
+        } else if (!g.cfg.video.empty() && g_videoScene &&
+                   g_videoScene->Open(Utf8ToWide(g.cfg.video))) {
+            ApplyScene(2);
+            SaveConfig(g.cfgPath, g.cfg);
+            UpdateTrayTip();
+            Finish(true);
+        } else {
+            Finish(false);
+            ChooseVideoAndApply();
+        }
+        break;
+    case LC_PICK_IMAGE:
+        Finish(false);
+        ChooseImageAndApply();
+        break;
+    case LC_PICK_VIDEO:
+        Finish(false);
+        ChooseVideoAndApply();
+        break;
+    case LC_AUTO:
+        ToggleAutoWallpaper();
+        SetMsg(g.cfg.autoWallpaper ? L"自动壁纸已开启：每 30 秒换一张联网美图" : L"自动壁纸已关闭");
+        break;
+    default: break;
+    }
+}
+
+// ---------------------------------------------------------------- 绘制
+static void DrawPillBtn(Renderer& r, float x, float y, float w, float h,
+                        const std::wstring& label, int px, bool hover, bool enabled)
+{
+    const float ba = !enabled ? 0.04f : (hover ? 0.20f : 0.10f);
+    r.DrawRoundRect(x, y, w, h, 8.0f, 1, 1, 1, ba, 1, 1, 1, ba, 1.0f, 1, 1, 1, enabled ? 0.18f : 0.06f);
+    if (TextLayer* t = GetText(r, label, px, false))
+        r.DrawText(*t, x + (w - (float)t->w) * 0.5f, y + (h - (float)t->h) * 0.5f, enabled ? 0.92f : 0.36f);
+}
+
+static void DrawCard(Renderer& r, const GLayout& L, float x, float y,
+                     ID3D11ShaderResourceView* srv, const std::wstring& title,
+                     const std::wstring& ph, const std::wstring& badge,
+                     bool hover, bool current)
+{
+    const float w = L.cardW, h = L.cardH, rad = 12.0f;
+    // 卡片底
+    r.DrawRoundRect(x, y, w, h, rad,
+                    1, 1, 1, hover ? 0.16f : 0.07f,
+                    1, 1, 1, hover ? 0.10f : 0.04f,
+                    1.0f, 1, 1, 1, hover ? 0.30f : 0.10f);
+    const float ix = x + 6.0f, iy = y + 6.0f, iw = w - 12.0f, ih = L.imgH;
+    if (srv) {
+        r.DrawTexture(srv, ix, iy, iw, ih, 1.0f);
+    } else {
+        r.DrawRoundRect(ix, iy, iw, ih, 8.0f,
+                        0.22f, 0.25f, 0.36f, 0.95f,
+                        0.11f, 0.13f, 0.20f, 0.95f);
+        TextCenterAt(r, ph, 16, ix + iw * 0.5f, iy + ih * 0.5f, 0.72f, true);
+    }
+    // 名称
+    TextCenter(r, title, 14, x + w * 0.5f, y + 6.0f + ih + 4.0f, hover ? 1.0f : 0.86f);
+    // 右上角小标签
+    if (!badge.empty()) {
+        if (TextLayer* t = GetText(r, badge, 11, false)) {
+            const float bw = (float)t->w + 12.0f, bh = (float)t->h + 4.0f;
+            const float bx = x + w - bw - 10.0f, by = y + 12.0f;
+            r.DrawRoundRect(bx, by, bw, bh, bh * 0.5f, 0.04f, 0.05f, 0.08f, 0.78f, 0.04f, 0.05f, 0.08f, 0.78f);
+            r.DrawText(*t, bx + 6.0f, by + 2.0f, 0.95f);
+        }
+    }
+    // 高亮描边：当前使用（浅蓝）/ 鼠标悬停（白）
+    if (current || hover) {
+        r.DrawRoundRect(x, y, w, h, rad, 0, 0, 0, 0.0f, 0, 0, 0, 0.0f,
+                        current ? 2.0f : 1.5f,
+                        current ? 0.55f : 1.0f,
+                        current ? 0.82f : 1.0f,
+                        current ? 1.00f : 1.0f,
+                        current ? 0.95f : 0.55f);
+    }
+}
+
+static void DrawPreview(Renderer& r, int W, int H);
+
+// ---------------------------------------------------------------- 公开接口
+bool IsOpen() { return s_open; }
+
+void Open()
+{
+    if (s_open) {
+        // 已打开但处于最小化：再点一次入口（托盘/顶栏）就展开
+        if (s_minimized) { s_minimized = false; LogA("wallgallery: restored from minimized"); }
+        return;
+    }
+    if (!g.renderer.Ready()) return;
+    if (g.icons.LaunchpadOpen()) g.icons.CloseLaunchpad();
+    s_open = true;
+    s_tab = 0;
+    s_preview = false;
+    s_previewScene = -1;
+    s_minimized = false;
+    s_savedScene = g.sceneIndex;
+    s_savedCfg = g.cfg;
+    s_onlinePage = 0;
+    s_onlineTick = 0;
+    s_dlFile.clear();
+    s_msg.clear();
+    EnsureDynamicThumbs();
+    RefreshOnline();
+    onlinephotos::GalleryPrefetch(false);
+    LogA("wallgallery: open");
+}
+
+void Esc()
+{
+    if (!s_open) return;
+    if (s_preview) { CancelPreview(); return; }
+    Finish(false);
+}
+
+void UpdateFrame(float dt)
+{
+    (void)dt;
+    if (!s_open) return;
+
+    // 在线原图下载完成：无论当前停在哪个标签页都要处理（点「在线壁纸」卡片下载后切走也不会丢）
+    if (!s_dlFile.empty()) {
+        std::wstring done;
+        if (onlinephotos::TakeGalleryDownloaded(done)) {
+            s_dlFile.clear();
+            if (ApplyOnlineFile(done)) { Finish(true); return; }
+            SetMsg(L"下载完成，但图片无法显示");
+        } else if (!onlinephotos::GalleryDownloading()) {
+            const std::wstring full = JoinPath(onlinephotos::GalleryDir(), s_dlFile);
+            if (GetFileAttributesW(full.c_str()) != INVALID_FILE_ATTRIBUTES && ApplyOnlineFile(full)) {
+                s_dlFile.clear();
+                Finish(true);
+                return;
+            }
+            s_dlFile.clear();
+            SetMsg(L"下载失败：请检查网络后重试");
+        }
+    }
+
+    if (s_preview || s_minimized) return;
+
+    if (s_tab == 1) {
+        const DWORD now = GetTickCount();
+        if (s_onlineTick == 0 || (DWORD)(now - s_onlineTick) >= 400) {
+            s_online = onlinephotos::GalleryList();
+            s_onlineTick = now;
+        }
+    }
+    // 动态/本地页不再做悬停自动预览：只有点卡片上的「▶ 预览」才进整屏实时预览
+}
+
+void Click(float mx, float my)
+{
+    if (!s_open) return;
+
+    if (s_preview) {
+        float bx = 0, by = 0, bw = 0, bh = 0;
+        PreviewBarRect(g.width, g.height, bx, by, bw, bh);
+        if (InRect(mx, my, bx, by, bw, bh)) {
+            float rx = 0, ry = 0;
+            PreviewBackRect(bx, by, rx, ry);
+            if (InRect(mx, my, rx, ry, 104.0f, 30.0f)) { CancelPreview(); return; }   // 返回列表
+            for (int i = 0; i < kDynCount; ++i) {
+                float x = 0, y = 0;
+                PreviewMiniRect(bx, by, bw, bh, i, x, y);
+                if (InRect(mx, my, x, y, kMiniW, kMiniH)) {
+                    // 点小图：换一款继续实时预览（不写配置）；点屏幕其他位置才应用
+                    const int sc = kDyn[i].scene;
+                    if (sc != s_previewScene && sc >= 0 && sc < (int)g.scenes.size()) {
+                        s_previewScene = sc;
+                        ApplyScene(sc);
+                        LogA("wallgallery: preview switch");
+                    }
+                    return;
+                }
+            }
+            return;                                // 点条内空白：不处理
+        }
+        ApplyDynamic(s_previewScene);              // 点屏幕其他位置：应用当前预览
+        return;
+    }
+
+    if (s_minimized) {
+        float cx = 0, cy = 0, cw = 0, ch = 0;
+        ChipRect(g.width, g.height, cx, cy, cw, ch);
+        if (InRect(mx, my, cx + cw - 46.0f, cy + 12.0f, 32.0f, 32.0f)) { Finish(false); return; }
+        if (InRect(mx, my, cx, cy, cw, ch)) {
+            s_minimized = false;
+            s_msg.clear();
+            LogA("wallgallery: restored from minimized");
+        }
+        return;                                    // 最小化时点桌面其他地方不关闭（不自动隐藏）
+    }
+
+    const GLayout L = CalcLayout(g.width, g.height);
+    float clx = 0, cly = 0;
+    CloseRect(L, clx, cly);
+    if (InRect(mx, my, clx, cly, 34.0f, 34.0f)) { Finish(false); return; }
+
+    float mnx = 0, mny = 0;
+    MinimizeRect(L, mnx, mny);
+    if (InRect(mx, my, mnx, mny, 34.0f, 34.0f)) {
+        s_minimized = true;
+        s_msg.clear();
+        LogA("wallgallery: minimized");
+        return;
+    }
+
+    for (int i = 0; i < 3; ++i) {
+        float tx = 0, ty = 0;
+        TabRect(L, i, tx, ty);
+        if (InRect(mx, my, tx, ty, kTabW, kTabH)) {
+            if (s_tab != i) {
+                s_tab = i;
+                s_msg.clear();
+                if (i == 1) { s_onlineTick = 0; onlinephotos::GalleryPrefetch(false); }
+            }
+            return;
+        }
+    }
+
+    if (mx < L.px || mx > L.px + L.pw || my < L.py || my > L.py + L.ph) return;   // 点面板外不自动关闭
+
+    const int hover = HitCard(L, mx, my);
+    if (s_tab == 0) {
+        if (hover >= 0 && hover < kDynCount) {
+            float pbx = 0, pby = 0, pbw = 0, pbh = 0;
+            PreviewBtnRect(L, hover, pbx, pby, pbw, pbh);
+            if (InRect(mx, my, pbx, pby, pbw, pbh)) StartPreview(kDyn[hover].scene);   // 显式预览
+            else ApplyDynamic(kDyn[hover].scene);
+        }
+        return;
+    }
+
+    if (s_tab == 1) {
+        const float btnY = L.py + L.ph - 58.0f;
+        const int pages = OnlinePages(L);
+        if (my >= btnY && my <= btnY + 30.0f) {
+            if (InRect(mx, my, L.cx, btnY, 36.0f, 30.0f)) {
+                if (s_onlinePage > 0) --s_onlinePage;
+                return;
+            }
+            if (InRect(mx, my, L.cx + 116.0f, btnY, 36.0f, 30.0f)) {
+                if (s_onlinePage + 1 < pages) ++s_onlinePage;
+                return;
+            }
+            if (InRect(mx, my, L.cx + 166.0f, btnY, 118.0f, 30.0f)) {
+                onlinephotos::GalleryPrefetch(true);
+                s_onlineTick = 0;
+                SetMsg(L"正在从必应获取更多壁纸…");
+                LogA("wallgallery: refresh online list");
+                return;
+            }
+        }
+        if (hover >= 0) {
+            if (s_onlineTick == 0) RefreshOnline();
+            const int idx = s_onlinePage * L.per + hover;
+            if (idx >= 0 && idx < (int)s_online.size()) {
+                const onlinephotos::GalleryItem item = s_online[(size_t)idx];
+                const std::wstring full = JoinPath(onlinephotos::GalleryDir(), item.file);
+                if (GetFileAttributesW(full.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                    if (ApplyOnlineFile(full)) Finish(true);
+                    else SetMsg(L"无法显示这张壁纸");
+                } else if (s_dlFile.empty() && !onlinephotos::GalleryDownloading()) {
+                    s_dlFile = item.file;
+                    onlinephotos::RequestGalleryFull(item.file);
+                    SetMsg(L"正在下载壁纸原图…");
+                    LogA("wallgallery: full image download requested");
+                }
+            }
+        }
+        return;
+    }
+
+    if (hover >= 0 && hover < LC_COUNT) LocalClick(hover);
+}
+
+void Wheel(int delta)
+{
+    if (!s_open || s_preview || s_minimized || s_tab != 1 || delta == 0) return;
+    if (s_onlineTick == 0) RefreshOnline();
+    const GLayout L = CalcLayout(g.width, g.height);
+    const int pages = OnlinePages(L);
+    if (delta < 0) { if (s_onlinePage + 1 < pages) ++s_onlinePage; }
+    else           { if (s_onlinePage > 0) --s_onlinePage; }
+}
+
+bool HandAt(float mx, float my)
+{
+    if (!s_open) return false;
+    if (s_preview) return true;                    // 预览时整屏都可点（点击应用）
+    if (s_minimized) {
+        float cx = 0, cy = 0, cw = 0, ch = 0;
+        ChipRect(g.width, g.height, cx, cy, cw, ch);
+        return InRect(mx, my, cx, cy, cw, ch);
+    }
+    const GLayout L = CalcLayout(g.width, g.height);
+    if (mx < L.px || mx > L.px + L.pw || my < L.py || my > L.py + L.ph) return false;
+    if (HitCard(L, mx, my) >= 0) return true;
+    for (int i = 0; i < 3; ++i) {
+        float tx = 0, ty = 0;
+        TabRect(L, i, tx, ty);
+        if (InRect(mx, my, tx, ty, kTabW, kTabH)) return true;
+    }
+    float clx = 0, cly = 0;
+    CloseRect(L, clx, cly);
+    if (InRect(mx, my, clx, cly, 34.0f, 34.0f)) return true;
+    float mnx = 0, mny = 0;
+    MinimizeRect(L, mnx, mny);
+    if (InRect(mx, my, mnx, mny, 34.0f, 34.0f)) return true;
+    if (s_tab == 1) {
+        const float btnY = L.py + L.ph - 58.0f;
+        if (my >= btnY && my <= btnY + 30.0f &&
+            (InRect(mx, my, L.cx, btnY, 36.0f, 30.0f) ||
+             InRect(mx, my, L.cx + 116.0f, btnY, 36.0f, 30.0f) ||
+             InRect(mx, my, L.cx + 166.0f, btnY, 118.0f, 30.0f)))
+            return true;
+    }
+    return false;
+}
+
+static void DrawChip(Renderer& r, int W, int H)
+{
+    const float mx = (float)g.mousePos.x, my = (float)g.mousePos.y;
+    float cx = 0, cy = 0, cw = 0, ch = 0;
+    ChipRect(W, H, cx, cy, cw, ch);
+    const bool hotChip = InRect(mx, my, cx, cy, cw, ch);
+    const bool hotClose = InRect(mx, my, cx + cw - 46.0f, cy + 12.0f, 32.0f, 32.0f);
+
+    r.DrawShadow(cx, cy + 4.0f, cw, ch, 20.0f, 24.0f, 0.36f);
+    r.DrawRoundRect(cx, cy, cw, ch, 28.0f,
+                    0.10f, 0.11f, 0.16f, 0.93f,
+                    0.05f, 0.06f, 0.10f, 0.95f,
+                    1.0f, 1.0f, 1.0f, 1.0f, hotChip ? 0.44f : 0.24f);
+    // 小徽标
+    r.DrawRoundRect(cx + 16.0f, cy + 13.0f, 30.0f, 30.0f, 10.0f,
+                    0.35f, 0.55f, 0.95f, 0.95f,
+                    0.16f, 0.30f, 0.78f, 0.95f);
+    TextCenterAt(r, L"壁", 15, cx + 31.0f, cy + 28.0f, 0.98f, true);
+    TextAt(r, L"壁纸选择器", 16, cx + 58.0f, cy + 9.0f, 0.95f, true);
+    TextAt(r, L"已最小化 · 点击展开", 12, cx + 58.0f, cy + 33.0f, 0.64f);
+    // 关闭
+    r.DrawRoundRect(cx + cw - 46.0f, cy + 12.0f, 32.0f, 32.0f, 16.0f,
+                    1, 1, 1, hotClose ? 0.22f : 0.08f,
+                    1, 1, 1, hotClose ? 0.22f : 0.08f);
+    TextCenterAt(r, L"×", 17, cx + cw - 30.0f, cy + 28.0f, hotClose ? 1.0f : 0.82f);
+}
+
+static void DrawPreview(Renderer& r, int W, int H)
+{
+    float bx = 0, by = 0, bw = 0, bh = 0;
+    PreviewBarRect(W, H, bx, by, bw, bh);
+    const float mx = (float)g.mousePos.x, my = (float)g.mousePos.y;
+
+    r.DrawShadow(bx, by + 4.0f, bw, bh, 22.0f, 28.0f, 0.38f);
+    r.DrawRoundRect(bx, by, bw, bh, 22.0f,
+                    0.08f, 0.09f, 0.13f, 0.88f,
+                    0.04f, 0.05f, 0.08f, 0.92f,
+                    1.0f, 1.0f, 1.0f, 1.0f, 0.24f);
+
+    Scene* sc = (s_previewScene >= 0 && s_previewScene < (int)g.scenes.size()) ? g.scenes[s_previewScene] : nullptr;
+    const std::wstring name = sc ? sc->Name() : std::wstring();
+    TextAt(r, name, 22, bx + 26.0f, by + 18.0f, 0.98f, true);
+    TextAt(r, L"实时预览中 · 点击屏幕任意处应用 · 点小图换一款 · Esc 返回列表", 13, bx + 26.0f, by + 58.0f, 0.66f);
+
+    // 返回列表按钮
+    float rx = 0, ry = 0;
+    PreviewBackRect(bx, by, rx, ry);
+    const bool backHot = InRect(mx, my, rx, ry, 104.0f, 30.0f);
+    r.DrawRoundRect(rx, ry, 104.0f, 30.0f, 15.0f,
+                    1, 1, 1, backHot ? 0.22f : 0.11f,
+                    1, 1, 1, backHot ? 0.22f : 0.11f,
+                    1.0f, 1, 1, 1, backHot ? 0.48f : 0.22f);
+    TextCenterAt(r, L"‹ 返回列表", 13, rx + 52.0f, ry + 15.0f, backHot ? 1.0f : 0.92f, true);
+
+    for (int i = 0; i < kDynCount; ++i) {
+        float x = 0, y = 0;
+        PreviewMiniRect(bx, by, bw, bh, i, x, y);
+        const bool hot = InRect(mx, my, x, y, kMiniW, kMiniH);
+        const bool cur = (kDyn[i].scene == s_previewScene);
+        auto it = s_dynThumb.find(kDyn[i].scene);
+        if (it != s_dynThumb.end() && it->second)
+            r.DrawTexture(it->second, x, y, kMiniW, kMiniH, cur ? 1.0f : (hot ? 0.92f : 0.66f));
+        else
+            r.DrawRoundRect(x, y, kMiniW, kMiniH, 6.0f, 0.22f, 0.25f, 0.35f, 0.95f, 0.11f, 0.13f, 0.19f, 0.95f);
+        if (cur || hot)
+            r.DrawRoundRect(x, y, kMiniW, kMiniH, 6.0f, 0, 0, 0, 0.0f, 0, 0, 0, 0.0f,
+                            cur ? 2.5f : 1.5f,
+                            cur ? 0.60f : 1.0f, cur ? 0.85f : 1.0f, 1.0f,
+                            cur ? 1.0f : 0.55f);
+    }
+}
+
+void Draw(Renderer& r, int W, int H)
+{
+    if (!s_open || !r.Ready()) return;
+    if (s_minimized) { DrawChip(r, W, H); return; }
+    if (s_preview) { DrawPreview(r, W, H); return; }
+
+    const float mx = (float)g.mousePos.x, my = (float)g.mousePos.y;
+    const GLayout L = CalcLayout(W, H);
+    const int hover = HitCard(L, mx, my);
+
+    // 面板底：优先真毛玻璃（复用 icons.Draw 已抓好的壁纸模糊背景），否则深色半透明
+    bool glass = r.BlurBackdropReady();
+    if (!glass) glass = r.CaptureBlurBackdrop(2.2f);
+
+    r.DrawRect(0.0f, 0.0f, (float)W, (float)H, 0.01f, 0.02f, 0.04f, 0.50f);
+
+    r.DrawShadow(L.px, L.py + 4.0f, L.pw, L.ph, 20.0f, 34.0f, 0.38f);
+    if (glass) {
+        r.DrawGlassRoundRect(L.px, L.py, L.pw, L.ph, 20.0f,
+                             0.11f, 0.12f, 0.17f, 0.80f,
+                             0.05f, 0.06f, 0.09f, 0.86f,
+                             1.0f, 1.0f, 1.0f, 1.0f, 0.24f);
+    } else {
+        r.DrawRoundRect(L.px, L.py, L.pw, L.ph, 20.0f,
+                        0.11f, 0.12f, 0.17f, 0.96f,
+                        0.05f, 0.06f, 0.09f, 0.97f,
+                        1.0f, 1.0f, 1.0f, 1.0f, 0.24f);
+    }
+
+    // 标题
+    TextAt(r, L"壁纸", 22, L.px + 28.0f, L.py + 17.0f, 0.98f, true);
+
+    // 标签页
+    for (int i = 0; i < 3; ++i) {
+        float tx = 0, ty = 0;
+        TabRect(L, i, tx, ty);
+        const bool cur = (s_tab == i);
+        const bool hot = InRect(mx, my, tx, ty, kTabW, kTabH);
+        const float ba = cur ? 0.18f : (hot ? 0.10f : 0.0f);
+        if (ba > 0.0f)
+            r.DrawRoundRect(tx, ty, kTabW, kTabH, 17.0f, 1, 1, 1, ba, 1, 1, 1, ba,
+                            cur ? 1.0f : 0.0f, 1, 1, 1, cur ? 0.22f : 0.0f);
+        TextCenterAt(r, kTabNames[i], 15, tx + kTabW * 0.5f, ty + kTabH * 0.5f,
+                     cur ? 0.98f : (hot ? 0.85f : 0.60f), cur);
+    }
+
+    // 最小化按钮
+    float mnx = 0, mny = 0;
+    MinimizeRect(L, mnx, mny);
+    const bool mnHot = InRect(mx, my, mnx, mny, 34.0f, 34.0f);
+    r.DrawRoundRect(mnx, mny, 34.0f, 34.0f, 17.0f, 1, 1, 1, mnHot ? 0.20f : 0.08f, 1, 1, 1, mnHot ? 0.20f : 0.08f);
+    r.DrawRoundRect(mnx + 11.0f, mny + 16.0f, 12.0f, 2.2f, 1.1f,
+                    1, 1, 1, mnHot ? 1.0f : 0.82f, 1, 1, 1, mnHot ? 1.0f : 0.82f);
+
+    // 关闭按钮
+    float clx = 0, cly = 0;
+    CloseRect(L, clx, cly);
+    const bool clHot = InRect(mx, my, clx, cly, 34.0f, 34.0f);
+    r.DrawRoundRect(clx, cly, 34.0f, 34.0f, 17.0f, 1, 1, 1, clHot ? 0.20f : 0.08f, 1, 1, 1, clHot ? 0.20f : 0.08f);
+    TextCenterAt(r, L"×", 20, clx + 17.0f, cly + 17.0f, clHot ? 1.0f : 0.82f);
+
+    if (s_tab == 0) {
+        for (int i = 0; i < kDynCount; ++i) {
+            if (i >= L.per) break;
+            float x = 0, y = 0;
+            CardPos(L, i, x, y);
+            auto it = s_dynThumb.find(kDyn[i].scene);
+            ID3D11ShaderResourceView* srv = (it != s_dynThumb.end()) ? it->second : nullptr;
+            const bool cur = (g.sceneIndex == kDyn[i].scene);
+            Scene* sc = (kDyn[i].scene >= 0 && kDyn[i].scene < (int)g.scenes.size()) ? g.scenes[kDyn[i].scene] : nullptr;
+            const std::wstring nm = sc ? std::wstring(sc->Name()) : std::wstring(kDyn[i].name);
+            DrawCard(r, L, x, y, srv, nm, kDyn[i].name, cur ? L"使用中" : L"", hover == i, cur);
+            if (hover == i) {
+                // 悬停：只高亮 + 出现「▶ 预览」按钮，不会自动把面板藏掉
+                float pbx = 0, pby = 0, pbw = 0, pbh = 0;
+                PreviewBtnRect(L, i, pbx, pby, pbw, pbh);
+                const bool pbHot = InRect(mx, my, pbx, pby, pbw, pbh);
+                r.DrawRoundRect(pbx, pby, pbw, pbh, 13.0f,
+                                0.04f, 0.05f, 0.08f, pbHot ? 0.92f : 0.74f,
+                                0.04f, 0.05f, 0.08f, pbHot ? 0.92f : 0.74f,
+                                1.0f, 1, 1, 1, pbHot ? 0.60f : 0.26f);
+                TextCenterAt(r, L"▶ 预览", 13, pbx + pbw * 0.5f, pby + pbh * 0.5f, 0.98f, true);
+            }
+        }
+    } else if (s_tab == 1) {
+        const int pages = OnlinePages(L);
+        if (s_onlinePage >= pages) s_onlinePage = pages - 1;
+        if (s_onlinePage < 0) s_onlinePage = 0;
+        if (s_online.empty()) {
+            const std::wstring t = onlinephotos::GalleryFetching()
+                ? L"正在从必应获取在线壁纸…"
+                : L"暂未获取到在线壁纸，点击底部「刷新在线列表」重试";
+            TextCenterAt(r, t, 17, L.px + L.pw * 0.5f, L.cy + L.ch * 0.5f - 10.0f, 0.72f);
+        } else {
+            const int start = s_onlinePage * L.per;
+            std::wstring curPath;
+            if (g.sceneIndex == 3 && g_imageScene && g_imageScene->IsOpen() &&
+                onlinephotos::IsOnlinePath(g_imageScene->File()))
+                curPath = g_imageScene->File();
+            for (int i = 0; i < L.per; ++i) {
+                const int idx = start + i;
+                if (idx >= (int)s_online.size()) break;
+                float x = 0, y = 0;
+                CardPos(L, i, x, y);
+                const onlinephotos::GalleryItem& e = s_online[(size_t)idx];
+                ID3D11ShaderResourceView* srv = e.thumb ? FileTex(onlinephotos::ThumbPathFor(e.file)) : nullptr;
+                const std::wstring ph = e.thumb ? L"加载中…" : (onlinephotos::GalleryFetching() ? L"加载中…" : L"暂无缩略图");
+                std::wstring badge;
+                if (!s_dlFile.empty() && s_dlFile == e.file) badge = L"下载中…";
+                else if (e.cached) badge = L"已下载";
+                else badge = L"可下载";
+                const bool cur = !curPath.empty() && curPath == JoinPath(onlinephotos::GalleryDir(), e.file);
+                const std::wstring title = Cut(e.title.empty() ? e.file : e.title, 13);
+                DrawCard(r, L, x, y, srv, title, ph, badge, hover == i, cur);
+            }
+        }
+
+        // 底部翻页 / 刷新
+        const float btnY = L.py + L.ph - 58.0f;
+        const bool hPrev = InRect(mx, my, L.cx, btnY, 36.0f, 30.0f);
+        const bool hNext = InRect(mx, my, L.cx + 116.0f, btnY, 36.0f, 30.0f);
+        const bool hRef  = InRect(mx, my, L.cx + 166.0f, btnY, 118.0f, 30.0f);
+        DrawPillBtn(r, L.cx, btnY, 36.0f, 30.0f, L"‹", 18, hPrev, s_onlinePage > 0);
+        TextCenterAt(r, std::to_wstring(s_onlinePage + 1) + L" / " + std::to_wstring(pages), 14,
+                     L.cx + 76.0f, btnY + 15.0f, 0.78f);
+        DrawPillBtn(r, L.cx + 116.0f, btnY, 36.0f, 30.0f, L"›", 18, hNext, s_onlinePage + 1 < pages);
+        DrawPillBtn(r, L.cx + 166.0f, btnY, 118.0f, 30.0f, L"刷新在线列表", 14, hRef, true);
+
+        std::wstring status;
+        if (onlinephotos::GalleryFetching()) {
+            int readyThumb = 0;
+            for (const auto& e : s_online) if (e.thumb) ++readyThumb;
+            if (s_online.empty()) status = L"正在从必应获取在线壁纸…";
+            else status = L"正在下载缩略图…（" + std::to_wstring(readyThumb) + L"/" + std::to_wstring(s_online.size()) + L"）";
+        } else if (s_online.empty()) {
+            status = onlinephotos::GalleryFailed() ? L"在线壁纸获取失败，请检查网络后点「刷新在线列表」"
+                                                   : L"正在准备在线壁纸…";
+        } else {
+            status = L"必应每日壁纸 · 共 " + std::to_wstring(s_online.size()) + L" 张 · 点击卡片下载并设为壁纸";
+        }
+        TextAt(r, status, 13, L.cx + 296.0f, btnY + 7.0f, 0.62f);
+    } else {
+        // 本地壁纸 / 图片 / 视频 / 自动壁纸
+        const bool imgOpen = g_imageScene && g_imageScene->IsOpen();
+        const bool onlineCur = imgOpen && onlinephotos::IsOnlinePath(g_imageScene->File());
+        std::wstring imgPath;
+        if (imgOpen && !onlineCur) imgPath = g_imageScene->File();
+        else if (!g.cfg.image.empty()) imgPath = Utf8ToWide(g.cfg.image);
+
+        for (int i = 0; i < LC_COUNT; ++i) {
+            if (i >= L.per) break;
+            float x = 0, y = 0;
+            CardPos(L, i, x, y);
+            ID3D11ShaderResourceView* srv = nullptr;
+            std::wstring title, ph, badge;
+            bool cur = false;
+            switch (i) {
+            case LC_DESKTOP: {
+                const std::wstring p = OsWallpaperPath();
+                srv = p.empty() ? nullptr : FileTex(p);
+                title = L"本机壁纸"; ph = L"本机壁纸";
+                cur = (g.sceneIndex == 8);
+                if (cur) badge = L"使用中";
+                break;
+            }
+            case LC_IMAGE:
+                srv = imgPath.empty() ? nullptr : FileTex(imgPath);
+                title = L"图片壁纸"; ph = L"图片";
+                cur = (g.sceneIndex == 3 && !onlineCur);
+                if (cur) badge = L"使用中";
+                else if (g.cfg.image.empty() && !imgOpen) badge = L"未选择";
+                break;
+            case LC_VIDEO:
+                title = L"视频壁纸"; ph = L"视频";
+                cur = (g.sceneIndex == 2);
+                if (cur) badge = L"使用中";
+                else if (g.cfg.video.empty()) badge = L"未选择";
+                break;
+            case LC_PICK_IMAGE:
+                title = L"选择本地图片…"; ph = L"+";
+                break;
+            case LC_PICK_VIDEO:
+                title = L"选择本地视频…"; ph = L"+";
+                break;
+            case LC_AUTO:
+                title = L"自动壁纸"; ph = L"自动";
+                badge = g.cfg.autoWallpaper ? L"已开启" : L"已关闭";
+                break;
+            default: break;
+            }
+            DrawCard(r, L, x, y, srv, title, ph, badge, hover == i, cur);
+        }
+    }
+
+    // 底部提示 / 状态消息
+    const float hintY = L.py + L.ph - 28.0f;
+    if (!s_msg.empty() && GetTickCount() < s_msgUntil) {
+        TextCenter(r, s_msg, 14, L.px + L.pw * 0.5f, hintY, 0.92f);
+    } else if (s_tab == 0) {
+        if (hover >= 0 && hover < kDynCount)
+            TextAt(r, L"点击卡片设为壁纸 · 点卡片左上角「▶ 预览」实时看动画 · 不会自动隐藏 · Esc 关闭", 13, L.cx, hintY, 0.66f);
+        else
+            TextAt(r, L"点击卡片设为壁纸 · 悬停卡片可点「▶ 预览」实时看动画 · 点右上角「—」最小化", 13, L.cx, hintY, 0.55f);
+    } else if (s_tab == 2) {
+        TextAt(r, L"点击卡片直接切换 · 选择本地文件会弹出系统文件选择框 · 自动壁纸每 30 秒换一张联网美图", 13, L.cx, hintY, 0.55f);
+    }
+}
+
+} // namespace wpgal
+
 static void PostDesktopContextMenu(POINT screen);
 static bool TidyRealDesktopIcons();
 static int  SyncFenceMembershipFromDesktop();
@@ -2694,6 +3657,7 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_WP_FOREST:    ApplyScene(7); SaveConfig(g.cfgPath, g.cfg); UpdateTrayTip(); break;
         case IDM_WP_DESKTOP:   ApplyScene(8); SaveConfig(g.cfgPath, g.cfg); UpdateTrayTip(); break;
         case IDM_WP_AUTO:      ToggleAutoWallpaper(); break;
+        case IDM_WP_GALLERY:   wpgal::Open(); break;
         case IDM_DENS_UP:      SetDensity(g.cfg.density + 0.15f); break;
         case IDM_DENS_DOWN:    SetDensity(g.cfg.density - 0.15f); break;
         case IDM_DENS_RESET:   SetDensity(1.0f); break;
@@ -2869,7 +3833,7 @@ static void UpdateChromeHotRects()
         RECT sb = {};
         if (g.icons.SearchBoxRect(sb)) chrome::SetHotRect(sb, true);
     }
-    if (g.icons.LaunchpadOpen()) {
+    if (g.icons.LaunchpadOpen() || wpgal::IsOpen()) {
         RECT full = { 0, 0, g.width, g.height };
         chrome::SetHotRect(full, true);
     }
@@ -2886,6 +3850,8 @@ static void UpdateChromeHotRects()
 // Chrome 层每帧要画的东西：这些是"桌面之上"的元素，画在壁纸层会被真图标压穿
 static void ChromeLayerDraw(Renderer& r, int w, int h)
 {
+    // 壁纸选择器（整屏弹层）：原生桌面分层模式下真桌面图标在上层，必须画到 Chrome 层
+    if (wpgal::IsOpen()) { wpgal::Draw(r, w, h); return; }
     // 只搬"整屏级"的元素：启动台是整屏面板，留在壁纸层会被真图标压穿
     if (!g.icons.LaunchpadOpen()) return;
     // 真图标在这层下面，先用近乎不透明的暗底压住，再叠启动台面板
@@ -2941,6 +3907,11 @@ static void UpdateMouse()
 
 static void HandleHotkeys()
 {
+    if (wpgal::IsOpen()) {                 // 壁纸选择器打开：只响应 Esc / 退出热键
+        if (KeyPressed(VK_ESCAPE)) wpgal::Esc();
+        if (KeyPressed(VK_F9)) g.running = false;
+        return;
+    }
     if (KeyPressed(VK_F2)) {
         if (g.icons.LaunchpadOpen()) g.icons.CloseLaunchpad();
         else                         g.icons.OpenLaunchpad();
@@ -3120,6 +4091,7 @@ static bool PointOnRealDesktopIcon(int sx, int sy)
 
 static void TryToggleDesktopIconsHidden(int sx, int sy)
 {
+    if (wpgal::IsOpen()) return;
     if (g.icons.Style() != 0) { LogA("dbl: skip (not win style)"); return; }
     if (g.icons.LaunchpadOpen()) return;
     // 前台必须是桌面（Progman / WorkerW）或我们自己的窗口；别的程序在前台时不理会
@@ -3387,8 +4359,11 @@ static void Frame(float dt)
 
     {
         const LONG wd = InterlockedExchange(&g_wheelAccum, 0);
-        if (wd != 0 && g.overWallpaper && !g.icons.LaunchpadOpen())
+        if (wpgal::IsOpen()) {
+            if (wd != 0) wpgal::Wheel((int)wd);
+        } else if (wd != 0 && g.overWallpaper && !g.icons.LaunchpadOpen()) {
             g.icons.WheelAt((float)g.mousePos.x, (float)g.mousePos.y, (int)wd);
+        }
     }
     // 双击桌面空白 → 隐藏/显示全部图标与框（Fences 经典交互）
     if (InterlockedExchange(&g_dblClicks, 0) > 0)
@@ -3509,7 +4484,10 @@ static void Frame(float dt)
         static HCURSOR curSize = LoadCursorW(nullptr, IDC_SIZENWSE);
         static HCURSOR curHand = LoadCursorW(nullptr, IDC_HAND);
         const float hx = (float)g.mousePos.x, hy = (float)g.mousePos.y;
-        if (g.icons.DockDragActive() || g.icons.SearchBoxDragActive()) SetCursor(curMove);
+        if (wpgal::IsOpen()) {
+            if (wpgal::HandAt(hx, hy)) SetCursor(curHand);
+        }
+        else if (g.icons.DockDragActive() || g.icons.SearchBoxDragActive()) SetCursor(curMove);
         else if (g.overWallpaper && g.icons.FenceButtonAt(hx, hy) >= 0)  SetCursor(curHand);
         else if (g.overWallpaper && g.icons.SearchBoxOn() && g.icons.SearchBoxHitTest(hx, hy)) SetCursor(curHand);
         else if (g.icons.FenceCornerAt(hx, hy) >= 0)  SetCursor(curSize);
@@ -3530,8 +4508,14 @@ static void Frame(float dt)
         }
     }
 
-    // ---- Launchpad 打开时独占：点图标启动、点空白关闭、Esc 关闭；回车启动搜索第一个结果
-    if (g.icons.LaunchpadOpen()) {
+    // ---- 壁纸选择器打开时独占：悬停预览 / 点击卡片应用 / Esc 关闭
+    if (wpgal::IsOpen()) {
+        wpgal::UpdateFrame(dt);
+        if (g.mouseClicked) wpgal::Click((float)g.mousePos.x, (float)g.mousePos.y);
+        g.dragIdx = -1;
+        g.fenceIdx = -1;
+        g.dockSlot = -1;
+    } else if (g.icons.LaunchpadOpen()) {
         if (g.icons.LaunchpadTakeSubmit() && g.icons.LaunchpadLaunch(0))
             g.icons.CloseLaunchpad();
         if (g.icons.LaunchpadOpen()) {
@@ -3729,7 +4713,7 @@ static void Frame(float dt)
 
     // 自动壁纸：每 kAutoWallpaperSec 秒换一张联网精选美图；
     // 没有就绪图片时后台下载并等待最多 10 秒，仍不可用则回退内置动态壁纸。
-    if (g.cfg.autoWallpaper && !g.paused && !g.icons.LaunchpadOpen()) {
+    if (g.cfg.autoWallpaper && !g.paused && !g.icons.LaunchpadOpen() && !wpgal::IsOpen()) {
         if (g.autoPending) {
             g.autoOnlineWait += dt;
             if (TrySwitchToOnlinePhoto()) {
@@ -3766,7 +4750,7 @@ static void Frame(float dt)
     }
 
     // 桌面右键：图标上 → 分类菜单；空白处 → 交还给系统桌面（原生 刷新/查看/个性化 菜单）
-    if (g.overWallpaper && !g.icons.LaunchpadOpen()) {
+    if (g.overWallpaper && !g.icons.LaunchpadOpen() && !wpgal::IsOpen()) {
         const bool rmb = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
         if (rmb && !g.rmbPrev) {
             const int hit = g.icons.HitTest((float)g.mousePos.x, (float)g.mousePos.y);
@@ -3819,6 +4803,7 @@ static void Frame(float dt)
         if (g.icons.LaunchpadOpen())
             g.icons.DrawLaunchpad(g.renderer, g.width, g.height);
     }
+    if (wpgal::IsOpen() && !nativeShell) wpgal::Draw(g.renderer, g.width, g.height);
     g.renderer.Present();
 
     // Chrome 层：壁纸已经上屏，再把"桌面之上"的那一层合成上去（预乘 alpha，空白处透明）

@@ -61,6 +61,14 @@ public:
     void DrawTexture(ID3D11ShaderResourceView* srv, float x, float y, float w, float h, float alpha);
     void DrawText(const TextLayer& layer, float x, float y, float alpha);
 
+    // ---- 壁纸选择器缩略图（纹理由调用方 Release）
+    // 解码图片文件为 GPU 纹理（WIC，超大图自动缩小，最长边上限约 480×270）
+    ID3D11ShaderResourceView* LoadFileTexture(const wchar_t* path, int* outW = nullptr, int* outH = nullptr);
+    // 把当前后缓冲（刚渲染完的壁纸画面）读回并缩成 dstW×dstH 的居中裁切缩略图纹理
+    ID3D11ShaderResourceView* CaptureCurrentThumb(int dstW, int dstH);
+    // 由 BGRA 像素创建 immutable 纹理
+    ID3D11ShaderResourceView* CreateTextureFromBGRA(const void* bgra, int w, int h, int pitch);
+
     // ---- 视频壁纸
     bool UploadVideoFrame(const void* bgra, int w, int h);   // BGRA 帧 → 动态贴图
     void DrawVideoCover(int vw, int vh);                    // 等比铺满屏幕（裁掉多余边）

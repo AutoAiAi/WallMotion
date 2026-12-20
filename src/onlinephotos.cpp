@@ -49,6 +49,20 @@ struct State {
     DWORD lastOkTick = 0;
     std::vector<Entry> entries;
     std::string lastError;
+
+    // 在线壁纸库（壁纸选择器）
+    std::vector<Entry> gallery;
+    bool  galleryBusy = false;
+    bool  galleryAttempted = false;
+    bool  galleryLastOk = false;
+    DWORD galleryAttemptTick = 0;
+    DWORD galleryOkTick = 0;
+    // 原图按需下载（一次只下一个）
+    std::wstring dlFile;
+    std::string  dlUrl;
+    bool         dlBusy = false;
+    std::wstring dlDone;
+    std::string  dlError;
 };
 
 State& S()
@@ -452,7 +466,8 @@ void WorkerRun()
         s.lastOkTick = GetTickCount();
         SaveIndexLocked(s);
     }
-    CleanupCache(dir, fresh);
+    // 注意：不再删除旧 bing_*.jpg —— 壁纸选择器里用户从在线壁纸库下载的原图也缓存在这里，
+    // 删掉会让正在使用的在线壁纸下次启动打不开。缓存总量很小（约十几张 × 300KB）。
 
     int ready = 0;
     for (const Entry& e : fresh) {
@@ -473,6 +488,134 @@ void WorkerRun()
     s.lastError = s.lastOk ? "" : "download failed";
 }
 
+
+// ---------------------------------------------------------------- 在线壁纸库
+std::wstring GalleryThumbDir(const std::wstring& dir)
+{
+    return dir.empty() ? std::wstring() : JoinW(dir, L"thumbs");
+}
+
+void SaveGalleryIndexLocked(State& s)
+{
+    if (s.dir.empty()) return;
+    const std::wstring path = JoinW(s.dir, L"gallery_index.txt");
+    FILE* f = _wfopen(path.c_str(), L"wb");
+    if (!f) return;
+    for (const Entry& e : s.gallery) {
+        const std::string line = OneLine(e.file) + "\t" + OneLine(e.url) + "\t" +
+                                 OneLine(e.title) + "\t" + OneLine(e.caption) + "\n";
+        fwrite(line.data(), 1, line.size(), f);
+    }
+    fclose(f);
+}
+
+void LoadGalleryIndexLocked(State& s)
+{
+    s.gallery.clear();
+    if (s.dir.empty()) return;
+    const std::wstring path = JoinW(s.dir, L"gallery_index.txt");
+    FILE* f = _wfopen(path.c_str(), L"rb");
+    if (!f) return;
+    char line[2048];
+    while (fgets(line, sizeof(line), f)) {
+        std::string ln(line);
+        while (!ln.empty() && (ln.back() == '\r' || ln.back() == '\n')) ln.pop_back();
+        if (ln.empty()) continue;
+        Entry e;
+        size_t p1 = ln.find('\t');
+        if (p1 == std::string::npos) { e.file = ln; }
+        else {
+            e.file = ln.substr(0, p1);
+            size_t p2 = ln.find('\t', p1 + 1);
+            if (p2 == std::string::npos) e.url = ln.substr(p1 + 1);
+            else {
+                e.url = ln.substr(p1 + 1, p2 - p1 - 1);
+                size_t p3 = ln.find('\t', p2 + 1);
+                if (p3 == std::string::npos) e.title = ln.substr(p2 + 1);
+                else {
+                    e.title = ln.substr(p2 + 1, p3 - p2 - 1);
+                    e.caption = ln.substr(p3 + 1);
+                }
+            }
+        }
+        if (!e.file.empty() && e.file.find("..") == std::string::npos) s.gallery.push_back(std::move(e));
+    }
+    fclose(f);
+}
+
+std::string AbsBingUrl(std::string url)
+{
+    size_t amp = 0;
+    while ((amp = url.find("&amp;")) != std::string::npos) url.replace(amp, 5, "&");
+    if (url.empty()) return url;
+    if (url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0) return url;
+    return std::string("https://www.bing.com") + (url[0] == '/' ? url : "/" + url);
+}
+
+void GalleryWorkerRun(bool reuseList)
+{
+    State& s = S();
+    std::wstring dir;
+    std::vector<Entry> merged;
+    {
+        std::lock_guard<std::mutex> lk(s.mu);
+        dir = s.dir;
+        if (reuseList) merged = s.gallery;      // 列表还新鲜：不重抓列表，只补缺失的缩略图
+    }
+
+    if (!reuseList) {
+        // 必应每日壁纸历史：idx=0..7 每组 8 张，相邻组有重叠，按文件名去重后最多 15 张
+        for (int idx = 0; idx < 8; ++idx) {
+            wchar_t urlBuf[160];
+            swprintf_s(urlBuf, L"https://www.bing.com/HPImageArchive.aspx?format=js&idx=%d&n=8&mkt=zh-CN", idx);
+            std::string body;
+            if (!HttpGet(urlBuf, body, 2 * 1024 * 1024, 8000)) continue;
+            const std::vector<Entry> part = ParseList(body);
+            for (const Entry& e : part) {
+                bool dup = false;
+                for (const Entry& m : merged)
+                    if (m.file == e.file) { dup = true; break; }
+                if (!dup) merged.push_back(e);
+            }
+        }
+    }
+
+    if (!merged.empty()) {
+        if (!reuseList) {
+            std::lock_guard<std::mutex> lk(s.mu);
+            s.gallery = merged;
+            s.galleryLastOk = true;
+            s.galleryOkTick = GetTickCount();
+            SaveGalleryIndexLocked(s);
+        }
+        // 逐张下载缩略图到 online_cache\thumbs\（已存在的跳过）
+        const std::wstring tdir = GalleryThumbDir(dir);
+        if (!tdir.empty()) {
+            CreateDirectoryW(tdir.c_str(), nullptr);
+            for (const Entry& e : merged) {
+                const std::wstring tp = JoinW(tdir, Utf8ToWide(e.file));
+                if (FileExistsW(tp)) continue;
+                std::string full = AbsBingUrl(e.url);
+                if (full.empty()) continue;
+                full += (full.find('?') == std::string::npos ? "?" : "&");
+                full += "w=480&h=270&rs=1";
+                std::string img;
+                if (HttpGet(Utf8ToWide(full), img, 4 * 1024 * 1024, 15000) &&
+                    IsImageBytes(img) && WriteFileAtomic(tp, img)) {
+                    // ok
+                }
+            }
+        }
+    } else {
+        std::lock_guard<std::mutex> lk(s.mu);
+        s.galleryLastOk = false;
+    }
+
+    std::lock_guard<std::mutex> lk(s.mu);
+    s.galleryBusy = false;
+    s.galleryAttemptTick = GetTickCount();
+}
+
 } // namespace
 
 void Init(const std::wstring& cacheDir)
@@ -484,6 +627,7 @@ void Init(const std::wstring& cacheDir)
     s.inited = true;
     if (!cacheDir.empty()) CreateDirectoryW(cacheDir.c_str(), nullptr);
     LoadIndexLocked(s);
+    LoadGalleryIndexLocked(s);
 }
 
 void Prefetch(bool force)
@@ -583,7 +727,138 @@ std::wstring TitleFor(const std::wstring& path)
             return Utf8ToWide(t);
         }
     }
+    for (const Entry& e : s.gallery) {
+        if (EqualsNoCase(Utf8ToWide(e.file), name)) {
+            const std::string& t = e.title.empty() ? e.caption : e.title;
+            return Utf8ToWide(t);
+        }
+    }
     return std::wstring();
+}
+
+// ---------------------------------------------------------------- 在线壁纸库接口
+void GalleryPrefetch(bool force)
+{
+    State& s = S();
+    bool reuse = false;
+    {
+        std::lock_guard<std::mutex> lk(s.mu);
+        if (!s.inited || s.dir.empty() || s.galleryBusy) return;
+        const DWORD now = GetTickCount();
+        if (!force) {
+            if (s.galleryAttempted && (DWORD)(now - s.galleryAttemptTick) < 60000) return;
+            if (s.galleryLastOk && s.galleryOkTick != 0 && !s.gallery.empty() &&
+                (DWORD)(now - s.galleryOkTick) < 6u * 3600u * 1000u) {
+                reuse = true;       // 列表还新鲜（6 小时内）：不重抓列表，只补缺失的缩略图
+            }
+        }
+        s.galleryBusy = true;
+        s.galleryAttempted = true;
+        s.galleryAttemptTick = now;
+    }
+    std::thread([reuse] { GalleryWorkerRun(reuse); }).detach();
+}
+
+bool GalleryFetching()
+{
+    State& s = S();
+    std::lock_guard<std::mutex> lk(s.mu);
+    return s.galleryBusy;
+}
+
+bool GalleryFailed()
+{
+    State& s = S();
+    std::lock_guard<std::mutex> lk(s.mu);
+    return !s.galleryBusy && s.galleryAttempted && !s.galleryLastOk && s.gallery.empty();
+}
+
+std::vector<GalleryItem> GalleryList()
+{
+    State& s = S();
+    std::lock_guard<std::mutex> lk(s.mu);
+    std::vector<GalleryItem> out;
+    if (s.dir.empty()) return out;
+    const std::wstring tdir = GalleryThumbDir(s.dir);
+    out.reserve(s.gallery.size());
+    for (const Entry& e : s.gallery) {
+        GalleryItem g;
+        g.file = Utf8ToWide(e.file);
+        g.title = Utf8ToWide(e.title.empty() ? e.caption : e.title);
+        g.cached = FileExistsW(JoinW(s.dir, g.file));
+        g.thumb = !tdir.empty() && FileExistsW(JoinW(tdir, g.file));
+        out.push_back(std::move(g));
+    }
+    return out;
+}
+
+std::wstring GalleryDir()
+{
+    State& s = S();
+    std::lock_guard<std::mutex> lk(s.mu);
+    return s.dir;
+}
+
+std::wstring ThumbPathFor(const std::wstring& file)
+{
+    State& s = S();
+    std::lock_guard<std::mutex> lk(s.mu);
+    return JoinW(GalleryThumbDir(s.dir), file);
+}
+
+void RequestGalleryFull(const std::wstring& file)
+{
+    State& s = S();
+    {
+        std::lock_guard<std::mutex> lk(s.mu);
+        if (s.dlBusy || s.dir.empty()) return;
+        std::string url;
+        for (const Entry& e : s.gallery) {
+            if (EqualsNoCase(Utf8ToWide(e.file), file)) { url = AbsBingUrl(e.url); break; }
+        }
+        if (url.empty()) return;
+        s.dlFile = file;
+        s.dlUrl = url;
+        s.dlBusy = true;
+        s.dlDone.clear();
+        s.dlError.clear();
+    }
+    std::thread([] {
+        State& s = S();
+        std::wstring dir, file;
+        std::string url;
+        {
+            std::lock_guard<std::mutex> lk(s.mu);
+            dir = s.dir;
+            file = s.dlFile;
+            url = s.dlUrl;
+        }
+        std::string img;
+        bool ok = HttpGet(Utf8ToWide(url), img, 24 * 1024 * 1024, 30000) && IsImageBytes(img);
+        std::wstring path = JoinW(dir, file);
+        if (ok) ok = WriteFileAtomic(path, img);
+        std::lock_guard<std::mutex> lk(s.mu);
+        s.dlBusy = false;
+        if (ok) { s.dlDone = path; s.dlError.clear(); }
+        else    { s.dlError = "download failed"; }
+    }).detach();
+}
+
+bool GalleryDownloading()
+{
+    State& s = S();
+    std::lock_guard<std::mutex> lk(s.mu);
+    return s.dlBusy;
+}
+
+bool TakeGalleryDownloaded(std::wstring& outPath)
+{
+    State& s = S();
+    std::lock_guard<std::mutex> lk(s.mu);
+    if (s.dlDone.empty()) return false;
+    outPath = s.dlDone;
+    s.dlDone.clear();
+    return true;
 }
 
 } // namespace onlinephotos

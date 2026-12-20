@@ -1349,6 +1349,177 @@ void Renderer::DrawTexture(ID3D11ShaderResourceView* srv, float x, float y,
     m_ctx->PSSetShaderResources(0, 1, &null0);
 }
 
+// ---------------------------------------------------------------- 壁纸选择器缩略图
+ID3D11ShaderResourceView* Renderer::CreateTextureFromBGRA(const void* bgra, int w, int h, int pitch)
+{
+    if (!m_device || !bgra || w <= 0 || h <= 0 || pitch < w * 4) return nullptr;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width            = (UINT)w;
+    td.Height           = (UINT)h;
+    td.MipLevels        = 1;
+    td.ArraySize        = 1;
+    td.Format           = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage            = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags        = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA sd = {};
+    sd.pSysMem     = bgra;
+    sd.SysMemPitch = (UINT)pitch;
+    ID3D11Texture2D* tex = nullptr;
+    if (FAILED(m_device->CreateTexture2D(&td, &sd, &tex)) || !tex) return nullptr;
+    D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
+    sv.Format              = td.Format;
+    sv.ViewDimension       = D3D11_SRV_DIMENSION_TEXTURE2D;
+    sv.Texture2D.MipLevels = 1;
+    ID3D11ShaderResourceView* srv = nullptr;
+    m_device->CreateShaderResourceView(tex, &sv, &srv);
+    tex->Release();
+    return srv;
+}
+
+ID3D11ShaderResourceView* Renderer::LoadFileTexture(const wchar_t* path, int* outW, int* outH)
+{
+    if (outW) *outW = 0;
+    if (outH) *outH = 0;
+    if (!m_device || !path) return nullptr;
+
+    IWICImagingFactory* fac = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&fac)))) return nullptr;
+    IWICBitmapDecoder*     dec    = nullptr;
+    IWICBitmapFrameDecode* frame  = nullptr;
+    IWICFormatConverter*   conv   = nullptr;
+    IWICBitmapScaler*      scaler = nullptr;
+    ID3D11ShaderResourceView* out = nullptr;
+
+    if (SUCCEEDED(fac->CreateDecoderFromFilename(path, nullptr, GENERIC_READ,
+                                                 WICDecodeMetadataCacheOnDemand, &dec)) &&
+        SUCCEEDED(dec->GetFrame(0, &frame)) &&
+        SUCCEEDED(fac->CreateFormatConverter(&conv)) &&
+        SUCCEEDED(conv->Initialize(frame, GUID_WICPixelFormat32bppBGRA,
+                                   WICBitmapDitherTypeNone, nullptr, 0.0f,
+                                   WICBitmapPaletteTypeCustom))) {
+        UINT w = 0, h = 0;
+        if (SUCCEEDED(conv->GetSize(&w, &h)) && w && h) {
+            const UINT kMaxW = 480, kMaxH = 270;
+            IWICBitmapSource* src = conv;
+            if (w > kMaxW || h > kMaxH) {
+                UINT tw = w, th = h;
+                if ((unsigned long long)w * kMaxH > (unsigned long long)h * kMaxW) {
+                    tw = kMaxW;
+                    th = (UINT)((unsigned long long)h * kMaxW / w);
+                } else {
+                    th = kMaxH;
+                    tw = (UINT)((unsigned long long)w * kMaxH / h);
+                }
+                if (tw < 1) tw = 1;
+                if (th < 1) th = 1;
+                if (SUCCEEDED(fac->CreateBitmapScaler(&scaler)) &&
+                    SUCCEEDED(scaler->Initialize(conv, tw, th, WICBitmapInterpolationModeCubic))) {
+                    src = scaler;
+                    w = tw;
+                    h = th;
+                }
+            }
+            std::vector<BYTE> buf((size_t)w * h * 4);
+            if (SUCCEEDED(src->CopyPixels(nullptr, w * 4, (UINT)buf.size(), buf.data()))) {
+                out = CreateTextureFromBGRA(buf.data(), (int)w, (int)h, (int)(w * 4));
+                if (out) {
+                    if (outW) *outW = (int)w;
+                    if (outH) *outH = (int)h;
+                }
+            }
+        }
+    }
+    if (scaler) scaler->Release();
+    if (conv)   conv->Release();
+    if (frame)  frame->Release();
+    if (dec)    dec->Release();
+    fac->Release();
+    return out;
+}
+
+ID3D11ShaderResourceView* Renderer::CaptureCurrentThumb(int dstW, int dstH)
+{
+    if (!m_ready || !m_swap || !m_ctx || !m_device || dstW <= 0 || dstH <= 0) return nullptr;
+
+    ID3D11Texture2D* back = nullptr;
+    if (FAILED(m_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back)) || !back) return nullptr;
+    D3D11_TEXTURE2D_DESC bd = {};
+    back->GetDesc(&bd);
+
+    D3D11_TEXTURE2D_DESC sd = bd;
+    sd.Usage          = D3D11_USAGE_STAGING;
+    sd.BindFlags      = 0;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    sd.MiscFlags      = 0;
+    ID3D11Texture2D* stg = nullptr;
+    if (FAILED(m_device->CreateTexture2D(&sd, nullptr, &stg)) || !stg) {
+        back->Release();
+        return nullptr;
+    }
+
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    m_ctx->OMSetRenderTargets(1, &nullRtv, nullptr);
+    m_ctx->CopyResource(stg, back);
+
+    ID3D11ShaderResourceView* out = nullptr;
+    D3D11_MAPPED_SUBRESOURCE ms = {};
+    if (SUCCEEDED(m_ctx->Map(stg, 0, D3D11_MAP_READ, 0, &ms))) {
+        const int srcW = (int)bd.Width, srcH = (int)bd.Height;
+        // 居中裁切到目标比例（16:9），再按目标像素做区域平均缩小
+        const double ar = (double)dstW / (double)dstH;
+        int cropW = srcW, cropH = (int)((double)srcW / ar + 0.5);
+        if (cropH > srcH) { cropH = srcH; cropW = (int)((double)srcH * ar + 0.5); }
+        if (cropW < 1) cropW = 1;
+        if (cropH < 1) cropH = 1;
+        const int ox = (srcW - cropW) / 2, oy = (srcH - cropH) / 2;
+        const bool srcBgra = (bd.Format == DXGI_FORMAT_B8G8R8A8_UNORM);
+        std::vector<BYTE> dst((size_t)dstW * dstH * 4);
+        for (int y = 0; y < dstH; ++y) {
+            int y0 = oy + (int)((long long)y * cropH / dstH);
+            int y1 = oy + (int)((long long)(y + 1) * cropH / dstH);
+            if (y1 <= y0) y1 = y0 + 1;
+            if (y1 > oy + cropH) y1 = oy + cropH;
+            for (int x = 0; x < dstW; ++x) {
+                int x0 = ox + (int)((long long)x * cropW / dstW);
+                int x1 = ox + (int)((long long)(x + 1) * cropW / dstW);
+                if (x1 <= x0) x1 = x0 + 1;
+                if (x1 > ox + cropW) x1 = ox + cropW;
+                unsigned int sb = 0, sg = 0, sr = 0, cnt = 0;
+                for (int yy = y0; yy < y1; ++yy) {
+                    const BYTE* row = (const BYTE*)ms.pData + (size_t)yy * ms.RowPitch;
+                    for (int xx = x0; xx < x1; ++xx) {
+                        const BYTE* p = row + (size_t)xx * 4;
+                        if (srcBgra) { sb += p[0]; sg += p[1]; sr += p[2]; }
+                        else         { sr += p[0]; sg += p[1]; sb += p[2]; }
+                        ++cnt;
+                    }
+                }
+                if (!cnt) cnt = 1;
+                BYTE* d = &dst[((size_t)y * dstW + x) * 4];
+                d[0] = (BYTE)(sb / cnt);
+                d[1] = (BYTE)(sg / cnt);
+                d[2] = (BYTE)(sr / cnt);
+                d[3] = 255;
+            }
+        }
+        m_ctx->Unmap(stg, 0);
+        out = CreateTextureFromBGRA(dst.data(), dstW, dstH, dstW * 4);
+    }
+    stg->Release();
+    back->Release();
+
+    // 恢复主渲染目标与视口（后续正常绘制会重新设置）
+    if (m_backRTV) {
+        ID3D11RenderTargetView* rtv = m_backRTV;
+        m_ctx->OMSetRenderTargets(1, &rtv, nullptr);
+        D3D11_VIEWPORT vp = { 0, 0, (float)m_w, (float)m_h, 0, 1 };
+        m_ctx->RSSetViewports(1, &vp);
+    }
+    return out;
+}
+
 void Renderer::DrawText(const TextLayer& layer, float x, float y, float alpha)
 {
     if (!m_ready || !layer.srv || alpha <= 0.0f) return;
