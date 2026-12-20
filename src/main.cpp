@@ -2521,7 +2521,7 @@ static const DynDef kDyn[] = {
 };
 static const int kDynCount = (int)(sizeof(kDyn) / sizeof(kDyn[0]));
 
-enum { LC_DESKTOP = 0, LC_IMAGE, LC_VIDEO, LC_PICK_IMAGE, LC_PICK_VIDEO, LC_AUTO, LC_COUNT };
+enum { LC_DESKTOP = 0, LC_IMAGE, LC_VIDEO, LC_PICK_IMAGE, LC_PICK_VIDEO, LC_COUNT };
 
 struct GLayout {
     float px, py, pw, ph;       // 面板
@@ -2649,6 +2649,19 @@ static void MinimizeRect(const GLayout& L, float& x, float& y)
 {
     x = L.px + L.pw - 94.0f;
     y = L.py + 16.0f;
+}
+
+// 标题栏右侧「自动壁纸」开关按钮（紧挨最小化按钮左边）
+static const float kAutoBtnW = 156.0f, kAutoBtnH = 34.0f;
+static void AutoBtnRect(const GLayout& L, float& x, float& y)
+{
+    x = L.px + L.pw - 94.0f - 12.0f - kAutoBtnW;
+    y = L.py + 16.0f;
+}
+static bool AutoBtnFits(const GLayout& L)
+{
+    // 窄窗口时别压住标签页
+    return L.px + L.pw - 94.0f - 12.0f - kAutoBtnW >= L.px + 132.0f + 3.0f * (kTabW + 8.0f) + 10.0f;
 }
 
 // 动态壁纸卡片悬停时左上角的「预览」按钮
@@ -2938,10 +2951,6 @@ static void LocalClick(int kind)
         Finish(false);
         ChooseVideoAndApply();
         break;
-    case LC_AUTO:
-        ToggleAutoWallpaper();
-        SetMsg(g.cfg.autoWallpaper ? L"自动壁纸已开启：每 30 秒换一张联网美图" : L"自动壁纸已关闭");
-        break;
     default: break;
     }
 }
@@ -3129,6 +3138,17 @@ void Click(float mx, float my)
         return;
     }
 
+    // 标题栏「自动壁纸」开关（所有标签页都可用）
+    if (AutoBtnFits(L)) {
+        float abx = 0, aby = 0;
+        AutoBtnRect(L, abx, aby);
+        if (InRect(mx, my, abx, aby, kAutoBtnW, kAutoBtnH)) {
+            ToggleAutoWallpaper();
+            SetMsg(g.cfg.autoWallpaper ? L"自动壁纸已开启：每 30 秒换一张联网美图" : L"自动壁纸已关闭");
+            return;
+        }
+    }
+
     for (int i = 0; i < 3; ++i) {
         float tx = 0, ty = 0;
         TabRect(L, i, tx, ty);
@@ -3142,8 +3162,8 @@ void Click(float mx, float my)
         }
     }
 
-    // 点面板外关闭（鼠标悬停移开不会关，只有明确点到面板外才关）
-    if (mx < L.px || mx > L.px + L.pw || my < L.py || my > L.py + L.ph) { Finish(false); return; }
+    // 点面板外（桌面空白处）不隐藏选择器：保持面板展开，也不把这次点击传给下面的图标/桌面
+    if (mx < L.px || mx > L.px + L.pw || my < L.py || my > L.py + L.ph) return;
 
     const int hover = HitCard(L, mx, my);
     if (s_tab == 0) {
@@ -3232,6 +3252,11 @@ bool HandAt(float mx, float my)
     float mnx = 0, mny = 0;
     MinimizeRect(L, mnx, mny);
     if (InRect(mx, my, mnx, mny, 34.0f, 34.0f)) return true;
+    if (AutoBtnFits(L)) {
+        float abx = 0, aby = 0;
+        AutoBtnRect(L, abx, aby);
+        if (InRect(mx, my, abx, aby, kAutoBtnW, kAutoBtnH)) return true;
+    }
     if (s_tab == 1) {
         const float btnY = L.py + L.ph - 58.0f;
         if (my >= btnY && my <= btnY + 30.0f &&
@@ -3376,6 +3401,36 @@ void Draw(Renderer& r, int W, int H)
     r.DrawRoundRect(clx, cly, 34.0f, 34.0f, 17.0f, 1, 1, 1, clHot ? 0.20f : 0.08f, 1, 1, 1, clHot ? 0.20f : 0.08f);
     TextCenterAt(r, L"×", 20, clx + 17.0f, cly + 17.0f, clHot ? 1.0f : 0.82f);
 
+    // 标题栏「自动壁纸」开关（最小化按钮左边；开启时绿色高亮 + 状态点）
+    if (AutoBtnFits(L)) {
+        float abx = 0, aby = 0;
+        AutoBtnRect(L, abx, aby);
+        const bool autoOn = g.cfg.autoWallpaper;
+        const bool aHot = InRect(mx, my, abx, aby, kAutoBtnW, kAutoBtnH);
+        if (autoOn) {
+            r.DrawRoundRect(abx, aby, kAutoBtnW, kAutoBtnH, 17.0f,
+                            0.16f, 0.52f, 0.42f, aHot ? 0.95f : 0.82f,
+                            0.11f, 0.42f, 0.34f, aHot ? 0.95f : 0.86f,
+                            1.0f, 0.55f, 0.95f, 0.80f, aHot ? 0.65f : 0.42f);
+        } else {
+            r.DrawRoundRect(abx, aby, kAutoBtnW, kAutoBtnH, 17.0f,
+                            1, 1, 1, aHot ? 0.16f : 0.07f,
+                            1, 1, 1, aHot ? 0.16f : 0.07f,
+                            1.0f, 1, 1, 1, aHot ? 0.30f : 0.12f);
+        }
+        const float dx = abx + 21.0f, dy = aby + kAutoBtnH * 0.5f;
+        if (autoOn)
+            r.DrawRoundRect(dx - 4.5f, dy - 4.5f, 9.0f, 9.0f, 4.5f,
+                            0.55f, 1.0f, 0.78f, 1.0f, 0.55f, 1.0f, 0.78f, 1.0f);
+        else
+            r.DrawRoundRect(dx - 4.5f, dy - 4.5f, 9.0f, 9.0f, 4.5f,
+                            1, 1, 1, 0.34f, 1, 1, 1, 0.34f);
+        const std::wstring label = autoOn ? L"自动壁纸：已开启" : L"自动壁纸：已关闭";
+        if (TextLayer* t = GetText(r, label, 14, autoOn))
+            r.DrawText(*t, abx + 34.0f, aby + (kAutoBtnH - (float)t->h) * 0.5f,
+                       aHot ? 1.0f : (autoOn ? 0.98f : 0.76f));
+    }
+
     if (s_tab == 0) {
         for (int i = 0; i < kDynCount; ++i) {
             if (i >= L.per) break;
@@ -3499,10 +3554,6 @@ void Draw(Renderer& r, int W, int H)
             case LC_PICK_VIDEO:
                 title = L"选择本地视频…"; ph = L"+";
                 break;
-            case LC_AUTO:
-                title = L"自动壁纸"; ph = L"自动";
-                badge = g.cfg.autoWallpaper ? L"已开启" : L"已关闭";
-                break;
             default: break;
             }
             DrawCard(r, L, x, y, srv, title, ph, badge, hover == i, cur);
@@ -3519,7 +3570,7 @@ void Draw(Renderer& r, int W, int H)
         else
             TextAt(r, L"点击卡片设为壁纸 · 悬停卡片可点「▶ 预览」实时看动画 · 点右上角「—」最小化", 13, L.cx, hintY, 0.55f);
     } else if (s_tab == 2) {
-        TextAt(r, L"点击卡片直接切换 · 选择本地文件会弹出系统文件选择框 · 自动壁纸每 30 秒换一张联网美图", 13, L.cx, hintY, 0.55f);
+        TextAt(r, L"点击卡片直接切换 · 右上角可开关自动壁纸（每 30 秒换一张联网美图） · 选择本地文件会弹出系统文件选择框", 13, L.cx, hintY, 0.55f);
     }
 }
 
