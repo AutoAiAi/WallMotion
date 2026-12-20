@@ -107,6 +107,7 @@ public:
 
     int  Count() const { return (int)m_items.size(); }
     int  HitTest(float px, float py) const;
+    int  HitVisualAt(float px, float py) const;   // 右键命中：只认图标本体+名称，不含格子空白留白
     int  FenceAt(float px, float py) const;        // 点在本框内（含标题、空白处）
     void TidyFence(int idx);                       // 只整理这一个框
     int  FenceTitleAt(float px, float py) const;   // 点在标题条上 → 可拖动整个框
@@ -173,7 +174,7 @@ public:
     bool IsRecycleItem(int idx) const;
     bool NewDesktopItem(int kind);              // 0=文件夹 1=文本文档
     bool AddFenceAt(float px, float py);        // 在指定位置新建一个整理格子
-    bool AddFenceRect(float x, float y, float w, float h);  // 拖空白画出的矩形 → 新建整理框（自定义尺寸）
+    bool AddFenceRect(float x, float y, float w, float h);  // 按给定矩形新建整理框（自定义尺寸，手动调用）
     // ---- 文件夹门户（映射任意文件夹到桌面格子，实时同步内容，不改动源文件位置）
     bool AddPortalFence(const std::wstring& path, float px, float py);
     bool FenceIsPortal(int idx) const { return idx >= 0 && idx < (int)m_fences.size() && !m_fences[idx].portalPath.empty(); }
@@ -333,8 +334,6 @@ private:
     std::vector<std::wstring> m_newAuto;   // 新文件自动归类：待摆进框的新图标名
     std::vector<AutoRule> m_rules;         // 用户自动归类规则（icons.ini @rule）
     int   m_roll = -1;             // 悬停临时展开的折叠框（-1 无）
-    bool  m_mqCreate = false;      // 空白拖拽：框选没碰到图标时松手就按矩形新建整理框
-    TextLayer m_mqHint;            // 「松手新建整理框」提示文字
     unsigned long long CalcDeskSig();
     bool  m_searchBox = true;     // 桌面右下角搜索框
     int   m_style = 0;            // 0 栅栏收纳  1 macOS 桌面

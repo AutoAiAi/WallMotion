@@ -563,7 +563,7 @@ static void ShowHelpBox()
         L"  · 图标右键是系统原生菜单（打开 / 发送到 / 删除 / 属性…）\n"
         L"  · 自动归类规则：右键格子 →「添加自动归类规则…」；「管理自动归类规则…」集中查看 / 新增 / 编辑 / 删除规则，↑上移 / ↓下移 调优先级（越靠上越优先），按扩展名 / 关键词 / 大小 / 最近天数把新文件自动归进对应格子\n"
         L"  · 文件夹门户：右键格子 →「映射文件夹到此格子…」，把任意文件夹实时映射成格子；格子内双击子文件夹进入，右键可返回 / 打开源文件夹 / 取消映射\n"
-        L"  · 悬停折叠的格子自动展开；双击桌面空白隐藏 / 显示全部图标与栅栏；空白处按住拖出矩形即新建格子（移动/缩放 8px 吸附）\n"
+        L"  · 悬停折叠的格子自动展开；双击桌面空白隐藏 / 显示全部图标与栅栏；桌面空白处按住拖拽只做框选，不会自动新建格子（新建格子请用右键菜单）；移动/缩放格子 8px 吸附\n"
         L"  · Ctrl+Alt+Space 速览：把桌面栅栏临时提到所有窗口之上，再按一次 / Esc / 双击打开文件后收回\n\n"
         L"桌面搜索框 / 本地搜索\n"
         L"  · 桌面上的胶囊搜索框点一下即可打开本地搜索；按住它可拖到桌面任意位置，松手记住位置\n"
@@ -1277,6 +1277,377 @@ static void ShowAboutWindow()
     LogA(th ? "about: thread created" : "about: CreateThread failed");
     if (th) CloseHandle(th);
     else InterlockedExchange(&s_aboutBusy, 0);
+}
+
+// ---------------------------------------------------------------- 自动升级桌面提示
+// 启动约 4 秒后后台检测新版本（不打扰、不弹窗）；发现新版本 → 桌面右下角浮出提示卡片。
+// 用户点击卡片 → 后台断点续传下载新 exe（卡片显示进度）→ 下载完成自动启动新 exe 的
+// --apply-update：旧版退出 → 新版覆盖旧 exe → 重新打开新版。
+// 右上角 × 可忽略此版本（记到 wallpaper.ini [Update] SkipTag，下次不再提示同一版本）。
+static const UINT WM_UPDTOAST_FOUND = WM_APP + 83;
+struct UpdateToastMsg { std::wstring title, skipKey; };
+
+struct UpdateToastUi {
+    HWND hwnd = nullptr;
+    int  phase = 0;          // 0 隐藏 / 1 发现新版（点击更新） / 2 下载中 / 3 下载失败（可重试） / 4 正在安装
+    int  hover = 0;          // 0 无 / 1 卡片 / 2 关闭
+    int  pct = 0;
+    std::wstring title, skipKey;
+    HFONT fTitle = nullptr, fText = nullptr, fSub = nullptr, fBtn = nullptr;
+    RECT rcClose = {}, rcBtn = {};
+};
+static UpdateToastUi s_ut;
+static const int kUtW = 420, kUtH = 110;
+static volatile LONG  s_utDlRunning = 0, s_utDlCancel = 0, s_utDlPct = 0, s_utDlDoneFlag = 0;
+static volatile LONG64 s_utDlDone = 0, s_utDlTotal = 0;
+static volatile LONG  s_utCheckBusy = 0;
+static DWORD s_utNextCheck = 0;
+
+static void UpdateToastFillRound(HDC dc, int x0, int y0, int x1, int y1, int r, COLORREF color)
+{
+    HBRUSH b = CreateSolidBrush(color);
+    HGDIOBJ ob = SelectObject(dc, b);
+    HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
+    RoundRect(dc, x0, y0, x1, y1, r, r);
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    DeleteObject(b);
+}
+
+static void UpdateToastOutlineRound(HDC dc, int x0, int y0, int x1, int y1, int r, COLORREF color)
+{
+    HPEN pen = CreatePen(PS_SOLID, 1, color);
+    HGDIOBJ op = SelectObject(dc, pen);
+    HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    RoundRect(dc, x0, y0, x1, y1, r, r);
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
+    DeleteObject(pen);
+}
+
+static void UpdateToastPaint(HWND hwnd, HDC dc)
+{
+    RECT rc = {};
+    GetClientRect(hwnd, &rc);
+    const int W = rc.right, H = rc.bottom;
+    if (W <= 0 || H <= 0) return;
+    const bool clickable = (s_ut.phase == 1 || s_ut.phase == 3);
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP bmp = CreateCompatibleBitmap(dc, W, H);
+    HGDIOBJ oldBmp = SelectObject(mem, bmp);
+    SetBkMode(mem, TRANSPARENT);
+
+    // 深色卡片底（悬停可点状态略提亮）
+    HBRUSH bg = CreateSolidBrush((s_ut.hover == 1 && clickable) ? RGB(28, 33, 46) : RGB(23, 26, 36));
+    FillRect(mem, &rc, bg);
+    DeleteObject(bg);
+    UpdateToastOutlineRound(mem, 0, 0, W, H, 18,
+                            (s_ut.hover == 1 && clickable) ? RGB(74, 140, 235) : RGB(58, 66, 86));
+    // 左侧强调竖条
+    UpdateToastFillRound(mem, 14, 18, 19, H - 18, 5,
+                         s_ut.phase == 3 ? RGB(235, 110, 95) : RGB(64, 150, 255));
+
+    // 标题
+    SelectObject(mem, s_ut.fTitle);
+    SetTextColor(mem, RGB(245, 247, 252));
+    RECT tr = { 34, 12, W - 42, 40 };
+    DrawTextW(mem, s_ut.title.c_str(), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    // 副标题 / 进度
+    std::wstring sub;
+    if (s_ut.phase == 1)      sub = L"点击自动下载并安装 · 退出旧版后打开新版";
+    else if (s_ut.phase == 2) { wchar_t b[64] = {}; swprintf(b, 64, L"正在下载新版本… %d%%", s_ut.pct); sub = b; }
+    else if (s_ut.phase == 3) sub = L"更新下载失败，点击重试";
+    else if (s_ut.phase == 4) sub = L"正在退出旧版并安装新版，马上重新打开…";
+    SelectObject(mem, s_ut.fSub);
+    SetTextColor(mem, s_ut.phase == 3 ? RGB(255, 150, 140) : RGB(168, 178, 198));
+    RECT sr = { 34, 40, (s_ut.phase == 4) ? W - 14 : W - 122, 66 };
+    DrawTextW(mem, sub.c_str(), -1, &sr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    // 进度条
+    if (s_ut.phase == 2) {
+        const int bx0 = 34, bx1 = W - 34, by0 = 84, by1 = 90;
+        UpdateToastFillRound(mem, bx0, by0, bx1, by1, 6, RGB(46, 52, 68));
+        int p = s_ut.pct;
+        if (p < 0) p = 0;
+        if (p > 100) p = 100;
+        if (p > 0) {
+            int fx1 = bx0 + (bx1 - bx0) * p / 100;
+            if (fx1 < bx0 + 6) fx1 = bx0 + 6;
+            UpdateToastFillRound(mem, bx0, by0, fx1, by1, 6, RGB(64, 150, 255));
+        }
+    }
+
+    // 右侧按钮
+    if (s_ut.phase != 4) {
+        const bool bHot = (s_ut.hover == 1 && clickable);
+        UpdateToastFillRound(mem, s_ut.rcBtn.left, s_ut.rcBtn.top, s_ut.rcBtn.right, s_ut.rcBtn.bottom, 17,
+                             clickable ? (bHot ? RGB(92, 166, 255) : RGB(64, 145, 245)) : RGB(48, 54, 70));
+        const wchar_t* label = s_ut.phase == 1 ? L"立即更新" : (s_ut.phase == 2 ? L"下载中" : L"重试");
+        SelectObject(mem, s_ut.fBtn);
+        SetTextColor(mem, clickable ? RGB(255, 255, 255) : RGB(188, 196, 214));
+        RECT br = s_ut.rcBtn;
+        DrawTextW(mem, label, -1, &br, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    // 关闭 ×
+    if (s_ut.hover == 2) UpdateToastFillRound(mem, s_ut.rcClose.left - 2, s_ut.rcClose.top - 1, s_ut.rcClose.right + 2, s_ut.rcClose.bottom + 1, 12, RGB(46, 53, 72));
+    SelectObject(mem, s_ut.fText);
+    SetTextColor(mem, s_ut.hover == 2 ? RGB(255, 255, 255) : RGB(148, 158, 178));
+    DrawTextW(mem, L"×", -1, &s_ut.rcClose, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    BitBlt(dc, 0, 0, W, H, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+}
+
+static bool UpdateToastLaunchApply()
+{
+    const std::wstring newExe = wmupd::NewExePath();
+    if (GetFileAttributesW(newExe.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+    wchar_t oldExe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, oldExe, MAX_PATH);
+    wchar_t cmd[1200] = {};
+    swprintf(cmd, 1200, L"\"%ls\" --apply-update \"%ls\" %lu",
+             newExe.c_str(), oldExe, (unsigned long)GetCurrentProcessId());
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+    if (CreateProcessW(newExe.c_str(), cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        LogA("auto-update: apply launcher started, exiting old version");
+        return true;
+    }
+    LogA("auto-update: apply launcher FAILED");
+    return false;
+}
+
+static DWORD WINAPI UpdateToastDlThread(LPVOID)
+{
+    std::wstring err;
+    const std::wstring path = wmupd::NewExePath();
+    bool ok = false;
+    for (int si = 0; si < kAboutSourceCount && !ok && !s_utDlCancel; ++si) {
+        const std::wstring url = kAboutSources[(si) % kAboutSourceCount].url;
+        for (int attempt = 0; attempt < 4 && !s_utDlCancel; ++attempt) {
+            if (attempt > 0) { Sleep(400); LogA("auto-update: resume download"); }
+            err.clear();
+            ok = wmupd::Download(url, path, &s_utDlPct, &s_utDlDone, &s_utDlTotal,
+                                 &s_utDlCancel, &err, 8);
+            if (ok || s_utDlCancel) break;
+            if (err.find(L"中断") == std::wstring::npos) break;
+        }
+    }
+    InterlockedExchange(&s_utDlDoneFlag, ok ? 1 : -1);
+    InterlockedExchange(&s_utDlRunning, 0);
+    if (IsWindow(s_ut.hwnd)) PostMessageW(s_ut.hwnd, WM_APP + 96, 0, 0);
+    return 0;
+}
+
+static void UpdateToastStartDownload(HWND hwnd)
+{
+    if (s_ut.phase == 2 || s_ut.phase == 4) return;
+    const std::wstring newExe = wmupd::NewExePath();
+    const DWORD attr = GetFileAttributesW(newExe.c_str());
+    if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        // 之前已经下载完整：直接退出旧版并安装
+        LogA("auto-update: installer already downloaded, applying");
+        s_ut.phase = 4;
+        InvalidateRect(hwnd, nullptr, FALSE);
+        if (UpdateToastLaunchApply()) { g.running = false; return; }
+        DeleteFileW(newExe.c_str());   // 坏文件：删掉重下
+    }
+    if (InterlockedExchange(&s_utDlRunning, 1) != 0) return;
+    InterlockedExchange(&s_utDlCancel, 0);
+    InterlockedExchange(&s_utDlPct, 0);
+    InterlockedExchange(&s_utDlDoneFlag, 0);
+    s_utDlDone = 0;
+    s_utDlTotal = 0;
+    s_ut.phase = 2;
+    s_ut.pct = 0;
+    LogA("auto-update: user clicked, downloading new version");
+    InvalidateRect(hwnd, nullptr, FALSE);
+    HANDLE th = CreateThread(nullptr, 0, UpdateToastDlThread, nullptr, 0, nullptr);
+    if (th) CloseHandle(th);
+    else {
+        InterlockedExchange(&s_utDlRunning, 0);
+        s_ut.phase = 3;
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+}
+
+static void UpdateToastDismiss(HWND hwnd)
+{
+    if (!s_ut.skipKey.empty() && !g.cfgPath.empty())
+        WritePrivateProfileStringW(L"Update", L"SkipTag", s_ut.skipKey.c_str(), g.cfgPath.c_str());
+    if (s_ut.phase == 2) InterlockedExchange(&s_utDlCancel, 1);
+    s_ut.phase = 0;
+    LogA("auto-update: prompt dismissed (skip this version)");
+    if (IsWindow(hwnd)) DestroyWindow(hwnd);
+}
+
+static LRESULT CALLBACK UpdateToastProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT psPaint;
+        HDC dc = BeginPaint(hwnd, &psPaint);
+        UpdateToastPaint(hwnd, dc);
+        EndPaint(hwnd, &psPaint);
+        return 0;
+    }
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
+        break;
+    case WM_MOUSEMOVE: {
+        POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        const int hv = PtInRect(&s_ut.rcClose, p) ? 2 : 1;
+        if (hv != s_ut.hover) { s_ut.hover = hv; InvalidateRect(hwnd, nullptr, FALSE); }
+        TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hwnd, 0 };
+        TrackMouseEvent(&tme);
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        if (s_ut.hover) { s_ut.hover = 0; InvalidateRect(hwnd, nullptr, FALSE); }
+        return 0;
+    case WM_LBUTTONDOWN: {
+        POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        if (PtInRect(&s_ut.rcClose, p)) { UpdateToastDismiss(hwnd); return 0; }
+        if (s_ut.phase == 1 || s_ut.phase == 3) UpdateToastStartDownload(hwnd);
+        return 0;
+    }
+    case WM_APP + 96:      // 下载线程完成/失败
+        if (s_ut.phase == 2) {
+            const LONG done = InterlockedExchange(&s_utDlDoneFlag, 0);
+            if (done > 0) {
+                LogA("auto-update: download complete, applying new version");
+                s_ut.phase = 4;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                if (UpdateToastLaunchApply()) { g.running = false; return 0; }
+                s_ut.phase = 3;
+            } else if (done < 0) {
+                LogA("auto-update: download failed");
+                s_ut.phase = 3;
+            }
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+    case WM_DESTROY:
+        if (s_ut.fTitle) DeleteObject(s_ut.fTitle);
+        if (s_ut.fText)  DeleteObject(s_ut.fText);
+        if (s_ut.fSub)   DeleteObject(s_ut.fSub);
+        if (s_ut.fBtn)   DeleteObject(s_ut.fBtn);
+        s_ut.fTitle = s_ut.fText = s_ut.fSub = s_ut.fBtn = nullptr;
+        s_ut.hwnd = nullptr;
+        s_ut.hover = 0;
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void ShowUpdateToast(const std::wstring& title, const std::wstring& skipKey)
+{
+    if (g.cfgPath.empty()) return;
+    wchar_t skip[128] = {};
+    GetPrivateProfileStringW(L"Update", L"SkipTag", L"", skip, 128, g.cfgPath.c_str());
+    if (!skipKey.empty() && skipKey == skip) {
+        LogA("auto-update: newer version already skipped by user");
+        return;
+    }
+    if (!IsWindow(s_ut.hwnd)) {
+        WNDCLASSEXW wc = {};
+        wc.cbSize        = sizeof(wc);
+        wc.lpfnWndProc   = UpdateToastProc;
+        wc.hInstance     = g.inst;
+        wc.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
+        wc.lpszClassName = L"WallMotionUpdateToast";
+        RegisterClassExW(&wc);
+        RECT wa = {};
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+        const int x = wa.right - kUtW - 18, y = wa.bottom - kUtH - 18;
+        s_ut.hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                                    L"WallMotionUpdateToast", L"发现新版本", WS_POPUP,
+                                    x, y, kUtW, kUtH, nullptr, nullptr, g.inst, nullptr);
+        if (!s_ut.hwnd) { LogA("auto-update: toast window create FAILED"); return; }
+        HRGN rgn = CreateRoundRectRgn(0, 0, kUtW + 1, kUtH + 1, 18, 18);
+        if (rgn) SetWindowRgn(s_ut.hwnd, rgn, TRUE);
+        if (!s_ut.fTitle) s_ut.fTitle = CreateFontW(-18, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft YaHei UI");
+        if (!s_ut.fText)  s_ut.fText  = CreateFontW(-18, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft YaHei UI");
+        if (!s_ut.fSub)   s_ut.fSub   = CreateFontW(-13, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft YaHei UI");
+        if (!s_ut.fBtn)   s_ut.fBtn   = CreateFontW(-14, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft YaHei UI");
+        ShowWindow(s_ut.hwnd, SW_SHOWNOACTIVATE);
+    }
+    s_ut.rcClose = { kUtW - 32, 8, kUtW - 6, 34 };
+    s_ut.rcBtn   = { kUtW - 110, 38, kUtW - 24, 72 };
+    s_ut.phase   = 1;
+    s_ut.pct     = 0;
+    s_ut.hover   = 0;
+    s_ut.title   = title;
+    s_ut.skipKey = skipKey;
+    SetWindowPos(s_ut.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(s_ut.hwnd, nullptr, FALSE);
+    LogA("auto-update: prompt shown on desktop");
+}
+
+static DWORD WINAPI UpdateToastCheckThread(LPVOID)
+{
+    wmupd::RemoteInfo info;
+    for (int k = 0; k < kAboutSourceCount; ++k) {
+        wmupd::RemoteInfo r = wmupd::CheckRemote(kAboutSources[k].url);
+        if (r.ok && !r.remoteTag.empty()) { info = r; break; }
+        if (r.ok && !info.ok) info = r;
+    }
+    bool newer = false;
+    std::wstring title, skip;
+    if (info.ok) {
+        if (!info.remoteTag.empty()) {
+            const std::wstring fullTag = info.remoteTag;
+            std::wstring tag = fullTag;
+            if (!tag.empty() && (tag[0] == L'v' || tag[0] == L'V')) tag.erase(0, 1);
+            newer = (AboutCompareVer(fullTag, kAppVersion) > 0);
+            if (newer) { title = L"发现新版本 v" + tag; skip = tag; }
+        } else if (info.newer) {
+            newer = true;
+            wchar_t b[64] = {};
+            swprintf(b, 64, L"%04d-%02d-%02d", info.remoteTime.wYear, info.remoteTime.wMonth, info.remoteTime.wDay);
+            title = std::wstring(L"发现新版本（") + b + L"）";
+            skip = b;
+        }
+    }
+    if (newer) {
+        LogA("auto-update: newer version detected");
+        auto* m = new UpdateToastMsg{ title, skip };
+        if (!PostMessageW(g.trayHost, WM_UPDTOAST_FOUND, 0, (LPARAM)m)) delete m;
+        s_utNextCheck = GetTickCount() + 6u * 3600u * 1000u;
+    } else {
+        if (info.ok) LogA("auto-update: check ok, already latest");
+        s_utNextCheck = GetTickCount() + (info.ok ? 6u * 3600u * 1000u : 3600u * 1000u);
+    }
+    InterlockedExchange(&s_utCheckBusy, 0);
+    return 0;
+}
+
+static void UpdateToastTick()
+{
+    // 挂在主循环里（不依赖 Frame 渲染）：桌面被全屏窗口盖住进入 idle 时也能检测/提示
+    static DWORD s_start = 0;
+    const DWORD now = GetTickCount();
+    if (!s_start) s_start = now;
+    if ((DWORD)(now - s_start) < 4000u) return;      // 启动约 4 秒后再后台检测，避免拖慢首屏
+    if (!s_utNextCheck) s_utNextCheck = now;
+    if (!s_utCheckBusy && s_ut.phase != 2 && s_ut.phase != 4 && (LONG)(now - s_utNextCheck) >= 0) {
+        if (InterlockedExchange(&s_utCheckBusy, 1) == 0) {
+            HANDLE th = CreateThread(nullptr, 0, UpdateToastCheckThread, nullptr, 0, nullptr);
+            if (th) CloseHandle(th);
+            else InterlockedExchange(&s_utCheckBusy, 0);
+        }
+    }
 }
 
 static void SetDensity(float d)
@@ -3672,6 +4043,26 @@ static bool OpenFilesWithIcon(const std::wstring& iconPath, const std::vector<st
 }
 
 // 在资源管理器的「桌面背景」右键菜单里挂一项「新建 3A 桌面格子」（走系统原版右键菜单）
+// Windows 原生右键「新建 → 文本文档」依赖 .txt\ShellNew。
+// 有些系统（本机就是）这条注册表丢了/被优化软件删了，新建就会弹
+// 「无法创建文件 '新建 文本文档.txt' 文件系统错误 (16389)」且之后一直失败。
+// 启动时若缺失就在 HKCU 下补一个 NullFile（只补缺的，不动已有配置）。
+static void RepairTxtShellNew()
+{
+    if (RegGetValueW(HKEY_CLASSES_ROOT, L".txt\\ShellNew", L"NullFile", RRF_RT_ANY, nullptr, nullptr, nullptr) == ERROR_SUCCESS)
+        return;
+    if (RegGetValueW(HKEY_CLASSES_ROOT, L".txt\\ShellNew", L"FileName", RRF_RT_ANY, nullptr, nullptr, nullptr) == ERROR_SUCCESS)
+        return;
+    HKEY k = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\.txt\\ShellNew", 0, nullptr, 0,
+                        KEY_SET_VALUE, nullptr, &k, nullptr) == ERROR_SUCCESS && k) {
+        const wchar_t empty[] = L"";
+        RegSetValueExW(k, L"NullFile", 0, REG_SZ, (const BYTE*)empty, sizeof(empty));
+        RegCloseKey(k);
+        LogA("shellnew: repaired .txt NullFile (new text document)");
+    }
+}
+
 static void RegisterDesktopNewFenceVerb()
 {
     wchar_t exe[MAX_PATH] = {};
@@ -3713,6 +4104,12 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         return 0;
     case WM_APP + 82:          // 后台线程读到系统桌面排序方式
         if ((int)wp >= 0) g.icons.SetExplorerSort((int)wp, lp != 0);
+        return 0;
+    case WM_APP + 83:          // 自动升级：后台检测到新版本 → 桌面上浮出更新提示
+        {
+            UpdateToastMsg* m = (UpdateToastMsg*)lp;
+            if (m) { ShowUpdateToast(m->title, m->skipKey); delete m; }
+        }
         return 0;
     case WM_APP + 81:          // 资源管理器桌面右键「新建 3A 桌面格子」/ --new-fence
         {
@@ -4872,7 +5269,8 @@ static void Frame(float dt)
                 if (wpgal::CloseIfOutside((float)g.mousePos.x, (float)g.mousePos.y))
                     PostDesktopContextMenu(g.mousePos);
             } else {
-                const int hit = g.icons.HitTest((float)g.mousePos.x, (float)g.mousePos.y);
+                // 右键只认图标本体/名称；格子内空白处弹格子菜单，桌面空白处弹系统桌面菜单
+                const int hit = g.icons.HitVisualAt((float)g.mousePos.x, (float)g.mousePos.y);
                 const int fence = (hit >= 0) ? -1 : g.icons.FenceAt((float)g.mousePos.x, (float)g.mousePos.y);
                 const int dock  = (hit >= 0 || fence >= 0) ? -1 : g.icons.DockHitTest((float)g.mousePos.x, (float)g.mousePos.y);
                 if (hit >= 0) {
@@ -6196,6 +6594,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     }
 
     RegisterDesktopNewFenceVerb();
+    RepairTxtShellNew();
     g.cfgPath = UserCfgFile(L"wallpaper.ini");
     LoadConfig(g.cfgPath, g.cfg);
 
@@ -6390,6 +6789,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         }
 
         PollKeys();
+        UpdateToastTick();         // 自动升级：后台检测新版本 → 桌面提示（idle 时也要跑）
         if (!g_peek) GuardTaskbarTopmost();
         {   // Win+D / 显示桌面：系统把 explorer 桌面壳顶到覆盖层前面时，立刻把壁纸窗口插回它正上方
             static DWORD lastRaiseChk = 0;

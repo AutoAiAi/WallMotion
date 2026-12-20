@@ -850,7 +850,11 @@ bool DesktopIcons::RefreshBegin(ID3D11Device* dev, int screenW, int screenH)
 
     ScanApps();               // 本机已安装软件（开始菜单）→ Dock 默认显示全部
 
-    EnsureGroups();
+    // 默认分类只在「第一次运行」（还没有 icons.ini）时建一次。
+    // 用户已经整理好的桌面（删掉/改过分类、只留自己的格子）重扫时绝不能把默认格子又塞回来，
+    // 否则桌面上一出现新文件，就会凭空多出几个格子。
+    const bool firstRun = (GetFileAttributesW(IniPath().c_str()) == INVALID_FILE_ATTRIBUTES);
+    if (firstRun) EnsureGroups();
     for (auto& fn : m_fences) {
         if (!fn.title.srv && dev)
             fn.title.Build(dev, fn.name.c_str(), 14, 240, 0, 0.92f, 0.98f, 1.0f, true, false);
@@ -863,8 +867,6 @@ bool DesktopIcons::RefreshBegin(ID3D11Device* dev, int screenW, int screenH)
         m_sbText.Build(dev, L"搜索本地文件或云文件", 15, 260, 0, 0.88f, 0.93f, 1.0f, false, false);
     if (dev && !m_sbHint.srv)
         m_sbHint.Build(dev, L"Ctrl+Alt+F", 12, 120, 0, 0.62f, 0.72f, 0.86f, false, false);
-    if (dev && !m_mqHint.srv)
-        m_mqHint.Build(dev, L"松手新建整理框", 15, 240, 0, 0.72f, 0.86f, 1.0f, false, false);
     m_lpTextDirty = true;
 
     AssignByType();
@@ -1026,9 +1028,7 @@ void DesktopIcons::Release()
     m_lpEmpty.Release();
     m_sbText.Release();
     m_sbHint.Release();
-    m_mqHint.Release();
     m_roll = -1;
-    m_mqCreate = false;
     m_lpView.clear();
     m_lpQuery.clear();
     m_lpTextDirty = true;
@@ -1069,16 +1069,17 @@ void DesktopIcons::AssignByType()
 {
     for (auto& it : m_items) {
         if (it.manual || it.portal) continue;
-        // 先按用户规则（icons.ini @rule，顺序优先），没命中再走内置按类型分类
+        // 先按用户规则（icons.ini @rule，顺序优先），没命中再按内置分类找「已经存在」的格子。
+        // 这里一律 GroupByName（不自动新建）：桌面上新出现的文件不能擅自造出一个新格子，
+        // 找不到对应格子就散放在桌面（group=-1），交给用户自己决定拖进哪个格子或新建格子。
         int gi = -1;
         for (const auto& r : m_rules) {
             if (!RuleMatches(r, it)) continue;
-            gi = GroupByNameCreate(r.target);
-            break;
+            gi = GroupByName(r.target);
+            if (gi >= 0) break;      // 规则指向的格子已被删掉：不自动建回来，留给用户选择
         }
         if (gi < 0) gi = GroupByName(it.cat);
         if (gi < 0) gi = GroupByName(L"其他");
-        if (gi < 0) gi = 0;
         it.group = gi;
     }
 }
@@ -3461,6 +3462,44 @@ int DesktopIcons::HitTest(float px, float py) const
     return -1;
 }
 
+int DesktopIcons::HitVisualAt(float px, float py) const
+{
+    if (m_native || m_hidden) return -1;
+    for (int i = 0; i < (int)m_items.size(); ++i) {
+        const DeskIcon& it = m_items[i];
+        if (m_style == 0 && it.group >= 0 && it.group < (int)m_fences.size()) {
+            const IconFence& fn = m_fences[it.group];
+            if (fn.collapsed && it.group != m_roll) continue;
+            const float clipTop = fn.y + (float)m_titleH + 2.0f;
+            const float clipBot = fn.y + fn.h - 2.0f;
+            if (fn.viewMode == 1) {
+                // 紧凑列表：整行（图标 + 文字）都可右键
+                const float rowX = fn.x + (float)m_pad;
+                const float rowW = fn.w - (float)(m_pad * 2);
+                if (it.y + 28.0f <= clipTop || it.y >= clipBot) continue;
+                if (px >= rowX && px <= rowX + rowW && py >= it.y && py <= it.y + 30.0f) return i;
+                continue;
+            }
+            if (it.y + (float)m_cellH <= clipTop || it.y >= clipBot) continue;
+        }
+        // 图标本体：居中 54x54（macOS 风格 64x64）；标签：图标下方一行文字的实际宽高
+        const float iconSz = (m_style == 1) ? 64.0f : 54.0f;
+        const float ix0 = it.x + (m_cellW - iconSz) * 0.5f;
+        const float iy0 = it.y + 1.0f;
+        const float pad = 4.0f;
+        if (px >= ix0 - pad && px <= ix0 + iconSz + pad && py >= iy0 - pad && py <= iy0 + iconSz + pad)
+            return i;
+        if (it.label.srv) {
+            const float lw = (float)it.label.w, lh = (float)it.label.h;
+            const float lx0 = it.x + (m_cellW - lw) * 0.5f;
+            const float ly0 = it.y + iconSz + 4.0f;
+            if (px >= lx0 - 2.0f && px <= lx0 + lw + 2.0f && py >= ly0 - 1.0f && py <= ly0 + lh + 2.0f)
+                return i;
+        }
+    }
+    return -1;
+}
+
 void DesktopIcons::BeginDrag(int idx, float px, float py)
 {
     if (m_native) return;
@@ -3619,8 +3658,7 @@ bool DesktopIcons::BeginMarquee(float px, float py)
     m_mqAdd = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     m_mqX0 = m_mqX1 = px;
     m_mqY0 = m_mqY1 = py;
-    // 从空白处起拖：如果框选没碰到任何图标，松手就按这个矩形新建整理框
-    m_mqCreate = (m_style == 0 && FenceAt(px, py) < 0 && HitTest(px, py) < 0);
+    // 桌面空白处拖拽只做框选：不会凭空新建整理框（要新建请用右键 / 托盘菜单的「新建格子」）
     return true;
 }
 
@@ -3635,8 +3673,6 @@ bool DesktopIcons::EndMarquee(bool add)
 {
     if (!m_mqActive) return false;
     m_mqActive = false;
-    const bool wantCreate = m_mqCreate;
-    m_mqCreate = false;
     float x0 = std::min(m_mqX0, m_mqX1), x1 = std::max(m_mqX0, m_mqX1);
     float y0 = std::min(m_mqY0, m_mqY1), y1 = std::max(m_mqY0, m_mqY1);
     if (x1 - x0 < 3.0f && y1 - y0 < 3.0f) {        // 只是点了一下空白：清空选择
@@ -3660,11 +3696,7 @@ bool DesktopIcons::EndMarquee(bool add)
             any = true;
         }
     }
-    // 空白起拖、没框到任何图标 → 按拖出的矩形新建整理框（Fences/PecoFence 的「拖出栅栏」交互）
-    if (!any && wantCreate && (x1 - x0) >= 90.0f && (y1 - y0) >= 70.0f) {
-        AddFenceRect(x0, y0, x1 - x0, y1 - y0);
-        return true;
-    }
+    // 不再「拖出矩形自动新建格子」：框选没碰到图标时松手就是普通空白框选，不创建任何框
     return any;
 }
 
@@ -3681,22 +3713,11 @@ void DesktopIcons::DrawMarqueeOverlay(Renderer& r)
     if (!m_mqActive) return;
     float x, y, w, h;
     MarqueeRect(x, y, w, h);
-    bool create = m_mqCreate && w >= 90.0f && h >= 70.0f;
-    if (create) {
-        // 矩形里碰到任何图标就变成普通框选
-        for (const auto& it : m_items) {
-            if (it.x < x + w && it.x + (float)m_cellW > x &&
-                it.y < y + h && it.y + (float)m_cellH > y) { create = false; break; }
-        }
-    }
-    const float cr = create ? 0.45f : 0.30f, cg = create ? 0.85f : 0.62f, cb = 1.0f;
-    r.DrawRect(x, y, w, h, cr, cg, cb, 0.14f);
+    r.DrawRect(x, y, w, h, 0.30f, 0.62f, 1.0f, 0.14f);
     r.DrawRect(x, y, w, 1.0f, 0.65f, 0.88f, 1.0f, 0.90f);
     r.DrawRect(x, y + h - 1.0f, w, 1.0f, 0.65f, 0.88f, 1.0f, 0.90f);
     r.DrawRect(x, y, 1.0f, h, 0.65f, 0.88f, 1.0f, 0.90f);
     r.DrawRect(x + w - 1.0f, y, 1.0f, h, 0.65f, 0.88f, 1.0f, 0.90f);
-    if (create && m_mqHint.srv)
-        r.DrawText(m_mqHint, x + 8.0f, y + h + 6.0f, 0.95f);
 }
 
 static bool DesktopIcons_IsRecycleName(const std::wstring& n)

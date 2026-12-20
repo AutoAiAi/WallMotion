@@ -59,9 +59,10 @@ try {
   # 目标 exe 偶尔被杀软/资源管理器短暂占用，Copy-Item 会静默跳过（实测：debug 更新了、release 还是旧文件）
   # 所以拷贝后按文件长度校验，不一致就重试几次，仍失败直接报错，避免“编译成功但跑的是旧程序”。
   function Copy-WithVerify([string]$src, [string]$dst) {
+    $hash = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash
     for ($try = 0; $try -lt 6; $try++) {
       try { Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop } catch { }
-      if ((Test-Path -LiteralPath $dst) -and ((Get-Item -LiteralPath $dst).Length -eq (Get-Item -LiteralPath $src).Length)) { return $true }
+      if ((Test-Path -LiteralPath $dst) -and ((Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash -eq $hash)) { return $true }
       Start-Sleep -Milliseconds 250
     }
     return $false
