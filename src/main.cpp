@@ -2549,6 +2549,8 @@ static std::map<std::wstring, ID3D11ShaderResourceView*> s_texs;
 static std::map<int, ID3D11ShaderResourceView*> s_dynThumb;
 static bool   s_dynThumbTried = false;
 
+static void Finish(bool applied);
+
 static bool InRect(float mx, float my, float x, float y, float w, float h)
 {
     return mx >= x && mx <= x + w && my >= y && my <= y + h;
@@ -2664,6 +2666,41 @@ static void ChipRect(int W, int H, float& x, float& y, float& w, float& h)
     w = 360.0f; h = 56.0f;
     x = ((float)W - w) * 0.5f;
     y = (float)H - 48.0f - 24.0f - h;
+}
+
+// 面板真正处于「展开/预览」态时才独占桌面输入；最小化成浮条后桌面必须照常可用
+// （否则鼠标点图标/空白、右键菜单、滚轮全被吃掉，看起来就像卡死）。
+static bool IsPanelActive()
+{
+    return s_open && !s_minimized;
+}
+
+static bool IsMinimized()
+{
+    return s_open && s_minimized;
+}
+
+static bool ChipBounds(float& x, float& y, float& w, float& h)
+{
+    if (!IsMinimized()) return false;
+    ChipRect(g.width, g.height, x, y, w, h);
+    return true;
+}
+
+static bool IsChipAt(float mx, float my)
+{
+    float x = 0, y = 0, w = 0, h = 0;
+    return ChipBounds(x, y, w, h) && InRect(mx, my, x, y, w, h);
+}
+
+// 面板展开时，右键点在面板外：关闭面板并交还给桌面原生右键菜单（返回 true 表示本帧已关闭）
+static bool CloseIfOutside(float mx, float my)
+{
+    if (!s_open || s_minimized || s_preview) return false;
+    const GLayout L = CalcLayout(g.width, g.height);
+    if (mx >= L.px && mx <= L.px + L.pw && my >= L.py && my <= L.py + L.ph) return false;
+    Finish(false);
+    return true;
 }
 
 // ---------------------------------------------------------------- 文本贴图缓存（白色文字；透明度在绘制时给）
@@ -3105,7 +3142,8 @@ void Click(float mx, float my)
         }
     }
 
-    if (mx < L.px || mx > L.px + L.pw || my < L.py || my > L.py + L.ph) return;   // 点面板外不自动关闭
+    // 点面板外关闭（鼠标悬停移开不会关，只有明确点到面板外才关）
+    if (mx < L.px || mx > L.px + L.pw || my < L.py || my > L.py + L.ph) { Finish(false); return; }
 
     const int hover = HitCard(L, mx, my);
     if (s_tab == 0) {
@@ -3833,9 +3871,16 @@ static void UpdateChromeHotRects()
         RECT sb = {};
         if (g.icons.SearchBoxRect(sb)) chrome::SetHotRect(sb, true);
     }
-    if (g.icons.LaunchpadOpen() || wpgal::IsOpen()) {
+    if (g.icons.LaunchpadOpen() || wpgal::IsPanelActive()) {
         RECT full = { 0, 0, g.width, g.height };
         chrome::SetHotRect(full, true);
+    } else if (wpgal::IsMinimized()) {
+        // 只把浮条本身设成热区，屏幕其它地方仍要穿透到真桌面（点击/右键/框选都可用）
+        float cx = 0, cy = 0, cw = 0, ch = 0;
+        if (wpgal::ChipBounds(cx, cy, cw, ch)) {
+            RECT chip = { (LONG)cx, (LONG)cy, (LONG)(cx + cw), (LONG)(cy + ch) };
+            chrome::SetHotRect(chip, true);
+        }
     }
     }
     // 落成窗口区域：热区之外不参与命中测试，点击/拖动/框选/右键都真正到达 explorer 的真桌面
@@ -3907,10 +3952,14 @@ static void UpdateMouse()
 
 static void HandleHotkeys()
 {
-    if (wpgal::IsOpen()) {                 // 壁纸选择器打开：只响应 Esc / 退出热键
+    if (wpgal::IsOpen() && !wpgal::IsMinimized()) {   // 面板展开：只响应 Esc / 退出热键
         if (KeyPressed(VK_ESCAPE)) wpgal::Esc();
         if (KeyPressed(VK_F9)) g.running = false;
         return;
+    }
+    if (wpgal::IsMinimized()) {           // 最小化成浮条：Esc 仍可关掉浮条，其它热键交还桌面
+        if (KeyPressed(VK_ESCAPE)) { wpgal::Esc(); return; }
+        if (KeyPressed(VK_F9)) { g.running = false; return; }
     }
     if (KeyPressed(VK_F2)) {
         if (g.icons.LaunchpadOpen()) g.icons.CloseLaunchpad();
@@ -4091,7 +4140,7 @@ static bool PointOnRealDesktopIcon(int sx, int sy)
 
 static void TryToggleDesktopIconsHidden(int sx, int sy)
 {
-    if (wpgal::IsOpen()) return;
+    if (wpgal::IsPanelActive()) return;
     if (g.icons.Style() != 0) { LogA("dbl: skip (not win style)"); return; }
     if (g.icons.LaunchpadOpen()) return;
     // 前台必须是桌面（Progman / WorkerW）或我们自己的窗口；别的程序在前台时不理会
@@ -4359,7 +4408,7 @@ static void Frame(float dt)
 
     {
         const LONG wd = InterlockedExchange(&g_wheelAccum, 0);
-        if (wpgal::IsOpen()) {
+        if (wpgal::IsPanelActive()) {
             if (wd != 0) wpgal::Wheel((int)wd);
         } else if (wd != 0 && g.overWallpaper && !g.icons.LaunchpadOpen()) {
             g.icons.WheelAt((float)g.mousePos.x, (float)g.mousePos.y, (int)wd);
@@ -4484,9 +4533,10 @@ static void Frame(float dt)
         static HCURSOR curSize = LoadCursorW(nullptr, IDC_SIZENWSE);
         static HCURSOR curHand = LoadCursorW(nullptr, IDC_HAND);
         const float hx = (float)g.mousePos.x, hy = (float)g.mousePos.y;
-        if (wpgal::IsOpen()) {
+        if (wpgal::IsPanelActive()) {
             if (wpgal::HandAt(hx, hy)) SetCursor(curHand);
         }
+        else if (wpgal::IsChipAt(hx, hy)) SetCursor(curHand);
         else if (g.icons.DockDragActive() || g.icons.SearchBoxDragActive()) SetCursor(curMove);
         else if (g.overWallpaper && g.icons.FenceButtonAt(hx, hy) >= 0)  SetCursor(curHand);
         else if (g.overWallpaper && g.icons.SearchBoxOn() && g.icons.SearchBoxHitTest(hx, hy)) SetCursor(curHand);
@@ -4508,10 +4558,22 @@ static void Frame(float dt)
         }
     }
 
-    // ---- 壁纸选择器打开时独占：悬停预览 / 点击卡片应用 / Esc 关闭
-    if (wpgal::IsOpen()) {
-        wpgal::UpdateFrame(dt);
+    // ---- 壁纸选择器：展开时独占输入；最小化成浮条后只拦浮条上的点击，桌面照常交互
+    if (wpgal::IsOpen()) wpgal::UpdateFrame(dt);
+    const bool wpPanel = wpgal::IsPanelActive();
+    bool wpChipClick = false;
+    if (wpgal::IsMinimized() && g.mouseClicked &&
+        wpgal::IsChipAt((float)g.mousePos.x, (float)g.mousePos.y)) {
+        wpgal::Click((float)g.mousePos.x, (float)g.mousePos.y);
+        wpChipClick = true;
+    }
+    if (wpPanel) {
         if (g.mouseClicked) wpgal::Click((float)g.mousePos.x, (float)g.mousePos.y);
+        g.dragIdx = -1;
+        g.fenceIdx = -1;
+        g.dockSlot = -1;
+    } else if (wpChipClick) {
+        // 点浮条（展开/关闭）这一下不能同时落到下面的 Dock 图标或桌面图标上
         g.dragIdx = -1;
         g.fenceIdx = -1;
         g.dockSlot = -1;
@@ -4713,7 +4775,7 @@ static void Frame(float dt)
 
     // 自动壁纸：每 kAutoWallpaperSec 秒换一张联网精选美图；
     // 没有就绪图片时后台下载并等待最多 10 秒，仍不可用则回退内置动态壁纸。
-    if (g.cfg.autoWallpaper && !g.paused && !g.icons.LaunchpadOpen() && !wpgal::IsOpen()) {
+    if (g.cfg.autoWallpaper && !g.paused && !g.icons.LaunchpadOpen() && !wpgal::IsPanelActive()) {
         if (g.autoPending) {
             g.autoOnlineWait += dt;
             if (TrySwitchToOnlinePhoto()) {
@@ -4750,21 +4812,28 @@ static void Frame(float dt)
     }
 
     // 桌面右键：图标上 → 分类菜单；空白处 → 交还给系统桌面（原生 刷新/查看/个性化 菜单）
-    if (g.overWallpaper && !g.icons.LaunchpadOpen() && !wpgal::IsOpen()) {
+    // 面板展开时右键落在面板外：先关掉面板，再把这次右键交给桌面原生菜单（否则右键像没反应）
+    if (g.overWallpaper && !g.icons.LaunchpadOpen() &&
+        !wpgal::IsChipAt((float)g.mousePos.x, (float)g.mousePos.y)) {
         const bool rmb = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
         if (rmb && !g.rmbPrev) {
-            const int hit = g.icons.HitTest((float)g.mousePos.x, (float)g.mousePos.y);
-            const int fence = (hit >= 0) ? -1 : g.icons.FenceAt((float)g.mousePos.x, (float)g.mousePos.y);
-            const int dock  = (hit >= 0 || fence >= 0) ? -1 : g.icons.DockHitTest((float)g.mousePos.x, (float)g.mousePos.y);
-            if (hit >= 0) {
-                g.icons.ShowShellMenu(hit, g.trayHost);   // 图标右键 = 系统原生菜单
-            } else if (fence >= 0) {
-                ShowFenceMenu(fence);
-            } else if (dock >= 0) {
-                g.icons.ShowShellMenu(dock, g.trayHost);  // Dock 图标右键同样是原生菜单
+            if (wpgal::IsPanelActive()) {
+                if (wpgal::CloseIfOutside((float)g.mousePos.x, (float)g.mousePos.y))
+                    PostDesktopContextMenu(g.mousePos);
             } else {
-                // 桌面空白处右键：默认就是 Windows 原版右键菜单（新建格子已加入菜单项/格子菜单/托盘菜单）
-                PostDesktopContextMenu(g.mousePos);
+                const int hit = g.icons.HitTest((float)g.mousePos.x, (float)g.mousePos.y);
+                const int fence = (hit >= 0) ? -1 : g.icons.FenceAt((float)g.mousePos.x, (float)g.mousePos.y);
+                const int dock  = (hit >= 0 || fence >= 0) ? -1 : g.icons.DockHitTest((float)g.mousePos.x, (float)g.mousePos.y);
+                if (hit >= 0) {
+                    g.icons.ShowShellMenu(hit, g.trayHost);   // 图标右键 = 系统原生菜单
+                } else if (fence >= 0) {
+                    ShowFenceMenu(fence);
+                } else if (dock >= 0) {
+                    g.icons.ShowShellMenu(dock, g.trayHost);  // Dock 图标右键同样是原生菜单
+                } else {
+                    // 桌面空白处右键：默认就是 Windows 原版右键菜单（新建格子已加入菜单项/格子菜单/托盘菜单）
+                    PostDesktopContextMenu(g.mousePos);
+                }
             }
         }
         g.rmbPrev = rmb;
