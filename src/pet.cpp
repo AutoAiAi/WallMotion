@@ -1,0 +1,1685 @@
+// pet.cpp —— 内置桌面宠物 · 电脑桌前的小橘猫（和你的操作同步）
+// 作为 3A Wall Motion.exe 的一部分编译，由主程序通过 pet.h 在进程内启动 / 退出，不再是单独程序。
+//
+// 同步行为：
+//   你敲键盘   -> 它也抬起爪子噼里啪啦敲键盘，显示器上滚代码
+//   你移动鼠标 -> 它的爪子也跟着推鼠标，屏幕里的小光标跟着动
+//   你看视频   -> 全屏窗口 / 播放器 / 浏览器有声音播放时，它靠在椅子里看电视（爆米花 + 屏幕反光）
+//
+// 交互：左键点它 = 摸摸头（爱心眼）；按住拖动 = 换位置；右键 = 菜单（喂食/睡觉/同步开关/置顶/关于/退出）；托盘图标。
+// 窗口：WS_EX_LAYERED 分层窗口 + UpdateLayeredWindow 逐像素透明；WM_NCHITTEST 透明区穿透。
+
+#define _WIN32_WINNT 0x0601
+#include <windows.h>
+#include <windowsx.h>
+#include <objbase.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
+// MinGW 的 endpointvolume.h 只有 IAudioMeterInformation 前置声明，这里补上接口定义（vtable 顺序与 Windows SDK 一致）
+struct IAudioMeterInformation : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetPeakValue(float* pfPeak) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetMeteringChannelCount(UINT* pnChannelCount) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetChannelsPeakValues(UINT32 u32ChannelCount, float* afPeakValues) = 0;
+    virtual HRESULT STDMETHODCALLTYPE QueryHardwareSupport(DWORD* pdwHardwareSupportMask) = 0;
+};
+#include <gdiplus.h>
+#include <shellapi.h>
+#include <atomic>
+#include <string>
+#include <vector>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <cwchar>
+#include <algorithm>
+#include "pet.h"
+
+using namespace Gdiplus;
+using std::min;
+using std::max;
+
+static const int kW = 340, kH = 310;
+static const wchar_t* kClass = L"DesktopPetCat";
+static const float kPi = 3.14159265f;
+
+// 布局锚点
+static const float CAT_CX = 112.0f;
+static const float HEAD_CY = 92.0f;
+
+// ---------------------------------------------------------------- 颜色 / 几何小工具
+static inline Color Col(int a, int r, int g, int b) {
+    return Color((BYTE)a, (BYTE)r, (BYTE)g, (BYTE)b);
+}
+static inline float ClampF(float v, float a, float b) { return v < a ? a : (v > b ? b : v); }
+
+static void AddRoundRect(GraphicsPath& p, float x, float y, float w, float h, float r) {
+    if (r <= 0.0f) { p.AddRectangle(RectF(x, y, w, h)); return; }
+    if (r > w * 0.5f) r = w * 0.5f;
+    if (r > h * 0.5f) r = h * 0.5f;
+    const float d = r * 2.0f;
+    p.AddArc(x, y, d, d, 180.0f, 90.0f);
+    p.AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
+    p.AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
+    p.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
+    p.CloseFigure();
+}
+static void FillRound(Graphics& g, Brush* b, float x, float y, float w, float h, float r) {
+    GraphicsPath p;
+    AddRoundRect(p, x, y, w, h, r);
+    g.FillPath(b, &p);
+}
+static void DrawRound(Graphics& g, Pen* pen, float x, float y, float w, float h, float r) {
+    GraphicsPath p;
+    AddRoundRect(p, x, y, w, h, r);
+    g.DrawPath(pen, &p);
+}
+static void FillEllipseC(Graphics& g, Brush* b, float cx, float cy, float rx, float ry) {
+    g.FillEllipse(b, cx - rx, cy - ry, rx * 2.0f, ry * 2.0f);
+}
+static void DrawEllipseC(Graphics& g, Pen* pen, float cx, float cy, float rx, float ry) {
+    g.DrawEllipse(pen, cx - rx, cy - ry, rx * 2.0f, ry * 2.0f);
+}
+static void DrawHeart(Graphics& g, Brush* b, float cx, float cy, float s) {
+    GraphicsPath p;
+    p.AddBezier(PointF(cx, cy + s * 0.95f), PointF(cx - s * 1.45f, cy - s * 0.05f),
+                PointF(cx - s * 0.85f, cy - s * 1.05f), PointF(cx, cy - s * 0.32f));
+    p.AddBezier(PointF(cx, cy - s * 0.32f), PointF(cx + s * 0.85f, cy - s * 1.05f),
+                PointF(cx + s * 1.45f, cy - s * 0.05f), PointF(cx, cy + s * 0.95f));
+    p.CloseFigure();
+    g.FillPath(b, &p);
+}
+static void DrawTextRect(Graphics& g, const wchar_t* text, const Font& font, Brush* brush,
+                         float x, float y, float w, float h,
+                         StringAlignment align = StringAlignmentCenter) {
+    StringFormat sf;
+    sf.SetAlignment(align);
+    sf.SetLineAlignment(StringAlignmentCenter);
+    sf.SetFormatFlags(StringFormatFlagsNoWrap);
+    g.DrawString(text, -1, &font, RectF(x, y, w, h), &sf, brush);
+}
+
+// ---------------------------------------------------------------- 全局状态
+struct HeartFx { float x, y, vy, life, maxLife, size, seed; };
+struct SparkFx { float x, y, life, maxLife; };
+struct CharFx  { wchar_t ch; float x, y, vy, life, maxLife, size; int r, g, b; };
+
+enum PetCmd {
+    CMD_FEED = 1,
+    CMD_PET,
+    CMD_SLEEP,
+    CMD_SYNC,
+    CMD_TOPMOST,
+    CMD_ABOUT,
+    CMD_EXIT
+};
+
+struct AppState {
+    HWND hwnd = nullptr;
+    int winX = 0, winY = 0;
+    bool hasSavedPos = false;
+    bool topmost = true;
+    bool syncOn = true;
+    bool manualSleep = false;
+    bool autoSleep = false;
+    bool sleeping = false;
+    float sleepW = 0.0f;
+    float mood = 80.0f;
+    float moodTimer = 0.0f;
+
+    // 拖动
+    bool dragging = false;
+    bool dragMoved = false;
+    POINT dragStartCursor = {};
+    int dragStartWinX = 0, dragStartWinY = 0;
+
+    // 动画
+    float time = 0.0f;
+    float wt = 0.0f, wm = 0.0f, wv = 0.0f;   // 打字 / 鼠标 / 看电视 权重
+    int mode = -1;
+    float petTimer = 0.0f, petW = 0.0f;
+    float feedTimer = 0.0f, feedW = 0.0f;
+    float bubbleT = 0.0f, bubbleA = 0.0f;
+    std::wstring bubbleText;
+    float blinkTimer = 2.0f, blinkT = 0.0f;
+
+    // 打字
+    int lastKeyCount = 0;
+    float tapT = 9.0f;
+    int tapPaw = 0;
+    float codeScroll = 0.0f, codeScrollTarget = 0.0f;
+
+    // 鼠标
+    float mouseVecX = 0.0f, mouseVecY = 0.0f;
+    float petMouseX = 0.0f, petMouseY = 0.0f;
+    float lookX = 0.0f, lookY = 0.0f;
+
+    // 特效
+    std::vector<HeartFx> hearts;
+    std::vector<SparkFx> sparks;
+    std::vector<CharFx> chars;
+    float heartSpawn = 0.0f, noteSpawn = 0.0f, zzzSpawn = 0.0f;
+
+    // 托盘
+    HICON icon = nullptr;
+    UINT taskbarCreatedMsg = 0;
+    LARGE_INTEGER qpf = {}, prevQ = {};
+};
+static AppState s;
+
+// ---------------------------------------------------------------- 后台活动探测
+static std::atomic<int>   g_keyCount{ 0 };
+static std::atomic<DWORD> g_lastKeyTick{ 0 };
+static std::atomic<DWORD> g_lastMouseTick{ 0 };
+static std::atomic<int>   g_mouseDx{ 0 };
+static std::atomic<int>   g_mouseDy{ 0 };
+static std::atomic<int>   g_hookX{ 0 };
+static std::atomic<int>   g_hookY{ 0 };
+static std::atomic<int>   g_audioPeak{ 0 };   // 0..10000
+static std::atomic<int>   g_watching{ 0 };
+static std::atomic<bool>  g_quit{ false };
+
+// WASAPI 接口 GUID（手写，避免 MinGW 下 __uuidof 兼容问题）
+static const CLSID kClsidMMDeviceEnumerator = { 0xbcde0395, 0xe52f, 0x467c, { 0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e } };
+static const IID   kIIDIMMDeviceEnumerator = { 0xa95664d2, 0x9614, 0x4f35, { 0xa7, 0x46, 0xde, 0x8d, 0xb6, 0x36, 0x17, 0xe6 } };
+static const IID   kIIDIAudioMeterInfo     = { 0xc02216f6, 0x8c67, 0x4b5b, { 0x9d, 0x00, 0xd0, 0x08, 0xe7, 0x3e, 0x00, 0x64 } };
+
+static bool IsShellClass(const wchar_t* cls) {
+    static const wchar_t* kShell[] = {
+        L"Progman", L"WorkerW", L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd",
+        L"Windows.UI.Core.CoreWindow", L"MultitaskingViewFrame", L"ForegroundStaging",
+        L"XamlExplorerHostIslandWindow", L"ApplicationManager_ImmersiveShellWindow",
+        L"DesktopWindowXamlSource", L"#32768"
+    };
+    for (const wchar_t* c : kShell) {
+        if (wcscmp(cls, c) == 0) return true;
+    }
+    return false;
+}
+
+static bool IsFullscreenWindow(HWND fg) {
+    if (IsIconic(fg)) return false;
+    RECT r = {};
+    if (!GetWindowRect(fg, &r)) return false;
+    if (r.right - r.left < 200 || r.bottom - r.top < 150) return false;
+    HMONITOR hm = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi = { sizeof(mi) };
+    if (!GetMonitorInfoW(hm, &mi)) return false;
+    const RECT& m = mi.rcMonitor;
+    const int tol = 2;
+    return r.left <= m.left + tol && r.top <= m.top + tol &&
+           r.right >= m.right - tol && r.bottom >= m.bottom - tol;
+}
+
+static bool IsMediaClass(const wchar_t* cls) {
+    static const wchar_t* kMedia[] = {
+        L"PotPlayerMini64", L"PotPlayerMini", L"PotPlayer64", L"PotPlayer",
+        L"VLC", L"mpv", L"MPC-BH", L"MPC-HC", L"QQLive", L"QQLiveMainWnd",
+        L"Bilibili", L"bilibili", L"Youku", L"iqiyi", L"Qt5QWindowIcon",
+        L"Qt6QWindowIcon", L"Chrome_WidgetWin_1", L"MozillaWindowClass",
+        L"ApplicationFrameWindow", L"CloudMusic"
+    };
+    for (const wchar_t* c : kMedia) {
+        if (wcsstr(cls, c) != nullptr) return true;
+    }
+    return false;
+}
+
+static bool TitleLooksLikeVideo(const wchar_t* title) {
+    static const wchar_t* kKw[] = {
+        L"youtube", L"bilibili", L"哔哩哔哩", L"netflix", L"腾讯视频", L"爱奇艺",
+        L"优酷", L"播放", L"直播", L"twitch", L"视频", L"vlc", L"potplayer",
+        L"mpv", L"电影", L"电视剧", L"番剧", L"动画", L"云音乐", L"音乐"
+    };
+    std::wstring low;
+    for (const wchar_t* p = title; *p; ++p) low.push_back((wchar_t)towlower(*p));
+    for (const wchar_t* k : kKw) {
+        std::wstring kw;
+        for (const wchar_t* p = k; *p; ++p) kw.push_back((wchar_t)towlower(*p));
+        if (low.find(kw) != std::wstring::npos) return true;
+    }
+    return false;
+}
+
+static bool IsWatchingVideo(int audioPeak) {
+    HWND fg = GetForegroundWindow();
+    if (!fg || !IsWindowVisible(fg)) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(fg, &pid);
+    if (pid == GetCurrentProcessId()) return false;
+    wchar_t cls[128] = {};
+    GetClassNameW(fg, cls, 128);
+    if (IsShellClass(cls)) return false;
+    if (IsFullscreenWindow(fg)) return true;      // 全屏窗口：电影 / 全屏视频 / 游戏，都算在「看电视」
+    if (audioPeak > 60) {                          // 有声音在放
+        if (IsMediaClass(cls)) return true;
+        wchar_t title[256] = {};
+        GetWindowTextW(fg, title, 256);
+        if (TitleLooksLikeVideo(title)) return true;
+    }
+    return false;
+}
+
+static LRESULT CALLBACK KeyboardHookProc(int code, WPARAM wp, LPARAM lp) {
+    if (code == HC_ACTION && (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN)) {
+        g_keyCount.fetch_add(1);
+        g_lastKeyTick.store(GetTickCount());
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+static LRESULT CALLBACK MouseHookProc(int code, WPARAM wp, LPARAM lp) {
+    if (code == HC_ACTION) {
+        MSLLHOOKSTRUCT* ms = (MSLLHOOKSTRUCT*)lp;
+        if (wp == WM_MOUSEMOVE) {
+            const int x = (int)ms->pt.x, y = (int)ms->pt.y;
+            const int dx = x - g_hookX.exchange(x);
+            const int dy = y - g_hookY.exchange(y);
+            if (dx != 0 || dy != 0) {
+                g_mouseDx.fetch_add(dx);
+                g_mouseDy.fetch_add(dy);
+                g_lastMouseTick.store(GetTickCount());
+            }
+        } else if (wp == WM_LBUTTONDOWN || wp == WM_RBUTTONDOWN || wp == WM_MBUTTONDOWN) {
+            g_lastMouseTick.store(GetTickCount());
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+static DWORD WINAPI HookThread(LPVOID) {
+    POINT p = {};
+    if (GetCursorPos(&p)) { g_hookX.store((int)p.x); g_hookY.store((int)p.y); }
+    HHOOK hk = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardHookProc, nullptr, 0);
+    HHOOK hm = SetWindowsHookExW(WH_MOUSE_LL, MouseHookProc, nullptr, 0);
+    MSG msg;
+    // 进程内启动/退出：g_quit 置位后主动结束线程并卸载钩子，避免重启宠物时重复挂钩
+    while (!g_quit.load()) {
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
+    }
+    if (hk) UnhookWindowsHookEx(hk);
+    if (hm) UnhookWindowsHookEx(hm);
+    return 0;
+}
+
+static DWORD WINAPI MonitorThread(LPVOID) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    IMMDeviceEnumerator* en = nullptr;
+    CoCreateInstance(kClsidMMDeviceEnumerator, nullptr, CLSCTX_ALL, kIIDIMMDeviceEnumerator, (void**)&en);
+    IMMDevice* dev = nullptr;
+    IAudioMeterInformation* meter = nullptr;
+    DWORD lastProbe = 0;
+    while (!g_quit.load()) {
+        const DWORD now = GetTickCount();
+        if (en) {
+            if (!meter && (now - lastProbe > 1200)) {
+                lastProbe = now;
+                if (dev) { dev->Release(); dev = nullptr; }
+                if (SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, eConsole, &dev)) && dev) {
+                    if (FAILED(dev->Activate(kIIDIAudioMeterInfo, CLSCTX_ALL, nullptr, (void**)&meter)))
+                        meter = nullptr;
+                }
+            }
+            if (meter) {
+                float peak = 0.0f;
+                if (SUCCEEDED(meter->GetPeakValue(&peak))) {
+                    int v = (int)(peak * 10000.0f);
+                    if (v < 0) v = 0;
+                    if (v > 10000) v = 10000;
+                    g_audioPeak.store(v);
+                } else {
+                    meter->Release();
+                    meter = nullptr;
+                    if (dev) { dev->Release(); dev = nullptr; }
+                    g_audioPeak.store(0);
+                }
+            }
+        }
+        g_watching.store(IsWatchingVideo(g_audioPeak.load()) ? 1 : 0);
+        Sleep(70);
+    }
+    if (meter) meter->Release();
+    if (dev) dev->Release();
+    if (en) en->Release();
+    CoUninitialize();
+    return 0;
+}
+
+// ---------------------------------------------------------------- 字体
+static FontFamily* g_ff = nullptr;
+static Font* g_fBubble = nullptr;
+static Font* g_fClock = nullptr;
+static Font* g_fSmall = nullptr;
+static Font* g_fZ = nullptr;
+static Font* g_fNote = nullptr;
+
+static void InitFonts() {
+    if (g_ff) return;      // 进程内可能多次启停宠物，字体只创建一次
+    g_ff = new FontFamily(L"Microsoft YaHei");
+    if (g_ff->GetLastStatus() != Ok) {
+        delete g_ff;
+        g_ff = new FontFamily(L"Segoe UI");
+        if (g_ff->GetLastStatus() != Ok) { delete g_ff; g_ff = new FontFamily(L"Arial"); }
+    }
+    g_fBubble = new Font(g_ff, 13.0f, FontStyleRegular, UnitPixel);
+    g_fClock = new Font(g_ff, 22.0f, FontStyleBold, UnitPixel);
+    g_fSmall = new Font(g_ff, 9.0f, FontStyleRegular, UnitPixel);
+    g_fZ = new Font(g_ff, 16.0f, FontStyleBold, UnitPixel);
+    g_fNote = new Font(g_ff, 15.0f, FontStyleBold, UnitPixel);
+}
+
+// ---------------------------------------------------------------- 显示器画面
+static void DrawScreen(Graphics& g, float x, float y, float w, float h) {
+    const float t = s.time;
+    GraphicsState st = g.Save();
+    g.SetClip(RectF(x, y, w, h));
+
+    // 基础层：待机桌面 + 时钟
+    {
+        LinearGradientBrush lg(PointF(x, y), PointF(x + w, y + h), Col(255, 24, 36, 72), Col(255, 58, 42, 108));
+        g.FillRectangle(&lg, x, y, w, h);
+        SolidBrush glow(Col(46, 120, 180, 255));
+        FillEllipseC(g, &glow, x + w * 0.78f, y + h * 0.20f, 32.0f, 22.0f);
+        SolidBrush glow2(Col(34, 255, 170, 120));
+        FillEllipseC(g, &glow2, x + w * 0.18f, y + h * 0.82f, 34.0f, 24.0f);
+
+        SYSTEMTIME stt;
+        GetLocalTime(&stt);
+        wchar_t tb[16];
+        std::swprintf(tb, 16, L"%02d:%02d", stt.wHour, stt.wMinute);
+        SolidBrush wb(Col(255, 255, 255, 255));
+        DrawTextRect(g, tb, *g_fClock, &wb, x, y + h * 0.20f, w, 28.0f);
+        wchar_t db[32];
+        std::swprintf(db, 32, L"%d月%d日", (int)stt.wMonth, (int)stt.wDay);
+        SolidBrush db2(Col(205, 212, 226, 255));
+        DrawTextRect(g, db, *g_fSmall, &db2, x, y + h * 0.53f, w, 14.0f);
+
+        // 任务栏
+        SolidBrush bar(Col(170, 14, 18, 36));
+        g.FillRectangle(&bar, x, y + h - 9.0f, w, 9.0f);
+        SolidBrush dot(Col(230, 150, 200, 255));
+        FillRound(g, &dot, x + 5.0f, y + h - 6.5f, 4.0f, 4.0f, 1.0f);
+        FillRound(g, &dot, x + 12.0f, y + h - 6.5f, 4.0f, 4.0f, 1.0f);
+        SolidBrush tm(Col(220, 200, 210, 230));
+        wchar_t tmb[16];
+        std::swprintf(tmb, 16, L"%02d:%02d", (int)stt.wHour, (int)stt.wMinute);
+        DrawTextRect(g, tmb, *g_fSmall, &tm, x + w - 46.0f, y + h - 9.0f, 42.0f, 9.0f, StringAlignmentFar);
+    }
+
+    // 打字：代码编辑器（行随敲击滚动）
+    if (s.wt > 0.01f) {
+        const int a = (int)(255 * s.wt);
+        SolidBrush bg(Col(a, 24, 28, 44));
+        g.FillRectangle(&bg, x, y, w, h);
+        SolidBrush title(Col(a, 38, 44, 66));
+        g.FillRectangle(&title, x, y, w, 12.0f);
+        SolidBrush tdot(Col(a, 255, 96, 96));
+        FillEllipseC(g, &tdot, x + 6.0f, y + 6.0f, 2.2f, 2.2f);
+        SolidBrush tdot2(Col(a, 255, 196, 84));
+        FillEllipseC(g, &tdot2, x + 12.0f, y + 6.0f, 2.2f, 2.2f);
+        SolidBrush tdot3(Col(a, 96, 210, 130));
+        FillEllipseC(g, &tdot3, x + 18.0f, y + 6.0f, 2.2f, 2.2f);
+        const float rowH = 8.5f;
+        const float scroll = std::fmod(s.codeScroll, rowH);
+        const int baseRow = (int)(s.codeScroll / rowH);
+        const Color pal[4] = { Col(a, 110, 170, 255), Col(a, 126, 220, 150), Col(a, 240, 190, 110), Col(a, 220, 130, 220) };
+        for (int i = -1; i < 8; ++i) {
+            const int row = baseRow + i;
+            const float ry = y + 15.0f + i * rowH - scroll;
+            if (ry < y + 11.0f || ry > y + h - 2.0f) continue;
+            const int seg = ((row * 37) % 4 + 4) % 4;
+            const float indent = 4.0f + (float)(((row * 17) % 3) * 6);
+            const float len = 26.0f + (float)((row * 53) % 60);
+            SolidBrush line(pal[seg]);
+            FillRound(g, &line, x + indent, ry, len, 4.2f, 2.0f);
+            if (((row * 29) % 3) == 0) {
+                SolidBrush l2(pal[(seg + 1) % 4]);
+                FillRound(g, &l2, x + indent + len + 4.0f, ry, 16.0f + (float)((row * 11) % 18), 4.2f, 2.0f);
+            }
+        }
+        if (std::fmod(t, 1.0f) < 0.55f) {
+            SolidBrush cur(Col(a, 235, 240, 255));
+            g.FillRectangle(&cur, x + 10.0f, y + h - 15.0f, 2.0f, 8.0f);
+        }
+    }
+
+    // 鼠标：浅色桌面 + 窗口 + 跟着动的光标
+    if (s.wm > 0.01f) {
+        const int a = (int)(255 * s.wm);
+        LinearGradientBrush lg(PointF(x, y), PointF(x, y + h), Col(a, 226, 236, 248), Col(a, 190, 208, 232));
+        g.FillRectangle(&lg, x, y, w, h);
+        SolidBrush ic(Col(a, 120, 150, 200));
+        for (int i = 0; i < 3; ++i)
+            FillRound(g, &ic, x + 6.0f + i * 16.0f, y + 7.0f, 11.0f, 11.0f, 2.5f);
+        SolidBrush win(Col(a, 252, 253, 255));
+        FillRound(g, &win, x + 22.0f, y + 24.0f, 70.0f, 44.0f, 4.0f);
+        SolidBrush wbar(Col(a, 88, 140, 240));
+        FillRound(g, &wbar, x + 22.0f, y + 24.0f, 70.0f, 10.0f, 4.0f);
+        SolidBrush ln(Col(a, 176, 190, 214));
+        for (int i = 0; i < 3; ++i)
+            FillRound(g, &ln, x + 28.0f, y + 40.0f + i * 8.0f, 48.0f - i * 9.0f, 4.0f, 2.0f);
+        const float cx = x + w * 0.62f + s.petMouseX * 2.6f;
+        const float cy = y + h * 0.66f + s.petMouseY * 2.2f;
+        GraphicsPath arrow;
+        arrow.AddLine(PointF(cx, cy), PointF(cx, cy + 13.0f));
+        arrow.AddLine(PointF(cx, cy + 13.0f), PointF(cx + 3.4f, cy + 9.6f));
+        arrow.AddLine(PointF(cx + 3.4f, cy + 9.6f), PointF(cx + 8.6f, cy + 10.2f));
+        arrow.CloseFigure();
+        SolidBrush ab(Col(a, 30, 36, 52));
+        g.FillPath(&ab, &arrow);
+        Pen aw(Col(a, 255, 255, 255), 1.2f);
+        aw.SetLineJoin(LineJoinRound);
+        g.DrawPath(&aw, &arrow);
+    }
+
+    // 看电视：彩色动画 + 屏幕闪烁
+    if (s.wv > 0.01f) {
+        const int a = (int)(255 * s.wv);
+        LinearGradientBrush sky(PointF(x, y), PointF(x, y + h), Col(a, 255, 186, 110), Col(a, 255, 104, 150));
+        g.FillRectangle(&sky, x, y, w, h);
+        SolidBrush sun(Col(a, 255, 240, 150));
+        FillEllipseC(g, &sun, x + w * 0.78f, y + h * 0.24f, 10.0f, 10.0f);
+        SolidBrush cloud(Col((int)(a * 0.85f), 255, 255, 255));
+        for (int i = 0; i < 2; ++i) {
+            const float dir = i ? -1.0f : 1.0f;
+            const float cx = x + std::fmod(i * 62.0f + t * 8.0f * dir + 400.0f, w + 44.0f) - 22.0f;
+            const float cy = y + 13.0f + i * 12.0f;
+            FillEllipseC(g, &cloud, cx, cy, 11.0f, 5.0f);
+            FillEllipseC(g, &cloud, cx + 8.0f, cy - 2.0f, 8.0f, 5.0f);
+        }
+        SolidBrush hill(Col(a, 110, 200, 120));
+        FillEllipseC(g, &hill, x + w * 0.28f, y + h + 12.0f, 58.0f, 32.0f);
+        SolidBrush hill2(Col(a, 80, 178, 110));
+        FillEllipseC(g, &hill2, x + w * 0.82f, y + h + 16.0f, 54.0f, 32.0f);
+        const float bx = x + w * 0.5f + std::sin(t * 2.6f) * 32.0f;
+        const float by = y + h - 16.0f - std::fabs(std::sin(t * 5.2f)) * 24.0f;
+        SolidBrush ball(Col(a, 255, 255, 255));
+        FillEllipseC(g, &ball, bx, by, 7.2f, 7.2f);
+        SolidBrush ballS(Col(a, 240, 80, 100));
+        FillEllipseC(g, &ballS, bx, by, 7.2f, 2.3f);
+        FillEllipseC(g, &ballS, bx, by, 2.3f, 7.2f);
+        const int fa = (int)(std::fabs(std::sin(t * 9.3f)) * 26.0f * s.wv);
+        SolidBrush fl(Col(fa, 255, 255, 255));
+        g.FillRectangle(&fl, x, y, w, h);
+    }
+
+    g.Restore(st);
+}
+
+// ---------------------------------------------------------------- 整帧绘制
+static void Render() {
+    static Bitmap* bmp = nullptr;
+    static Graphics* gp = nullptr;
+    if (!bmp) {
+        bmp = new Bitmap(kW, kH, PixelFormat32bppPARGB);
+        gp = new Graphics(bmp);
+        gp->SetSmoothingMode(SmoothingModeAntiAlias);
+        gp->SetPixelOffsetMode(PixelOffsetModeHalf);
+        gp->SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    }
+    Graphics& g = *gp;
+    g.Clear(Color(0, 0, 0, 0));
+
+    const float t = s.time;
+    const float wt = s.wt, wm = s.wm, wv = s.wv;
+    const float wi = ClampF(1.0f - wt - wm - wv, 0.0f, 1.0f);
+    const float sleepW = s.sleepW, petW = s.petW, feedW = s.feedW;
+    const float breath = std::sin(t * 2.1f);
+
+    // ---- 姿态
+    const float bodyDx = -4.0f * wv;
+    const float bodyDy = breath * 1.4f + 3.5f * sleepW;
+    const float headDx = bodyDx - 2.0f * wv - 1.5f * wt + s.mouseVecX * 0.12f * wm;
+    const float headDy = -2.5f * wv + breath * 1.1f + 17.0f * sleepW + 1.5f * petW +
+                         ((s.tapT < 0.18f) ? -0.8f * wt : 0.0f);
+    const float headTilt = 0.085f * wv - 0.055f * wm * (s.lookX / 2.6f) - 0.11f * sleepW - 0.05f * petW;
+    const float hx = CAT_CX + headDx, hy = HEAD_CY + headDy;
+
+    float tapL = 0.0f, tapR = 0.0f;
+    if (s.tapT < 0.18f) {
+        const float v = std::sin(s.tapT / 0.18f * kPi);
+        if (s.tapPaw == 0) tapL = v; else tapR = v;
+    }
+    const float petMouseX = 196.0f + s.petMouseX;
+    const float petMouseY = 208.0f + s.petMouseY;
+
+    // 爪子位置：待机/打字/鼠标/电视 四个姿态按权重混合
+    const float restLx = 88.0f, restLy = 199.0f;
+    const float restRx = 140.0f, restRy = 199.0f;
+    const float typeLx = 88.0f, typeLy = 199.0f - tapL * 5.0f;
+    const float typeRx = 140.0f, typeRy = 199.0f - tapR * 5.0f;
+    const float mLx = 88.0f, mLy = 199.0f;
+    const float mRx = petMouseX, mRy = petMouseY - 5.0f;
+    const float tvLx = 133.0f, tvLy = 196.0f;
+    const float tvRx = 163.0f, tvRy = 196.0f;
+    const float pawLx = restLx * wi + typeLx * wt + mLx * wm + tvLx * wv;
+    const float pawLy = restLy * wi + typeLy * wt + mLy * wm + tvLy * wv;
+    const float pawRx = restRx * wi + typeRx * wt + mRx * wm + tvRx * wv;
+    const float pawRy = restRy * wi + typeRy * wt + mRy * wm + tvRy * wv;
+
+    // ---- 尾巴（椅背后方）
+    {
+        const float sway = std::sin(t * 1.7f) * (7.0f + 5.0f * wt + 6.0f * wv) + std::sin(t * 0.9f) * 3.0f;
+        PointF tp[4] = {
+            PointF(66.0f, 198.0f), PointF(46.0f, 206.0f),
+            PointF(28.0f, 192.0f + sway * 0.25f), PointF(20.0f + sway * 0.55f, 158.0f - sway * 0.4f)
+        };
+        Pen pOut(Col(255, 138, 75, 30), 19.0f);
+        pOut.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+        Pen pIn(Col(255, 244, 166, 84), 14.0f);
+        pIn.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+        g.DrawCurve(&pOut, tp, 4);
+        g.DrawCurve(&pIn, tp, 4);
+        SolidBrush bTip(Col(255, 255, 246, 232));
+        FillEllipseC(g, &bTip, tp[3].X, tp[3].Y, 7.0f, 7.0f);
+        Pen tipOut(Col(255, 138, 75, 30), 2.0f);
+        DrawEllipseC(g, &tipOut, tp[3].X, tp[3].Y, 7.0f, 7.0f);
+    }
+
+    // ---- 椅背
+    {
+        SolidBrush sh(Col(255, 42, 50, 72));
+        FillRound(g, &sh, 54.0f, 98.0f, 118.0f, 124.0f, 22.0f);
+        SolidBrush in(Col(255, 58, 70, 98));
+        FillRound(g, &in, 61.0f, 105.0f, 104.0f, 110.0f, 17.0f);
+        Pen edge(Col(255, 28, 34, 50), 2.5f);
+        DrawRound(g, &edge, 54.0f, 98.0f, 118.0f, 124.0f, 22.0f);
+    }
+
+    // ---- 猫身体
+    {
+        const float bx = CAT_CX + bodyDx, by = 158.0f + bodyDy;
+        SolidBrush bOut(Col(255, 138, 75, 30));
+        FillEllipseC(g, &bOut, bx, by, 48.0f, 54.0f);
+        SolidBrush bFur(Col(255, 244, 166, 84));
+        FillEllipseC(g, &bFur, bx, by, 45.5f, 51.5f);
+        SolidBrush bBelly(Col(255, 255, 246, 232));
+        FillEllipseC(g, &bBelly, bx, by + 10.0f, 26.0f, 32.0f);
+        Pen stripe(Col(205, 217, 130, 43), 3.4f);
+        stripe.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+        g.DrawLine(&stripe, bx - 43.0f, by - 20.0f, bx - 29.0f, by - 15.0f);
+        g.DrawLine(&stripe, bx - 44.0f, by - 6.0f, bx - 30.0f, by - 3.0f);
+        g.DrawLine(&stripe, bx + 43.0f, by - 20.0f, bx + 29.0f, by - 15.0f);
+        g.DrawLine(&stripe, bx + 44.0f, by - 6.0f, bx + 30.0f, by - 3.0f);
+    }
+
+    // ---- 猫头
+    {
+        const float sad = ClampF((40.0f - s.mood) / 20.0f, 0.0f, 1.0f);
+        GraphicsState gs = g.Save();
+        g.TranslateTransform(hx, hy);
+        g.RotateTransform(headTilt * 180.0f / kPi);
+
+        // 耳朵
+        const float droop = 6.0f * sad + 9.0f * sleepW;
+        auto ear = [&](float dir) {
+            const PointF p1(dir * 40.0f, -16.0f + droop * 0.4f);
+            const PointF p2(dir * 37.0f, -56.0f + droop * 1.6f);
+            const PointF p3(dir * 7.0f, -33.0f);
+            GraphicsPath ep;
+            ep.AddLine(p1, p2);
+            ep.AddLine(p2, p3);
+            ep.CloseFigure();
+            SolidBrush bFur(Col(255, 244, 166, 84));
+            Pen pOut(Col(255, 138, 75, 30), 5.0f);
+            pOut.SetLineJoin(LineJoinRound);
+            g.FillPath(&bFur, &ep);
+            g.DrawPath(&pOut, &ep);
+            GraphicsPath ip;
+            ip.AddLine(PointF(dir * 33.0f, -24.0f + droop * 0.5f), PointF(dir * 31.0f, -46.0f + droop * 1.5f));
+            ip.AddLine(PointF(dir * 31.0f, -46.0f + droop * 1.5f), PointF(dir * 16.0f, -33.0f));
+            ip.CloseFigure();
+            SolidBrush bIn(Col(255, 246, 168, 178));
+            g.FillPath(&bIn, &ip);
+        };
+        ear(-1.0f);
+        ear(1.0f);
+
+        // 头
+        SolidBrush bOut(Col(255, 138, 75, 30));
+        FillEllipseC(g, &bOut, 0.0f, 0.0f, 47.0f, 43.0f);
+        SolidBrush bFur(Col(255, 244, 166, 84));
+        FillEllipseC(g, &bFur, 0.0f, 0.0f, 44.8f, 40.8f);
+
+        // 额头 M 纹 + 脸颊条纹
+        Pen stripe(Col(255, 217, 130, 43), 4.2f);
+        stripe.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+        g.DrawLine(&stripe, -11.0f, -35.0f, -9.0f, -24.0f);
+        g.DrawLine(&stripe, 0.0f, -37.0f, 0.0f, -25.0f);
+        g.DrawLine(&stripe, 11.0f, -35.0f, 9.0f, -24.0f);
+        Pen cs(Col(225, 217, 130, 43), 3.2f);
+        cs.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+        g.DrawLine(&cs, -43.0f, -4.0f, -34.0f, -2.0f);
+        g.DrawLine(&cs, -42.0f, 8.0f, -34.0f, 8.0f);
+        g.DrawLine(&cs, 43.0f, -4.0f, 34.0f, -2.0f);
+        g.DrawLine(&cs, 42.0f, 8.0f, 34.0f, 8.0f);
+
+        // 腮红
+        if (petW > 0.02f || s.mood >= 75.0f) {
+            const float k = max(petW, s.mood >= 75.0f ? 0.6f : 0.0f);
+            SolidBrush bl(Col((int)(84 * k), 255, 128, 140));
+            FillEllipseC(g, &bl, -30.0f, 13.0f, 8.0f, 4.5f);
+            FillEllipseC(g, &bl, 30.0f, 13.0f, 8.0f, 4.5f);
+        }
+
+        // 口鼻
+        SolidBrush bMuz(Col(255, 255, 246, 232));
+        FillEllipseC(g, &bMuz, 0.0f, 14.0f, 22.0f, 14.0f);
+
+        // 胡须
+        Pen wh(Col(170, 110, 70, 40), 1.5f);
+        for (int k = -1; k <= 1; ++k) {
+            g.DrawLine(&wh, -23.0f, 12.0f, -47.0f, 7.0f + k * 6.0f);
+            g.DrawLine(&wh, 23.0f, 12.0f, 47.0f, 7.0f + k * 6.0f);
+        }
+
+        // 眼睛
+        const bool closed = (sleepW > 0.5f) || (s.blinkT > 0.0f);
+        const bool heartEye = (petW > 0.5f);
+        const bool tvEye = (wv > 0.5f);
+        if (heartEye) {
+            SolidBrush hb(Col(255, 255, 96, 128));
+            DrawHeart(g, &hb, -17.0f, -3.0f, 8.5f);
+            DrawHeart(g, &hb, 17.0f, -3.0f, 8.5f);
+            SolidBrush hlw(Col(230, 255, 255, 255));
+            FillEllipseC(g, &hlw, -20.5f, -7.5f, 2.0f, 2.0f);
+            FillEllipseC(g, &hlw, 13.5f, -7.5f, 2.0f, 2.0f);
+        } else if (closed) {
+            Pen ep(Col(255, 90, 52, 24), 2.8f);
+            ep.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+            g.DrawArc(&ep, -27.0f, -8.0f, 20.0f, 12.0f, 20.0f, 140.0f);
+            g.DrawArc(&ep, 7.0f, -8.0f, 20.0f, 12.0f, 20.0f, 140.0f);
+        } else {
+            for (int side = -1; side <= 1; side += 2) {
+                const float ex = side * 17.0f, ey = -3.0f;
+                const float rx = tvEye ? 10.4f : 9.5f;
+                const float ry = tvEye ? 12.0f : 11.0f;
+                SolidBrush bw(Col(255, 255, 255, 255));
+                FillEllipseC(g, &bw, ex, ey, rx, ry);
+                Pen eo(Col(255, 107, 58, 22), 1.8f);
+                DrawEllipseC(g, &eo, ex, ey, rx, ry);
+                SolidBrush iris(Col(255, 126, 197, 82));
+                FillEllipseC(g, &iris, ex + s.lookX * 0.5f, ey + s.lookY * 0.5f,
+                             tvEye ? 7.0f : 6.3f, tvEye ? 8.0f : 7.6f);
+                SolidBrush pup(Col(255, 28, 22, 20));
+                FillEllipseC(g, &pup, ex + s.lookX, ey + s.lookY, tvEye ? 2.8f : 3.2f, tvEye ? 4.6f : 5.2f);
+                SolidBrush hl(Col(255, 255, 255, 255));
+                FillEllipseC(g, &hl, ex + s.lookX - 2.0f, ey + s.lookY - 2.6f, 1.8f, 1.8f);
+                if (tvEye) {
+                    SolidBrush refl(Col(205, 180, 235, 255));
+                    FillRound(g, &refl, ex + s.lookX + 2.0f, ey + s.lookY - 5.0f, 3.2f, 4.6f, 1.2f);
+                }
+            }
+            if (sad > 0.05f && !tvEye) {
+                Pen bp(Col((int)(200 * sad), 107, 58, 22), 2.4f);
+                bp.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+                g.DrawLine(&bp, -25.0f, -19.0f, -11.0f, -15.0f);
+                g.DrawLine(&bp, 25.0f, -19.0f, 11.0f, -15.0f);
+            }
+        }
+
+        // 鼻子
+        {
+            GraphicsPath np;
+            np.AddLine(PointF(-5.5f, 6.0f), PointF(5.5f, 6.0f));
+            np.AddLine(PointF(5.5f, 6.0f), PointF(0.0f, 12.5f));
+            np.CloseFigure();
+            SolidBrush bn(Col(255, 240, 138, 155));
+            g.FillPath(&bn, &np);
+            Pen npOut(Col(255, 180, 90, 100), 1.5f);
+            npOut.SetLineJoin(LineJoinRound);
+            g.DrawPath(&npOut, &np);
+        }
+
+        // 嘴
+        Pen mp(Col(255, 90, 52, 24), 2.2f);
+        mp.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+        if (petW > 0.5f || feedW > 0.5f) {
+            GraphicsPath mo;
+            mo.AddBezier(PointF(-9.0f, 16.0f), PointF(-5.0f, 24.0f), PointF(5.0f, 24.0f), PointF(9.0f, 16.0f));
+            mo.CloseFigure();
+            SolidBrush bm(Col(255, 224, 104, 112));
+            g.FillPath(&bm, &mo);
+            g.DrawPath(&mp, &mo);
+        } else if (tvEye) {
+            SolidBrush bm(Col(255, 224, 104, 112));
+            FillEllipseC(g, &bm, 0.0f, 19.0f, 4.2f, 5.0f);
+            Pen mo2(Col(255, 90, 52, 24), 1.8f);
+            DrawEllipseC(g, &mo2, 0.0f, 19.0f, 4.2f, 5.0f);
+        } else if (sad > 0.4f) {
+            GraphicsPath mo;
+            mo.AddBezier(PointF(-8.0f, 21.0f), PointF(-4.0f, 16.0f), PointF(4.0f, 16.0f), PointF(8.0f, 21.0f));
+            g.DrawPath(&mp, &mo);
+        } else {
+            GraphicsPath mo;
+            mo.AddBezier(PointF(0.0f, 12.0f), PointF(-2.0f, 18.0f), PointF(-8.0f, 18.0f), PointF(-10.0f, 14.0f));
+            mo.AddBezier(PointF(0.0f, 12.0f), PointF(2.0f, 18.0f), PointF(8.0f, 18.0f), PointF(10.0f, 14.0f));
+            g.DrawPath(&mp, &mo);
+        }
+
+        g.Restore(gs);
+    }
+
+    // ---- 书桌
+    {
+        SolidBrush leg(Col(255, 160, 102, 52));
+        SolidBrush legD(Col(255, 122, 76, 38));
+        FillRound(g, &leg, 22.0f, 224.0f, 14.0f, 72.0f, 3.0f);
+        FillRound(g, &leg, 304.0f, 224.0f, 14.0f, 72.0f, 3.0f);
+        FillRound(g, &legD, 16.0f, 292.0f, 26.0f, 6.0f, 3.0f);
+        FillRound(g, &legD, 298.0f, 292.0f, 26.0f, 6.0f, 3.0f);
+        SolidBrush apron(Col(255, 168, 106, 52));
+        FillRound(g, &apron, 12.0f, 216.0f, 316.0f, 12.0f, 3.0f);
+        SolidBrush top(Col(255, 205, 143, 78));
+        FillRound(g, &top, 4.0f, 202.0f, 332.0f, 17.0f, 4.0f);
+        SolidBrush hi(Col(255, 228, 172, 104));
+        FillRound(g, &hi, 8.0f, 203.5f, 324.0f, 5.0f, 2.5f);
+        Pen te(Col(255, 122, 76, 38), 2.0f);
+        DrawRound(g, &te, 4.0f, 202.0f, 332.0f, 17.0f, 4.0f);
+    }
+
+    // ---- 椅子底座（桌下）
+    {
+        SolidBrush metal(Col(255, 46, 52, 66));
+        FillRound(g, &metal, 107.0f, 225.0f, 10.0f, 60.0f, 4.0f);
+        Pen legPen(Col(255, 46, 52, 66), 7.0f);
+        legPen.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+        g.DrawLine(&legPen, 112.0f, 282.0f, 78.0f, 294.0f);
+        g.DrawLine(&legPen, 112.0f, 282.0f, 146.0f, 294.0f);
+        SolidBrush wheel(Col(255, 28, 32, 42));
+        FillEllipseC(g, &wheel, 74.0f, 296.0f, 6.5f, 6.5f);
+        FillEllipseC(g, &wheel, 150.0f, 296.0f, 6.5f, 6.5f);
+        FillEllipseC(g, &wheel, 112.0f, 298.0f, 6.0f, 5.5f);
+        SolidBrush hub(Col(255, 120, 130, 152));
+        FillEllipseC(g, &hub, 74.0f, 296.0f, 2.0f, 2.0f);
+        FillEllipseC(g, &hub, 150.0f, 296.0f, 2.0f, 2.0f);
+    }
+
+    // ---- 显示器
+    {
+        SolidBrush dark(Col(255, 34, 39, 50));
+        FillEllipseC(g, &dark, 264.0f, 204.0f, 33.0f, 5.5f);
+        FillRound(g, &dark, 256.0f, 188.0f, 16.0f, 16.0f, 3.0f);
+        SolidBrush shell(Col(255, 32, 37, 48));
+        FillRound(g, &shell, 202.0f, 94.0f, 128.0f, 96.0f, 10.0f);
+        Pen edge(Col(255, 16, 19, 26), 2.5f);
+        DrawRound(g, &edge, 202.0f, 94.0f, 128.0f, 96.0f, 10.0f);
+        DrawScreen(g, 208.0f, 100.0f, 116.0f, 80.0f);
+        SolidBrush led(Col(255, 96, 220, 140));
+        FillEllipseC(g, &led, 320.0f, 185.0f, 2.2f, 2.2f);
+    }
+
+    // ---- 键盘
+    {
+        SolidBrush kb(Col(255, 42, 46, 58));
+        FillRound(g, &kb, 46.0f, 197.0f, 116.0f, 16.0f, 4.0f);
+        Pen kbe(Col(255, 24, 27, 36), 1.8f);
+        DrawRound(g, &kbe, 46.0f, 197.0f, 116.0f, 16.0f, 4.0f);
+        for (int row = 0; row < 2; ++row) {
+            for (int i = 0; i < 8; ++i) {
+                const float kx = 50.0f + i * 13.6f + row * 3.0f;
+                const float ky = 200.0f + row * 6.0f;
+                bool lit = false;
+                if (s.tapT < 0.18f) {
+                    if (s.tapPaw == 0 && row == 0 && i == 2) lit = true;
+                    if (s.tapPaw == 1 && row == 0 && i == 6) lit = true;
+                }
+                SolidBrush key(lit ? Col(255, 255, 214, 120) : Col(255, 72, 78, 94));
+                FillRound(g, &key, kx, ky, 10.0f, 4.2f, 1.8f);
+            }
+        }
+    }
+
+    // ---- 鼠标垫 + 鼠标
+    {
+        SolidBrush pad(Col(255, 66, 112, 172));
+        FillRound(g, &pad, 168.0f, 199.0f, 58.0f, 20.0f, 5.0f);
+        Pen pade(Col(255, 44, 78, 126), 1.6f);
+        DrawRound(g, &pade, 168.0f, 199.0f, 58.0f, 20.0f, 5.0f);
+        SolidBrush mo(Col(255, 236, 240, 246));
+        FillEllipseC(g, &mo, petMouseX, petMouseY, 6.8f, 8.8f);
+        Pen moe(Col(255, 90, 100, 118), 1.8f);
+        DrawEllipseC(g, &moe, petMouseX, petMouseY, 6.8f, 8.8f);
+        Pen wheel(Col(255, 90, 100, 118), 1.6f);
+        g.DrawLine(&wheel, petMouseX, petMouseY - 4.5f, petMouseX, petMouseY - 1.5f);
+    }
+
+    // ---- 看电视时的爆米花桶
+    if (wv > 0.02f) {
+        const int a = (int)(255 * ClampF(wv, 0.0f, 1.0f));
+        GraphicsPath bucket;
+        bucket.AddLine(PointF(131.0f, 188.0f), PointF(165.0f, 188.0f));
+        bucket.AddLine(PointF(165.0f, 188.0f), PointF(161.0f, 212.0f));
+        bucket.AddLine(PointF(161.0f, 212.0f), PointF(135.0f, 212.0f));
+        bucket.CloseFigure();
+        SolidBrush bw(Col(a, 255, 250, 244));
+        g.FillPath(&bw, &bucket);
+        g.SetClip(&bucket, CombineModeIntersect);
+        SolidBrush stripe(Col(a, 235, 70, 84));
+        for (int i = 0; i < 4; ++i)
+            g.FillRectangle(&stripe, 134.0f + i * 8.0f, 186.0f, 4.0f, 28.0f);
+        g.ResetClip();
+        Pen be(Col(a, 140, 60, 50), 1.8f);
+        be.SetLineJoin(LineJoinRound);
+        g.DrawPath(&be, &bucket);
+        SolidBrush pc(Col(a, 255, 228, 150));
+        SolidBrush pc2(Col(a, 255, 244, 200));
+        const float px[7] = { 137, 145, 153, 160, 141, 150, 158 };
+        const float py[7] = { 184, 181, 182, 185, 178, 176, 179 };
+        for (int i = 0; i < 7; ++i) {
+            Brush* b = (i % 2) ? (Brush*)&pc2 : (Brush*)&pc;
+            FillEllipseC(g, b, px[i], py[i] + std::sin(t * 6.0f + i) * 0.8f, 4.6f, 4.2f);
+        }
+    }
+
+    // ---- 手臂 + 猫爪
+    {
+        auto drawArm = [&](float sx, float sy, float px, float py, bool left) {
+            const float c1x = sx + (left ? -8.0f : 8.0f);
+            const float c1y = sy + 30.0f;
+            const float c2x = (sx + px) * 0.5f;
+            const float c2y = (sy + py) * 0.5f + 12.0f;
+            GraphicsPath arm;
+            arm.AddBezier(PointF(sx, sy), PointF(c1x, c1y), PointF(c2x, c2y), PointF(px, py));
+            Pen pOut(Col(255, 138, 75, 30), 19.0f);
+            pOut.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+            Pen pIn(Col(255, 244, 166, 84), 14.0f);
+            pIn.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+            g.DrawPath(&pOut, &arm);
+            g.DrawPath(&pIn, &arm);
+            SolidBrush bOut(Col(255, 138, 75, 30));
+            SolidBrush bPaw(Col(255, 255, 246, 232));
+            FillEllipseC(g, &bOut, px, py, 11.0f, 10.0f);
+            FillEllipseC(g, &bPaw, px, py, 9.0f, 8.2f);
+            Pen toe(Col(170, 138, 75, 30), 1.6f);
+            toe.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+            g.DrawLine(&toe, px - 3.0f, py + 1.6f, px - 3.0f, py + 4.8f);
+            g.DrawLine(&toe, px + 3.0f, py + 1.6f, px + 3.0f, py + 4.8f);
+        };
+        const float shLx = CAT_CX - 33.0f + bodyDx;
+        const float shRx = CAT_CX + 33.0f + bodyDx;
+        const float shY = 140.0f + bodyDy;
+        drawArm(shLx, shY, pawLx, pawLy, true);
+        drawArm(shRx, shY, pawRx, pawRy, false);
+    }
+
+    // ---- 电视光洒在猫身上（椭圆渐变光晕，边缘自然淡出）
+    if (wv > 0.01f) {
+        const float flick = 0.72f + 0.28f * std::sin(t * 10.7f) * std::sin(t * 3.9f + 1.3f);
+        GraphicsPath gpath;
+        gpath.AddEllipse(62.0f, 26.0f, 176.0f, 190.0f);
+        PathGradientBrush pgb(&gpath);
+        pgb.SetCenterPoint(PointF(168.0f, 112.0f));
+        pgb.SetCenterColor(Col((int)(72 * wv * flick), 150, 220, 255));
+        Color surround[1] = { Col(0, 150, 220, 255) };
+        int cnt = 1;
+        pgb.SetSurroundColors(surround, &cnt);
+        g.FillPath(&pgb, &gpath);
+    }
+
+    // ---- 特效：爱心 / 打字火花 / Zzz / 音符 / 小鱼
+    for (const auto& h : s.hearts) {
+        const float k = h.life / h.maxLife;
+        const int a = (int)(255 * min(1.0f, k * 1.6f));
+        SolidBrush hb(Col(a, 255, 96, 128));
+        const float wob = std::sin((h.maxLife - h.life) * 5.0f + h.seed) * 4.0f;
+        DrawHeart(g, &hb, h.x + wob, h.y, h.size * (0.7f + 0.3f * (1.0f - k)));
+    }
+    for (const auto& sp : s.sparks) {
+        const float k = sp.life / sp.maxLife;
+        const int a = (int)(225 * k);
+        Pen spk(Col(a, 255, 232, 146), 2.0f);
+        spk.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+        const float r = 3.0f + (1.0f - k) * 6.0f;
+        g.DrawLine(&spk, sp.x - r, sp.y, sp.x - r * 0.35f, sp.y - r * 0.55f);
+        g.DrawLine(&spk, sp.x + r, sp.y, sp.x + r * 0.35f, sp.y - r * 0.55f);
+        g.DrawLine(&spk, sp.x, sp.y - r, sp.x, sp.y - r * 1.5f);
+    }
+    for (const auto& c : s.chars) {
+        const float k = c.life / c.maxLife;
+        const int a = (int)(235 * min(1.0f, k * 1.8f));
+        const float sc = c.size * (0.8f + 0.55f * (1.0f - k));
+        wchar_t txt[2] = { c.ch, 0 };
+        GraphicsState cs2 = g.Save();
+        g.TranslateTransform(c.x + std::sin((c.maxLife - c.life) * 3.0f) * 3.0f, c.y);
+        g.ScaleTransform(sc / 16.0f, sc / 16.0f);
+        SolidBrush cb(Col(a, c.r, c.g, c.b));
+        const Font& f = (c.ch == L'Z') ? *g_fZ : *g_fNote;
+        DrawTextRect(g, txt, f, &cb, -15.0f, -12.0f, 30.0f, 24.0f);
+        g.Restore(cs2);
+    }
+    if (feedW > 0.05f) {
+        const int a = (int)(255 * ClampF(feedW, 0.0f, 1.0f));
+        // 小鱼干
+        const float fx = CAT_CX + 44.0f + std::sin(t * 3.0f) * 3.0f;
+        const float fy = 122.0f + std::sin(t * 5.0f) * 2.0f;
+        SolidBrush fb(Col(a, 120, 170, 230));
+        FillEllipseC(g, &fb, fx, fy, 11.0f, 6.0f);
+        GraphicsPath tailp;
+        tailp.AddLine(PointF(fx + 9.0f, fy), PointF(fx + 18.0f, fy - 6.0f));
+        tailp.AddLine(PointF(fx + 18.0f, fy - 6.0f), PointF(fx + 18.0f, fy + 6.0f));
+        tailp.CloseFigure();
+        g.FillPath(&fb, &tailp);
+        SolidBrush fe(Col(a, 30, 50, 80));
+        FillEllipseC(g, &fe, fx - 5.5f, fy - 1.5f, 1.5f, 1.5f);
+        Pen fs(Col((int)(a * 0.6f), 255, 255, 255), 1.4f);
+        g.DrawArc(&fs, fx - 5.0f, fy - 2.0f, 8.0f, 6.0f, 300.0f, 120.0f);
+    }
+
+    // ---- 状态气泡
+    if (s.bubbleA > 0.02f && !s.bubbleText.empty()) {
+        const int a = (int)(240 * s.bubbleA);
+        RectF box;
+        g.MeasureString(s.bubbleText.c_str(), -1, g_fBubble, PointF(0.0f, 0.0f), &box);
+        const float tw = box.Width + 22.0f;
+        const float bh = 24.0f;
+        const float bx = hx - tw * 0.5f;
+        const float by = 4.0f;
+        SolidBrush bsh(Col((int)(a * 0.22f), 60, 40, 20));
+        FillRound(g, &bsh, bx + 1.0f, by + 2.0f, tw, bh, 12.0f);
+        SolidBrush bgb(Col(a, 255, 252, 247));
+        FillRound(g, &bgb, bx, by, tw, bh, 12.0f);
+        Pen bd(Col(a, 226, 210, 190), 1.4f);
+        DrawRound(g, &bd, bx, by, tw, bh, 12.0f);
+        GraphicsPath tailp;
+        tailp.AddLine(PointF(hx - 5.0f, by + bh - 1.0f), PointF(hx, by + bh + 6.0f));
+        tailp.AddLine(PointF(hx, by + bh + 6.0f), PointF(hx + 5.0f, by + bh - 1.0f));
+        tailp.CloseFigure();
+        g.FillPath(&bgb, &tailp);
+        SolidBrush tb(Col(a, 92, 70, 52));
+        DrawTextRect(g, s.bubbleText.c_str(), *g_fBubble, &tb, bx, by, tw, bh);
+    }
+
+    // ---- 拷贝到分层窗口
+    static HDC hdcScreen = nullptr, hdcMem = nullptr;
+    static HBITMAP hDib = nullptr;
+    static void* dibBits = nullptr;
+    if (!hdcScreen) hdcScreen = GetDC(nullptr);
+    if (!hDib) {
+        BITMAPINFO bi = {};
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = kW;
+        bi.bmiHeader.biHeight = -kH;          // top-down
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        hDib = CreateDIBSection(hdcScreen, &bi, DIB_RGB_COLORS, &dibBits, nullptr, 0);
+        hdcMem = CreateCompatibleDC(hdcScreen);
+        SelectObject(hdcMem, hDib);
+    }
+    BitmapData bd;
+    Rect lockRect(0, 0, kW, kH);
+    if (bmp->LockBits(&lockRect, ImageLockModeRead, PixelFormat32bppPARGB, &bd) == Ok) {
+        for (int y = 0; y < kH; ++y)
+            memcpy((BYTE*)dibBits + (size_t)y * kW * 4, (BYTE*)bd.Scan0 + (size_t)y * bd.Stride, (size_t)kW * 4);
+        bmp->UnlockBits(&bd);
+    }
+    POINT src = { 0, 0 };
+    SIZE sz = { kW, kH };
+    BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    UpdateLayeredWindow(s.hwnd, hdcScreen, nullptr, &sz, hdcMem, &src, 0, &bf, ULW_ALPHA);
+}
+
+// ---------------------------------------------------------------- 每帧逻辑
+static void WakeUp() {
+    if (!s.sleeping) return;
+    s.sleeping = false;
+    s.manualSleep = false;
+    s.autoSleep = false;
+}
+
+static void PushChar(wchar_t ch, float x, float y, float vy, float size, float life, int r, int g, int b) {
+    CharFx c;
+    c.ch = ch; c.x = x; c.y = y; c.vy = vy; c.size = size; c.maxLife = c.life = life;
+    c.r = r; c.g = g; c.b = b;
+    s.chars.push_back(c);
+}
+
+static void Tick(float dt) {
+    s.time += dt;
+    const DWORD now = GetTickCount();
+
+    // 键盘：每次按键触发一次爪子敲击（左右交替）
+    const int kc = g_keyCount.load();
+    if (kc != s.lastKeyCount) {
+        int d = kc - s.lastKeyCount;
+        if (d > 6) d = 6;
+        s.lastKeyCount = kc;
+        s.tapT = 0.0f;
+        s.tapPaw ^= 1;
+        s.codeScrollTarget += 20.0f * d;
+        if (s.syncOn && !s.sleeping) {
+            const float sx = (s.tapPaw == 0) ? 82.0f : 146.0f;
+            SparkFx sp = { sx, 196.0f, 0.2f, 0.2f };
+            s.sparks.push_back(sp);
+        }
+        if (s.sleeping) WakeUp();
+    }
+    s.tapT += dt;
+
+    // 鼠标：累计移动量驱动爪子推鼠标 + 眼睛跟随方向
+    const int mdx = g_mouseDx.exchange(0);
+    const int mdy = g_mouseDy.exchange(0);
+    if (mdx != 0 || mdy != 0) {
+        const float k = min(1.0f, dt * 10.0f);
+        s.mouseVecX += (ClampF((float)mdx, -30.0f, 30.0f) - s.mouseVecX) * k;
+        s.mouseVecY += (ClampF((float)mdy, -30.0f, 30.0f) - s.mouseVecY) * k;
+        s.petMouseX = ClampF(s.petMouseX + mdx * 0.07f, -13.0f, 13.0f);
+        s.petMouseY = ClampF(s.petMouseY + mdy * 0.07f, -5.5f, 5.5f);
+        if (s.sleeping) WakeUp();
+    } else {
+        s.mouseVecX *= std::exp(-dt * 6.0f);
+        s.mouseVecY *= std::exp(-dt * 6.0f);
+    }
+    s.petMouseX *= std::exp(-dt * 1.6f);
+    s.petMouseY *= std::exp(-dt * 1.6f);
+
+    // 瞳孔跟随真实光标
+    POINT cur = {};
+    if (GetCursorPos(&cur)) {
+        const float relX = (float)(cur.x - s.winX) - (CAT_CX + 40.0f);
+        const float relY = (float)(cur.y - s.winY) - HEAD_CY;
+        const float d = std::sqrt(relX * relX + relY * relY);
+        if (d > 1.0f) {
+            const float tx = ClampF(relX / max(d, 160.0f) * 2.6f, -2.6f, 2.6f);
+            const float ty = ClampF(relY / max(d, 160.0f) * 2.2f, -2.2f, 2.2f);
+            const float k = min(1.0f, dt * 8.0f);
+            s.lookX += (tx - s.lookX) * k;
+            s.lookY += (ty - s.lookY) * k;
+        }
+    }
+
+    // 同步判定：打字 > 鼠标 > 看电视 > 待机
+    const DWORD lastKey = g_lastKeyTick.load();
+    const DWORD lastMouse = g_lastMouseTick.load();
+    const bool typing = s.syncOn && !s.sleeping && (now - lastKey < 800);
+    const bool mousing = s.syncOn && !s.sleeping && (now - lastMouse < 450);
+    const bool watching = s.syncOn && !s.sleeping && (g_watching.load() != 0);
+    float tt = 0.0f, tm = 0.0f, tv = 0.0f;
+    if (typing) tt = 1.0f;
+    else if (mousing) tm = 1.0f;
+    else if (watching) tv = 1.0f;
+    const float k = 1.0f - std::exp(-dt * 9.0f);
+    s.wt += (tt - s.wt) * k;
+    s.wm += (tm - s.wm) * k;
+    s.wv += (tv - s.wv) * k;
+
+    // 自动睡觉：2.5 分钟无键鼠操作且没在看视频
+    const DWORD lastInput = max(lastKey, lastMouse);
+    if (s.syncOn && !s.manualSleep && !s.sleeping && !watching && (now - lastInput > 150000)) {
+        s.autoSleep = true;
+        s.sleeping = true;
+    }
+    s.sleepW += ((s.sleeping ? 1.0f : 0.0f) - s.sleepW) * (1.0f - std::exp(-dt * 5.0f));
+
+    if (s.petTimer > 0.0f) s.petTimer = max(0.0f, s.petTimer - dt);
+    if (s.feedTimer > 0.0f) s.feedTimer = max(0.0f, s.feedTimer - dt);
+    s.petW += ((s.petTimer > 0.0f ? 1.0f : 0.0f) - s.petW) * (1.0f - std::exp(-dt * 8.0f));
+    s.feedW += ((s.feedTimer > 0.0f ? 1.0f : 0.0f) - s.feedW) * (1.0f - std::exp(-dt * 8.0f));
+
+    // 眨眼
+    if (s.blinkT > 0.0f) {
+        s.blinkT -= dt;
+    } else {
+        s.blinkTimer -= dt;
+        if (s.blinkTimer <= 0.0f) {
+            s.blinkT = 0.13f;
+            s.blinkTimer = 2.0f + (float)(rand() % 250) / 100.0f;
+        }
+    }
+
+    // 心情
+    s.moodTimer += dt;
+    if (s.moodTimer >= 4.0f) {
+        s.moodTimer = 0.0f;
+        if (s.sleeping) s.mood = min(100.0f, s.mood + 2.0f);
+        else if (s.mood > 20.0f) s.mood -= 1.0f;
+    }
+
+    // 代码滚动
+    s.codeScroll += (s.codeScrollTarget - s.codeScroll) * min(1.0f, dt * 10.0f);
+
+    // 爱心
+    if (s.petTimer > 0.0f) {
+        s.heartSpawn -= dt;
+        if (s.heartSpawn <= 0.0f) {
+            s.heartSpawn = 0.16f;
+            HeartFx h;
+            h.x = CAT_CX + (float)(rand() % 84 - 42);
+            h.y = 58.0f + (float)(rand() % 20);
+            h.vy = -(22.0f + (float)(rand() % 16));
+            h.maxLife = h.life = 1.0f + (float)(rand() % 40) / 100.0f;
+            h.size = 5.8f + (float)(rand() % 4);
+            h.seed = (float)(rand() % 100) / 10.0f;
+            s.hearts.push_back(h);
+        }
+    }
+    for (auto& h : s.hearts) { h.life -= dt; h.y += h.vy * dt; }
+    s.hearts.erase(std::remove_if(s.hearts.begin(), s.hearts.end(),
+                                  [](const HeartFx& h) { return h.life <= 0.0f; }), s.hearts.end());
+
+    for (auto& sp : s.sparks) sp.life -= dt;
+    s.sparks.erase(std::remove_if(s.sparks.begin(), s.sparks.end(),
+                                  [](const SparkFx& sp) { return sp.life <= 0.0f; }), s.sparks.end());
+
+    // 睡觉 Zzz
+    if (s.sleeping) {
+        s.zzzSpawn -= dt;
+        if (s.zzzSpawn <= 0.0f) {
+            s.zzzSpawn = 0.9f;
+            PushChar(L'Z', CAT_CX + 30.0f + (float)(rand() % 12), HEAD_CY - 16.0f, -14.0f, 15.0f, 1.6f, 96, 120, 170);
+        }
+    }
+    // 喂食音符
+    if (s.feedTimer > 0.0f) {
+        s.noteSpawn -= dt;
+        if (s.noteSpawn <= 0.0f) {
+            s.noteSpawn = 0.32f;
+            PushChar(L'♪', CAT_CX + 26.0f + (float)(rand() % 26), 112.0f, -20.0f, 15.0f, 1.2f, 220, 110, 160);
+        }
+    }
+    for (auto& c : s.chars) { c.life -= dt; c.y += c.vy * dt; }
+    s.chars.erase(std::remove_if(s.chars.begin(), s.chars.end(),
+                                 [](const CharFx& c) { return c.life <= 0.0f; }), s.chars.end());
+
+    // 模式 / 气泡
+    int mode = 0;
+    if (s.sleeping) mode = 4;
+    else if (s.petTimer > 0.0f) mode = 5;
+    else if (s.feedTimer > 0.0f) mode = 6;
+    else if (s.wt > 0.5f) mode = 1;
+    else if (s.wm > 0.5f) mode = 2;
+    else if (s.wv > 0.5f) mode = 3;
+    if (mode != s.mode) {
+        s.mode = mode;
+        s.bubbleT = 0.0f;
+        switch (mode) {
+        case 1: s.bubbleText = L"一起敲键盘～"; break;
+        case 2: s.bubbleText = L"鼠标同步中～"; break;
+        case 3: s.bubbleText = L"一起看电视～"; break;
+        case 4: s.bubbleText = L"做个好梦…"; break;
+        case 5: s.bubbleText = L"好舒服～"; break;
+        case 6: s.bubbleText = L"小鱼干真香！"; break;
+        default: s.bubbleText = L"陪你待着～"; break;
+        }
+    }
+    s.bubbleT += dt;
+    const bool persist = (mode >= 1 && mode <= 3);
+    const float bTarget = (persist || s.bubbleT < 2.4f) ? 1.0f : 0.0f;
+    s.bubbleA += (bTarget - s.bubbleA) * (1.0f - std::exp(-dt * 6.0f));
+}
+
+static void TickAndRender() {
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    float dt = 1.0f / 30.0f;
+    if (s.prevQ.QuadPart != 0 && s.qpf.QuadPart != 0)
+        dt = (float)((double)(now.QuadPart - s.prevQ.QuadPart) / (double)s.qpf.QuadPart);
+    s.prevQ = now;
+    if (dt < 0.0f) dt = 0.0f;
+    if (dt > 0.12f) dt = 0.12f;
+    Tick(dt);
+    Render();
+}
+
+// ---------------------------------------------------------------- 位置 / 配置
+static std::wstring DataDir() {
+    wchar_t buf[MAX_PATH] = {};
+    GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);
+    std::wstring d = std::wstring(buf) + L"\\DesktopPet";
+    CreateDirectoryW(d.c_str(), nullptr);
+    return d;
+}
+
+// 主程序启动时是否自动带出宠物（pet.ini 的 enabled= 行；默认开启）
+static bool ReadEnabled() {
+    std::wstring p = DataDir() + L"\\pet.ini";
+    FILE* f = _wfopen(p.c_str(), L"rb");
+    if (!f) return true;
+    bool en = true;
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        int v = 0;
+        if (sscanf(line, "enabled=%d", &v) == 1) en = v != 0;
+    }
+    fclose(f);
+    return en;
+}
+
+static void WriteEnabled(bool on) {
+    const std::wstring p = DataDir() + L"\\pet.ini";
+    std::vector<std::string> lines;
+    bool replaced = false;
+    if (FILE* f = _wfopen(p.c_str(), L"rb")) {
+        char line[512];
+        while (fgets(line, sizeof(line), f)) {
+            if (strncmp(line, "enabled=", 8) == 0) {
+                lines.push_back(std::string("enabled=") + (on ? "1" : "0") + "\n");
+                replaced = true;
+            } else {
+                lines.push_back(line);
+            }
+        }
+        fclose(f);
+    }
+    if (!replaced) lines.push_back(std::string("enabled=") + (on ? "1" : "0") + "\n");
+    if (FILE* f = _wfopen(p.c_str(), L"wb")) {
+        for (const auto& l : lines) fwrite(l.data(), 1, l.size(), f);
+        fclose(f);
+    }
+}
+
+static void SaveIni() {
+    if (!s.hwnd) return;
+    const bool en = ReadEnabled();      // 保留主程序写入的启用开关
+    std::wstring p = DataDir() + L"\\pet.ini";
+    FILE* f = _wfopen(p.c_str(), L"wb");
+    if (!f) return;
+    fprintf(f, "x=%d\ny=%d\ntopmost=%d\nsync=%d\nmood=%.1f\nenabled=%d\n",
+            s.winX, s.winY, s.topmost ? 1 : 0, s.syncOn ? 1 : 0, s.mood, en ? 1 : 0);
+    fclose(f);
+}
+
+static void LoadIni() {
+    std::wstring p = DataDir() + L"\\pet.ini";
+    FILE* f = _wfopen(p.c_str(), L"rb");
+    if (!f) return;
+    char line[256];
+    bool hx = false, hy = false;
+    while (fgets(line, sizeof(line), f)) {
+        int v = 0;
+        float m = 0.0f;
+        if (sscanf(line, "x=%d", &v) == 1) { s.winX = v; hx = true; }
+        else if (sscanf(line, "y=%d", &v) == 1) { s.winY = v; hy = true; }
+        else if (sscanf(line, "topmost=%d", &v) == 1) s.topmost = v != 0;
+        else if (sscanf(line, "sync=%d", &v) == 1) s.syncOn = v != 0;
+        else if (sscanf(line, "mood=%f", &m) == 1) s.mood = ClampF(m, 0.0f, 100.0f);
+    }
+    fclose(f);
+    s.hasSavedPos = hx && hy;
+}
+
+static void MoveWindowTo(int x, int y, bool clamp) {
+    if (clamp) {
+        const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        const int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        x = max(vx - 120, min(x, vx + vw - 140));
+        y = max(vy - 60, min(y, vy + vh - 120));
+    }
+    s.winX = x;
+    s.winY = y;
+    SetWindowPos(s.hwnd, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+// 命中区域：只有猫 / 桌子 / 显示器等实体区域接收点击，其余透明区穿透到桌面
+static bool HitScene(float x, float y) {
+    if (y >= 30.0f && y <= 136.0f && x >= 60.0f && x <= 164.0f) return true;      // 头 + 耳朵
+    if (x >= 54.0f && x <= 176.0f && y >= 98.0f && y <= 232.0f) return true;      // 身体 + 椅背
+    if (x >= 2.0f && x <= 338.0f && y >= 200.0f && y <= 232.0f) return true;      // 桌面 + 围板
+    if (x >= 14.0f && x <= 42.0f && y >= 224.0f && y <= 302.0f) return true;      // 左桌腿
+    if (x >= 296.0f && x <= 328.0f && y >= 224.0f && y <= 302.0f) return true;    // 右桌腿
+    if (x >= 62.0f && x <= 162.0f && y >= 228.0f && y <= 304.0f) return true;     // 椅子底座
+    if (x >= 200.0f && x <= 334.0f && y >= 92.0f && y <= 210.0f) return true;     // 显示器
+    if (x >= 44.0f && x <= 228.0f && y >= 194.0f && y <= 222.0f) return true;     // 键盘 + 鼠标
+    if (x >= 12.0f && x <= 70.0f && y >= 146.0f && y <= 210.0f) return true;      // 尾巴
+    return false;
+}
+
+// ---------------------------------------------------------------- 托盘 / 菜单
+static HICON MakeTrayIcon() {
+    Bitmap bmp(32, 32, PixelFormat32bppARGB);
+    Graphics g(&bmp);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.Clear(Color(0, 0, 0, 0));
+    SolidBrush fur(Col(255, 244, 166, 84));
+    SolidBrush out(Col(255, 138, 75, 30));
+    Pen earPen(Col(255, 138, 75, 30), 1.8f);
+    earPen.SetLineJoin(LineJoinRound);
+    {
+        GraphicsPath p1;
+        p1.AddLine(PointF(4, 14), PointF(6, 3));
+        p1.AddLine(PointF(6, 3), PointF(14, 10));
+        p1.CloseFigure();
+        g.FillPath(&fur, &p1);
+        g.DrawPath(&earPen, &p1);
+        GraphicsPath p2;
+        p2.AddLine(PointF(28, 14), PointF(26, 3));
+        p2.AddLine(PointF(26, 3), PointF(18, 10));
+        p2.CloseFigure();
+        g.FillPath(&fur, &p2);
+        g.DrawPath(&earPen, &p2);
+    }
+    FillEllipseC(g, &out, 16.0f, 18.0f, 13.5f, 12.5f);
+    FillEllipseC(g, &fur, 16.0f, 18.0f, 12.0f, 11.0f);
+    SolidBrush dark(Col(255, 40, 30, 24));
+    FillEllipseC(g, &dark, 11.5f, 17.0f, 2.0f, 2.6f);
+    FillEllipseC(g, &dark, 20.5f, 17.0f, 2.0f, 2.6f);
+    SolidBrush nb(Col(255, 240, 138, 155));
+    FillEllipseC(g, &nb, 16.0f, 21.5f, 1.8f, 1.4f);
+    Pen mp(Col(255, 110, 66, 36), 1.4f);
+    g.DrawArc(&mp, 12.0f, 21.0f, 4.0f, 3.5f, 0.0f, 180.0f);
+    g.DrawArc(&mp, 16.0f, 21.0f, 4.0f, 3.5f, 0.0f, 180.0f);
+    HICON ic = nullptr;
+    bmp.GetHICON(&ic);
+    return ic;
+}
+
+static void AddTray() {
+    if (!s.hwnd) return;
+    if (!s.icon) s.icon = MakeTrayIcon();
+    NOTIFYICONDATAW nid = {};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = s.hwnd;
+    nid.uID = 1;
+    nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    nid.uCallbackMessage = WM_APP + 100;
+    nid.hIcon = s.icon;
+    lstrcpynW(nid.szTip, L"桌面宠物 · 小橘猫", 64);
+    Shell_NotifyIconW(NIM_ADD, &nid);
+}
+
+static void RemoveTray() {
+    if (!s.hwnd) return;
+    NOTIFYICONDATAW nid = {};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = s.hwnd;
+    nid.uID = 1;
+    Shell_NotifyIconW(NIM_DELETE, &nid);
+}
+
+static void HandleCommand(int cmd) {
+    switch (cmd) {
+    case CMD_FEED:
+        WakeUp();
+        s.feedTimer = 2.6f;
+        s.noteSpawn = 0.0f;
+        s.mood = min(100.0f, s.mood + 18.0f);
+        break;
+    case CMD_PET:
+        WakeUp();
+        s.petTimer = 2.0f;
+        s.heartSpawn = 0.0f;
+        s.mood = min(100.0f, s.mood + 6.0f);
+        break;
+    case CMD_SLEEP:
+        if (s.sleeping) {
+            s.sleeping = false;
+            s.manualSleep = false;
+            s.autoSleep = false;
+        } else {
+            s.manualSleep = true;
+            s.sleeping = true;
+        }
+        break;
+    case CMD_SYNC:
+        s.syncOn = !s.syncOn;
+        SaveIni();
+        break;
+    case CMD_TOPMOST:
+        s.topmost = !s.topmost;
+        SetWindowPos(s.hwnd, s.topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SaveIni();
+        break;
+    case CMD_ABOUT:
+        MessageBoxW(s.hwnd,
+            L"桌面宠物 · 小橘猫\n\n"
+            L"它坐在电脑桌前陪你，和你同步做事：\n"
+            L"· 你敲键盘，它也噼里啪啦敲键盘\n"
+            L"· 你移动鼠标，它的爪子也跟着推鼠标\n"
+            L"· 你看视频 / 全屏播放时，它也靠在椅子里吃爆米花看电视\n\n"
+            L"左键点它：摸摸头  ·  按住拖动：换个位置  ·  右键：菜单",
+            L"关于桌面宠物", MB_OK | MB_ICONINFORMATION);
+        break;
+    case CMD_EXIT:
+        DestroyWindow(s.hwnd);
+        break;
+    }
+}
+
+static void ShowMenu() {
+    HMENU m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING, CMD_FEED, L"喂小鱼干");
+    AppendMenuW(m, MF_STRING, CMD_PET, L"摸摸头");
+    AppendMenuW(m, MF_STRING, CMD_SLEEP, s.sleeping ? L"叫醒它" : L"让它睡一会儿");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING | (s.syncOn ? MF_CHECKED : MF_UNCHECKED), CMD_SYNC,
+                L"同步我的操作（打字 / 鼠标 / 看视频）");
+    AppendMenuW(m, MF_STRING | (s.topmost ? MF_CHECKED : MF_UNCHECKED), CMD_TOPMOST, L"窗口置顶");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, CMD_ABOUT, L"关于桌面宠物");
+    AppendMenuW(m, MF_STRING, CMD_EXIT, L"退出");
+    POINT pt = {};
+    GetCursorPos(&pt);
+    HWND prev = GetForegroundWindow();
+    SetForegroundWindow(s.hwnd);
+    const int cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+                                        pt.x, pt.y, 0, s.hwnd, nullptr);
+    PostMessageW(s.hwnd, WM_NULL, 0, 0);
+    if (prev && prev != s.hwnd && IsWindow(prev)) SetForegroundWindow(prev);
+    DestroyMenu(m);
+    if (cmd) HandleCommand(cmd);
+}
+
+// ---------------------------------------------------------------- 窗口过程
+static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (s.taskbarCreatedMsg && msg == s.taskbarCreatedMsg) {
+        AddTray();
+        return 0;
+    }
+    switch (msg) {
+    case WM_NCHITTEST: {
+        const int x = GET_X_LPARAM(lp) - s.winX;
+        const int y = GET_Y_LPARAM(lp) - s.winY;
+        return HitScene((float)x, (float)y) ? HTCLIENT : HTTRANSPARENT;
+    }
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE;
+    case WM_LBUTTONDOWN: {
+        SetCapture(hwnd);
+        s.dragging = true;
+        s.dragMoved = false;
+        GetCursorPos(&s.dragStartCursor);
+        s.dragStartWinX = s.winX;
+        s.dragStartWinY = s.winY;
+        if (s.sleeping) WakeUp();
+        return 0;
+    }
+    case WM_MOUSEMOVE: {
+        if (s.dragging && (GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
+            POINT cur = {};
+            GetCursorPos(&cur);
+            const int dx = cur.x - s.dragStartCursor.x;
+            const int dy = cur.y - s.dragStartCursor.y;
+            if (!s.dragMoved && (abs(dx) + abs(dy) > 4)) s.dragMoved = true;
+            if (s.dragMoved) MoveWindowTo(s.dragStartWinX + dx, s.dragStartWinY + dy, false);
+        }
+        return 0;
+    }
+    case WM_LBUTTONUP: {
+        if (s.dragging) {
+            s.dragging = false;
+            ReleaseCapture();
+            if (s.dragMoved) {
+                SaveIni();
+            } else if (!s.sleeping) {
+                s.petTimer = 2.0f;
+                s.heartSpawn = 0.0f;
+                s.mood = min(100.0f, s.mood + 6.0f);
+            }
+        }
+        return 0;
+    }
+    case WM_RBUTTONUP: {
+        ShowMenu();
+        return 0;
+    }
+    case WM_TIMER: {
+        if (wp == 1) TickAndRender();
+        return 0;
+    }
+    case WM_COMMAND: {
+        HandleCommand(LOWORD(wp));
+        return 0;
+    }
+    case WM_APP + 100: {       // 托盘图标回调
+        const UINT ev = (UINT)LOWORD(lp);
+        if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU) {
+            ShowMenu();
+        } else if (ev == WM_LBUTTONUP) {
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            s.petTimer = 1.2f;
+            s.heartSpawn = 0.0f;
+        }
+        return 0;
+    }
+    case WM_APP + 101: {       // 第二个实例唤起
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        s.petTimer = 1.5f;
+        s.heartSpawn = 0.0f;
+        return 0;
+    }
+    case WM_CLOSE:
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        SaveIni();
+        RemoveTray();
+        KillTimer(hwnd, 1);
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+// ---------------------------------------------------------------- 进程内启动 / 退出（供主程序调用）
+static HANDLE g_thread = nullptr;
+
+static DWORD WINAPI PetThreadProc(LPVOID) {
+    srand(GetTickCount());
+    s = AppState{};
+    g_quit.store(false);
+    g_keyCount.store(0);
+    g_mouseDx.store(0);
+    g_mouseDy.store(0);
+    g_watching.store(0);
+    g_audioPeak.store(0);
+
+    // GDI+ 在进程内只初始化一次：Render() 里的静态 Bitmap/Graphics 重启后继续复用
+    static bool gdipStarted = false;
+    if (!gdipStarted) {
+        GdiplusStartupInput gsi;
+        ULONG_PTR token = 0;
+        GdiplusStartup(&token, &gsi, nullptr);
+        gdipStarted = true;
+    }
+    InitFonts();
+    LoadIni();
+
+    RECT wa = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    if (!s.hasSavedPos) {
+        s.winX = wa.right - kW - 36;
+        s.winY = wa.bottom - kH + 8;
+    }
+
+    HINSTANCE inst = GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = inst;
+    wc.lpszClassName = kClass;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    RegisterClassExW(&wc);      // 重启时类已存在（ERROR_CLASS_ALREADY_EXISTS），忽略即可
+
+    const DWORD ex = WS_EX_LAYERED | WS_EX_TOOLWINDOW | (s.topmost ? WS_EX_TOPMOST : 0);
+    s.hwnd = CreateWindowExW(ex, kClass, L"桌面宠物 · 小橘猫", WS_POPUP,
+                             s.winX, s.winY, kW, kH, nullptr, nullptr, inst, nullptr);
+    if (!s.hwnd) return 1;
+    s.taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
+    s.lastKeyCount = g_keyCount.load();
+    const DWORD now0 = GetTickCount();
+    g_lastKeyTick.store(now0);
+    g_lastMouseTick.store(now0);
+    QueryPerformanceFrequency(&s.qpf);
+    QueryPerformanceCounter(&s.prevQ);
+
+    AddTray();
+    HANDLE thHook = CreateThread(nullptr, 0, HookThread, nullptr, 0, nullptr);
+    HANDLE thMon = CreateThread(nullptr, 0, MonitorThread, nullptr, 0, nullptr);
+
+    TickAndRender();
+    SetTimer(s.hwnd, 1, 33, nullptr);
+    ShowWindow(s.hwnd, SW_SHOWNOACTIVATE);
+
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    g_quit.store(true);
+    if (thHook) { WaitForSingleObject(thHook, 500); CloseHandle(thHook); }
+    if (thMon) { WaitForSingleObject(thMon, 500); CloseHandle(thMon); }
+    if (s.icon) { DestroyIcon(s.icon); s.icon = nullptr; }
+    s.hwnd = nullptr;
+    return 0;
+}
+
+namespace pet {
+
+bool IsRunning() {
+    return FindWindowW(kClass, nullptr) != nullptr;
+}
+
+void Show() {
+    if (HWND ex = FindWindowW(kClass, nullptr)) PostMessageW(ex, WM_APP + 101, 0, 0);
+}
+
+bool Start() {
+    if (IsRunning()) {
+        Show();
+        return true;
+    }
+    if (g_thread) {
+        if (WaitForSingleObject(g_thread, 2000) == WAIT_OBJECT_0) {
+            CloseHandle(g_thread);
+            g_thread = nullptr;
+        } else {
+            return false;
+        }
+    }
+    g_thread = CreateThread(nullptr, 0, PetThreadProc, nullptr, 0, nullptr);
+    if (!g_thread) return false;
+    for (int i = 0; i < 300; ++i) {
+        if (IsRunning()) return true;
+        if (WaitForSingleObject(g_thread, 0) == WAIT_OBJECT_0) break;
+        Sleep(10);
+    }
+    return IsRunning();
+}
+
+void Stop() {
+    if (HWND ex = FindWindowW(kClass, nullptr)) PostMessageW(ex, WM_CLOSE, 0, 0);
+    if (g_thread) {
+        if (WaitForSingleObject(g_thread, 2500) == WAIT_OBJECT_0) {
+            CloseHandle(g_thread);
+            g_thread = nullptr;
+        }
+    }
+}
+
+bool Enabled() {
+    return ReadEnabled();
+}
+
+void SetEnabled(bool on) {
+    WriteEnabled(on);
+}
+
+}  // namespace pet

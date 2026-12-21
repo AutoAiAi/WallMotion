@@ -48,6 +48,8 @@
 #include "scene_desktop.h"
 #include "onlinephotos.h"
 #include "update.h"
+#include "kantu.h"
+#include "pet.h"
 
 static const wchar_t* kClassName  = L"DynamicWallpaperWnd";
 static const wchar_t* kTrayClass  = L"DynamicWallpaperTray";
@@ -437,7 +439,8 @@ enum {
     IDM_WP_AURORA = 1025, IDM_WP_SAKURA = 1026, IDM_WP_CYBER = 1027, IDM_WP_FOREST = 1028,
     IDM_WP_DESKTOP = 1029, IDM_AUTOSTART = 1037, IDM_TASKBAR_KEEP = 1038, IDM_ABOUT = 1039,
     IDM_PORTAL = 1040, IDM_RULE = 1041, IDM_HIDE_ICONS = 1042, IDM_RULE_MGR = 1043,
-    IDM_WP_GALLERY = 1044
+    IDM_WP_GALLERY = 1044, IDM_SEARCHBOX_BIGGER = 1045, IDM_SEARCHBOX_SMALLER = 1046,
+    IDM_PET_START = 1047, IDM_PET_EXIT = 1048
 };
 
 static HICON CreateFishIcon(int S)
@@ -566,9 +569,18 @@ static void ShowHelpBox()
         L"  · 悬停折叠的格子自动展开；双击桌面空白隐藏 / 显示全部图标与栅栏；桌面空白处按住拖拽只做框选，不会自动新建格子（新建格子请用右键菜单）；移动/缩放格子 8px 吸附\n"
         L"  · Ctrl+Alt+Space 速览：把桌面栅栏临时提到所有窗口之上，再按一次 / Esc / 双击打开文件后收回\n\n"
         L"桌面搜索框 / 本地搜索\n"
-        L"  · 桌面上的胶囊搜索框点一下即可打开本地搜索；按住它可拖到桌面任意位置，松手记住位置\n"
-        L"  · 托盘菜单可开关「桌面搜索框」，或「搜索框位置复位」回到默认居中\n"
+        L"  · 桌面上的搜索框点一下即可打开本地搜索；按住它可拖到桌面任意位置，松手记住位置\n"
+        L"  · 拖搜索框的右边缘 / 下边缘 / 右下角可调整大小（尺寸自动记住）\n"
+        L"  · 托盘菜单「桌面整理 ▸」可开关「桌面搜索框」、复位位置，或用「搜索框放大 / 缩小」微调\n"
         L"  · 搜索窗支持分类胶囊筛选，结果右键可打开所在位置 / 复制完整路径\n\n"
+        L"托盘菜单分类\n"
+        L"  · 最上方「壁纸选择」直接打开壁纸选择器\n"
+        L"  · 「壁纸 ▸」切换动态壁纸 / 图片 / 视频 / 自动壁纸与壁纸密度\n"
+        L"  · 「桌面整理 ▸」桌面格子、自动归类规则、文件夹门户、图标整理与搜索框设置\n"
+        L"  · 「桌面宠物 ▸」内置橘猫桌面宠物：你打字它也敲键盘、你动鼠标它也推鼠标、你看视频它也吃爆米花看电视\n\n"
+        L"图片打不开 / 全能看图王\n"
+        L"  · 点击系统打不开的图片（HEIC / PSD / RAW 等）会弹出下载提示\n"
+        L"  · 点「立即下载并安装」自动下载官方最新版「全能看图王」：软件内多线路加速 + 断点续传，下载完自动启动安装\n\n"
         L"图片壁纸 / 视频壁纸\n"
         L"  · 托盘菜单「壁纸 ▸ 图片壁纸」：选择本地 PNG / JPG / BMP 图片，等比铺满屏幕（不拉伸）\n"
         L"  · 托盘菜单「壁纸 ▸ 视频壁纸」：选择本地 MP4 / MOV / WMV 等视频，静音循环、铺满屏幕\n"
@@ -597,7 +609,7 @@ static void ShowHelpBox()
 //     完成后「立即更新」→ 新 exe 的 --apply-update 等旧进程退出、覆盖、重启
 //   · 官网：https://autoaiai.com/wallmotion/
 //   · 交流群：GitHub Issues（问题反馈与功能建议）
-static const wchar_t* kAppVersion  = L"1.0.9";
+static const wchar_t* kAppVersion  = L"1.1.0";
 static const wchar_t* kWmSiteUrl   = L"https://autoaiai.com/wallmotion/";
 static const wchar_t* kWmGroupUrl  = L"https://github.com/AutoAiAi/WallMotion/issues";
 // 更新源：GitHub Releases 为主（latest/download 自动指向最新版本），官网作为备用镜像
@@ -627,7 +639,7 @@ struct AboutUi {
     std::wstring status;  // 状态行
     std::wstring localDate;  // 本机 exe 构建日期 2026-12-17
     int   source = 0;        // 当前更新源下标（kAboutSources）
-    RECT  rcClose{}, rcCheck{}, rcDownload{}, rcSource{}, rcSite{}, rcGroup{};
+    RECT  rcClose{}, rcCheck{}, rcDownload{}, rcSource{}, rcSite{}, rcGroup{}, rcHelp{};
     bool  tracking = false;
     volatile LONG dlPct = 0;       // 0..100
     volatile LONG dlCancel = 0;
@@ -694,6 +706,7 @@ static int AboutHit(POINT p)
     if (AboutDlBtnVisible() && PtInRect(&g_about.rcDownload, p)) return 3;
     if (PtInRect(&g_about.rcSite, p)) return 4;
     if (PtInRect(&g_about.rcGroup, p)) return 5;
+    if (PtInRect(&g_about.rcHelp, p)) return 7;
     return 0;
 }
 
@@ -809,6 +822,7 @@ static void AboutPaint(HWND hwnd, HDC dc0)
     SetTextColor(mem, kDim);
     DrawTextW(mem, kWmGroupUrl, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     AboutRoundButton(mem, g_about.rcGroup, L"加入交流群", g_about.hover == 5, g_about.press == 5, g_about.fBtn);
+    AboutRoundButton(mem, g_about.rcHelp, L"使用说明", g_about.hover == 7, g_about.press == 7, g_about.fBtn);
 
     // ---- 关闭
     AboutRoundButton(mem, g_about.rcClose, L"关闭", g_about.hover == 1, g_about.press == 1, g_about.fBtn);
@@ -1021,6 +1035,7 @@ static void AboutClick(HWND hwnd, int id)
         break;
     case 4: ShellExecuteW(nullptr, L"open", kWmSiteUrl, nullptr, nullptr, SW_SHOWNORMAL); break;
     case 5: ShellExecuteW(nullptr, L"open", kWmGroupUrl, nullptr, nullptr, SW_SHOWNORMAL); break;
+    case 7: ShowHelpBox(); break;
     case 6:
         if (g_about.phase == 5) break;      // 下载中不切换
         g_about.source = (g_about.source + 1) % kAboutSourceCount;
@@ -1064,6 +1079,7 @@ static LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_about.rcDownload = { 138, 152, 138 + 96, 152 + 30 };
         g_about.rcSite     = { 24, 296, 24 + 104, 296 + 30 };
         g_about.rcGroup    = { 24, 414, 24 + 104, 414 + 30 };
+        g_about.rcHelp     = { 140, 414, 140 + 96, 414 + 30 };
         g_about.rcClose    = { kAboutW - 24 - 88, 414, kAboutW - 24, 444 };
 
         // 本机 exe 构建日期
@@ -1780,19 +1796,11 @@ static void RegisterShellContextMenu()
     }
 }
 
-static const wchar_t* kKantuDownloadUrl =
-    L"https://sj.qq.com/appdetail/com.tianjinji.pcapp.quannengkantuwang";
-
-// 图片打不开：直接弹出「全能看图王」下载页面
+// 图片打不开：弹出「全能看图王」下载提示窗（点击后软件内多线路加速下载最新版 + 断点续传）
 static void OfferKantuDownload(HWND owner, const std::wstring& path)
 {
     (void)owner;
-    std::wstring msg = L"这张图片打不开：\n";
-    const size_t pos = path.find_last_of(L"\\/");
-    msg += (pos == std::wstring::npos) ? path : path.substr(pos + 1);
-    msg += L"\n\n可能是图片格式不受支持，或文件已损坏。\n\n"
-           L"现在为你打开「全能看图王」下载页面：支持更多图片格式查看与转换。";
-    PostAsyncMsgJob(new AsyncMsgJob{ msg, L"图片打不开", MB_ICONINFORMATION, std::wstring(kKantuDownloadUrl) });
+    kantu::ShowPrompt(path);
 }
 
 static void ChooseVideoAndApply();
@@ -1811,47 +1819,76 @@ enum WallpaperMenuCmd {
 
 static LONG g_menuBusy = 0;   // 同一时间只允许弹一个菜单
 
+static HMENU BuildWallpaperMenu();
+
+// ---- 桌面宠物（内置在主程序进程内，不再依赖单独的 DesktopPet.exe）
+static void StartDesktopPet()
+{
+    if (pet::IsRunning()) {
+        pet::Show();
+        return;
+    }
+    pet::SetEnabled(true);
+    if (!pet::Start()) {
+        ShowMessageAsync(L"桌面宠物启动失败。", L"桌面宠物", MB_ICONINFORMATION);
+    }
+}
+
+static void StopDesktopPet()
+{
+    pet::Stop();
+    pet::SetEnabled(false);      // 下次启动主程序不再自动带出宠物
+}
+
 static HMENU BuildTrayMenu()
 {
     const bool macMode = macbar::Visible() && g.icons.Style() == 1 && g.icons.DockOn();
 
     HMENU m = CreatePopupMenu();
 
+    // 壁纸选择放最上面
+    AppendMenuW(m, MF_STRING, IDM_WP_GALLERY, L"壁纸选择（图片预览 / 在线下载更多）…");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+
+    // 三个独立分类：壁纸 / 桌面整理 / 桌面宠物
+    HMENU wpMenu = BuildWallpaperMenu();
+    AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)wpMenu, L"壁纸");
+
+    HMENU tidyMenu = CreatePopupMenu();
+    AppendMenuW(tidyMenu, MF_STRING, IDM_NEW_FENCE, L"新建桌面格子");
+    AppendMenuW(tidyMenu, MF_STRING, IDM_PORTAL, L"映射文件夹为桌面格子（文件夹门户）…");
+    AppendMenuW(tidyMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(tidyMenu, MF_STRING, IDM_RULE, L"自动归类规则…");
+    AppendMenuW(tidyMenu, MF_STRING, IDM_RULE_MGR, L"管理自动归类规则…");
+    AppendMenuW(tidyMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(tidyMenu, MF_STRING | (g.icons.IconsHidden() ? MF_CHECKED : 0), IDM_HIDE_ICONS,
+                L"隐藏桌面图标（双击空白切换）");
+    AppendMenuW(tidyMenu, MF_STRING, IDM_TIDY, L"整理桌面图标");
+    AppendMenuW(tidyMenu, MF_STRING, IDM_RESCAN, L"刷新桌面图标");
+    AppendMenuW(tidyMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(tidyMenu, MF_STRING, IDM_SEARCH, L"本地搜索");
+    AppendMenuW(tidyMenu, MF_STRING | (g.icons.SearchBoxOn() ? MF_CHECKED : 0), IDM_SEARCHBOX, L"桌面搜索框");
+    AppendMenuW(tidyMenu, MF_STRING, IDM_SEARCHBOX_RESET, L"搜索框位置复位");
+    AppendMenuW(tidyMenu, MF_STRING, IDM_SEARCHBOX_BIGGER, L"搜索框放大");
+    AppendMenuW(tidyMenu, MF_STRING, IDM_SEARCHBOX_SMALLER, L"搜索框缩小");
+    AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)tidyMenu, L"桌面整理");
+
+    HMENU petMenu = CreatePopupMenu();
+    const bool petRunning = pet::IsRunning();
+    AppendMenuW(petMenu, MF_STRING | (petRunning ? MF_CHECKED : 0), IDM_PET_START,
+                petRunning ? L"桌面宠物运行中（点击前置）" : L"启动桌面宠物");
+    AppendMenuW(petMenu, MF_STRING, IDM_PET_EXIT, L"退出桌面宠物");
+    AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)petMenu, L"桌面宠物");
+
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     // 两个主选项：点一下整套界面（图标布局 / Dock / 菜单栏 / 任务栏 / 默认壁纸）一次到位
     AppendMenuW(m, MF_STRING | (!macMode ? MF_CHECKED : 0), IDM_MODE_WIN, L"Windows 桌面");
     AppendMenuW(m, MF_STRING | (macMode ? MF_CHECKED : 0),  IDM_MODE_MAC, L"macOS 桌面");
-    // Windows 桌面：任务栏固定保留（菜单项恒为勾选且置灰）；macOS 桌面：默认收起，可按需保留
-    AppendMenuW(m, MF_STRING | (macMode ? 0 : (MF_CHECKED | MF_GRAYED)) |
-                    ((macMode && !macbar::HideTaskbarOn()) ? MF_CHECKED : 0),
-                IDM_TASKBAR_KEEP, L"保留 Windows 任务栏");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-
-    AppendMenuW(m, MF_STRING, IDM_SEARCH, L"本地搜索");
-    AppendMenuW(m, MF_STRING | (g.icons.SearchBoxOn() ? MF_CHECKED : 0), IDM_SEARCHBOX, L"桌面搜索框");
-    AppendMenuW(m, MF_STRING, IDM_SEARCHBOX_RESET, L"搜索框位置复位");
-    AppendMenuW(m, MF_STRING, IDM_NEW_FENCE, L"新建桌面格子");
-    AppendMenuW(m, MF_STRING, IDM_PORTAL, L"映射文件夹为桌面格子（文件夹门户）…");
-    AppendMenuW(m, MF_STRING, IDM_RULE, L"自动归类规则…");
-    AppendMenuW(m, MF_STRING, IDM_RULE_MGR, L"管理自动归类规则…");
-    AppendMenuW(m, MF_STRING | (g.icons.IconsHidden() ? MF_CHECKED : 0), IDM_HIDE_ICONS,
-                L"隐藏桌面图标（双击空白切换）");
-    AppendMenuW(m, MF_STRING, IDM_TIDY, L"整理桌面图标");
-    AppendMenuW(m, MF_STRING, IDM_RESCAN, L"刷新桌面图标");
-
-    AppendMenuW(m, MF_STRING, IDM_WP_GALLERY, L"壁纸选择（图片预览 / 在线下载更多）…");
-
-    HMENU densMenu = CreatePopupMenu();
-    AppendMenuW(densMenu, MF_STRING, IDM_DENS_UP,    L"密度 +");
-    AppendMenuW(densMenu, MF_STRING, IDM_DENS_DOWN,  L"密度 -");
-    AppendMenuW(densMenu, MF_STRING, IDM_DENS_RESET, L"密度复位");
-    AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)densMenu, L"壁纸密度");
-
     AppendMenuW(m, MF_STRING | (g.paused ? MF_CHECKED : 0), IDM_PAUSE, L"暂停壁纸动画");
-    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, IDM_LAUNCHPAD, L"Launchpad 全屏面板");
     AppendMenuW(m, MF_STRING | (IsAutoStartEnabled() ? MF_CHECKED : 0), IDM_AUTOSTART, L"开机启动");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, IDM_HELP, L"使用说明");
     AppendMenuW(m, MF_STRING, IDM_ABOUT, L"关于 3A动态桌面");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, IDM_EXIT, L"退出");
@@ -1879,6 +1916,12 @@ static HMENU BuildWallpaperMenu()
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, WP_PICK_IMAGE, L"选择本地图片…");
     AppendMenuW(m, MF_STRING, WP_PICK_VIDEO, L"选择本地视频…");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    HMENU densMenu = CreatePopupMenu();
+    AppendMenuW(densMenu, MF_STRING, IDM_DENS_UP,    L"密度 +");
+    AppendMenuW(densMenu, MF_STRING, IDM_DENS_DOWN,  L"密度 -");
+    AppendMenuW(densMenu, MF_STRING, IDM_DENS_RESET, L"密度复位");
+    AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)densMenu, L"壁纸密度");
     return m;
 }
 
@@ -1886,6 +1929,9 @@ static HMENU BuildWallpaperMenu()
 static void HandleWallpaperMenuCommand(int cmd)
 {
     if (!cmd) return;
+    if (cmd == IDM_DENS_UP)    { SetDensity(g.cfg.density + 0.15f); return; }
+    if (cmd == IDM_DENS_DOWN)  { SetDensity(g.cfg.density - 0.15f); return; }
+    if (cmd == IDM_DENS_RESET) { SetDensity(1.0f); return; }
     if (cmd == WP_OCEAN || cmd == WP_NEBULA || cmd == WP_AURORA || cmd == WP_SAKURA ||
         cmd == WP_CYBER || cmd == WP_FOREST) {
         static const int kMap[][2] = {
@@ -2048,14 +2094,19 @@ static void OnMacBarClick(int action)
     else if (action == macbar::ACTION_WALLPAPER)   ShowWallpaperMenu();
 }
 
-// 简易输入框（无 .rc 资源）：小弹窗 + EDIT，回车确定 / Esc 取消
+// 输入框弹窗（无 .rc 资源）：自绘圆角卡片 + 圆角输入框 + 主次按钮，回车确定 / Esc 取消
 static std::wstring g_rnResult;
 static bool g_rnAccept = false;
 static WNDPROC g_rnEditProc = nullptr;
 static HWND g_rnEdit = nullptr;
 static HFONT g_rnFont = nullptr;
+static HFONT g_rnFTitle = nullptr, g_rnFEdit = nullptr, g_rnFBtn = nullptr, g_rnFBtnBold = nullptr, g_rnFSmall = nullptr;
 static std::wstring g_rnTitle = L"重命名整理框";
 static std::wstring g_rnLabel = L"整理框名称";
+static RECT g_rnRcOk{}, g_rnRcCancel{}, g_rnRcClose{};
+static int g_rnHover = 0, g_rnPress = 0;   // 0 无 / 1 关闭 / 2 确定 / 3 取消
+static bool g_rnTrack = false;
+static const int kRnW = 420, kRnH = 214;
 
 static LRESULT CALLBACK RenameEditProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
@@ -2066,37 +2117,217 @@ static LRESULT CALLBACK RenameEditProc(HWND h, UINT m, WPARAM w, LPARAM l)
     return CallWindowProcW(g_rnEditProc, h, m, w, l);
 }
 
+static void RnFillRound(HDC dc, int x0, int y0, int x1, int y1, int r, COLORREF c)
+{
+    HBRUSH b = CreateSolidBrush(c);
+    HGDIOBJ ob = SelectObject(dc, b);
+    HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
+    RoundRect(dc, x0, y0, x1, y1, r, r);
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    DeleteObject(b);
+}
+
+static void RnButton(HDC dc, const RECT& r, const wchar_t* text, bool primary,
+                     bool hover, bool press, HFONT font)
+{
+    COLORREF fill, edge, txt;
+    if (primary) {
+        fill = press ? RGB(32, 136, 88) : (hover ? RGB(52, 176, 120) : RGB(40, 158, 104));
+        edge = fill;
+        txt  = RGB(255, 255, 255);
+    } else {
+        fill = press ? RGB(230, 236, 245) : (hover ? RGB(242, 246, 252) : RGB(255, 255, 255));
+        edge = hover ? RGB(140, 176, 232) : RGB(206, 214, 226);
+        txt  = RGB(48, 56, 70);
+    }
+    HBRUSH br = CreateSolidBrush(fill);
+    HPEN pen = CreatePen(PS_SOLID, 1, edge);
+    HGDIOBJ ob = SelectObject(dc, br), op = SelectObject(dc, pen);
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, 10, 10);
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
+    DeleteObject(br);
+    DeleteObject(pen);
+    RECT tr = r;
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, txt);
+    HGDIOBJ of = SelectObject(dc, font);
+    DrawTextW(dc, text, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(dc, of);
+}
+
+static int RnHit(POINT p)
+{
+    if (PtInRect(&g_rnRcClose, p)) return 1;
+    if (PtInRect(&g_rnRcOk, p)) return 2;
+    if (PtInRect(&g_rnRcCancel, p)) return 3;
+    return 0;
+}
+
+static void RnPaint(HWND hwnd)
+{
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(hwnd, &ps);
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP bmp = CreateCompatibleBitmap(dc, kRnW, kRnH);
+    HGDIOBJ oldBmp = SelectObject(mem, bmp);
+    SetBkMode(mem, TRANSPARENT);
+
+    const COLORREF kBorder = RGB(214, 221, 232);
+    const COLORREF kText   = RGB(28, 34, 46);
+    const COLORREF kDim    = RGB(118, 128, 144);
+    const COLORREF kAccent = RGB(40, 158, 104);
+
+    // 圆角卡片底 + 1px 描边
+    RnFillRound(mem, 0, 0, kRnW, kRnH, 16, kBorder);
+    RnFillRound(mem, 1, 1, kRnW - 1, kRnH - 1, 15, RGB(250, 251, 253));
+
+    // 标题
+    RECT tr = { 26, 16, kRnW - 60, 46 };
+    SelectObject(mem, g_rnFTitle);
+    SetTextColor(mem, kText);
+    DrawTextW(mem, g_rnTitle.c_str(), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    // 关闭 ×
+    if (g_rnHover == 1)
+        RnFillRound(mem, g_rnRcClose.left - 2, g_rnRcClose.top - 2,
+                    g_rnRcClose.right + 2, g_rnRcClose.bottom + 2, 8, RGB(236, 240, 247));
+    SelectObject(mem, g_rnFBtn);
+    SetTextColor(mem, g_rnHover == 1 ? kText : RGB(150, 160, 176));
+    tr = g_rnRcClose;
+    DrawTextW(mem, L"×", -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    // 标签
+    tr = { 26, 62, kRnW - 52, 82 };
+    SelectObject(mem, g_rnFSmall);
+    SetTextColor(mem, kDim);
+    DrawTextW(mem, g_rnLabel.c_str(), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    // 输入框外框（聚焦时绿色高亮）
+    const bool focused = (GetFocus() == g_rnEdit);
+    RnFillRound(mem, 24, 88, kRnW - 24, 128, 10, focused ? kAccent : RGB(206, 214, 226));
+    RnFillRound(mem, 25, 89, kRnW - 25, 127, 9, RGB(255, 255, 255));
+
+    // 提示
+    tr = { 26, 138, kRnW - 52, 156 };
+    SelectObject(mem, g_rnFSmall);
+    SetTextColor(mem, RGB(150, 160, 176));
+    DrawTextW(mem, L"按 Enter 确定 · Esc 取消", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    // 主次按钮
+    RnButton(mem, g_rnRcCancel, L"取消", false, g_rnHover == 3, g_rnPress == 3, g_rnFBtn);
+    RnButton(mem, g_rnRcOk, L"确定", true, g_rnHover == 2, g_rnPress == 2, g_rnFBtnBold);
+
+    BitBlt(dc, 0, 0, kRnW, kRnH, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    EndPaint(hwnd, &ps);
+}
+
 static LRESULT CALLBACK RenameWndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     switch (m) {
     case WM_CREATE: {
-        g_rnFont = CreateFontW(-15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
-                               CLEARTYPE_QUALITY, 0, L"Microsoft YaHei UI");
-        HWND lab = CreateWindowExW(0, L"STATIC", g_rnLabel.c_str(), WS_CHILD | WS_VISIBLE,
-                                   18, 14, 340, 22, h, nullptr, nullptr, nullptr);
-        g_rnEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-                                   WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-                                   18, 42, 344, 28, h, (HMENU)100, nullptr, nullptr);
-        HWND ok = CreateWindowExW(0, L"BUTTON", L"确定", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-                                  204, 86, 74, 28, h, (HMENU)1, nullptr, nullptr);
-        HWND cancel = CreateWindowExW(0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE,
-                                      286, 86, 76, 28, h, (HMENU)2, nullptr, nullptr);
-        if (g_rnFont) {
-            SendMessageW(lab, WM_SETFONT, (WPARAM)g_rnFont, TRUE);
-            SendMessageW(g_rnEdit, WM_SETFONT, (WPARAM)g_rnFont, TRUE);
-            SendMessageW(ok, WM_SETFONT, (WPARAM)g_rnFont, TRUE);
-            SendMessageW(cancel, WM_SETFONT, (WPARAM)g_rnFont, TRUE);
+        g_rnHover = g_rnPress = 0;
+        g_rnTrack = false;
+        g_rnFTitle   = CreateFontW(-19, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft YaHei UI");
+        g_rnFEdit    = CreateFontW(-15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft YaHei UI");
+        g_rnFBtn     = CreateFontW(-14, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft YaHei UI");
+        g_rnFBtnBold = CreateFontW(-14, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft YaHei UI");
+        g_rnFSmall   = CreateFontW(-12, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft YaHei UI");
+        g_rnFont = g_rnFEdit;
+        g_rnRcClose  = { kRnW - 44, 10, kRnW - 14, 40 };
+        g_rnRcOk     = { kRnW - 24 - 96, kRnH - 54, kRnW - 24, kRnH - 18 };
+        g_rnRcCancel = { g_rnRcOk.left - 12 - 88, kRnH - 54, g_rnRcOk.left - 12, kRnH - 18 };
+        g_rnEdit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                                   36, 95, kRnW - 72, 26, h, (HMENU)100, g.inst, nullptr);
+        if (g_rnEdit) {
+            if (g_rnFEdit) SendMessageW(g_rnEdit, WM_SETFONT, (WPARAM)g_rnFEdit, TRUE);
+            SendMessageW(g_rnEdit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(0, 0));
+            SetWindowTextW(g_rnEdit, g_rnResult.c_str());
+            SendMessageW(g_rnEdit, EM_SETSEL, 0, -1);
+            g_rnEditProc = (WNDPROC)SetWindowLongPtrW(g_rnEdit, GWLP_WNDPROC, (LONG_PTR)RenameEditProc);
         }
-        SetWindowTextW(g_rnEdit, g_rnResult.c_str());
-        SendMessageW(g_rnEdit, EM_SETSEL, 0, -1);
-        g_rnEditProc = (WNDPROC)SetWindowLongPtrW(g_rnEdit, GWLP_WNDPROC, (LONG_PTR)RenameEditProc);
+        HRGN rgn = CreateRoundRectRgn(0, 0, kRnW + 1, kRnH + 1, 16, 16);
+        SetWindowRgn(h, rgn, TRUE);
+        SetTimer(h, 1, 80, nullptr);   // 刷新输入框聚焦描边
         SetFocus(g_rnEdit);
         return 0;
+    }
+    case WM_TIMER:
+        if (w == 1) InvalidateRect(h, nullptr, FALSE);
+        return 0;
+    case WM_PAINT:
+        RnPaint(h);
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_CTLCOLOREDIT: {
+        HDC dc = (HDC)w;
+        SetTextColor(dc, RGB(28, 34, 46));
+        SetBkColor(dc, RGB(255, 255, 255));
+        return (LRESULT)GetStockObject(WHITE_BRUSH);
+    }
+    case WM_MOUSEMOVE: {
+        POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
+        if (!g_rnTrack) {
+            TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, h, 0 };
+            TrackMouseEvent(&tme);
+            g_rnTrack = true;
+        }
+        const int hv = RnHit(p);
+        if (hv != g_rnHover) { g_rnHover = hv; InvalidateRect(h, nullptr, FALSE); }
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        g_rnTrack = false;
+        if (g_rnHover) { g_rnHover = 0; InvalidateRect(h, nullptr, FALSE); }
+        return 0;
+    case WM_LBUTTONDOWN: {
+        POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
+        g_rnPress = RnHit(p);
+        if (g_rnPress) InvalidateRect(h, nullptr, FALSE);
+        SetFocus(g_rnEdit);
+        return 0;
+    }
+    case WM_LBUTTONUP: {
+        POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
+        const int id = RnHit(p);
+        const int pressed = g_rnPress;
+        g_rnPress = 0;
+        if (id && id == pressed) {
+            if (id == 2) {
+                wchar_t buf[128] = {};
+                if (g_rnEdit) GetWindowTextW(g_rnEdit, buf, 128);
+                g_rnResult = buf;
+                g_rnAccept = true;
+                DestroyWindow(h);
+            } else {
+                g_rnAccept = false;
+                DestroyWindow(h);
+            }
+        } else InvalidateRect(h, nullptr, FALSE);
+        return 0;
+    }
+    case WM_SETCURSOR: {
+        POINT p = {};
+        GetCursorPos(&p);
+        ScreenToClient(h, &p);
+        if (RnHit(p)) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
+        break;
+    }
+    case WM_NCHITTEST: {
+        POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
+        ScreenToClient(h, &p);
+        if (p.y < 54 && !PtInRect(&g_rnRcClose, p)) return HTCAPTION;   // 顶部标题区可拖动
+        return HTCLIENT;
     }
     case WM_COMMAND:
         if (LOWORD(w) == 1) {
             wchar_t buf[128] = {};
-            GetWindowTextW(g_rnEdit, buf, 128);
+            if (g_rnEdit) GetWindowTextW(g_rnEdit, buf, 128);
             g_rnResult = buf;
             g_rnAccept = true;
             DestroyWindow(h);
@@ -2105,12 +2336,22 @@ static LRESULT CALLBACK RenameWndProc(HWND h, UINT m, WPARAM w, LPARAM l)
             DestroyWindow(h);
         }
         return 0;
+    case WM_KEYDOWN:
+        if (w == VK_ESCAPE) { g_rnAccept = false; DestroyWindow(h); return 0; }
+        break;
     case WM_CLOSE:
         g_rnAccept = false;
         DestroyWindow(h);
         return 0;
     case WM_DESTROY:
-        if (g_rnFont) { DeleteObject(g_rnFont); g_rnFont = nullptr; }
+        KillTimer(h, 1);
+        if (g_rnFTitle)   DeleteObject(g_rnFTitle);
+        if (g_rnFEdit)    DeleteObject(g_rnFEdit);
+        if (g_rnFBtn)     DeleteObject(g_rnFBtn);
+        if (g_rnFBtnBold) DeleteObject(g_rnFBtnBold);
+        if (g_rnFSmall)   DeleteObject(g_rnFSmall);
+        g_rnFTitle = g_rnFEdit = g_rnFBtn = g_rnFBtnBold = g_rnFSmall = nullptr;
+        g_rnFont = nullptr;
         g_rnEdit = nullptr;
         return 0;
     }
@@ -2127,7 +2368,7 @@ static bool PromptText(HWND owner, const wchar_t* title, const wchar_t* label,
         wc.lpfnWndProc   = RenameWndProc;
         wc.hInstance     = g.inst;
         wc.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
-        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.hbrBackground = nullptr;
         wc.lpszClassName = L"DynamicWallpaperRename";
         RegisterClassExW(&wc);
     }
@@ -2135,17 +2376,16 @@ static bool PromptText(HWND owner, const wchar_t* title, const wchar_t* label,
     g_rnLabel = label;
     g_rnResult = initial;
     g_rnAccept = false;
-    const int W = 380, H = 160;
     POINT pt = {};
     GetCursorPos(&pt);
-    int x = pt.x - W / 2, y = pt.y - H / 2;
+    int x = pt.x - kRnW / 2, y = pt.y - kRnH / 2;
     if (x < 0) x = 0;
     if (y < 0) y = 0;
     HWND h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"DynamicWallpaperRename", g_rnTitle.c_str(),
-                             WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-                             x, y, W, H, owner, nullptr, g.inst, nullptr);
+                             WS_POPUP | WS_VISIBLE, x, y, kRnW, kRnH, owner, nullptr, g.inst, nullptr);
     if (!h) return false;
     SetForegroundWindow(h);
+    if (g_rnEdit) SetFocus(g_rnEdit);
 
     MSG msg;
     while (IsWindow(h) && GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -4175,6 +4415,10 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_SEARCH:       dwsearch::OpenWindow(g.inst, nullptr); break;
         case IDM_SEARCHBOX:    g.icons.SetSearchBoxOn(!g.icons.SearchBoxOn()); break;
         case IDM_SEARCHBOX_RESET: g.icons.ResetSearchBoxPos(); break;
+        case IDM_SEARCHBOX_BIGGER:  g.icons.NudgeSearchBoxSize(32.0f, 4.0f); break;
+        case IDM_SEARCHBOX_SMALLER: g.icons.NudgeSearchBoxSize(-32.0f, -4.0f); break;
+        case IDM_PET_START:    StartDesktopPet(); break;
+        case IDM_PET_EXIT:     StopDesktopPet(); break;
         case IDM_WP_VIDEO:
             if (g_videoScene) {
                 if (g.sceneIndex == 2 && g_videoScene->IsOpen()) break;
@@ -4207,6 +4451,10 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_HELP:         ShowHelpBox(); break;
         case IDM_ABOUT:        ShowAboutWindow(); break;
         case IDM_EXIT:         g.running = false; break;
+        default:
+            // 托盘菜单里「壁纸」子菜单复用顶部菜单栏的 WP_* 命令
+            if (LOWORD(wp) >= 3001 && LOWORD(wp) <= 3020) HandleWallpaperMenuCommand(LOWORD(wp));
+            break;
         }
         return 0;
     }
@@ -4979,15 +5227,29 @@ static void Frame(float dt)
     {
         static HCURSOR curMove = LoadCursorW(nullptr, IDC_SIZEALL);
         static HCURSOR curSize = LoadCursorW(nullptr, IDC_SIZENWSE);
+        static HCURSOR curSizeNE = LoadCursorW(nullptr, IDC_SIZENESW);
+        static HCURSOR curSizeWE = LoadCursorW(nullptr, IDC_SIZEWE);
+        static HCURSOR curSizeNS = LoadCursorW(nullptr, IDC_SIZENS);
         static HCURSOR curHand = LoadCursorW(nullptr, IDC_HAND);
+        auto applyResizeCursor = [&](int m) {
+            const bool hz = (m & 3) != 0, vt = (m & 12) != 0;
+            if (hz && vt) SetCursor(((m & 2) && (m & 8)) || ((m & 1) && (m & 4)) ? curSize : curSizeNE);
+            else if (hz) SetCursor(curSizeWE);
+            else SetCursor(curSizeNS);
+        };
         const float hx = (float)g.mousePos.x, hy = (float)g.mousePos.y;
         if (wpgal::IsPanelActive()) {
             if (wpgal::HandAt(hx, hy)) SetCursor(curHand);
         }
         else if (wpgal::IsChipAt(hx, hy)) SetCursor(curHand);
+        else if (g.icons.SearchBoxResizeActive()) applyResizeCursor(g.icons.SearchBoxResizeMode());
         else if (g.icons.DockDragActive() || g.icons.SearchBoxDragActive()) SetCursor(curMove);
         else if (g.overWallpaper && g.icons.FenceButtonAt(hx, hy) >= 0)  SetCursor(curHand);
-        else if (g.overWallpaper && g.icons.SearchBoxOn() && g.icons.SearchBoxHitTest(hx, hy)) SetCursor(curHand);
+        else if (g.overWallpaper && g.icons.SearchBoxOn()) {
+            int rmode = 0;
+            if (g.icons.SearchBoxResizeHitTest(hx, hy, &rmode)) applyResizeCursor(rmode);
+            else if (g.icons.SearchBoxHitTest(hx, hy)) SetCursor(curHand);
+        }
         else if (g.icons.FenceCornerAt(hx, hy) >= 0)  SetCursor(curSize);
         else if (g.icons.FenceTitleAt(hx, hy) >= 0)   SetCursor(curMove);
     }
@@ -5079,8 +5341,13 @@ static void Frame(float dt)
                     const int fi = btn >> 4, kind = btn & 0xF;
                     if (kind == 1)      g.icons.ToggleFenceCollapse(fi);
                     else if (kind == 2) g.icons.ToggleFenceLock(fi);
-                } else if (g.icons.SearchBoxOn() && g.icons.SearchBoxHitTest(mx, my)) {
-                    g.icons.BeginSearchBoxDrag(mx, my);      // 按住可拖动位置；轻点松手才打开搜索窗
+                } else if (g.icons.SearchBoxOn() &&
+                           (g.icons.SearchBoxHitTest(mx, my) || g.icons.SearchBoxResizeHitTest(mx, my, nullptr))) {
+                    int rmode = 0;
+                    if (g.icons.SearchBoxResizeHitTest(mx, my, &rmode))
+                        g.icons.BeginSearchBoxResize(mx, my, rmode);   // 拖边缘 / 角落改大小
+                    else
+                        g.icons.BeginSearchBoxDrag(mx, my);      // 按住可拖动位置；轻点松手才打开搜索窗
                 } else if (corner >= 0) {
                     g.fenceIdx = corner;
                     g.fenceMode = 2;
@@ -5171,6 +5438,15 @@ static void Frame(float dt)
                     LogA(removed ? "dock remove" : "dock reorder");
                 }
                 g.dockSlot = -1;
+            }
+        }
+
+        // 搜索框缩放：拖边缘 / 角落改大小，松手保存；位移太小视为点击不保存
+        if (g.icons.SearchBoxResizeActive()) {
+            g.icons.MoveSearchBoxResize(mx, my);
+            if (!g.mouseDown) {
+                const int moved = abs(g.mousePos.x - g.pressPos.x) + abs(g.mousePos.y - g.pressPos.y);
+                g.icons.EndSearchBoxResize(moved >= 2);
             }
         }
 
@@ -6735,6 +7011,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     RegisterHotKey(g.hwnd, 2, MOD_CONTROL | MOD_ALT, 'F');   // Ctrl+Alt+F 本地搜索
     RegisterHotKey(g.hwnd, 3, MOD_CONTROL | MOD_ALT, VK_SPACE);   // Ctrl+Alt+Space 速览栅栏
     dwsearch::EnsureIndex();                                 // 开机就在后台把索引备好（有缓存则秒开）
+    // 内置桌面宠物：随主程序一起启动；在「桌面宠物 ▸ 退出桌面宠物」关掉后，下次启动不再自动带出
+    if (pet::Enabled()) LogA(pet::Start() ? "pet ok" : "pet start FAILED");
     LogA("ready");
 
     LARGE_INTEGER freq, prev;
@@ -6888,6 +7166,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     }
 
     SaveConfig(g.cfgPath, g.cfg);
+    pet::Stop();
     ShutdownTray();
     macbar::Shutdown();
     chrome::Shutdown();

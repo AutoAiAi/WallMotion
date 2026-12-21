@@ -2,6 +2,7 @@
 #include "renderer.h"
 #include "config.h"
 #include "macbar.h"
+#include "kantu.h"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -162,7 +163,7 @@ static HWND RunningWindowOfPath(const std::wstring& path)
     return MainWindowOfExe(LowerStr(exe));
 }
 
-// 图片文件打不开：直接弹出「全能看图王」下载页面
+// 图片文件打不开：弹出「全能看图王」下载提示窗（软件内多线路加速下载 + 断点续传）
 static void OfferKantuForImage(const std::wstring& path)
 {
     const size_t dot = path.find_last_of(L'.');
@@ -170,24 +171,15 @@ static void OfferKantuForImage(const std::wstring& path)
     std::wstring ext = path.substr(dot + 1);
     for (auto& c : ext) c = (wchar_t)towlower(c);
     static const wchar_t* kImgExts[] = {
-        L"png", L"jpg", L"jpeg", L"bmp", L"gif", L"tif", L"tiff", L"webp",
-        L"heic", L"heif", L"avif", L"ico", L"psd", L"svg", L"jfif"
+        L"png", L"jpg", L"jpeg", L"jfif", L"bmp", L"gif", L"tif", L"tiff", L"webp",
+        L"heic", L"heif", L"avif", L"jxl", L"ico", L"psd", L"psb", L"svg", L"cdr",
+        L"ai", L"eps", L"pdf", L"raw", L"cr2", L"cr3", L"nef", L"arw", L"dng",
+        L"orf", L"raf", L"rw2", L"pef", L"srw", L"x3f"
     };
     bool isImg = false;
     for (const wchar_t* e : kImgExts) if (ext == e) { isImg = true; break; }
     if (!isImg) return;
-    const size_t pos = path.find_last_of(L"\\/");
-    const std::wstring name = (pos == std::wstring::npos) ? path : path.substr(pos + 1);
-    const std::wstring msg = L"这张图片打不开：\n" + name +
-        L"\n\n可能是系统没有能打开它的程序，或图片格式不受支持。\n\n"
-        L"现在为你打开「全能看图王」下载页面：支持更多图片格式查看与转换。";
-    static volatile LONG busy = 0;
-    if (InterlockedCompareExchange(&busy, 1, 0) != 0) return;   // 已经弹着一个提示框：不重复叠框
-    MessageBoxW(nullptr, msg.c_str(), L"图片打不开", MB_ICONINFORMATION | MB_OK | MB_TOPMOST | MB_SETFOREGROUND);
-    ShellExecuteW(nullptr, L"open",
-                  L"https://sj.qq.com/appdetail/com.tianjinji.pcapp.quannengkantuwang",
-                  nullptr, nullptr, SW_SHOWNORMAL);
-    InterlockedExchange(&busy, 0);
+    kantu::ShowPrompt(path);
 }
 
 static void ActivateWindowAsync(HWND h);      // 定义在后文（唤醒运行中的程序）
@@ -575,6 +567,16 @@ void DesktopIcons::LoadMap(ID3D11Device* dev)
             continue;
         }
 
+        // "@searchboxsize|w|h" —— 搜索框自定义尺寸（像素）
+        if (s.rfind("@searchboxsize|", 0) == 0) {
+            float sw = 0.0f, sh = 0.0f;
+            if (sscanf_s(s.c_str() + 15, "%f|%f", &sw, &sh) == 2 && sw > 0.0f && sh > 0.0f) {
+                m_sbW = ClampF(sw, 160.0f, 720.0f);
+                m_sbH = ClampF(sh, 30.0f, 90.0f);
+            }
+            continue;
+        }
+
         // "#分类名|x|y|w|h|lk|cl|vm|sk|sd[|portalPath|portalView]" —— 栅栏的自定义位置 / 尺寸 / 门户
         if (s[0] == '#') {
             const std::vector<std::string> tk = SplitBar(s.substr(1));
@@ -654,6 +656,8 @@ void DesktopIcons::SaveMap() const
     fprintf(f, "@searchbox|%d\n", m_searchBox ? 1 : 0);
     if (m_sbPosSet && m_screenW > 0 && m_screenH > 0)
         fprintf(f, "@searchboxpos|%.6f|%.6f\n", m_sbX / (float)m_screenW, m_sbY / (float)m_screenH);
+    if (m_sbW > 0.0f && m_sbH > 0.0f)
+        fprintf(f, "@searchboxsize|%.1f|%.1f\n", m_sbW, m_sbH);
     fprintf(f, "@dock|%d\n", m_dockOn ? 1 : 0);
     // 自动归类规则（先于图标映射写入，下次启动 RefreshBegin 一开始就加载）
     for (const auto& r : m_rules) {
@@ -4429,22 +4433,37 @@ void DesktopIcons::DrawMacIcons(Renderer& r)
 
 static const float kSbW = 256.0f;
 static const float kSbH = 42.0f;
+static const float kSbMinW = 160.0f, kSbMaxW = 720.0f;
+static const float kSbMinH = 30.0f,  kSbMaxH = 90.0f;
+
+float DesktopIcons::SearchBoxW(int screenW) const
+{
+    const float maxW = std::max(kSbMinW, std::min(kSbMaxW, (float)screenW - 8.0f));
+    return ClampF(m_sbW > 0.0f ? m_sbW : kSbW, kSbMinW, maxW);
+}
+
+float DesktopIcons::SearchBoxH() const
+{
+    return ClampF(m_sbH > 0.0f ? m_sbH : kSbH, kSbMinH, kSbMaxH);
+}
 
 float DesktopIcons::SearchBoxX(int screenW) const
 {
+    const float w = SearchBoxW(screenW);
     if (m_sbPosSet) {
-        const float maxX = std::max(4.0f, (float)screenW - kSbW - 4.0f);
+        const float maxX = std::max(4.0f, (float)screenW - w - 4.0f);
         return ClampF(m_sbX, 4.0f, maxX);
     }
-    if (m_style == 1) return ((float)screenW - kSbW) * 0.5f;
-    return std::max(4.0f, (float)screenW - kSbW - 12.0f);   // 对标腾讯桌面整理：默认放右下角
+    if (m_style == 1) return ((float)screenW - w) * 0.5f;
+    return std::max(4.0f, (float)screenW - w - 12.0f);   // 对标腾讯桌面整理：默认放右下角
 }
 
 float DesktopIcons::SearchBoxY(int screenH) const
 {
+    const float h = SearchBoxH();
     if (m_sbPosSet) {
         const float minY = (m_style == 1 ? m_topInset : 0.0f) + 4.0f;
-        const float maxY = std::max(minY, (float)screenH - kSbH - 4.0f);
+        const float maxY = std::max(minY, (float)screenH - h - 4.0f);
         return ClampF(m_sbY, minY, maxY);
     }
     if (m_style == 1)   // macOS：菜单栏下方顶部居中（Spotlight 位置）
@@ -4457,14 +4476,15 @@ float DesktopIcons::SearchBoxY(int screenH) const
         if (GetWindowRect(tb, &rc) && rc.top > screenH / 2 && rc.top < screenH)
             bottom = (float)rc.top;
     }
-    return bottom - 14.0f - kSbH;
+    return bottom - 14.0f - h;
 }
 
 bool DesktopIcons::SearchBoxHitTest(float px, float py) const
 {
     if (!m_searchBox) return false;
     const float x = SearchBoxX(m_screenW), y = SearchBoxY(m_screenH);
-    return px >= x && px <= x + kSbW && py >= y && py <= y + kSbH;
+    const float w = SearchBoxW(m_screenW), h = SearchBoxH();
+    return px >= x && px <= x + w && py >= y && py <= y + h;
 }
 
 bool DesktopIcons::SearchBoxRect(RECT& out) const
@@ -4472,8 +4492,9 @@ bool DesktopIcons::SearchBoxRect(RECT& out) const
     out = {};
     if (!m_searchBox) return false;
     const float x = SearchBoxX(m_screenW), y = SearchBoxY(m_screenH);
+    const float w = SearchBoxW(m_screenW), h = SearchBoxH();
     out.left = (LONG)x; out.top = (LONG)y;
-    out.right = (LONG)(x + kSbW); out.bottom = (LONG)(y + kSbH);
+    out.right = (LONG)(x + w); out.bottom = (LONG)(y + h);
     return out.right > out.left && out.bottom > out.top;
 }
 
@@ -4497,9 +4518,10 @@ void DesktopIcons::BeginSearchBoxDrag(float px, float py)
 void DesktopIcons::MoveSearchBoxDrag(float px, float py)
 {
     if (!m_sbDrag) return;
-    const float minX = 4.0f, maxX = std::max(minX, (float)m_screenW - kSbW - 4.0f);
+    const float w = SearchBoxW(m_screenW), h = SearchBoxH();
+    const float minX = 4.0f, maxX = std::max(minX, (float)m_screenW - w - 4.0f);
     const float minY = (m_style == 1 ? m_topInset : 0.0f) + 4.0f;
-    const float maxY = std::max(minY, (float)m_screenH - kSbH - 4.0f);
+    const float maxY = std::max(minY, (float)m_screenH - h - 4.0f);
     m_sbPosSet = true;
     m_sbX = ClampF(px - m_sbDragOffX, minX, maxX);
     m_sbY = ClampF(py - m_sbDragOffY, minY, maxY);
@@ -4520,25 +4542,130 @@ void DesktopIcons::EndSearchBoxDrag(bool commit)
 
 void DesktopIcons::ResetSearchBoxPos()
 {
-    if (!m_sbPosSet && !m_sbDrag) return;
+    if (!m_sbPosSet && !m_sbDrag && !m_sbResize) return;
     m_sbDrag = false;
+    m_sbResize = false;
     m_sbPosSet = false;
+    SaveMap();
+}
+
+// mode 位掩码：1 右边缘 / 2 左边缘 / 4 下边缘 / 8 上边缘（角 = 两条边组合）
+bool DesktopIcons::SearchBoxResizeHitTest(float px, float py, int* mode) const
+{
+    if (mode) *mode = 0;
+    if (!m_searchBox) return false;
+    const float x = SearchBoxX(m_screenW), y = SearchBoxY(m_screenH);
+    const float w = SearchBoxW(m_screenW), h = SearchBoxH();
+    const float r = x + w, b = y + h;
+    const float edge = 9.0f;
+    if (px < x - 2.0f || px > r + 4.0f || py < y - 2.0f || py > b + 4.0f) return false;
+    int m = 0;
+    const bool nearL = px <= x + edge;
+    const bool nearR = px >= r - edge;
+    const bool nearT = py <= y + edge;
+    const bool nearB = py >= b - edge;
+    if (nearL) m |= 2;
+    if (nearR) m |= 1;
+    if (nearT) m |= 8;
+    if (nearB) m |= 4;
+    if (mode) *mode = m;
+    return m != 0;
+}
+
+void DesktopIcons::BeginSearchBoxResize(float px, float py, int mode)
+{
+    m_sbResize = true;
+    m_sbResizeMode = mode;
+    m_sbResizeStartW = SearchBoxW(m_screenW);
+    m_sbResizeStartH = SearchBoxH();
+    m_sbResizeStartPx = px;
+    m_sbResizeStartPy = py;
+    m_sbResizeBackW = m_sbW;
+    m_sbResizeBackH = m_sbH;
+    m_sbBackSet = m_sbPosSet;
+    m_sbBackX = m_sbX;
+    m_sbBackY = m_sbY;
+    // 先把当前默认位置固化成自定义坐标，拖边缘时另一侧边缘保持不动
+    m_sbResizeStartX = SearchBoxX(m_screenW);
+    m_sbResizeStartY = SearchBoxY(m_screenH);
+    m_sbX = m_sbResizeStartX;
+    m_sbY = m_sbResizeStartY;
+    m_sbPosSet = true;
+}
+
+void DesktopIcons::MoveSearchBoxResize(float px, float py)
+{
+    if (!m_sbResize) return;
+    const int mode = m_sbResizeMode;
+    const float dx = px - m_sbResizeStartPx;
+    const float dy = py - m_sbResizeStartPy;
+    const float startW = m_sbResizeStartW, startH = m_sbResizeStartH;
+    const float startX = m_sbResizeStartX, startY = m_sbResizeStartY;
+    const float minY0 = (m_style == 1 ? m_topInset : 0.0f) + 4.0f;
+    const float maxWAll = std::max(kSbMinW, std::min(kSbMaxW, (float)m_screenW - 8.0f));
+    float w = startW, h = startH, x = startX, y = startY;
+    if (mode & 1) w = startW + dx;
+    if (mode & 2) w = startW - dx;
+    if (mode & 4) h = startH + dy;
+    if (mode & 8) h = startH - dy;
+    w = ClampF(w, kSbMinW, maxWAll);
+    h = ClampF(h, kSbMinH, kSbMaxH);
+    if (mode & 2) x = startX + (startW - w);       // 拖左边缘：右边缘保持不动
+    if (mode & 8) y = startY + (startH - h);       // 拖上边缘：下边缘保持不动
+    const float maxX = std::max(4.0f, (float)m_screenW - w - 4.0f);
+    const float maxY = std::max(minY0, (float)m_screenH - h - 4.0f);
+    m_sbW = w;
+    m_sbH = h;
+    m_sbX = ClampF(x, 4.0f, maxX);
+    m_sbY = ClampF(y, minY0, maxY);
+    m_sbPosSet = true;
+}
+
+void DesktopIcons::EndSearchBoxResize(bool commit)
+{
+    if (!m_sbResize) return;
+    m_sbResize = false;
+    if (!commit) {
+        m_sbW = m_sbResizeBackW;
+        m_sbH = m_sbResizeBackH;
+        m_sbPosSet = m_sbBackSet;
+        m_sbX = m_sbBackX;
+        m_sbY = m_sbBackY;
+        return;
+    }
+    SaveMap();
+}
+
+void DesktopIcons::NudgeSearchBoxSize(float dw, float dh)
+{
+    const float w0 = SearchBoxW(m_screenW), h0 = SearchBoxH();
+    const float maxW = std::max(kSbMinW, std::min(kSbMaxW, (float)m_screenW - 8.0f));
+    m_sbW = ClampF(w0 + dw, kSbMinW, maxW);
+    m_sbH = ClampF(h0 + dh, kSbMinH, kSbMaxH);
+    // 自定义位置时保证不超出屏幕
+    if (m_sbPosSet) {
+        const float maxX = std::max(4.0f, (float)m_screenW - m_sbW - 4.0f);
+        const float minY = (m_style == 1 ? m_topInset : 0.0f) + 4.0f;
+        const float maxY = std::max(minY, (float)m_screenH - m_sbH - 4.0f);
+        m_sbX = ClampF(m_sbX, 4.0f, maxX);
+        m_sbY = ClampF(m_sbY, minY, maxY);
+    }
     SaveMap();
 }
 
 void DesktopIcons::DrawSearchBox(Renderer& r, int screenW, int screenH)
 {
     const float x = SearchBoxX(screenW), y = SearchBoxY(screenH);
-    const float w = kSbW, h = kSbH;
+    const float w = SearchBoxW(screenW), h = SearchBoxH();
 
     POINT mp = {};
     GetCursorPos(&mp);
     const float mx = (float)mp.x, my = (float)mp.y;
-    const bool hot = m_sbDrag || (mx >= x && mx <= x + w && my >= y && my <= y + h);
+    const bool hot = m_sbDrag || m_sbResize || (mx >= x && mx <= x + w && my >= y && my <= y + h);
 
     // 腾讯桌面整理(DeskGo) 风格：1px 细边圆角矩形、内部透明（无胶囊填充、无投影、无顶部高光）；
     // 放大镜 + 占位文字作为一组水平居中，不显示快捷键提示。
-    const float rad = 6.0f;
+    const float rad = std::max(6.0f, std::min(10.0f, h * 0.28f));
     r.DrawRoundRect(x, y, w, h, rad,
                     1.0f, 1.0f, 1.0f, hot ? 0.05f : 0.0f,
                     1.0f, 1.0f, 1.0f, hot ? 0.05f : 0.0f,
@@ -4564,5 +4691,14 @@ void DesktopIcons::DrawSearchBox(Renderer& r, int screenW, int screenH)
     if (m_sbText.srv) {
         const float ty = y + (h - (float)m_sbText.h) * 0.5f;
         r.DrawText(m_sbText, sx + iconW + gap, ty, hot ? 0.95f : 0.90f);
+    }
+
+    // 右下角缩放角标（悬停或缩放时显示三条小斜点，提示可拖拽改大小）
+    if (hot || m_sbResize) {
+        for (int k = 0; k < 3; ++k) {
+            const float s = 2.0f;
+            r.DrawRoundRect(x + w - 13.0f + k * 3.2f, y + h - 6.0f - k * 3.2f, s, s, 1.0f,
+                            0.86f, 0.92f, 1.0f, 0.50f);
+        }
     }
 }

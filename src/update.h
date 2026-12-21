@@ -25,9 +25,10 @@ std::wstring NewExePath();      // UpdatesDir()\3A-WallMotion.exe
 // 多线程分块（Range）下载 + 断点续传（.part + .part.state）。同步，调用方放后台线程。
 //   pct/done/total 可为空（进度用）；cancel 置非 0 中止并保留进度，下次接着下。
 //   服务器不支持 Range 时退回单连接顺序续传。
+//   resumeKey 非空时用它（而不是实际 URL）作为断点状态指纹：多线路镜像切换时仍能接着上次的进度续传。
 bool Download(const std::wstring& url, const std::wstring& path, volatile LONG* pct,
               volatile LONG64* done, volatile LONG64* total, volatile LONG* cancel,
-              std::wstring* err, int threads = 8);
+              std::wstring* err, int threads = 8, const std::wstring& resumeKey = L"");
 
 // 处理命令行 --apply-update "<目标 exe>" <旧进程 pid>：等旧进程退出 → 覆盖 → 重启
 int RunApplyUpdate(const std::wstring& args);

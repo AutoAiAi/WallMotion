@@ -25,9 +25,11 @@ $srcs = @(
   "$root\src\search.cpp",
   "$root\src\macbar.cpp",
   "$root\src\overlay.cpp",
-  "$root\src\update.cpp"
+  "$root\src\update.cpp",
+  "$root\src\kantu.cpp",
+  "$root\src\pet.cpp"
 )
-$libs = @("-ld3d11","-ldxgi","-ldcomp","-ld3dcompiler","-lshell32","-luser32","-lgdi32","-lole32","-luuid","-lshlwapi","-luxtheme","-lcomctl32","-lcomdlg32","-loleaut32","-lwindowscodecs","-lmfplat","-lmfreadwrite","-lmfuuid","-lpropsys","-lwininet","-lmsimg32")
+$libs = @("-ld3d11","-ldxgi","-ldcomp","-ld3dcompiler","-lshell32","-luser32","-lgdi32","-lole32","-luuid","-lshlwapi","-luxtheme","-lcomctl32","-lcomdlg32","-loleaut32","-lwindowscodecs","-lmfplat","-lmfreadwrite","-lmfuuid","-lpropsys","-lwininet","-lmsimg32","-lgdiplus")
 $common = @("-std=c++17","-O2","-municode","-DNOMINMAX","-Wall","-Wno-unused-variable","-I","$root\src")
 
 $tmp = Join-Path $env:TEMP "nebula_build"

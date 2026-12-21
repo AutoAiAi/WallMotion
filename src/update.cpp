@@ -652,7 +652,7 @@ DWORD WINAPI DlWorker(LPVOID p)
 
 bool Download(const std::wstring& url, const std::wstring& path, volatile LONG* pct,
               volatile LONG64* doneOut, volatile LONG64* totalOut, volatile LONG* cancel,
-              std::wstring* err, int threads)
+              std::wstring* err, int threads, const std::wstring& resumeKey)
 {
     if (threads <= 0) threads = 8;
     RemoteInfo info = CheckRemote(url);
@@ -687,7 +687,7 @@ bool Download(const std::wstring& url, const std::wstring& path, volatile LONG* 
     DlStateHeader sh = {};
     sh.magic = kDlStateMagic;
     sh.version = kDlStateVer;
-    sh.urlHash = HashUrl(url);
+    sh.urlHash = HashUrl(resumeKey.empty() ? url : resumeKey);
     sh.total = total;
     sh.chunk = chunk;
     sh.count = count;

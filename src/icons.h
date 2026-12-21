@@ -245,6 +245,14 @@ public:
     void MoveSearchBoxDrag(float px, float py);
     void EndSearchBoxDrag(bool commit);
     void ResetSearchBoxPos();                       // 复位回默认位置（顶部/底部居中）
+    // 搜索框缩放：拖右边缘 / 下边缘 / 右下角改大小（写进 icons.ini）
+    bool SearchBoxResizeHitTest(float px, float py, int* mode) const;   // 1 宽 / 2 高 / 3 右下角
+    void BeginSearchBoxResize(float px, float py, int mode);
+    bool SearchBoxResizeActive() const { return m_sbResize; }
+    int  SearchBoxResizeMode() const { return m_sbResizeMode; }
+    void MoveSearchBoxResize(float px, float py);
+    void EndSearchBoxResize(bool commit);
+    void NudgeSearchBoxSize(float dw, float dh);    // 菜单：搜索框放大 / 缩小
     void Relayout();                                // 工作区变化后重新排布图标
     void OpenLaunchpad();
     void CloseLaunchpad();
@@ -389,10 +397,20 @@ private:
     void  RebuildLaunchpadView();
     float SearchBoxX(int screenW) const;
     float SearchBoxY(int screenH) const;
+    float SearchBoxW(int screenW) const;
+    float SearchBoxH() const;
     bool  m_sbPosSet = false;      // 用户拖过搜索框（自定义位置生效）
     float m_sbX = 0.0f, m_sbY = 0.0f;   // 搜索框胶囊左上角（像素）
     bool  m_sbDrag = false;        // 正在拖动
     float m_sbDragOffX = 0.0f, m_sbDragOffY = 0.0f;   // 按住点相对胶囊左上角的偏移
     bool  m_sbBackSet = false;     // 拖动开始前的状态（轻点还原用）
     float m_sbBackX = 0.0f, m_sbBackY = 0.0f;
+    // 搜索框尺寸（0 = 默认 256x42）与缩放状态
+    float m_sbW = 0.0f, m_sbH = 0.0f;
+    bool  m_sbResize = false;
+    int   m_sbResizeMode = 0;      // 1 宽 / 2 高 / 3 右下角
+    float m_sbResizeStartW = 0.0f, m_sbResizeStartH = 0.0f;
+    float m_sbResizeStartX = 0.0f, m_sbResizeStartY = 0.0f;
+    float m_sbResizeStartPx = 0.0f, m_sbResizeStartPy = 0.0f;
+    float m_sbResizeBackW = 0.0f, m_sbResizeBackH = 0.0f;
 };
