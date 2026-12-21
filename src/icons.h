@@ -34,6 +34,8 @@ struct DeskIcon {
     bool  isFolder = false;
     bool  hasPos = false;              // 散放坐标已确定（保持原有排列不再自动挪动）
     bool  portal = false;              // 文件夹门户里显示的项目（真实路径在源目录，不属于桌面）
+    int   nameGroup = 1;               // 「按名称排序」分组：0 系统命名空间项 1 用户桌面 2 公共桌面（与 Windows 桌面一致）
+    int   nameOrder = 0;               // 命名空间项的枚举顺序（Windows 桌面把它们固定排在文件前面）
 };
 
 struct IconFence {
@@ -155,6 +157,11 @@ public:
     void ShowItemMenu(int idx);            // 右键菜单：移动分类 / 打开
     void ShowShellMenu(int idx, HWND owner);   // 右键：系统原生文件菜单
     void DetachIcon(int idx, float px, float py);   // 放到桌面上（不属于任何框）
+    // ---- 桌面图标重命名（F2）：自绘桌面模式下由本程序完成文件改名
+    bool ItemIsFolder(int idx) const { return idx >= 0 && idx < (int)m_items.size() && m_items[idx].isFolder; }
+    bool ItemIsShortcut(int idx) const;                // .lnk 快捷方式（显示名不带 .lnk，改名时补回后缀）
+    bool CanRenameItem(int idx) const;                 // 系统命名空间项（此电脑 / 回收站…）不可重命名
+    bool RenameItem(int idx, const std::wstring& newName, std::wstring& errOut);   // 改名成功返回 true
     // ---- 多选 / 框选 / 删除 / 新建 / 同步 / 滚动
     void ClearSelection();
     void SelectOnly(int idx);

@@ -11,6 +11,7 @@
 #include "update.h"
 #include <wininet.h>
 #include <shlobj.h>
+#include <shellapi.h>
 #include <cstdio>
 #include <cstdarg>
 #include <vector>
@@ -868,23 +869,73 @@ bool Download(const std::wstring& url, const std::wstring& path, volatile LONG* 
 
 namespace {
 
+// 用 src（刚下载的新版自身）替换 dst（旧 exe）。
+// 绿色版常见失败：旧 exe 被占用还没松开 / 只读属性 / 目录没有写权限。
+//   1) 先 .new → 原地替换，最多等约 20 秒（旧进程退出、杀软扫描释放句柄都需要一点时间）；
+//   2) 仍失败：把旧 exe 改名成 .old、再把新 exe 放到原位（正在运行/退出中的 exe 被独占时
+//      同卷改名通常仍可成功），旧的 .old 删不掉就登记到下次重启删除。
 bool CopyOver(const std::wstring& src, const std::wstring& dst)
 {
-    std::wstring tmp = dst + L".new";
-    if (!CopyFileW(src.c_str(), tmp.c_str(), FALSE)) return false;
-    for (int i = 0; i < 40; ++i) {
-        if (MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
-        Sleep(250);
+    const std::wstring tmp = dst + L".new";
+    for (int t = 0; t < 6; ++t) {
+        if (CopyFileW(src.c_str(), tmp.c_str(), FALSE)) {
+            for (int i = 0; i < 40; ++i) {
+                if (MoveFileExW(tmp.c_str(), dst.c_str(),
+                                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                    DeleteFileW(tmp.c_str());
+                    return true;
+                }
+                Sleep(250);
+            }
+            DeleteFileW(tmp.c_str());
+            break;
+        }
+        Sleep(400);
     }
-    DeleteFileW(tmp.c_str());
+    // 兜底：旧文件改名让位
+    const std::wstring oldn = dst + L".old";
+    DeleteFileW(oldn.c_str());
+    if (MoveFileExW(dst.c_str(), oldn.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        if (CopyFileW(src.c_str(), dst.c_str(), FALSE)) {
+            if (!DeleteFileW(oldn.c_str()))
+                MoveFileExW(oldn.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+            LogLine(L"apply: 改名替换成功（旧文件->%ls）", oldn.c_str());
+            return true;
+        }
+        MoveFileExW(oldn.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING);   // 回滚
+    }
+    LogLine(L"apply: 覆盖/改名均失败 lastErr=%lu", (unsigned long)GetLastError());
     return false;
+}
+
+// 以管理员身份重新运行自己（同一套 --apply-update 参数 + --elevated 标记），等待其结束。
+// 绿色版解压在 Program Files 等受保护目录、或旧 exe 属于管理员时，普通权限删不掉/覆盖不了旧版。
+bool RunElevated(const wchar_t* self, const std::wstring& restArgs)
+{
+    std::wstring params = L"--apply-update " + restArgs + L" --elevated";
+    SHELLEXECUTEINFOW sei = {};
+    sei.cbSize = sizeof(sei);
+    sei.fMask  = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+    sei.lpVerb = L"runas";
+    sei.lpFile = self;
+    sei.lpParameters = params.c_str();
+    sei.nShow  = SW_HIDE;
+    if (!ShellExecuteExW(&sei) || !sei.hProcess) {
+        LogLine(L"apply: 提权启动失败 err=%lu", (unsigned long)GetLastError());
+        return false;
+    }
+    WaitForSingleObject(sei.hProcess, 120000);
+    DWORD ec = 1;
+    GetExitCodeProcess(sei.hProcess, &ec);
+    CloseHandle(sei.hProcess);
+    return ec == 0;
 }
 
 }  // namespace
 
 int RunApplyUpdate(const std::wstring& args)
 {
-    // 参数：<目标 exe> <旧进程 pid>
+    // 参数：<目标 exe> <旧进程 pid> [--elevated]
     std::vector<std::wstring> a;
     size_t i = 0;
     while (i < args.size()) {
@@ -901,25 +952,45 @@ int RunApplyUpdate(const std::wstring& args)
         a.push_back(s);
     }
     if (a.size() < 2) return 2;
+    // 提权重试时复用的参数串：目标 + pid + 其它附加参数（去掉 --elevated 标记）
+    bool elevated = false;
+    std::wstring restArgs = L"\"" + a[0] + L"\" " + a[1];
+    for (size_t k = 2; k < a.size(); ++k) {
+        if (a[k] == L"--elevated") { elevated = true; continue; }
+        restArgs += L" \"" + a[k] + L"\"";
+    }
 
     const std::wstring target = a[0];
     const DWORD pid = (DWORD)_wtoi(a[1].c_str());
-    LogLine(L"apply: 目标=%ls 等旧进程=%lu", target.c_str(), (unsigned long)pid);
+    LogLine(L"apply: 目标=%ls 等旧进程=%lu elevated=%d", target.c_str(), (unsigned long)pid, elevated ? 1 : 0);
 
-    HANDLE old = OpenProcess(SYNCHRONIZE, FALSE, pid);
-    if (old) {
-        WaitForSingleObject(old, 60000);
-        CloseHandle(old);
+    // 等旧进程真正退出（最多 60 秒）：只有旧进程结束，旧 exe 才可能被替换
+    if (pid != 0 && pid != GetCurrentProcessId()) {
+        HANDLE old = OpenProcess(SYNCHRONIZE, FALSE, pid);
+        if (old) {
+            const DWORD w = WaitForSingleObject(old, 60000);
+            CloseHandle(old);
+            if (w != WAIT_OBJECT_0) LogLine(L"apply: 旧进程 60 秒仍未退出，继续尝试覆盖");
+        } else {
+            LogLine(L"apply: 打不开旧进程 err=%lu（可能权限更高），直接尝试覆盖",
+                    (unsigned long)GetLastError());
+        }
     }
     Sleep(400);
 
     wchar_t self[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, self, MAX_PATH);
 
-    bool ok = false;
-    for (int t = 0; t < 6 && !ok; ++t) {
-        ok = CopyOver(self, target);
-        if (!ok) Sleep(700);
+    // 旧版 exe 可能带只读/隐藏属性（绿色版从某些压缩包/镜像解出），先去掉再替换
+    const DWORD attr = GetFileAttributesW(target.c_str());
+    if (attr != INVALID_FILE_ATTRIBUTES && (attr & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN)))
+        SetFileAttributesW(target.c_str(), FILE_ATTRIBUTE_NORMAL);
+
+    bool ok = CopyOver(self, target);
+    if (!ok && !elevated) {
+        LogLine(L"apply: 普通权限覆盖失败，尝试以管理员身份重试");
+        ok = RunElevated(self, restArgs);
+        LogLine(L"apply: 提权重试=%d", ok ? 1 : 0);
     }
     LogLine(L"apply: 覆盖=%d", ok ? 1 : 0);
     if (ok) {
@@ -937,9 +1008,20 @@ int RunApplyUpdate(const std::wstring& args)
             LogLine(L"apply: 已重启 %ls", target.c_str());
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
+        } else {
+            LogLine(L"apply: 重启失败 err=%lu", (unsigned long)GetLastError());
         }
+        // 更新器进程马上退出：把自己这个下载缓存登记为下次重启删除，免得下次更新复用到旧文件
+        MoveFileExW(self, nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
     } else {
         LogLine(L"apply: 覆盖失败");
+        // 旧版进程已经退出（我们刚等过），还失败通常是文件被其它程序占用或目录没有写权限：
+        // 弹个提示，否则用户只会看到程序关闭后再也没打开。
+        std::wstring msg = L"更新失败：无法替换旧版程序文件\n\n" + target +
+                           L"\n\n可能原因：\n"
+                           L"· 旧版程序 / 杀毒软件仍占用该文件（请先关闭旧版与相关安全软件后重试）\n"
+                           L"· 当前账户对该目录没有写入权限（请右键以管理员身份运行新版，或把绿色版解压到可写目录）";
+        MessageBoxW(nullptr, msg.c_str(), L"3A动态桌面 · 更新失败", MB_OK | MB_ICONERROR | MB_TOPMOST);
     }
     return ok ? 0 : 1;
 }

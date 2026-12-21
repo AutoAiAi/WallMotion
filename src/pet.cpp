@@ -38,7 +38,10 @@ using namespace Gdiplus;
 using std::min;
 using std::max;
 
-static const int kW = 340, kH = 310;
+static const int kW = 340, kH = 310;              // 逻辑画布（所有绘制坐标都按这套）
+static const float kPetScale = 1.0f / 3.0f;       // 桌面实际显示比例：缩小到原来的 1/3
+static const int kOutW = (int)(kW * kPetScale + 0.5f);
+static const int kOutH = (int)(kH * kPetScale + 0.5f);
 static const wchar_t* kClass = L"DesktopPetCat";
 static const float kPi = 3.14159265f;
 
@@ -355,6 +358,7 @@ static Font* g_fClock = nullptr;
 static Font* g_fSmall = nullptr;
 static Font* g_fZ = nullptr;
 static Font* g_fNote = nullptr;
+static Font* g_fTiny = nullptr;
 
 static void InitFonts() {
     if (g_ff) return;      // 进程内可能多次启停宠物，字体只创建一次
@@ -369,6 +373,7 @@ static void InitFonts() {
     g_fSmall = new Font(g_ff, 9.0f, FontStyleRegular, UnitPixel);
     g_fZ = new Font(g_ff, 16.0f, FontStyleBold, UnitPixel);
     g_fNote = new Font(g_ff, 15.0f, FontStyleBold, UnitPixel);
+    g_fTiny = new Font(g_ff, 10.0f, FontStyleRegular, UnitPixel);
 }
 
 // ---------------------------------------------------------------- 显示器画面
@@ -523,6 +528,16 @@ static void Render() {
     Graphics& g = *gp;
     g.Clear(Color(0, 0, 0, 0));
 
+    // 落地软影：贴在任何壁纸上都不显得"飘"（多层低透明度椭圆模拟柔和衰减）
+    {
+        SolidBrush sh1(Col(26, 18, 12, 8));
+        FillEllipseC(g, &sh1, 170.0f, 301.0f, 160.0f, 12.5f);
+        SolidBrush sh2(Col(40, 18, 12, 8));
+        FillEllipseC(g, &sh2, 170.0f, 300.0f, 144.0f, 9.0f);
+        SolidBrush sh3(Col(58, 18, 12, 8));
+        FillEllipseC(g, &sh3, 170.0f, 299.0f, 126.0f, 5.8f);
+    }
+
     const float t = s.time;
     const float wt = s.wt, wm = s.wm, wv = s.wv;
     const float wi = ClampF(1.0f - wt - wm - wv, 0.0f, 1.0f);
@@ -596,6 +611,8 @@ static void Render() {
         FillEllipseC(g, &bOut, bx, by, 48.0f, 54.0f);
         SolidBrush bFur(Col(255, 244, 166, 84));
         FillEllipseC(g, &bFur, bx, by, 45.5f, 51.5f);
+        SolidBrush bHi2(Col(40, 255, 234, 190));
+        FillEllipseC(g, &bHi2, bx - 18.0f, by - 24.0f, 16.0f, 10.0f);
         SolidBrush bBelly(Col(255, 255, 246, 232));
         FillEllipseC(g, &bBelly, bx, by + 10.0f, 26.0f, 32.0f);
         Pen stripe(Col(205, 217, 130, 43), 3.4f);
@@ -643,6 +660,9 @@ static void Render() {
         FillEllipseC(g, &bOut, 0.0f, 0.0f, 47.0f, 43.0f);
         SolidBrush bFur(Col(255, 244, 166, 84));
         FillEllipseC(g, &bFur, 0.0f, 0.0f, 44.8f, 40.8f);
+        // 额头柔和高光：小尺寸下也能看出毛发蓬松的层次
+        SolidBrush bHi(Col(48, 255, 236, 196));
+        FillEllipseC(g, &bHi, -15.0f, -21.0f, 21.0f, 12.0f);
 
         // 额头 M 纹 + 脸颊条纹
         Pen stripe(Col(255, 217, 130, 43), 4.2f);
@@ -969,31 +989,56 @@ static void Render() {
         g.DrawArc(&fs, fx - 5.0f, fy - 2.0f, 8.0f, 6.0f, 300.0f, 120.0f);
     }
 
-    // ---- 状态气泡
+    // ---- 缩放到 1/3 大小（逻辑 340x310 → 输出 113x103）
+    // 逻辑分辨率里画完再用高质量双三次缩下去：轮廓依旧平滑、细节不会锯齿；
+    // 状态气泡改在输出分辨率上单独画，缩小后字号才看得清。
+    static Bitmap* outBmp = nullptr;
+    static Graphics* outGp = nullptr;
+    if (!outBmp) {
+        outBmp = new Bitmap(kOutW, kOutH, PixelFormat32bppPARGB);
+        outGp = new Graphics(outBmp);
+        outGp->SetSmoothingMode(SmoothingModeAntiAlias);
+        outGp->SetPixelOffsetMode(PixelOffsetModeHalf);
+        outGp->SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    }
+    outGp->Clear(Color(0, 0, 0, 0));
+    {
+        ImageAttributes ia;
+        ia.SetWrapMode(WrapModeTileFlipXY);
+        outGp->SetCompositingMode(CompositingModeSourceCopy);
+        outGp->SetInterpolationMode(InterpolationModeHighQualityBicubic);
+        outGp->SetPixelOffsetMode(PixelOffsetModeHighQuality);
+        outGp->DrawImage(bmp, Rect(0, 0, kOutW, kOutH), 0, 0, kW, kH, UnitPixel, &ia);
+        outGp->SetCompositingMode(CompositingModeSourceOver);
+        outGp->SetPixelOffsetMode(PixelOffsetModeHalf);
+    }
+
+    // ---- 状态气泡（输出分辨率上绘制，小尺寸下依然清晰）
     if (s.bubbleA > 0.02f && !s.bubbleText.empty()) {
         const int a = (int)(240 * s.bubbleA);
         RectF box;
-        g.MeasureString(s.bubbleText.c_str(), -1, g_fBubble, PointF(0.0f, 0.0f), &box);
-        const float tw = box.Width + 22.0f;
-        const float bh = 24.0f;
-        const float bx = hx - tw * 0.5f;
-        const float by = 4.0f;
-        SolidBrush bsh(Col((int)(a * 0.22f), 60, 40, 20));
-        FillRound(g, &bsh, bx + 1.0f, by + 2.0f, tw, bh, 12.0f);
+        outGp->MeasureString(s.bubbleText.c_str(), -1, g_fTiny, PointF(0.0f, 0.0f), &box);
+        const float bhx = (CAT_CX + 20.0f) * kPetScale;
+        const float tw = box.Width + 10.0f;
+        const float bh = 14.0f;
+        const float bx = ClampF(bhx - tw * 0.5f, 0.5f, (float)kOutW - tw - 0.5f);
+        const float by = 1.0f;
+        SolidBrush bsh(Col((int)(a * 0.20f), 60, 40, 20));
+        FillRound(*outGp, &bsh, bx + 0.5f, by + 1.0f, tw, bh, 7.0f);
         SolidBrush bgb(Col(a, 255, 252, 247));
-        FillRound(g, &bgb, bx, by, tw, bh, 12.0f);
-        Pen bd(Col(a, 226, 210, 190), 1.4f);
-        DrawRound(g, &bd, bx, by, tw, bh, 12.0f);
+        FillRound(*outGp, &bgb, bx, by, tw, bh, 7.0f);
+        Pen bd(Col(a, 226, 210, 190), 1.0f);
+        DrawRound(*outGp, &bd, bx, by, tw, bh, 7.0f);
         GraphicsPath tailp;
-        tailp.AddLine(PointF(hx - 5.0f, by + bh - 1.0f), PointF(hx, by + bh + 6.0f));
-        tailp.AddLine(PointF(hx, by + bh + 6.0f), PointF(hx + 5.0f, by + bh - 1.0f));
+        tailp.AddLine(PointF(bhx - 2.5f, by + bh - 0.5f), PointF(bhx, by + bh + 3.0f));
+        tailp.AddLine(PointF(bhx, by + bh + 3.0f), PointF(bhx + 2.5f, by + bh - 0.5f));
         tailp.CloseFigure();
-        g.FillPath(&bgb, &tailp);
+        outGp->FillPath(&bgb, &tailp);
         SolidBrush tb(Col(a, 92, 70, 52));
-        DrawTextRect(g, s.bubbleText.c_str(), *g_fBubble, &tb, bx, by, tw, bh);
+        DrawTextRect(*outGp, s.bubbleText.c_str(), *g_fTiny, &tb, bx, by, tw, bh);
     }
 
-    // ---- 拷贝到分层窗口
+    // ---- 拷贝到分层窗口（按 1/3 输出尺寸）
     static HDC hdcScreen = nullptr, hdcMem = nullptr;
     static HBITMAP hDib = nullptr;
     static void* dibBits = nullptr;
@@ -1001,8 +1046,8 @@ static void Render() {
     if (!hDib) {
         BITMAPINFO bi = {};
         bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bi.bmiHeader.biWidth = kW;
-        bi.bmiHeader.biHeight = -kH;          // top-down
+        bi.bmiHeader.biWidth = kOutW;
+        bi.bmiHeader.biHeight = -kOutH;          // top-down
         bi.bmiHeader.biPlanes = 1;
         bi.bmiHeader.biBitCount = 32;
         bi.bmiHeader.biCompression = BI_RGB;
@@ -1011,14 +1056,14 @@ static void Render() {
         SelectObject(hdcMem, hDib);
     }
     BitmapData bd;
-    Rect lockRect(0, 0, kW, kH);
-    if (bmp->LockBits(&lockRect, ImageLockModeRead, PixelFormat32bppPARGB, &bd) == Ok) {
-        for (int y = 0; y < kH; ++y)
-            memcpy((BYTE*)dibBits + (size_t)y * kW * 4, (BYTE*)bd.Scan0 + (size_t)y * bd.Stride, (size_t)kW * 4);
-        bmp->UnlockBits(&bd);
+    Rect lockRect(0, 0, kOutW, kOutH);
+    if (outBmp->LockBits(&lockRect, ImageLockModeRead, PixelFormat32bppPARGB, &bd) == Ok) {
+        for (int y = 0; y < kOutH; ++y)
+            memcpy((BYTE*)dibBits + (size_t)y * kOutW * 4, (BYTE*)bd.Scan0 + (size_t)y * bd.Stride, (size_t)kOutW * 4);
+        outBmp->UnlockBits(&bd);
     }
     POINT src = { 0, 0 };
-    SIZE sz = { kW, kH };
+    SIZE sz = { kOutW, kOutH };
     BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
     UpdateLayeredWindow(s.hwnd, hdcScreen, nullptr, &sz, hdcMem, &src, 0, &bf, ULW_ALPHA);
 }
@@ -1080,8 +1125,8 @@ static void Tick(float dt) {
     // 瞳孔跟随真实光标
     POINT cur = {};
     if (GetCursorPos(&cur)) {
-        const float relX = (float)(cur.x - s.winX) - (CAT_CX + 40.0f);
-        const float relY = (float)(cur.y - s.winY) - HEAD_CY;
+        const float relX = (float)(cur.x - s.winX) - (CAT_CX + 40.0f) * kPetScale;
+        const float relY = (float)(cur.y - s.winY) - HEAD_CY * kPetScale;
         const float d = std::sqrt(relX * relX + relY * relY);
         if (d > 1.0f) {
             const float tx = ClampF(relX / max(d, 160.0f) * 2.6f, -2.6f, 2.6f);
@@ -1278,8 +1323,8 @@ static void SaveIni() {
     std::wstring p = DataDir() + L"\\pet.ini";
     FILE* f = _wfopen(p.c_str(), L"wb");
     if (!f) return;
-    fprintf(f, "x=%d\ny=%d\ntopmost=%d\nsync=%d\nmood=%.1f\nenabled=%d\n",
-            s.winX, s.winY, s.topmost ? 1 : 0, s.syncOn ? 1 : 0, s.mood, en ? 1 : 0);
+    fprintf(f, "x=%d\ny=%d\nw=%d\ntopmost=%d\nsync=%d\nmood=%.1f\nenabled=%d\n",
+            s.winX, s.winY, kOutW, s.topmost ? 1 : 0, s.syncOn ? 1 : 0, s.mood, en ? 1 : 0);
     fclose(f);
 }
 
@@ -1289,16 +1334,23 @@ static void LoadIni() {
     if (!f) return;
     char line[256];
     bool hx = false, hy = false;
+    int savedW = 0;
     while (fgets(line, sizeof(line), f)) {
         int v = 0;
         float m = 0.0f;
         if (sscanf(line, "x=%d", &v) == 1) { s.winX = v; hx = true; }
         else if (sscanf(line, "y=%d", &v) == 1) { s.winY = v; hy = true; }
+        else if (sscanf(line, "w=%d", &v) == 1) savedW = v;
         else if (sscanf(line, "topmost=%d", &v) == 1) s.topmost = v != 0;
         else if (sscanf(line, "sync=%d", &v) == 1) s.syncOn = v != 0;
         else if (sscanf(line, "mood=%f", &m) == 1) s.mood = ClampF(m, 0.0f, 100.0f);
     }
     fclose(f);
+    // 老配置存的是缩小前的位置（窗口更小但位置不变会跑到屏幕中间）：按右下角锚点平移回来
+    if (hx && hy && savedW == 0) {
+        s.winX += kW - kOutW;
+        s.winY += kH - kOutH;
+    }
     s.hasSavedPos = hx && hy;
 }
 
@@ -1308,8 +1360,8 @@ static void MoveWindowTo(int x, int y, bool clamp) {
         const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
         const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
         const int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-        x = max(vx - 120, min(x, vx + vw - 140));
-        y = max(vy - 60, min(y, vy + vh - 120));
+        x = max(vx - kOutW + 24, min(x, vx + vw - 24));
+        y = max(vy - kOutH + 24, min(y, vy + vh - 24));
     }
     s.winX = x;
     s.winY = y;
@@ -1331,67 +1383,7 @@ static bool HitScene(float x, float y) {
 }
 
 // ---------------------------------------------------------------- 托盘 / 菜单
-static HICON MakeTrayIcon() {
-    Bitmap bmp(32, 32, PixelFormat32bppARGB);
-    Graphics g(&bmp);
-    g.SetSmoothingMode(SmoothingModeAntiAlias);
-    g.Clear(Color(0, 0, 0, 0));
-    SolidBrush fur(Col(255, 244, 166, 84));
-    SolidBrush out(Col(255, 138, 75, 30));
-    Pen earPen(Col(255, 138, 75, 30), 1.8f);
-    earPen.SetLineJoin(LineJoinRound);
-    {
-        GraphicsPath p1;
-        p1.AddLine(PointF(4, 14), PointF(6, 3));
-        p1.AddLine(PointF(6, 3), PointF(14, 10));
-        p1.CloseFigure();
-        g.FillPath(&fur, &p1);
-        g.DrawPath(&earPen, &p1);
-        GraphicsPath p2;
-        p2.AddLine(PointF(28, 14), PointF(26, 3));
-        p2.AddLine(PointF(26, 3), PointF(18, 10));
-        p2.CloseFigure();
-        g.FillPath(&fur, &p2);
-        g.DrawPath(&earPen, &p2);
-    }
-    FillEllipseC(g, &out, 16.0f, 18.0f, 13.5f, 12.5f);
-    FillEllipseC(g, &fur, 16.0f, 18.0f, 12.0f, 11.0f);
-    SolidBrush dark(Col(255, 40, 30, 24));
-    FillEllipseC(g, &dark, 11.5f, 17.0f, 2.0f, 2.6f);
-    FillEllipseC(g, &dark, 20.5f, 17.0f, 2.0f, 2.6f);
-    SolidBrush nb(Col(255, 240, 138, 155));
-    FillEllipseC(g, &nb, 16.0f, 21.5f, 1.8f, 1.4f);
-    Pen mp(Col(255, 110, 66, 36), 1.4f);
-    g.DrawArc(&mp, 12.0f, 21.0f, 4.0f, 3.5f, 0.0f, 180.0f);
-    g.DrawArc(&mp, 16.0f, 21.0f, 4.0f, 3.5f, 0.0f, 180.0f);
-    HICON ic = nullptr;
-    bmp.GetHICON(&ic);
-    return ic;
-}
-
-static void AddTray() {
-    if (!s.hwnd) return;
-    if (!s.icon) s.icon = MakeTrayIcon();
-    NOTIFYICONDATAW nid = {};
-    nid.cbSize = sizeof(nid);
-    nid.hWnd = s.hwnd;
-    nid.uID = 1;
-    nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-    nid.uCallbackMessage = WM_APP + 100;
-    nid.hIcon = s.icon;
-    lstrcpynW(nid.szTip, L"桌面宠物 · 小橘猫", 64);
-    Shell_NotifyIconW(NIM_ADD, &nid);
-}
-
-static void RemoveTray() {
-    if (!s.hwnd) return;
-    NOTIFYICONDATAW nid = {};
-    nid.cbSize = sizeof(nid);
-    nid.hWnd = s.hwnd;
-    nid.uID = 1;
-    Shell_NotifyIconW(NIM_DELETE, &nid);
-}
-
+// 桌宠不再单独占用托盘图标：它在主程序托盘菜单「桌面宠物」里统一管理，右键桌宠本身也能打开宠物菜单。
 static void HandleCommand(int cmd) {
     switch (cmd) {
     case CMD_FEED:
@@ -1469,14 +1461,14 @@ static void ShowMenu() {
 // ---------------------------------------------------------------- 窗口过程
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (s.taskbarCreatedMsg && msg == s.taskbarCreatedMsg) {
-        AddTray();
-        return 0;
+        return 0;              // 没有单独的托盘图标，任务栏重建时无需处理
     }
     switch (msg) {
     case WM_NCHITTEST: {
+        // 窗口只有输出尺寸（1/3），命中区域仍按逻辑画布定义 → 坐标乘回去
         const int x = GET_X_LPARAM(lp) - s.winX;
         const int y = GET_Y_LPARAM(lp) - s.winY;
-        return HitScene((float)x, (float)y) ? HTCLIENT : HTTRANSPARENT;
+        return HitScene((float)x / kPetScale, (float)y / kPetScale) ? HTCLIENT : HTTRANSPARENT;
     }
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
@@ -1527,17 +1519,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         HandleCommand(LOWORD(wp));
         return 0;
     }
-    case WM_APP + 100: {       // 托盘图标回调
-        const UINT ev = (UINT)LOWORD(lp);
-        if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU) {
-            ShowMenu();
-        } else if (ev == WM_LBUTTONUP) {
-            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            s.petTimer = 1.2f;
-            s.heartSpawn = 0.0f;
-        }
-        return 0;
-    }
     case WM_APP + 101: {       // 第二个实例唤起
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         s.petTimer = 1.5f;
@@ -1549,7 +1530,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DESTROY:
         SaveIni();
-        RemoveTray();
         KillTimer(hwnd, 1);
         PostQuitMessage(0);
         return 0;
@@ -1584,8 +1564,8 @@ static DWORD WINAPI PetThreadProc(LPVOID) {
     RECT wa = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     if (!s.hasSavedPos) {
-        s.winX = wa.right - kW - 36;
-        s.winY = wa.bottom - kH + 8;
+        s.winX = wa.right - kOutW - 28;
+        s.winY = wa.bottom - kOutH - 6;
     }
 
     HINSTANCE inst = GetModuleHandleW(nullptr);
@@ -1599,7 +1579,7 @@ static DWORD WINAPI PetThreadProc(LPVOID) {
 
     const DWORD ex = WS_EX_LAYERED | WS_EX_TOOLWINDOW | (s.topmost ? WS_EX_TOPMOST : 0);
     s.hwnd = CreateWindowExW(ex, kClass, L"桌面宠物 · 小橘猫", WS_POPUP,
-                             s.winX, s.winY, kW, kH, nullptr, nullptr, inst, nullptr);
+                             s.winX, s.winY, kOutW, kOutH, nullptr, nullptr, inst, nullptr);
     if (!s.hwnd) return 1;
     s.taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
     s.lastKeyCount = g_keyCount.load();
@@ -1609,7 +1589,6 @@ static DWORD WINAPI PetThreadProc(LPVOID) {
     QueryPerformanceFrequency(&s.qpf);
     QueryPerformanceCounter(&s.prevQ);
 
-    AddTray();
     HANDLE thHook = CreateThread(nullptr, 0, HookThread, nullptr, 0, nullptr);
     HANDLE thMon = CreateThread(nullptr, 0, MonitorThread, nullptr, 0, nullptr);
 
@@ -1626,7 +1605,6 @@ static DWORD WINAPI PetThreadProc(LPVOID) {
     g_quit.store(true);
     if (thHook) { WaitForSingleObject(thHook, 500); CloseHandle(thHook); }
     if (thMon) { WaitForSingleObject(thMon, 500); CloseHandle(thMon); }
-    if (s.icon) { DestroyIcon(s.icon); s.icon = nullptr; }
     s.hwnd = nullptr;
     return 0;
 }

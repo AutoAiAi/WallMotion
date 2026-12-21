@@ -830,6 +830,16 @@ bool DesktopIcons::RefreshBegin(ID3D11Device* dev, int screenW, int screenH)
                 item.path = pathBuf;
                 item.isFolder = (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
                 item.cat  = CategoryOf(pathBuf, item.isFolder);
+                // 与 Windows 桌面「排序方式 → 名称」完全一致的顺序：
+                //   系统命名空间项（此电脑 / 回收站 / 用户文件夹…）固定在前且按 Shell 枚举顺序；
+                //   其后是用户桌面的项，再后是公共桌面的项（C:\Users\Public\Desktop），两组各自按名称排。
+                // （实测原生桌面 ListView 顺序 = 这个排列：此电脑, 回收站, CAD…, CorelDRAW…（公共） 之间
+                //   夹着用户桌面项时并不是全局排序，而是按来源分组的。）
+                if (!onRealDesktop(np)) item.nameGroup = 0;
+                else if (!roots[1].empty() && np.compare(0, roots[1].size(), roots[1]) == 0 &&
+                         np.size() > roots[1].size() && np[roots[1].size()] == L'\\') item.nameGroup = 2;
+                else item.nameGroup = 1;
+                item.nameOrder = m_seen;
                 {
                     WIN32_FILE_ATTRIBUTE_DATA fad = {};
                     if (GetFileAttributesExW(pathBuf, GetFileExInfoStandard, &fad)) {
@@ -1352,6 +1362,8 @@ void DesktopIcons::Organize()
     else              LayoutFences();
 }
 
+static int CompareDeskName(const DeskIcon& a, const DeskIcon& b);
+
 void DesktopIcons::SetExplorerSort(int key, bool desc)
 {
     if (key == m_sortKey && desc == m_sortDesc) return;
@@ -1363,13 +1375,13 @@ void DesktopIcons::SetExplorerSort(int key, bool desc)
         const DeskIcon& ia = m_items[a];
         const DeskIcon& ib = m_items[b];
         int c = 0;
-        if (key == 0) c = StrCmpLogicalW(ia.name.c_str(), ib.name.c_str());
+        if (key == 0) c = CompareDeskName(ia, ib);
         else if (key == 1) c = (ia.sortSize < ib.sortSize) ? -1 : (ia.sortSize > ib.sortSize ? 1 : 0);
         else if (key == 2) c = _wcsicmp(ia.sortType.c_str(), ib.sortType.c_str());
         else if (key == 3) c = (ia.sortTime < ib.sortTime) ? -1 : (ia.sortTime > ib.sortTime ? 1 : 0);
         if (desc) c = -c;
         if (c != 0) return c < 0;
-        return ia.name < ib.name;
+        return CompareDeskName(ia, ib) < 0;
     };
     std::vector<int> loose;
     for (int i = 0; i < (int)m_items.size(); ++i)
@@ -1427,6 +1439,19 @@ void DesktopIcons::SetExplorerGrid(int ox, int oy, int gw, int gh)
     }
 }
 
+// 「按名称排序」比较器：与 Windows 原生桌面一致 —— 先命名空间项（保持系统枚举顺序），
+// 再用户桌面文件（StrCmpLogicalW：数字/英文在前、中文按拼音），最后公共桌面文件。
+static int CompareDeskName(const DeskIcon& a, const DeskIcon& b)
+{
+    if (a.nameGroup != b.nameGroup) return a.nameGroup < b.nameGroup ? -1 : 1;
+    if (a.nameGroup == 0 && a.nameOrder != b.nameOrder)
+        return a.nameOrder < b.nameOrder ? -1 : 1;
+    const int c = StrCmpLogicalW(a.name.c_str(), b.name.c_str());
+    if (c != 0) return c;
+    const int r = a.name.compare(b.name);
+    return r < 0 ? -1 : (r > 0 ? 1 : 0);
+}
+
 // 图标排序比较器（key：0 名称 1 大小 2 类型 3 修改时间；desc 降序；同值按名称兜底保证稳定）
 static bool DeskIconLess(const DeskIcon& ia, const DeskIcon& ib, int key, bool desc)
 {
@@ -1434,8 +1459,8 @@ static bool DeskIconLess(const DeskIcon& ia, const DeskIcon& ib, int key, bool d
     if (key == 1) c = (ia.sortSize < ib.sortSize) ? -1 : (ia.sortSize > ib.sortSize ? 1 : 0);
     else if (key == 2) c = _wcsicmp(ia.sortType.c_str(), ib.sortType.c_str());
     else if (key == 3) c = (ia.sortTime < ib.sortTime) ? -1 : (ia.sortTime > ib.sortTime ? 1 : 0);
-    else c = StrCmpLogicalW(ia.name.c_str(), ib.name.c_str());
-    if (c == 0) return StrCmpLogicalW(ia.name.c_str(), ib.name.c_str()) < 0;
+    else c = CompareDeskName(ia, ib);
+    if (c == 0) return CompareDeskName(ia, ib) < 0;
     return desc ? c > 0 : c < 0;
 }
 
@@ -1472,7 +1497,7 @@ void DesktopIcons::LayoutFences()
         if (ia.group != ib.group) return ia.group < ib.group;
         if (m_sortKey >= 0) {
             int c = 0;
-            if (m_sortKey == 0) c = StrCmpLogicalW(ia.name.c_str(), ib.name.c_str());
+            if (m_sortKey == 0) c = CompareDeskName(ia, ib);
             else if (m_sortKey == 1) c = (ia.sortSize < ib.sortSize) ? -1 : (ia.sortSize > ib.sortSize ? 1 : 0);
             else if (m_sortKey == 2) c = _wcsicmp(ia.sortType.c_str(), ib.sortType.c_str());
             else if (m_sortKey == 3) c = (ia.sortTime < ib.sortTime) ? -1 : (ia.sortTime > ib.sortTime ? 1 : 0);
@@ -2284,7 +2309,7 @@ void DesktopIcons::LayoutDock(int W, int H, std::vector<DockCell>& out)
     GetWorkArea(L, T, WW, HH);
 
     const int nr = (int)m_running.size();
-    const int n  = 1 + (int)m_dock.size() + nr + (m_trash >= 0 ? 1 : 0);
+    const int n  = 2 + (int)m_dock.size() + nr + (m_trash >= 0 ? 1 : 0);   // Launchpad + 互传 + 收藏
     const float sepRun   = (nr > 0) ? 20.0f : 0.0f;          // 收藏 / 运行中 分隔
     const float sepTrash = (m_trash >= 0) ? 20.0f : 0.0f;    // 运行中 / 回收站 分隔
 
@@ -2323,9 +2348,10 @@ void DesktopIcons::LayoutDock(int W, int H, std::vector<DockCell>& out)
     const float x0 = L + (WW - dockW) * 0.5f;
     m_dockX = x0; m_dockY = shelfY; m_dockW = dockW; m_dockH = shelfH;
 
-    // 单元格顺序：Launchpad → 收藏（本机软件 / 桌面程序）→ 运行中 → 回收站
+    // 单元格顺序：Launchpad → 文件互传 → 收藏（本机软件 / 桌面程序）→ 运行中 → 回收站
     std::vector<int> ids;
     ids.push_back(-2);
+    ids.push_back(-5);
     for (int d : m_dock) ids.push_back(d);
     for (int i = 0; i < nr; ++i) ids.push_back(-100 - i);
     if (m_trash >= 0) ids.push_back(m_trash);
@@ -2334,7 +2360,7 @@ void DesktopIcons::LayoutDock(int W, int H, std::vector<DockCell>& out)
         float cx = x0 + padX + (cell - iconSz) * 0.5f;
         const float cy = shelfY + padY + (cell - iconSz) * 0.5f;
         for (size_t i = 0; i < ids.size(); ++i) {
-            if (i == 1 + m_dock.size() && nr > 0)   cx += sepRun;     // 运行中之前
+            if (i == 2 + m_dock.size() && nr > 0)   cx += sepRun;     // 运行中之前
             if (m_trash >= 0 && ids[i] == m_trash)  cx += sepTrash;   // 回收站之前
             out.push_back({ ids[i], cx, cy, iconSz, iconSz });
             cx += cell + gap;
@@ -2482,7 +2508,7 @@ void DesktopIcons::DrawDock(Renderer& r, int screenW, int screenH)
     for (int i = 0; i < nc; ++i) {
         const DockCell& c = cells[i];
         ID3D11ShaderResourceView* srv = nullptr;
-        if (c.idx == -2) continue;
+        if (c.idx == -2 || c.idx == -5) continue;
         if (c.idx == m_dockDragIdx) continue;          // 拖动中的图标单独画在最上层
         if (c.idx <= -100 && c.idx > -1000) {
             const int k = -100 - c.idx;
@@ -2521,6 +2547,33 @@ void DesktopIcons::DrawDock(Renderer& r, int screenW, int screenH)
                 for (int b = 0; b < 3; ++b)
                     r.DrawRoundRect(bx + b * sp, by + a * sp, s, s, 1.4f,
                                     1.0f, 1.0f, 1.0f, 0.92f);
+            continue;
+        }
+        if (c.idx == -5) {                       // 文件互传：蓝色圆角方块 + 白色上下反向箭头
+            const float bx = cx - sz * 0.5f;
+            const float by = c.y + c.h - sz;
+            r.DrawShadow(bx + 1.0f, by + sz * 0.62f, sz - 2.0f, sz * 0.36f, 9.0f, 9.0f, 0.22f);
+            r.DrawRoundRect(bx, by, sz, sz, sz * 0.24f, 0.24f, 0.44f, 0.97f, 1.0f);
+            r.DrawRoundRect(bx + sz * 0.06f, by + sz * 0.05f, sz * 0.88f, sz * 0.42f,
+                            sz * 0.18f, 1.0f, 1.0f, 1.0f, 0.10f);       // 顶部高光
+            const float th = std::max(2.0f, sz * 0.085f);
+            const float len = sz * 0.54f;
+            const float x0 = bx + (sz - len) * 0.5f;
+            const float step = th * 0.5f;
+            auto arrow = [&](float yMid, bool right) {
+                const float tipX = right ? (x0 + len) : x0;
+                const float rodX = right ? x0 : (x0 + step * 5.0f);
+                const float rodW = len - step * 5.0f;
+                r.DrawRoundRect(rodX, yMid - th * 0.5f, rodW, th, th * 0.5f, 1.0f, 1.0f, 1.0f, 0.96f);
+                for (int k = 0; k < 5; ++k) {
+                    const float t = 0.28f + k * 0.18f;                       // 尖端细 → 根部粗
+                    const float hh = th * 2.3f * t;
+                    const float px = right ? (tipX - (k + 1) * step) : (tipX + k * step);
+                    r.DrawRect(px, yMid - hh * 0.5f, step + 0.5f, hh, 1.0f, 1.0f, 1.0f, 0.96f);
+                }
+            };
+            arrow(by + sz * 0.35f, true);        // 上排向右
+            arrow(by + sz * 0.65f, false);       // 下排向左
             continue;
         }
         if (c.idx == m_dockDragIdx) continue;      // 拖动中的图标最后画在最上层
@@ -2756,6 +2809,7 @@ int DesktopIcons::DockSlotHit(float px, float py)
         if (px >= c.x - 4.0f && px <= c.x + c.w + 4.0f &&
             py >= c.y - 12.0f && py <= c.y + c.h + 6.0f) {
             if (c.idx == -2)   return -2;                        // Launchpad
+            if (c.idx == -5)   return -5;                        // 文件互传
             if (c.idx <= -100 && c.idx > -1000) return -3;       // 运行中的软件
             if (c.idx == m_trash) return -4;                     // 回收站
             for (int s = 0; s < (int)m_dock.size(); ++s)
@@ -3129,7 +3183,7 @@ void DesktopIcons::TidyFence(int idx)
 {
     if (idx < 0 || idx >= (int)m_fences.size()) return;
     std::stable_sort(m_fences[idx].items.begin(), m_fences[idx].items.end(), [&](int a, int b) {
-        return _wcsicmp(m_items[a].name.c_str(), m_items[b].name.c_str()) < 0;
+        return CompareDeskName(m_items[a], m_items[b]) < 0;
     });
     LayoutFences();
 }
@@ -3601,6 +3655,126 @@ std::wstring DesktopIcons::ItemPath(int idx) const
 {
     if (idx < 0 || idx >= (int)m_items.size()) return std::wstring();
     return m_items[(size_t)idx].path;
+}
+
+// ---------------------------------------------------------------- 桌面图标重命名（F2）
+
+bool DesktopIcons::ItemIsShortcut(int idx) const
+{
+    if (idx < 0 || idx >= (int)m_items.size()) return false;
+    const std::wstring& p = m_items[(size_t)idx].path;
+    if (p.size() < 4) return false;
+    std::wstring ext = p.substr(p.size() - 4);
+    for (wchar_t& c : ext) c = (wchar_t)towlower(c);
+    return ext == L".lnk";
+}
+
+bool DesktopIcons::CanRenameItem(int idx) const
+{
+    if (idx < 0 || idx >= (int)m_items.size()) return false;
+    const DeskIcon& it = m_items[(size_t)idx];
+    // 系统命名空间项（此电脑 / 回收站 / 网络 / 控制面板 / 用户文件夹）和 ::{CLSID} 解析路径不是磁盘上的文件，不能改名
+    if (it.nameGroup == 0) return false;
+    if (it.path.empty() || it.path.rfind(L"::", 0) == 0) return false;
+    return true;
+}
+
+bool DesktopIcons::RenameItem(int idx, const std::wstring& rawName, std::wstring& errOut)
+{
+    errOut.clear();
+    if (idx < 0 || idx >= (int)m_items.size()) { errOut = L"找不到要重命名的桌面图标。"; return false; }
+    if (!CanRenameItem(idx)) { errOut = L"这是 Windows 系统图标，不能在桌面上重命名。"; return false; }
+
+    // ---- 名称清洗与校验（规则与资源管理器一致）
+    std::wstring name = rawName;
+    auto isBlank = [](wchar_t c) { return c == L' ' || c == L'\t' || c == L'\u3000'; };
+    while (!name.empty() && isBlank(name.front())) name.erase(name.begin());
+    while (!name.empty() && (isBlank(name.back()) || name.back() == L'.')) name.pop_back();   // Windows 不允许结尾是空格或点
+    if (name.empty()) { errOut = L"名称不能为空。"; return false; }
+    static const wchar_t* kBadChars = L"<>:\"/\\|?*";
+    for (wchar_t c : name) {
+        if (c < 32 || wcschr(kBadChars, c)) {
+            errOut = L"名称不能包含下列字符：\\ / : * ? \" < > |";
+            return false;
+        }
+    }
+    {   // 保留设备名（CON / PRN / AUX / NUL / COM1-9 / LPT1-9）不能用
+        std::wstring stem = name;
+        const size_t dot = stem.find(L'.');
+        if (dot != std::wstring::npos) stem = stem.substr(0, dot);
+        std::wstring up = stem;
+        for (wchar_t& c : up) c = (wchar_t)towupper(c);
+        static const wchar_t* kReserved[] = {
+            L"CON", L"PRN", L"AUX", L"NUL",
+            L"COM1", L"COM2", L"COM3", L"COM4", L"COM5", L"COM6", L"COM7", L"COM8", L"COM9",
+            L"LPT1", L"LPT2", L"LPT3", L"LPT4", L"LPT5", L"LPT6", L"LPT7", L"LPT8", L"LPT9"
+        };
+        for (const wchar_t* r : kReserved) {
+            if (up == r) { errOut = L"该名称为系统保留名称，不能使用。"; return false; }
+        }
+    }
+
+    DeskIcon& it = m_items[(size_t)idx];
+    const std::wstring oldPath = it.path;
+    const std::wstring oldName = it.name;
+    const bool lnk = ItemIsShortcut(idx);
+
+    // 实际文件名：快捷方式在桌面上显示的名字不带 .lnk，改名时把后缀补回去（用户自己输了 .lnk 就不重复补）
+    std::wstring fileName = name;
+    if (lnk) {
+        std::wstring tail = (name.size() >= 4) ? name.substr(name.size() - 4) : std::wstring();
+        for (wchar_t& c : tail) c = (wchar_t)towlower(c);
+        if (tail != L".lnk") fileName += L".lnk";
+    }
+    std::wstring newDisplay = fileName;
+    if (lnk) newDisplay = fileName.substr(0, fileName.size() - 4);
+
+    const size_t slash = oldPath.find_last_of(L'\\');
+    if (slash == std::wstring::npos) { errOut = L"无法解析该图标在磁盘上的位置。"; return false; }
+    const std::wstring newPath = oldPath.substr(0, slash + 1) + fileName;
+
+    if (newPath == oldPath) return true;               // 名字没变：直接当成功
+    if (newDisplay == oldName && fileName == oldPath.substr(slash + 1)) return true;
+
+    auto lower = [](std::wstring s) { for (wchar_t& c : s) c = (wchar_t)towlower(c); return s; };
+    {
+        const DWORD a = GetFileAttributesW(newPath.c_str());
+        // 目标已存在 = 冲突；大小写不同不算冲突（同一目录里原地改大小写）
+        if (a != INVALID_FILE_ATTRIBUTES && lower(newPath) != lower(oldPath)) {
+            errOut = L"此位置已经包含名称为“" + fileName + L"”的文件或文件夹，请换一个名称。";
+            return false;
+        }
+    }
+
+    if (!MoveFileExW(oldPath.c_str(), newPath.c_str(), 0)) {
+        const DWORD e = GetLastError();
+        if (e == ERROR_SHARING_VIOLATION || e == ERROR_ACCESS_DENIED)
+            errOut = L"无法重命名：文件正在被其他程序使用，或没有修改权限，请关闭后重试。";
+        else if (e == ERROR_ALREADY_EXISTS || e == ERROR_FILE_EXISTS)
+            errOut = L"此位置已经包含同名文件或文件夹，请换一个名称。";
+        else if (e == ERROR_PATH_NOT_FOUND || e == ERROR_FILE_NOT_FOUND)
+            errOut = L"无法重命名：找不到该文件，可能已被移动或删除。";
+        else {
+            wchar_t b[128] = {};
+            swprintf(b, 128, L"无法重命名（系统错误 %lu）。", (unsigned long)e);
+            errOut = b;
+        }
+        return false;
+    }
+
+    // 通知 Shell：图标缓存 / 快速访问 / 第三方程序里的路径同步更新
+    SHChangeNotify(SHCNE_RENAMEITEM, 0, oldPath.c_str(), newPath.c_str());
+
+    // 模型同步（图标位图与标签由调用方 RefreshBegin 重建）
+    it.path = newPath;
+    it.name = newDisplay;
+    // Dock 收藏里如果保存的是这个路径，同步改掉
+    for (auto& p : m_dockSaved) {
+        if (_wcsicmp(p.c_str(), oldPath.c_str()) == 0) p = newPath;
+    }
+    // 把改名后的条目写回 icons.ini：新名字沿用原来的整理框 / 散放坐标
+    SaveMap();
+    return true;
 }
 
 void DesktopIcons::Launch(int idx)
