@@ -12,6 +12,9 @@ class Renderer;
 constexpr float kFenceGridTopGap = 8.0f;
 constexpr float kFenceGridBotGap = 10.0f;
 
+// 用指定软件打开一组文件（后台线程执行 ShellExecute，不阻塞桌面渲染）
+void EnqueueOpenFilesAsync(const std::wstring& app, const std::vector<std::wstring>& files);
+
 struct DeskIcon {
     std::wstring name;      // 显示名
     std::wstring path;      // 解析路径
@@ -28,6 +31,7 @@ struct DeskIcon {
     bool  dragging = false;
     bool  selected = false;  // 多选 / 框选选中
     float dragDX = 0, dragDY = 0;
+    float dragOrigX = 0, dragOrigY = 0;   // 起拖前的位置（拖到外部软件打开后取消拖拽要还原）
     long long sortSize = 0;            // 文件大小（排序用）
     unsigned long long sortTime = 0;   // 修改时间（排序用）
     std::wstring sortType;             // 项目类型（排序用）
@@ -77,7 +81,7 @@ public:
     void Organize();                       // 自动分类 + 排布
     // 桌面分层（真桌面图标）：置 true 后本类只画栅栏/装饰，不再画图标、不再接管图标的点击与拖拽
     void SetNativeDesktop(bool on) { m_native = on; }
-    // 「双击桌面空白隐藏图标」（Fences 经典交互）：由 main 统一隐藏 explorer 的图标列表与本层画的框，
+    // 「隐藏桌面图标」（右键菜单切换）：由 main 统一隐藏 explorer 的图标列表与本层画的框，
     // 这里只负责隐藏期间不再画框（真图标由 main 里 ShowWindow(lv, SW_HIDE) 负责）
     void SetIconsHidden(bool on) { m_iconsHidden = on; m_hidden = on; }
     bool IconsHidden() const { return m_iconsHidden; }
@@ -108,7 +112,7 @@ public:
     void Draw(Renderer& r, int screenW, int screenH);
 
     int  Count() const { return (int)m_items.size(); }
-    int  HitTest(float px, float py) const;
+    int  HitTest(float px, float py, bool skipDragging = false) const;   // skipDragging：找投放目标时排除正在拖的图标
     int  HitVisualAt(float px, float py) const;   // 右键命中：只认图标本体+名称，不含格子空白留白
     int  FenceAt(float px, float py) const;        // 点在本框内（含标题、空白处）
     void TidyFence(int idx);                       // 只整理这一个框
@@ -151,6 +155,9 @@ public:
     void BeginDrag(int idx, float px, float py);
     void DragTo(float px, float py);
     int  EndDrag(float px, float py);      // 松手吸附（可跨栅栏换分类）
+    void CancelDrag();                     // 取消拖拽：图标回到起拖前位置（拖到外部软件/文件夹打开后不留在半路）
+    std::vector<std::wstring> DraggedPaths() const;   // 正在拖拽的真实桌面文件路径（门户项 / 系统命名空间项排除）
+    std::vector<std::wstring> SelectedPaths() const;  // 当前选中的真实桌面文件路径（供 Ctrl+C/X 剪贴板用）
     void Launch(int idx);
     std::wstring ItemPath(int idx) const;
     std::wstring ItemName(int idx) const { return (idx >= 0 && idx < (int)m_items.size()) ? m_items[idx].name : std::wstring(); }
@@ -175,6 +182,16 @@ public:
     bool EndMarquee(bool add);                 // 松手：选中与矩形相交的图标
     bool MarqueeActive() const { return m_mqActive; }
     void MarqueeRect(float& x, float& y, float& w, float& h) const;
+    // ---- 键盘导航（对齐 Windows 原生桌面：方向键/Ctrl+A/Enter/首字母跳转/Shift 连选）
+    int  KeyboardFocus() const { return m_keyFocus; }        // 当前键盘焦点项（-1 无）
+    void SetKeyboardFocus(int idx) { m_keyFocus = idx; }      // 点击/选中时由 main 同步
+    int  NavNext(int dir, bool shiftHeld);   // 方向键移动焦点：dir 0=左 1=右 2=上 3=下；shiftHeld=扩展选区
+    void NavSelectAll();                      // Ctrl+A：按视觉顺序全选所有可见图标
+    int  NavByInitial(wchar_t ch, bool shiftHeld);  // 首字母跳转：跳到名称拼音/字母首字母匹配的项
+    int  NavRangeTo(int idx);                 // Shift+点击：从上一个锚点到 idx 的区间连选（按视觉顺序）
+    void SetNavAnchor(int idx) { m_navAnchor = idx; }
+    int  NavAnchor() const { return m_navAnchor; }
+    int  NavOpenFocus();                      // Enter：打开当前键盘焦点/选中项
     int  DeleteSelected();                     // 移到回收站（可撤销），返回删除数量
     bool DeleteAt(int idx);
     bool IsRecycleAt(float px, float py);       // 该位置是不是回收站（Dock 回收站 / 桌面回收站图标）
@@ -305,6 +322,7 @@ private:
     void PlaceLooseAt(int idx, float px, float py);   // 散放图标吸附到最近的空格子
     void DrawMacIcons(Renderer& r);                   // macOS 风格图标（大图标 + 居中名字，无框）
     void DrawMarqueeOverlay(Renderer& r);
+    std::vector<int> BuildNavOrder() const;   // 可见图标的视觉顺序（按行 band→x 排序），供键盘导航用
 
         struct DockCell { int idx; float x, y, w, h; };
     void LayoutDock(int W, int H, std::vector<DockCell>& out);
@@ -336,7 +354,7 @@ private:
     bool  m_autoLoose = true;     // 桌面散放图标是否自动整齐排列
     bool  m_autoArrange = false;  // Windows「自动排列图标」镜像：每个格子/散放图标都自动排序排齐
     bool  m_native = false;       // 桌面分层：图标交还 explorer，本类只画栅栏
-    bool  m_iconsHidden = false;  // 双击桌面空白隐藏图标：隐藏期间不画栅栏（保留 Dock / 搜索框 / 菜单栏）
+    bool  m_iconsHidden = false;  // 隐藏桌面图标：隐藏期间不画栅栏与图标（保留 Dock / 搜索框 / 菜单栏）
     int   m_dropHi = -1;           // 拖动投放高亮：光标下的格子索引（-1 无）
     bool  m_hidden = false;       // Draw() 用的简化标志（与 m_iconsHidden 同步）
     int   m_sortKey = -1;         // 跟随系统桌面的排序字段（-1=默认按名称）
@@ -345,6 +363,8 @@ private:
     bool  m_mqActive = false;      // 框选中
     bool  m_mqAdd = false;
     float m_mqX0 = 0, m_mqY0 = 0, m_mqX1 = 0, m_mqY1 = 0;
+    int   m_keyFocus = -1;         // 键盘导航焦点项
+    int   m_navAnchor = -1;        // Shift 连选锚点（上一次点击/导航的起点）
     unsigned long long m_deskSig = 0;   // 桌面目录签名（检测桌面文件变化）
     std::vector<std::wstring> m_newAuto;   // 新文件自动归类：待摆进框的新图标名
     std::vector<AutoRule> m_rules;         // 用户自动归类规则（icons.ini @rule）

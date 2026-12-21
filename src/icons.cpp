@@ -188,53 +188,97 @@ static void ActivateWindowAsync(HWND h);      // 定义在后文（唤醒运行�
 // 绝不能在渲染主线程里同步调用 ShellExecuteEx，否则整个桌面壁纸、Dock、图标都会「假死」。
 // 点击图标只入队，真正的 ShellExecuteEx 由这个串行工作线程执行。
 namespace {
+struct LaunchJob {
+    std::wstring path;    // 要打开的文件 / 快捷方式，或者「用哪个程序打开」
+    std::wstring args;    // 非空 = 用 path 指向的程序打开这些参数（拖到软件上打开）
+};
 std::mutex g_launchMu;
-std::vector<std::wstring> g_launchQ;
+std::vector<LaunchJob> g_launchQ;
 HANDLE g_launchEv = nullptr;
 
 DWORD WINAPI LaunchWorker(LPVOID)
 {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     for (;;) {
-        std::wstring path;
+        LaunchJob job;
         {
             std::lock_guard<std::mutex> lk(g_launchMu);
             if (!g_launchQ.empty()) {
-                path = g_launchQ.front();
+                job = g_launchQ.front();
                 g_launchQ.erase(g_launchQ.begin());
             }
         }
-        if (path.empty()) {
+        if (job.path.empty()) {
             WaitForSingleObject(g_launchEv, INFINITE);
+            continue;
+        }
+        if (!job.args.empty()) {
+            // 用指定软件打开文件（拖到软件图标 / 软件窗口上松手）：等价于 Windows 桌面把文件拖给该程序
+            AllowSetForegroundWindow(ASFW_ANY);
+            SHELLEXECUTEINFOW sei = { sizeof(sei) };
+            sei.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+            sei.lpVerb = L"open";
+            sei.lpFile = job.path.c_str();
+            sei.lpParameters = job.args.c_str();
+            sei.nShow = SW_SHOWNORMAL;
+            ShellExecuteExW(&sei);
             continue;
         }
         // 程序已经在跑：直接把它的窗口叫出来（关到托盘的也能叫醒）。
         // 交给 ShellExecute 只会被单实例转发吃掉，出来一个点不动的壳。
-        HWND running = RunningWindowOfPath(path);
+        HWND running = RunningWindowOfPath(job.path);
         if (running) { ActivateWindowAsync(running); continue; }
-        if (!ShellOpenPath(path)) OfferKantuForImage(path);
+        if (!ShellOpenPath(job.path)) OfferKantuForImage(job.path);
     }
     CoUninitialize();
     return 0;
 }
 
-void EnqueueOpenAsync(const std::wstring& path)
+// 调用方需持有 g_launchMu
+bool EnsureLaunchWorkerLocked()
+{
+    if (g_launchEv) return true;
+    HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!ev) return false;
+    HANDLE th = CreateThread(nullptr, 0, LaunchWorker, nullptr, 0, nullptr);
+    if (!th) { CloseHandle(ev); return false; }
+    CloseHandle(th);
+    g_launchEv = ev;
+    return true;
+}
+
+void EnqueueLaunchLocked(const std::wstring& path, const std::wstring& args)
 {
     if (path.empty()) return;
-    std::lock_guard<std::mutex> lk(g_launchMu);
-    if (!g_launchEv) {
-        HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        if (!ev) return;
-        HANDLE th = CreateThread(nullptr, 0, LaunchWorker, nullptr, 0, nullptr);
-        if (!th) { CloseHandle(ev); return; }
-        CloseHandle(th);
-        g_launchEv = ev;
-    }
+    if (!EnsureLaunchWorkerLocked()) return;
     if (g_launchQ.size() >= 16) return;
-    g_launchQ.push_back(path);
+    g_launchQ.push_back(LaunchJob{ path, args });
     SetEvent(g_launchEv);
 }
+
+void EnqueueOpenAsync(const std::wstring& path)
+{
+    std::lock_guard<std::mutex> lk(g_launchMu);
+    EnqueueLaunchLocked(path, std::wstring());
+}
 } // namespace
+
+// 用指定软件打开一组文件（拖到软件图标 / 软件窗口上松手）：后台线程执行，不阻塞桌面渲染
+void EnqueueOpenFilesAsync(const std::wstring& app, const std::vector<std::wstring>& files)
+{
+    if (app.empty() || files.empty()) return;
+    std::wstring args;
+    for (const auto& f : files) {
+        if (f.empty()) continue;
+        if (!args.empty()) args += L' ';
+        args += L'"';
+        args += f;
+        args += L'"';
+    }
+    if (args.empty()) return;
+    std::lock_guard<std::mutex> lk(g_launchMu);
+    EnqueueLaunchLocked(app, args);
+}
 
 static std::wstring CategoryOf(const std::wstring& path, bool folder)
 {
@@ -295,6 +339,63 @@ static std::wstring Ellipsize(const std::wstring& s, int fontPx, int maxW)
 
 // ---------------------------------------------------------------- 图标贴图
 
+// 回收站 CLSID（::{645ff040-5081-101b-9f08-00aa002f954e}）用 IShellItemImageFactory
+// 取到的是固定「满」图标，清空后不会变。这里改用 explorer 自己用的 IExtractIcon：
+// 它返回的 iIcon 是 imageres.dll 资源 ID，满=-54、空=-55（实测 2026-12-21），随回收站状态动态变化。
+// 成功时置 *handled=true 并返回该 HICON；否则返回 nullptr 交给通用路径。
+static HICON RecycleBinDynamicIcon(const std::wstring& path, bool* handled)
+{
+    *handled = false;
+    if (path.find(L"645ff040-5081-101b-9f08-00aa002f954e") == std::wstring::npos)
+        return nullptr;
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    if (FAILED(SHParseDisplayName(path.c_str(), nullptr, &pidl, 0, nullptr)) || !pidl)
+        return nullptr;
+    IShellFolder* desk = nullptr;
+    HICON icon = nullptr;
+    if (SUCCEEDED(SHGetDesktopFolder(&desk)) && desk) {
+        PCUITEMID_CHILD rel = ILFindLastID(pidl);
+        IExtractIconW* ei = nullptr;
+        if (SUCCEEDED(desk->GetUIObjectOf(nullptr, 1, &rel, IID_IExtractIconW, nullptr,
+                                          (void**)&ei)) && ei) {
+            wchar_t file[MAX_PATH] = {};
+            int idx = 0;
+            UINT flags = 0;
+            if (SUCCEEDED(ei->GetIconLocation(GIL_FORSHELL, file, MAX_PATH, &idx, &flags))) {
+                // idx<0 表示资源 ID（回收站满=-54、空=-55，对应 imageres.dll 的 54/55 号资源）。
+                // 必须用 LoadImage(MAKEINTRESOURCE(-idx))；ExtractIconEx 的下标不是资源 ID，会取错图标。
+                if (idx < 0) {
+                    wchar_t img[MAX_PATH] = {};
+                    GetSystemDirectoryW(img, MAX_PATH);
+                    wcscat_s(img, MAX_PATH, L"\\imageres.dll");
+                    HMODULE mod = LoadLibraryW(img);
+                    if (mod) {
+                        icon = (HICON)LoadImageW(mod, MAKEINTRESOURCE(-idx), IMAGE_ICON,
+                                                48, 48, LR_DEFAULTCOLOR);
+                        // 不 FreeLibrary：HICON 已复制资源，模块保持加载仅供本进程图标缓存使用
+                    }
+                    if (!icon) {
+                        SHFILEINFOW sfi = {};
+                        if (SHGetFileInfoW((LPCWSTR)pidl, 0, &sfi, sizeof(sfi),
+                                           SHGFI_ICON | SHGFI_PIDL | SHGFI_LARGEICON))
+                            icon = sfi.hIcon;
+                    }
+                } else {
+                    SHFILEINFOW sfi = {};
+                    if (SHGetFileInfoW((LPCWSTR)pidl, 0, &sfi, sizeof(sfi),
+                                       SHGFI_ICON | SHGFI_PIDL | SHGFI_LARGEICON))
+                        icon = sfi.hIcon;
+                }
+                *handled = (icon != nullptr);
+            }
+            ei->Release();
+        }
+        desk->Release();
+    }
+    CoTaskMemFree(pidl);
+    return icon;
+}
+
 static bool IconToTexture(ID3D11Device* dev, const std::wstring& path,
                           ID3D11Texture2D** outTex, ID3D11ShaderResourceView** outSrv,
                           int* outW, int* outH)
@@ -302,27 +403,62 @@ static bool IconToTexture(ID3D11Device* dev, const std::wstring& path,
     if (!dev || path.empty()) return false;
 
     HBITMAP hbm = nullptr;
-    IShellItemImageFactory* factory = nullptr;
-    if (SUCCEEDED(SHCreateItemFromParsingName(path.c_str(), nullptr,
-                                              IID_PPV_ARGS(&factory))) && factory) {
-        // 图片文件优先出缩略图（THUMBNAILONLY），失败再退回普通图标
-        std::wstring low = path;
-        for (wchar_t& c : low) c = (wchar_t)towlower(c);
-        const size_t dot = low.find_last_of(L'.');
-        const std::wstring ext = (dot == std::wstring::npos) ? L"" : low.substr(dot);
-        bool tryThumb = (ext == L".png" || ext == L".jpg" || ext == L".jpeg" || ext == L".jfif" ||
-                         ext == L".bmp" || ext == L".gif" || ext == L".webp" ||
-                         ext == L".tif" || ext == L".tiff");
-        if (tryThumb) {
-            SIZE sz = { 128, 128 };
-            if (FAILED(factory->GetImage(sz, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK, &hbm)))
-                hbm = nullptr;
+    bool rbHandled = false;
+    HICON rbIcon = RecycleBinDynamicIcon(path, &rbHandled);
+    if (rbHandled && rbIcon) {
+        // HICON → 32bpp DIB section，复用下面的 GetDIBits 流程
+        ICONINFO ii = {};
+        if (GetIconInfo(rbIcon, &ii) && ii.hbmColor) {
+            BITMAP bm = {};
+            GetObjectW(ii.hbmColor, sizeof(bm), &bm);
+            HDC dc = GetDC(nullptr);
+            BITMAPINFO bmi = {};
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = bm.bmWidth;
+            bmi.bmiHeader.biHeight = -bm.bmHeight;
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+            void* bits = nullptr;
+            hbm = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+            if (hbm) {
+                HDC mem = CreateCompatibleDC(dc);
+                HGDIOBJ old = SelectObject(mem, hbm);
+                DrawIconEx(mem, 0, 0, rbIcon, bm.bmWidth, bm.bmHeight, 0, nullptr, DI_NORMAL);
+                SelectObject(mem, old);
+                DeleteDC(mem);
+            }
+            ReleaseDC(nullptr, dc);
+            DeleteObject(ii.hbmColor);
+            if (ii.hbmMask) DeleteObject(ii.hbmMask);
         }
-        if (!hbm) {
-            SIZE sz = { 60, 60 };
-            factory->GetImage(sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &hbm);
+        DestroyIcon(rbIcon);
+    }
+
+    // 回收站动态图标已取到就不要再走 factory —— factory 对 CLSID 固定返回「满」图标会覆盖掉空态
+    if (!hbm) {
+        IShellItemImageFactory* factory = nullptr;
+        if (SUCCEEDED(SHCreateItemFromParsingName(path.c_str(), nullptr,
+                                                  IID_PPV_ARGS(&factory))) && factory) {
+            // 图片文件优先出缩略图（THUMBNAILONLY），失败再退回普通图标
+            std::wstring low = path;
+            for (wchar_t& c : low) c = (wchar_t)towlower(c);
+            const size_t dot = low.find_last_of(L'.');
+            const std::wstring ext = (dot == std::wstring::npos) ? L"" : low.substr(dot);
+            bool tryThumb = (ext == L".png" || ext == L".jpg" || ext == L".jpeg" || ext == L".jfif" ||
+                             ext == L".bmp" || ext == L".gif" || ext == L".webp" ||
+                             ext == L".tif" || ext == L".tiff");
+            if (tryThumb) {
+                SIZE sz = { 128, 128 };
+                if (FAILED(factory->GetImage(sz, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK, &hbm)))
+                    hbm = nullptr;
+            }
+            if (!hbm) {
+                SIZE sz = { 60, 60 };
+                factory->GetImage(sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &hbm);
+            }
+            factory->Release();
         }
-        factory->Release();
     }
     if (!hbm) return false;
 
@@ -3496,10 +3632,11 @@ void DesktopIcons::SetItemFence(int idx, int fenceIdx, float px, float py)
     }
 }
 
-int DesktopIcons::HitTest(float px, float py) const
+int DesktopIcons::HitTest(float px, float py, bool skipDragging) const
 {    if (m_native || m_hidden) return -1;   // 桌面分层：图标是 explorer 的真图标，点击不该由我们接管
     for (int i = 0; i < (int)m_items.size(); ++i) {
         const DeskIcon& it = m_items[i];
+        if (skipDragging && it.dragging) continue;   // 找投放目标：正在拖的图标自己不算目标
         if (m_style == 0 && it.group >= 0 && it.group < (int)m_fences.size()) {
             const IconFence& fn = m_fences[it.group];
             if (fn.collapsed && it.group != m_roll) continue;   // 折叠框里的图标不响应（悬停展开时除外）
@@ -3570,12 +3707,16 @@ void DesktopIcons::BeginDrag(int idx, float px, float py)
         for (auto& it : m_items) {
             if (!it.selected || it.portal) continue;
             it.dragging = true;
+            it.dragOrigX = it.x;
+            it.dragOrigY = it.y;
             it.dragDX = px - it.x;
             it.dragDY = py - it.y;
         }
     } else {
         DeskIcon& it = m_items[idx];
         it.dragging = true;
+        it.dragOrigX = it.x;
+        it.dragOrigY = it.y;
         it.dragDX = px - it.x;
         it.dragDY = py - it.y;
     }
@@ -3649,6 +3790,41 @@ int DesktopIcons::EndDrag(float px, float py)
     LayoutFences();
     if (changedGroup) SaveMap();
     return idx;
+}
+
+void DesktopIcons::CancelDrag()
+{
+    bool any = false;
+    for (auto& it : m_items) {
+        if (!it.dragging) continue;
+        it.dragging = false;
+        it.x = it.dragOrigX;
+        it.y = it.dragOrigY;
+        any = true;
+    }
+    if (any) LayoutFences();
+}
+
+std::vector<std::wstring> DesktopIcons::DraggedPaths() const
+{
+    std::vector<std::wstring> out;
+    for (const auto& it : m_items) {
+        if (!it.dragging || it.portal) continue;
+        if (it.path.empty() || IsNamespacePath(it.path)) continue;
+        out.push_back(it.path);
+    }
+    return out;
+}
+
+std::vector<std::wstring> DesktopIcons::SelectedPaths() const
+{
+    std::vector<std::wstring> out;
+    for (const auto& it : m_items) {
+        if (!it.selected || it.portal) continue;
+        if (it.path.empty() || IsNamespacePath(it.path)) continue;
+        out.push_back(it.path);
+    }
+    return out;
 }
 
 std::wstring DesktopIcons::ItemPath(int idx) const
@@ -3829,6 +4005,176 @@ int DesktopIcons::FirstSelected() const
     return -1;
 }
 
+// ---------------------------------------------------------------- 键盘导航（对齐原生 Windows 桌面）
+// 拼音首字母边界表：按 GB2312 区位，覆盖国标一级汉字（3755 字，按拼音排序）。
+// 每段的第一个字节序对应一个拼音首字母；用 WideChar→GB2312 的两字节码在区间内查表。
+static const unsigned short kPyBoundary[] = {   // GB2312 一级汉字拼音首字边界（跳 I/U/V，共 23 段）
+    0xB0A1,0xB0C5,0xB2C1,0xB4EE,0xB6EA,0xB7A2,0xB8C1,0xB9FE,0xBBF7,
+    0xBFA6,0xC0AC,0xC2E8,0xC4C3,0xC5B6,0xC5BE,0xC6DA,0xC8BB,0xC8F6,
+    0xCBFA,0xCDDA,0xCEF4,0xD1B9,0xD4D1
+};
+static const wchar_t kPyLetter[] = L"ABCDEFGHJKLMNOPQRSTWXYZ";  // 与边界一一对应（23 个：A-Z 去 I/U/V）
+
+// 取一个显示名的"首字母"：拉丁字母直接大写；汉字转拼音首字母；其它字符取自身。
+static wchar_t NavInitial(wchar_t c)
+{
+    if (c >= L'a' && c <= L'z') return (wchar_t)(c - L'a' + L'A');
+    if ((c >= L'A' && c <= L'Z') || (c >= L'0' && c <= L'9')) return c;
+    if (c >= 0x4E00 && c <= 0x9FA5) {   // CJK 统一汉字
+        char mb[3] = {};
+        if (WideCharToMultiByte(936, 0, &c, 1, mb, sizeof(mb), nullptr, nullptr) > 0) {
+            const unsigned short code = ((unsigned char)mb[0] << 8) | (unsigned char)mb[1];
+            const int n = (int)(sizeof(kPyBoundary) / sizeof(kPyBoundary[0]));
+            for (int i = n - 1; i >= 0; --i) {
+                if (code >= kPyBoundary[i]) return kPyLetter[i];
+            }
+        }
+        return 0;
+    }
+    return c;
+}
+
+// 可见、可参与键盘导航的图标，按视觉顺序（行 band → 列 x）排列。
+// 与绘制一致地排除：正在拖动的、门户内子项由门户单独处理仍可导航、系统项保留（原生桌面也能选中）。
+std::vector<int> DesktopIcons::BuildNavOrder() const
+{
+    std::vector<int> order;
+    order.reserve(m_items.size());
+    const float bandH = (float)m_cellH;
+    for (int i = 0; i < (int)m_items.size(); ++i) {
+        const DeskIcon& it = m_items[i];
+        if (it.dragging) continue;
+        if (m_native) continue;                       // 真桌面模式图标交 explorer，本层不导航
+        if (it.group >= 0 && it.group < (int)m_fences.size() && m_fences[it.group].collapsed) continue;
+        order.push_back(i);
+    }
+    std::sort(order.begin(), order.end(), [this, bandH](int a, int b) {
+        const DeskIcon& A = m_items[a];
+        const DeskIcon& B = m_items[b];
+        const int ba = (int)floorf(A.y / (bandH * 0.62f));
+        const int bb = (int)floorf(B.y / (bandH * 0.62f));
+        if (ba != bb) return ba < bb;
+        return A.x < B.x;
+    });
+    return order;
+}
+
+void DesktopIcons::NavSelectAll()
+{
+    ClearSelection();
+    if (m_native) return;
+    int first = -1;
+    for (int i = 0; i < (int)m_items.size(); ++i) {
+        const DeskIcon& it = m_items[i];
+        if (it.dragging) continue;
+        if (it.group >= 0 && it.group < (int)m_fences.size() && m_fences[it.group].collapsed) continue;
+        m_items[i].selected = true;
+        if (first < 0) first = i;
+    }
+    m_keyFocus = first;
+    m_navAnchor = first;
+}
+
+int DesktopIcons::NavRangeTo(int idx)
+{
+    if (idx < 0 || idx >= (int)m_items.size() || m_native) return -1;
+    std::vector<int> order = BuildNavOrder();
+    int from = m_navAnchor >= 0 ? m_navAnchor : (m_keyFocus >= 0 ? m_keyFocus : idx);
+    // 在视觉顺序里找锚点与目标的位置
+    int pa = -1, pb = -1;
+    for (int k = 0; k < (int)order.size(); ++k) {
+        if (order[k] == from) pa = k;
+        if (order[k] == idx)  pb = k;
+    }
+    if (pb < 0) { SelectOnly(idx); m_keyFocus = idx; m_navAnchor = idx; return idx; }
+    if (pa < 0) pa = pb;
+    ClearSelection();
+    const int lo = pa < pb ? pa : pb, hi = pa < pb ? pb : pa;
+    for (int k = lo; k <= hi && k < (int)order.size(); ++k) m_items[order[k]].selected = true;
+    m_keyFocus = idx;
+    return idx;
+}
+
+int DesktopIcons::NavNext(int dir, bool shiftHeld)
+{
+    if (m_native) return -1;
+    std::vector<int> order = BuildNavOrder();
+    if (order.empty()) return -1;
+
+    int cur = m_keyFocus >= 0 ? m_keyFocus : FirstSelected();
+    if (cur < 0) {                       // 还没有焦点：从视觉顺序第一个开始
+        cur = order[0];
+        SelectOnly(cur);
+        m_keyFocus = cur;
+        m_navAnchor = cur;
+        return cur;
+    }
+    const DeskIcon C = m_items[cur];
+    const float cx = C.x + C.imgW * 0.5f, cy = C.y + C.imgH * 0.5f;
+
+    // 目标打分：主轴方向的投影距离为主，垂直方向的偏移做惩罚（优先同一行/列）。
+    int best = -1;
+    double bestScore = 1e30;
+    for (int idx : order) {
+        if (idx == cur) continue;
+        const DeskIcon& it = m_items[idx];
+        const float x = it.x + it.imgW * 0.5f, y = it.y + it.imgH * 0.5f;
+        const double dx = x - cx, dy = y - cy;
+        double main = 0, cross = 0;
+        if (dir == 0) { if (dx >= -2) continue; main = -dx; cross = fabs(dy); }         // 左
+        else if (dir == 1) { if (dx <= 2) continue; main = dx; cross = fabs(dy); }       // 右
+        else if (dir == 2) { if (dy >= -2) continue; main = -dy; cross = fabs(dx); }     // 上
+        else { if (dy <= 2) continue; main = dy; cross = fabs(dx); }                     // 下
+        const double score = main + cross * 3.0;
+        if (score < bestScore) { bestScore = score; best = idx; }
+    }
+    if (best < 0) return -1;              // 该方向没有更远的图标：保持焦点不动
+
+    if (shiftHeld) {
+        NavRangeTo(best);                 // 扩展选区，锚点不变
+    } else {
+        SelectOnly(best);
+        m_keyFocus = best;
+        m_navAnchor = best;
+    }
+    return best;
+}
+
+int DesktopIcons::NavByInitial(wchar_t ch, bool shiftHeld)
+{
+    if (m_native) return -1;
+    const wchar_t want = NavInitial(ch);
+    if (!want) return -1;
+    std::vector<int> order = BuildNavOrder();
+    if (order.empty()) return -1;
+
+    const int cur = m_keyFocus >= 0 ? m_keyFocus : FirstSelected();
+    int start = 0;
+    for (int k = 0; k < (int)order.size(); ++k) if (order[k] == cur) { start = k + 1; break; }
+
+    // 从焦点之后循环查找首字母匹配的项；单个字母连续按可循环到下一个同名首字母。
+    for (int step = 0; step < (int)order.size(); ++step) {
+        const int k = (start + step) % (int)order.size();
+        const int idx = order[k];
+        const std::wstring& nm = m_items[idx].name;
+        if (nm.empty()) continue;
+        if (NavInitial(nm[0]) != want) continue;
+        if (shiftHeld) NavRangeTo(idx);
+        else { SelectOnly(idx); m_keyFocus = idx; m_navAnchor = idx; }
+        return idx;
+    }
+    return -1;
+}
+
+int DesktopIcons::NavOpenFocus()
+{
+    if (m_native) return -1;
+    int idx = m_keyFocus >= 0 ? m_keyFocus : FirstSelected();
+    if (idx < 0 || idx >= (int)m_items.size()) return -1;
+    Launch(idx);
+    return idx;
+}
+
 bool DesktopIcons::BeginMarquee(float px, float py)
 {
     if (m_native) return false;   // 框选交还 explorer
@@ -3953,7 +4299,9 @@ int DesktopIcons::DeleteSelected()
     }
     if (paths.empty()) return 0;
     if (!DesktopIcons_RecyclePaths(paths)) return 0;
-    if (m_dev) Refresh(m_dev, m_screenW, m_screenH);
+    // 增量：只重新枚举+布局（毫秒级），图标纹理由主循环每帧 TextureStep 补，
+    // 不再同步重建所有图标（原来在这里卡住主线程，按 Delete 明显卡一下）
+    if (m_dev) RefreshBegin(m_dev, m_screenW, m_screenH);
     return (int)paths.size();
 }
 
@@ -3964,7 +4312,7 @@ bool DesktopIcons::DeleteAt(int idx)
     if (IsNamespacePath(m_items[idx].path)) return false;
     std::vector<std::wstring> paths{ m_items[idx].path };
     if (!DesktopIcons_RecyclePaths(paths)) return false;
-    if (m_dev) Refresh(m_dev, m_screenW, m_screenH);
+    if (m_dev) RefreshBegin(m_dev, m_screenW, m_screenH);
     return true;
 }
 
@@ -4012,7 +4360,9 @@ bool DesktopIcons::NewDesktopItem(int kind)
         }
     }
     if (path.empty()) return false;
-    if (m_dev) Refresh(m_dev, m_screenW, m_screenH);
+    // 新建走轻量刷新：新建文件夹/文本文档只重新枚举+布局，纹理交给主循环增量补。
+    // 原来同步全量重建所有图标纹理，导致「新建很慢」（卡住主线程几十~上百 ms）。
+    if (m_dev) RefreshBegin(m_dev, m_screenW, m_screenH);
     return true;
 }
 
@@ -4116,6 +4466,14 @@ unsigned long long DesktopIcons::CalcDeskSig()
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_PublicDesktop, 0, nullptr, &p)) && p) { pub = p; CoTaskMemFree(p); }
     mix((unsigned long long)scan(user));
     mix((unsigned long long)scan(pub));
+    // 回收站空/满变化：清空回收站或往里删东西后，桌面回收站图标要从「满」切到「空」（对齐原生）。
+    // 回收站内容不在桌面目录里，签名必须显式混入它的状态，否则 SyncCheck 不会触发重建图标。
+    {
+        SHQUERYRBINFO rbi = {};
+        rbi.cbSize = sizeof(rbi);
+        if (SUCCEEDED(SHQueryRecycleBinW(nullptr, &rbi)))
+            mix((unsigned long long)(rbi.i64NumItems > 0));
+    }
     // 文件夹门户：源目录内容变化也要触发重新同步（新增/删除/改名实时反映到桌面格子里）
     for (const auto& fn : m_fences) {
         if (fn.portalPath.empty()) continue;
@@ -4134,7 +4492,8 @@ void DesktopIcons::SyncCheck()
     const unsigned long long sig = CalcDeskSig();
     if (sig == m_deskSig) return;
     m_deskSig = sig;
-    if (m_dev) Refresh(m_dev, m_screenW, m_screenH);
+    // 轻量增量重建：枚举+布局同步完成，图标纹理交给主循环逐帧补，避免按 Delete/新建时卡一拍
+    if (m_dev) RefreshBegin(m_dev, m_screenW, m_screenH);
 }
 
 void DesktopIcons::ShowItemMenu(int idx)
@@ -4222,13 +4581,103 @@ HWND CreateIconPopupHost()
                            0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
 }
 
-struct ShellMenuJob { std::wstring path; };
+struct ShellMenuJob { std::vector<std::wstring> paths; };
+
+// 把要「剪切 / 复制」的文件路径写进剪贴板：标准 CF_HDROP + "Preferred DropEffect"，
+// 与 Windows 资源管理器互通（桌面 / 文件夹窗口里 Ctrl+V 都能直接粘贴，剪切 = 移动）。
+// 不依赖 shell 内置剪切/复制命令的状态（有些机器上这两项会被 shell 置灰）。
+static void MenuWritePathsToClipboard(const std::vector<std::wstring>& paths, bool cut)
+{
+    if (paths.empty()) return;
+    if (!OpenClipboard(nullptr)) return;
+    EmptyClipboard();
+    size_t bytes = sizeof(DROPFILES);
+    for (const auto& p : paths) bytes += (p.size() + 1) * sizeof(wchar_t);
+    bytes += sizeof(wchar_t);
+    HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (hg) {
+        DROPFILES* df = (DROPFILES*)GlobalLock(hg);
+        if (df) {
+            ZeroMemory(df, sizeof(DROPFILES));
+            df->pFiles = sizeof(DROPFILES);
+            df->fWide = TRUE;
+            wchar_t* dst = (wchar_t*)((BYTE*)df + df->pFiles);
+            for (const auto& p : paths) {
+                memcpy(dst, p.c_str(), (p.size() + 1) * sizeof(wchar_t));
+                dst += p.size() + 1;
+            }
+            *dst = 0;
+            GlobalUnlock(hg);
+            if (!SetClipboardData(CF_HDROP, hg)) GlobalFree(hg);
+        } else {
+            GlobalFree(hg);
+        }
+    }
+    const UINT cfEffect = RegisterClipboardFormatW(L"Preferred DropEffect");
+    HGLOBAL he = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+    if (he) {
+        DWORD* e = (DWORD*)GlobalLock(he);
+        if (e) {
+            *e = cut ? DROPEFFECT_MOVE : DROPEFFECT_COPY;
+            GlobalUnlock(he);
+            if (!SetClipboardData(cfEffect, he)) GlobalFree(he);
+        } else {
+            GlobalFree(he);
+        }
+    }
+    CloseClipboard();
+}
+
+// 在 shell 原生菜单里找到「剪切」「复制」两项并强制启用：
+// 优先用 GetCommandString(GCS_VERBW) 取规范动词（cut / copy，跨语言最稳），
+// 拿不到动词时退回按菜单文字判断（排除「复制文件地址」「复制路径」这类同名项）。
+// shell 内置的这两项在部分环境下会显示成灰色不可点，所以这里统一清掉禁用状态，
+// 点击后由我们自己的剪贴板逻辑执行（见 ShellMenuWorker）。
+// 返回找到的菜单文字（用于需要自行插入时的定位），找不到则对应 id 为 0。
+static void PrepareCutCopyItems(IContextMenu* cm, HMENU m, UINT& cutCmd, UINT& copyCmd, bool& hasCut, bool& hasCopy)
+{
+    cutCmd = 0;
+    copyCmd = 0;
+    hasCut = hasCopy = false;
+    const int n = GetMenuItemCount(m);
+    for (int i = 0; i < n; ++i) {
+        MENUITEMINFOW mi = {};
+        mi.cbSize = sizeof(mi);
+        wchar_t txt[128] = {};
+        mi.fMask = MIIM_STRING | MIIM_ID | MIIM_FTYPE;
+        mi.dwTypeData = txt;
+        mi.cch = 127;
+        if (!GetMenuItemInfoW(m, i, TRUE, &mi)) continue;
+        if (mi.fType & (MFT_SEPARATOR | MFT_OWNERDRAW)) continue;
+        const UINT id = mi.wID;
+        if (id == 0) continue;
+        wchar_t verb[64] = {};
+        std::wstring v;
+        if (SUCCEEDED(cm->GetCommandString((UINT_PTR)(id - 1), GCS_VERBW, nullptr, (LPSTR)verb, 64)) && verb[0])
+            v = verb;
+        bool isCut = false, isCopy = false;
+        if (!v.empty()) {
+            isCut  = _wcsicmp(v.c_str(), L"cut") == 0;
+            isCopy = _wcsicmp(v.c_str(), L"copy") == 0;
+        } else {
+            isCut  = wcsstr(txt, L"剪切") || wcsstr(txt, L"Cu&t") || _wcsicmp(txt, L"Cut") == 0;
+            isCopy = ((wcsstr(txt, L"复制") && !wcsstr(txt, L"地址") && !wcsstr(txt, L"路径")) ||
+                      wcsstr(txt, L"&Copy") || wcsstr(txt, L"Co&py") || _wcsicmp(txt, L"Copy") == 0);
+        }
+        if (isCut && !hasCut)  { hasCut = true;  cutCmd = id; }
+        if (isCopy && !hasCopy) { hasCopy = true; copyCmd = id; }
+    }
+    if (hasCut)  EnableMenuItem(m, cutCmd,  MF_ENABLED | MF_BYCOMMAND);
+    if (hasCopy) EnableMenuItem(m, copyCmd, MF_ENABLED | MF_BYCOMMAND);
+}
 
 DWORD WINAPI ShellMenuWorker(LPVOID param)
 {
     ShellMenuJob* job = (ShellMenuJob*)param;
-    const std::wstring path = job->path;
+    const std::vector<std::wstring> paths = std::move(job->paths);
     delete job;
+    if (paths.empty()) return 0;
+    const std::wstring& path = paths[0];
 
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     PIDLIST_ABSOLUTE pidl = PidlOfPath(path);
@@ -4240,6 +4689,39 @@ DWORD WINAPI ShellMenuWorker(LPVOID param)
             if (SUCCEEDED(parent->GetUIObjectOf(nullptr, 1, &child, IID_IContextMenu, nullptr, (void**)&cm)) && cm) {
                 HMENU m = CreatePopupMenu();
                 if (SUCCEEDED(cm->QueryContextMenu(m, 0, 1, 0x7FFF, CMF_NORMAL))) {
+                    // 剪切 / 复制：强制启用并走我们自己的剪贴板写入（鼠标右键那两项被 shell 置灰时也能用）
+                    UINT cutCmd = 0, copyCmd = 0;
+                    bool hasCut = false, hasCopy = false;
+                    const bool fsItem = !IsNamespacePath(path);
+                    if (fsItem) PrepareCutCopyItems(cm, m, cutCmd, copyCmd, hasCut, hasCopy);
+                    // 极少数环境里 shell 菜单根本没有这两项：给真实文件系统项补上，位置放在「创建快捷方式 / 属性」前
+                    if (fsItem && (!hasCut || !hasCopy)) {
+                        const UINT kMyCut = 0x5E10, kMyCopy = 0x5E11;
+                        int insertAt = GetMenuItemCount(m);
+                        for (int i = 0; i < GetMenuItemCount(m); ++i) {
+                            MENUITEMINFOW mi = {}; mi.cbSize = sizeof(mi);
+                            wchar_t t[128] = {};
+                            mi.fMask = MIIM_STRING | MIIM_FTYPE; mi.dwTypeData = t; mi.cch = 127;
+                            if (!GetMenuItemInfoW(m, i, TRUE, &mi)) continue;
+                            if (mi.fType & (MFT_SEPARATOR | MFT_OWNERDRAW)) continue;
+                            if (wcsstr(t, L"创建快捷方式") || wcsstr(t, L"Create &shortcut") || wcsstr(t, L"属性") || wcsstr(t, L"Propert")) {
+                                insertAt = i;
+                                break;
+                            }
+                        }
+                        auto ins = [&](UINT id, const wchar_t* text) {
+                            MENUITEMINFOW mii = {};
+                            mii.cbSize = sizeof(mii);
+                            mii.fMask = MIIM_ID | MIIM_STRING | MIIM_FTYPE | MIIM_STATE;
+                            mii.fType = MFT_STRING;
+                            mii.fState = MFS_ENABLED;
+                            mii.wID = id;
+                            mii.dwTypeData = (LPWSTR)text;
+                            InsertMenuItemW(m, insertAt++, TRUE, &mii);
+                        };
+                        if (!hasCut)  { ins(kMyCut,  L"剪切(&T)"); cutCmd = kMyCut; }
+                        if (!hasCopy) { ins(kMyCopy, L"复制(&C)"); copyCmd = kMyCopy; }
+                    }
                     // 找到「属性(R) / Properties」这一项的命令 id。
                     // 走 IContextMenu::InvokeCommand(偏移) 调它，shell 会弹「此项目的属性未知。」
                     // （快捷方式几乎全都这样，Edge 偶尔能碰巧成功）。改为我们自己调 SHObjectProperties。
@@ -4272,18 +4754,29 @@ DWORD WINAPI ShellMenuWorker(LPVOID param)
                         DestroyWindow(host);
                     }
                     if (cmd > 0) {
-                        if (propCmd && (UINT)cmd == propCmd && !IsNamespacePath(path)) {
-                            // 文件/快捷方式/文件夹：直接走 shell 的「属性」入口，稳定弹出属性框
-                            SHObjectProperties(nullptr, SHOP_FILEPATH, path.c_str(), nullptr);
-                        } else {
-                            CMINVOKECOMMANDINFOEX ci = {};
-                            ci.cbSize = sizeof(ci);
-                            ci.hwnd   = nullptr;
-                            ci.lpVerb = MAKEINTRESOURCEA(cmd - 1);
-                            ci.nShow  = SW_SHOWNORMAL;
-                            ci.fMask  = CMIC_MASK_UNICODE;
-                            ci.lpVerbW = MAKEINTRESOURCEW(cmd - 1);
-                            cm->InvokeCommand((LPCMINVOKECOMMANDINFO)&ci);
+                        bool handled = false;
+                        if (fsItem && cutCmd && (UINT)cmd == cutCmd) {
+                            // 剪切：写剪贴板（移动语义）。多个图标被选中时对整组生效，和原生桌面一致
+                            MenuWritePathsToClipboard(paths, true);
+                            handled = true;
+                        } else if (fsItem && copyCmd && (UINT)cmd == copyCmd) {
+                            MenuWritePathsToClipboard(paths, false);
+                            handled = true;
+                        }
+                        if (!handled) {
+                            if (propCmd && (UINT)cmd == propCmd && !IsNamespacePath(path)) {
+                                // 文件/快捷方式/文件夹：直接走 shell 的「属性」入口，稳定弹出属性框
+                                SHObjectProperties(nullptr, SHOP_FILEPATH, path.c_str(), nullptr);
+                            } else {
+                                CMINVOKECOMMANDINFOEX ci = {};
+                                ci.cbSize = sizeof(ci);
+                                ci.hwnd   = nullptr;
+                                ci.lpVerb = MAKEINTRESOURCEA(cmd - 1);
+                                ci.nShow  = SW_SHOWNORMAL;
+                                ci.fMask  = CMIC_MASK_UNICODE;
+                                ci.lpVerbW = MAKEINTRESOURCEW(cmd - 1);
+                                cm->InvokeCommand((LPCMINVOKECOMMANDINFO)&ci);
+                            }
                         }
                     }
                 }
@@ -4304,7 +4797,12 @@ void DesktopIcons::ShowShellMenu(int idx, HWND owner)
     (void)owner;
     if (idx < 0 || idx >= (int)m_items.size()) return;
     if (m_items[(size_t)idx].path.empty()) return;
-    ShellMenuJob* job = new ShellMenuJob{ m_items[(size_t)idx].path };
+    // 右键点在多选中的某一项上：剪切/复制对整组选中项生效（与原生桌面一致）
+    std::vector<std::wstring> paths;
+    const DeskIcon& hit = m_items[(size_t)idx];
+    if (hit.selected && SelectedCount() > 1) paths = SelectedPaths();
+    if (paths.empty()) paths.push_back(hit.path);
+    ShellMenuJob* job = new ShellMenuJob{ std::move(paths) };
     HANDLE th = CreateThread(nullptr, 0, ShellMenuWorker, job, 0, nullptr);
     if (th) CloseHandle(th); else delete job;
 }
@@ -4316,7 +4814,7 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
     if (m_items.empty()) return;
     OnResize(screenW, screenH);
 
-    if (m_hidden) { m_roll = -1; return; }   // 双击桌面空白隐藏图标：框和自绘图标全部不画（真图标由 main 隐藏 explorer 列表）
+    if (m_hidden) { m_roll = -1; return; }   // 隐藏桌面图标：框和自绘图标全部不画（真图标由 main 隐藏 explorer 列表）
     if (m_style == 1) { DrawMacIcons(r); DrawMarqueeOverlay(r); return; }
 
     POINT mp = {};
@@ -4482,10 +4980,7 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
                 if (!it.dragging && (rowY + 30.0f <= clipTop || rowY >= clipBot)) continue;
                 if (it.selected && !it.dragging)
                     r.DrawRoundRect(rowX, rowY + 1.0f, rowW, 28.0f, 6.0f, 0.30f, 0.62f, 1.0f, 0.34f);
-                if (it.dragging) {
-                    r.DrawTexture(it.srv, it.x + 10.0f, it.y + 2.0f, 44.0f, 44.0f, 0.92f);
-                    continue;
-                }
+                if (it.dragging) continue;   // 拖拽中的图标留到 Draw 末尾统一画在最上层
                 if (!it.srv) continue;
                 const bool rowHot = mx >= fn.x && mx <= fn.x + fn.w &&
                                     my >= rowY && my < rowY + 30.0f;
@@ -4505,13 +5000,11 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
                 const float ix = it.x + (m_cellW - iconW) * 0.5f;
                 const float iy = it.y + 1.0f;
 
+                if (it.dragging) continue;   // 拖拽中的图标留到 Draw 末尾统一画在最上层
                 if (it.selected)
                     r.DrawRoundRect(it.x - 1.0f, it.y - 1.0f, (float)m_cellW - 2.0f, (float)m_cellH - 2.0f, 8.0f,
                                     0.30f, 0.62f, 1.0f, 0.36f, 0.30f, 0.62f, 1.0f, 0.36f,
                                     1.0f, 0.62f, 0.86f, 1.0f, 0.65f);
-                if (it.dragging)
-                    r.DrawRect(it.x, it.y, (float)m_cellW - 4.0f, (float)m_cellH - 4.0f,
-                               0.30f, 0.70f, 0.95f, 0.26f);
 
                 r.DrawTexture(it.srv, ix, iy, iconW, iconH, 1.0f);
                 if (it.label.srv)
@@ -4544,6 +5037,7 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
     for (const DeskIcon& it : m_items) {
         if (it.group >= 0 || !it.srv) continue;
         if (m_native) break;   // 桌面分层：散放图标也是 explorer 的真图标，不再自绘
+        if (it.dragging) continue;   // 拖拽中的图标留到 Draw 末尾统一画在最上层
         const float iconW = 54.0f, iconH = 54.0f;
         const float ix = it.x + (m_cellW - iconW) * 0.5f;
         const float iy = it.y + 1.0f;
@@ -4551,13 +5045,26 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
             r.DrawRoundRect(it.x - 1.0f, it.y - 1.0f, (float)m_cellW - 2.0f, (float)m_cellH - 2.0f, 8.0f,
                             0.30f, 0.62f, 1.0f, 0.36f, 0.30f, 0.62f, 1.0f, 0.36f,
                             1.0f, 0.62f, 0.86f, 1.0f, 0.65f);
-        if (it.dragging)
-            r.DrawRect(it.x, it.y, (float)m_cellW - 4.0f, (float)m_cellH - 4.0f,
-                       0.30f, 0.70f, 0.95f, 0.26f);
         r.DrawTexture(it.srv, ix, iy, iconW, iconH, 1.0f);
         if (it.label.srv)
             r.DrawText(it.label, it.x + (m_cellW - it.label.w) * 0.5f,
                        it.y + iconH + 4.0f, 0.94f);
+    }
+
+    // 拖拽中的图标最后画：盖在所有毛玻璃卡片和其他图标之上（对齐原生桌面“拖起的图标在最上层”）。
+    // 带提起阴影 + 轻微放大，让“抓起来”的层次感明确。
+    for (const DeskIcon& it : m_items) {
+        if (!it.dragging || !it.srv) continue;
+        const float iconW = 62.0f, iconH = 62.0f;
+        const float ix = it.x + (m_cellW - iconW) * 0.5f;
+        const float iy = it.y - 4.0f;
+        r.DrawShadow(ix, iy + 2.0f, iconW, iconH, 8.0f, 20.0f, 0.30f);
+        r.DrawRoundRect(ix - 5.0f, iy - 5.0f, iconW + 10.0f, iconH + 10.0f, 10.0f,
+                        0.55f, 0.78f, 1.0f, 0.16f, 0.55f, 0.78f, 1.0f, 0.16f,
+                        1.0f, 1.0f, 1.0f, 0.42f);
+        r.DrawTexture(it.srv, ix, iy, iconW, iconH, 1.0f);
+        if (it.label.srv)
+            r.DrawText(it.label, ix + (iconW - it.label.w) * 0.5f, iy + iconH + 3.0f, 0.98f);
     }
     DrawMarqueeOverlay(r);
 }

@@ -23,4 +23,7 @@ public:
     virtual void Render(Renderer& r, const SceneInput& in) = 0;
     virtual void SetDensity(float d) {}           // 0.25 ~ 2.5
     virtual void SetPalette(int idx) {}
+    // 画面是否每帧变化：静态壁纸（图片 / 本机壁纸图）可以只渲染一次并缓存，
+    // 动态壁纸（海底 / 星云 / 风格 / 视频）按场景帧率更新
+    virtual bool IsAnimated() const { return true; }
 };

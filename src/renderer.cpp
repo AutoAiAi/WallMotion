@@ -2,6 +2,7 @@
 #include "shaders.h"
 
 #include <cstdio>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -622,6 +623,29 @@ bool Renderer::CreateSizedResources(int w, int h)
     if (FAILED(m_device->CreateRenderTargetView(m_accTex, nullptr, &m_accRTV))) return false;
     if (FAILED(m_device->CreateShaderResourceView(m_accTex, nullptr, &m_accSRV))) return false;
 
+    // 场景缓存纹理（整屏壁纸）：静态壁纸渲染一次后，UI 帧只贴这张缓存
+    {
+        D3D11_TEXTURE2D_DESC cd = {};
+        cd.Width            = (UINT)m_w;
+        cd.Height           = (UINT)m_h;
+        cd.MipLevels        = 1;
+        cd.ArraySize        = 1;
+        cd.Format           = DXGI_FORMAT_R8G8B8A8_UNORM;
+        cd.SampleDesc.Count = 1;
+        cd.Usage            = D3D11_USAGE_DEFAULT;
+        cd.BindFlags        = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(m_device->CreateTexture2D(&cd, nullptr, &m_sceneCache)) || !m_sceneCache) {
+            m_sceneCache = nullptr;
+            m_sceneCacheValid = false;
+        } else if (FAILED(m_device->CreateShaderResourceView(m_sceneCache, nullptr, &m_sceneCacheSRV))) {
+            m_sceneCache->Release(); m_sceneCache = nullptr;
+            m_sceneCacheValid = false;
+        }
+    }
+    m_sceneCacheValid = false;
+    ++m_sceneGen;
+    m_blurGen = 0xFFFFFFFFu;
+
     m_needClear = true;
     CreateBgTexture();
     return true;
@@ -713,6 +737,11 @@ void Renderer::ReleaseSized()
 {
     ReleaseBlurTargets();
     ReleaseBgTexture();
+    if (m_sceneCacheSRV) { m_sceneCacheSRV->Release(); m_sceneCacheSRV = nullptr; }
+    if (m_sceneCache)    { m_sceneCache->Release();    m_sceneCache = nullptr; }
+    m_sceneCacheValid = false;
+    ++m_sceneGen;
+    m_blurGen = 0xFFFFFFFFu;
     if (m_accSRV) { m_accSRV->Release(); m_accSRV = nullptr; }
     if (m_accRTV) { m_accRTV->Release(); m_accRTV = nullptr; }
     if (m_accTex) { m_accTex->Release(); m_accTex = nullptr; }
@@ -997,6 +1026,7 @@ void Renderer::ApplyRaster()
 void Renderer::DrawRect(float x, float y, float w, float h, float r, float g, float b, float a)
 {
     if (!m_ready || a <= 0.0f) return;
+    ++m_drawCalls;
     ApplyRaster();
 
     UINT32 px = ((UINT32)(a * 255) << 24) | ((UINT32)(r * 255) << 16) |
@@ -1053,6 +1083,7 @@ void Renderer::DrawRoundRect(float x, float y, float w, float h, float radius,
                              float borderA)
 {
     if (!m_ready || w <= 0.0f || h <= 0.0f) return;
+    ++m_drawCalls;
     ApplyRaster();
     if (radius > w * 0.5f) radius = w * 0.5f;
     if (radius > h * 0.5f) radius = h * 0.5f;
@@ -1079,6 +1110,7 @@ void Renderer::DrawShadow(float x, float y, float w, float h, float radius,
                           float pad, float a)
 {
     if (!m_ready || w <= 0.0f || h <= 0.0f || a <= 0.0f || pad <= 0.0f) return;
+    ++m_drawCalls;
     ApplyRaster();
 
     ID3D11RenderTargetView* rtv = m_backRTV;
@@ -1114,8 +1146,12 @@ static void FillBlurCB(ID3D11DeviceContext* ctx, ID3D11Buffer* cb,
 
 bool Renderer::CaptureBlurBackdrop(float spread)
 {
+    if (!m_ready || m_inOverlay || !m_swap || !m_blurPS || !m_blurCB) { m_blurReady = false; return false; }
+    // 壁纸没变（场景缓存代次相同）且 spread 没变：直接复用上次的模糊结果，跳过整屏拷贝 + 两遍高斯
+    if (m_blurReady && m_blurGen == m_sceneGen && m_blurW > 0 &&
+        m_blurSpread > 0.0f && fabsf(m_blurSpread - spread) < 1e-4f)
+        return true;
     m_blurReady = false;
-    if (!m_ready || m_inOverlay || !m_swap || !m_blurPS || !m_blurCB) return false;
     if (!m_bdCopy || !m_blurA || !m_blurB) {
         if (!CreateBlurTargets(m_w, m_h)) { ReleaseBlurTargets(); return false; }
     }
@@ -1173,6 +1209,8 @@ bool Renderer::CaptureBlurBackdrop(float spread)
     D3D11_VIEWPORT v = { 0, 0, (float)m_w, (float)m_h, 0, 1 };
     m_ctx->RSSetViewports(1, &v);
     m_blurReady = true;
+    m_blurGen = m_sceneGen;
+    m_blurSpread = spread;
     return true;
 }
 
@@ -1188,6 +1226,7 @@ void Renderer::DrawGlassRoundRect(float x, float y, float w, float h, float radi
                       borderW, borderR, borderG, borderB, borderA);
         return;
     }
+    ++m_drawCalls;
     ApplyRaster();
     if (radius > w * 0.5f) radius = w * 0.5f;
     if (radius > h * 0.5f) radius = h * 0.5f;
@@ -1326,6 +1365,7 @@ void Renderer::DrawTexture(ID3D11ShaderResourceView* srv, float x, float y,
                           float w, float h, float alpha)
 {
     if (!m_ready || !srv || alpha <= 0.0f) return;
+    ++m_drawCalls;
     ApplyRaster();
 
     ID3D11RenderTargetView* rtv = m_backRTV;
@@ -1523,6 +1563,7 @@ ID3D11ShaderResourceView* Renderer::CaptureCurrentThumb(int dstW, int dstH)
 void Renderer::DrawText(const TextLayer& layer, float x, float y, float alpha)
 {
     if (!m_ready || !layer.srv || alpha <= 0.0f) return;
+    ++m_drawCalls;
     ApplyRaster();
 
     ID3D11RenderTargetView* rtv = m_backRTV;
@@ -1541,6 +1582,34 @@ void Renderer::DrawText(const TextLayer& layer, float x, float y, float alpha)
     m_ctx->PSSetSamplers(0, 1, &m_sampler);
     m_ctx->OMSetBlendState(m_alphaBlend, nullptr, 0xFFFFFFFF);
     m_ctx->Draw(4, 0);
+}
+
+void Renderer::CaptureSceneCache()
+{
+    if (!m_ready || m_inOverlay || !m_swap || !m_sceneCache) { m_sceneCacheValid = false; return; }
+    ID3D11Texture2D* back = nullptr;
+    if (FAILED(m_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back)) || !back) {
+        m_sceneCacheValid = false;
+        return;
+    }
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    m_ctx->OMSetRenderTargets(1, &nullRtv, nullptr);
+    m_ctx->CopyResource(m_sceneCache, back);
+    back->Release();
+    if (m_backRTV) {
+        ID3D11RenderTargetView* rtv = m_backRTV;
+        m_ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    }
+    m_sceneCacheValid = true;
+    ++m_sceneGen;
+}
+
+bool Renderer::DrawCachedScene()
+{
+    if (!m_ready || !m_sceneCacheSRV || !m_sceneCacheValid) return false;
+    m_clipOn = false;
+    DrawTexture(m_sceneCacheSRV, 0.0f, 0.0f, (float)m_w, (float)m_h, 1.0f);
+    return true;
 }
 
 bool Renderer::Present()

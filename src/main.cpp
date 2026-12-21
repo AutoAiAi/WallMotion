@@ -22,10 +22,13 @@
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <shobjidl.h>
+#include <exdisp.h>
+#include <oleidl.h>
 #include <commdlg.h>
 #include <wininet.h>
 #include <windowsx.h>
 #include <commctrl.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <map>
@@ -103,6 +106,7 @@ struct App {
     bool  hookPressValid = false;     // hookPress 是否有待消费的按下点
     DWORD lastClickTick = 0;
     int   lastClickIdx = -1;
+    int   ctrlClickDeselect = -1;   // Ctrl+点击已选图标：没拖动松手时取消选中（按住拖动则是整组复制）
 
     bool  running = true;
     bool  embedded = false;
@@ -157,6 +161,72 @@ static void LogA(const char* msg)
         fprintf(f, "%s\n", msg);
     }
     fclose(f);
+}
+
+// ---------------------------------------------------------------- 帧耗时诊断（p50 / p95）
+static double PerfNowMs()
+{
+    static LARGE_INTEGER f = {};
+    if (!f.QuadPart) QueryPerformanceFrequency(&f);
+    LARGE_INTEGER n = {};
+    QueryPerformanceCounter(&n);
+    return (double)n.QuadPart * 1000.0 / (double)f.QuadPart;
+}
+struct PerfStat {
+    static const int N = 512;
+    double a[N];
+    int n = 0;
+    void add(double v) { if (n < N) a[n++] = v; }
+    double pct(double q) const
+    {
+        if (n <= 0) return 0.0;
+        double t[N];
+        memcpy(t, a, sizeof(double) * n);
+        std::sort(t, t + n);
+        int i = (int)(q * (n - 1));
+        if (i < 0) i = 0;
+        if (i >= n) i = n - 1;
+        return t[i];
+    }
+    void reset() { n = 0; }
+};
+static PerfStat g_pfGap, g_pfWork, g_pfScene, g_pfIcons, g_pfPresent, g_pfClickDetect, g_pfClickFull, g_pfRenders, g_pfDraws, g_pfIdleWork;
+static double g_idleWorkSum = 0.0;
+static double g_perfSceneMs = 0, g_perfIconsMs = 0, g_perfPresentMs = 0;
+static double g_perfClickDetectMs = -1, g_perfClickFullMs = -1;
+static double g_perfPrevFrameStart = 0, g_perfLastLogMs = 0;
+static double g_clickDownMs = -1.0;       // 本帧这次点击的按下时刻（PerfNowMs）
+static DWORD  g_clickEvTick = 0;          // 本帧这次点击的按下系统 tick（钩子 ms->time）
+static int g_perfLoops = 0;
+static volatile LONG g_wkKey = 0, g_wkMove = 0, g_wkClick = 0, g_wkOther = 0;
+static int g_rzScene = 0, g_rzUi = 0, g_rzWoke = 0, g_rzMsg = 0, g_rzRenders = 0;
+static int g_perfLastMsg = 0;
+static void PerfMaybeLog()
+{
+    const double now = PerfNowMs();
+    if (g_perfLastLogMs <= 0.0) { g_perfLastLogMs = now; return; }
+    if (now - g_perfLastLogMs < 5000.0) return;
+    g_perfLastLogMs = now;
+    char b[640];
+    snprintf(b, sizeof(b),
+             "perf: loops=%d frames=%d renders=%d (scene=%d ui=%d woke=%d msg=%d lastmsg=0x%X wk=%ld/%ld/%ld/%ld) gap p50=%.1f p95=%.1f | work p50=%.1f p95=%.1f | idleWork p50=%.2f sum=%.0fms(n=%d) | scene px p50=%.1f p95=%.1f | icons p50=%.1f p95=%.1f | present p50=%.1f p95=%.1f | draws p50=%.0f | clickDetect p50=%.1f p95=%.1f (n=%d) | clickFull p50=%.1f p95=%.1f (n=%d)",
+             g_perfLoops, g_pfGap.n, g_pfRenders.n, g_rzScene, g_rzUi, g_rzWoke, g_rzMsg, g_perfLastMsg,
+             g_wkKey, g_wkMove, g_wkClick, g_wkOther,
+             g_pfGap.pct(0.5), g_pfGap.pct(0.95),
+             g_pfWork.pct(0.5), g_pfWork.pct(0.95),
+             g_pfIdleWork.pct(0.5), g_idleWorkSum, g_pfIdleWork.n,
+             g_pfScene.pct(0.5), g_pfScene.pct(0.95),
+             g_pfIcons.pct(0.5), g_pfIcons.pct(0.95), g_pfPresent.pct(0.5), g_pfPresent.pct(0.95),
+             g_pfDraws.pct(0.5),
+             g_pfClickDetect.pct(0.5), g_pfClickDetect.pct(0.95), g_pfClickDetect.n,
+             g_pfClickFull.pct(0.5), g_pfClickFull.pct(0.95), g_pfClickFull.n);
+    LogA(b);
+    g_pfGap.reset(); g_pfWork.reset(); g_pfScene.reset(); g_pfIcons.reset(); g_pfPresent.reset();
+    g_pfClickDetect.reset(); g_pfClickFull.reset(); g_pfRenders.reset(); g_pfDraws.reset();
+    g_pfIdleWork.reset(); g_idleWorkSum = 0.0;
+    g_perfLoops = 0;
+    g_wkKey = g_wkMove = g_wkClick = g_wkOther = 0;
+    g_rzScene = g_rzUi = g_rzWoke = g_rzMsg = 0;
 }
 
 static bool KeyPressed(int vk)
@@ -581,7 +651,8 @@ static void ShowHelpBox()
         L"  · 图标右键是系统原生菜单（打开 / 发送到 / 删除 / 属性…）\n"
         L"  · 自动归类规则：右键格子 →「添加自动归类规则…」；「管理自动归类规则…」集中查看 / 新增 / 编辑 / 删除规则，↑上移 / ↓下移 调优先级（越靠上越优先），按扩展名 / 关键词 / 大小 / 最近天数把新文件自动归进对应格子\n"
         L"  · 文件夹门户：右键格子 →「映射文件夹到此格子…」，把任意文件夹实时映射成格子；格子内双击子文件夹进入，右键可返回 / 打开源文件夹 / 取消映射\n"
-        L"  · 悬停折叠的格子自动展开；双击桌面空白隐藏 / 显示全部图标与栅栏；桌面空白处按住拖拽只做框选，不会自动新建格子（新建格子请用右键菜单）；移动/缩放格子 8px 吸附\n"
+        L"  · 悬停折叠的格子自动展开；右键菜单「隐藏桌面图标」可隐藏 / 显示全部图标与栅栏；桌面空白处按住拖拽只做框选，不会自动新建格子（新建格子请用右键菜单）；移动/缩放格子 8px 吸附\n"
+        L"  · 桌面文件可拖到软件图标/窗口上打开，拖到文件夹图标/文件夹窗口/门户格子里放入；同盘拖拽默认移动、跨盘自动复制，按住 Ctrl 拖拽复制、Shift 拖拽强制移动（对齐 Windows 原生桌面）\n"
         L"  · Ctrl+Alt+Space 速览：把桌面栅栏临时提到所有窗口之上，再按一次 / Esc / 双击打开文件后收回\n\n"
         L"桌面搜索框 / 本地搜索\n"
         L"  · 桌面上的搜索框点一下即可打开本地搜索；按住它可拖到桌面任意位置，松手记住位置\n"
@@ -628,7 +699,7 @@ static void ShowHelpBox()
 //     完成后「立即更新」→ 新 exe 的 --apply-update 等旧进程退出、覆盖、重启
 //   · 官网：https://autoaiai.com/wallmotion/
 //   · 交流群：GitHub Issues（问题反馈与功能建议）
-static const wchar_t* kAppVersion  = L"1.2.0";
+static const wchar_t* kAppVersion  = L"1.2.1";
 static const wchar_t* kWmSiteUrl   = L"https://autoaiai.com/wallmotion/";
 static const wchar_t* kWmGroupUrl  = L"https://github.com/AutoAiAi/WallMotion/issues";
 // 更新源：GitHub Releases 为主（latest/download 自动指向最新版本），官网作为备用镜像
@@ -1890,7 +1961,7 @@ static HMENU BuildTrayMenu()
     AppendMenuW(tidyMenu, MF_STRING, IDM_RULE_MGR, L"管理自动归类规则…");
     AppendMenuW(tidyMenu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(tidyMenu, MF_STRING | (g.icons.IconsHidden() ? MF_CHECKED : 0), IDM_HIDE_ICONS,
-                L"隐藏桌面图标（双击空白切换）");
+                L"隐藏桌面图标");
     AppendMenuW(tidyMenu, MF_STRING, IDM_TIDY, L"整理桌面图标");
     AppendMenuW(tidyMenu, MF_STRING, IDM_RESCAN, L"刷新桌面图标");
     AppendMenuW(tidyMenu, MF_SEPARATOR, 0, nullptr);
@@ -4445,6 +4516,7 @@ static HWND FindDesktopListView();
 static bool LvReadItems(std::vector<std::wstring>& names, std::vector<POINT>* pts);
 static bool g_dragTestOnce = wcsstr(GetCommandLineW(), L"--drag-test") != nullptr;
 static bool g_lvProbeOnce = wcsstr(GetCommandLineW(), L"--lv-probe") != nullptr;
+static bool g_dumpItems = wcsstr(GetCommandLineW(), L"--dump-items") != nullptr;   // 调试：定时把自绘图标布局写进日志
 static bool g_tidySilent = false;   // 拖动框过程中实时跟随：不逐次写日志
 static bool ExplorerAutoArrangeOn();
 static bool ExplorerAutoArrangeBit();
@@ -4452,8 +4524,190 @@ static bool ExplorerAutoArrangeRecovering();
 static void GuardExplorerAutoArrange();   // 真桌面守护：拦截用户点 Windows「自动排列图标」
 static void SyncWindowsAutoArrange();     // 自绘桌面：镜像 Windows「自动排列图标」勾选状态
 
-// 把拖入的文件移动/复制到某个文件夹（同盘移动 / 跨盘或按住 Ctrl 复制，可撤销）
-static void DropFilesToFolder(const std::vector<std::wstring>& files, const std::wstring& folder)
+// ---------------------------------------------------------------- 标准 OLE 文件拖放
+// 自绘图标拖到资源管理器文件夹 / 其它程序窗口时，必须走 Windows 的 DoDragDrop：
+// 目标窗口以原生 IDropTarget 收 CF_HDROP，复制/移动光标、Ctrl/Shift、同名改名、进度和撤销
+// 全由系统处理，行为与原桌面一致。原来「识别窗口 + IShellWindows 反查 + SHFileOperation」
+// 的手工路径在 Win11 上经常反查不到目录、窗口层级误判，结果是静默吞掉拖拽（日志里
+// overOwn=1 consumed=0），用户表现就是「拖到文件夹里没反应」。桌面内部的图标整理仍走原逻辑。
+static CLIPFORMAT g_cfOlePreferredEffect = 0;
+
+class WallpaperEnumFmt : public IEnumFORMATETC
+{
+    ULONG m_ref = 1;
+    std::vector<FORMATETC> m_fmt;
+    ULONG m_pos = 0;
+public:
+    explicit WallpaperEnumFmt(const std::vector<FORMATETC>& v) : m_fmt(v) {}
+    virtual ~WallpaperEnumFmt() = default;
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IEnumFORMATETC) {
+            *ppv = static_cast<IEnumFORMATETC*>(this); AddRef(); return S_OK;
+        }
+        *ppv = nullptr; return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return (ULONG)InterlockedIncrement((volatile LONG*)&m_ref); }
+    STDMETHODIMP_(ULONG) Release() override {
+        ULONG r = (ULONG)InterlockedDecrement((volatile LONG*)&m_ref);
+        if (!r) delete this;
+        return r;
+    }
+    STDMETHODIMP Next(ULONG celt, FORMATETC* rgelt, ULONG* got) override {
+        ULONG n = 0;
+        while (n < celt && m_pos < m_fmt.size()) rgelt[n++] = m_fmt[m_pos++];
+        if (got) *got = n;
+        return n == celt ? S_OK : S_FALSE;
+    }
+    STDMETHODIMP Skip(ULONG celt) override {
+        m_pos += celt;
+        return m_pos <= m_fmt.size() ? S_OK : S_FALSE;
+    }
+    STDMETHODIMP Reset() override { m_pos = 0; return S_OK; }
+    STDMETHODIMP Clone(IEnumFORMATETC** out) override {
+        if (!out) return E_POINTER;
+        WallpaperEnumFmt* e = new WallpaperEnumFmt(m_fmt);
+        e->m_pos = m_pos;
+        *out = e;
+        return S_OK;
+    }
+};
+
+class WallpaperDataObj : public IDataObject
+{
+    ULONG m_ref = 1;
+    std::vector<std::wstring> m_files;
+    std::vector<FORMATETC> m_fmt;
+
+    HGLOBAL MakeHDrop() const
+    {
+        SIZE_T bytes = sizeof(DROPFILES);
+        for (const auto& f : m_files) bytes += (f.size() + 1) * sizeof(wchar_t);
+        bytes += sizeof(wchar_t);                       // 双 NUL 结尾
+        HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
+        if (!h) return nullptr;
+        DROPFILES* df = (DROPFILES*)GlobalLock(h);
+        df->pFiles = sizeof(DROPFILES);
+        df->fWide  = TRUE;
+        df->fNC    = FALSE;
+        df->pt.x = df->pt.y = 0;
+        wchar_t* p = (wchar_t*)((BYTE*)df + df->pFiles);
+        for (const auto& f : m_files) {
+            memcpy(p, f.c_str(), (f.size() + 1) * sizeof(wchar_t));
+            p += f.size() + 1;
+        }
+        *p = 0;
+        GlobalUnlock(h);
+        return h;
+    }
+public:
+    virtual ~WallpaperDataObj() = default;
+    explicit WallpaperDataObj(const std::vector<std::wstring>& files) : m_files(files)
+    {
+        // 只提供 CF_HDROP。不要塞 Preferred Dropeffect：源在桌面、目标文件夹可能是
+        // 同盘/跨盘，我们无从预知；让目标（资源管理器）按源路径和按键自己决定
+        // 复制还是移动，行为才和原生桌面一致（实测强塞 MOVE 会把跨盘拖动也变成移动）。
+        FORMATETC f1 = { CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+        m_fmt.push_back(f1);
+    }
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IDataObject) {
+            *ppv = static_cast<IDataObject*>(this); AddRef(); return S_OK;
+        }
+        *ppv = nullptr; return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return (ULONG)InterlockedIncrement((volatile LONG*)&m_ref); }
+    STDMETHODIMP_(ULONG) Release() override {
+        ULONG r = (ULONG)InterlockedDecrement((volatile LONG*)&m_ref);
+        if (!r) delete this;
+        return r;
+    }
+    STDMETHODIMP GetData(FORMATETC* pfe, STGMEDIUM* pmed) override {
+        if (!pfe || !pmed) return E_POINTER;
+        ZeroMemory(pmed, sizeof(*pmed));
+        if (pfe->cfFormat == CF_HDROP && (pfe->tymed & TYMED_HGLOBAL)) {
+            HGLOBAL h = MakeHDrop();
+            if (!h) return E_OUTOFMEMORY;
+            pmed->tymed = TYMED_HGLOBAL; pmed->hGlobal = h; pmed->pUnkForRelease = nullptr;
+            return S_OK;
+        }
+        return DV_E_FORMATETC;
+    }
+    STDMETHODIMP GetDataHere(FORMATETC*, STGMEDIUM*) override { return E_NOTIMPL; }
+    STDMETHODIMP QueryGetData(FORMATETC* pfe) override {
+        if (!pfe) return E_POINTER;
+        if (!(pfe->tymed & TYMED_HGLOBAL) || pfe->dwAspect != DVASPECT_CONTENT) return DV_E_FORMATETC;
+        if (pfe->cfFormat == CF_HDROP) return S_OK;
+        return DV_E_FORMATETC;
+    }
+    STDMETHODIMP GetCanonicalFormatEtc(FORMATETC* in, FORMATETC* out) override {
+        if (!in || !out) return E_POINTER;
+        *out = *in; out->ptd = nullptr;
+        return DATA_S_SAMEFORMATETC;
+    }
+    STDMETHODIMP SetData(FORMATETC*, STGMEDIUM*, BOOL) override { return E_NOTIMPL; }
+    STDMETHODIMP EnumFormatEtc(DWORD dir, IEnumFORMATETC** out) override {
+        if (!out) return E_POINTER;
+        if (dir != DATADIR_GET) return E_NOTIMPL;
+        *out = new WallpaperEnumFmt(m_fmt);
+        return S_OK;
+    }
+    STDMETHODIMP DAdvise(FORMATETC*, DWORD, IAdviseSink*, DWORD*) override { return OLE_E_ADVISENOTSUPPORTED; }
+    STDMETHODIMP DUnadvise(DWORD) override { return OLE_E_ADVISENOTSUPPORTED; }
+    STDMETHODIMP EnumDAdvise(IEnumSTATDATA**) override { return OLE_E_ADVISENOTSUPPORTED; }
+};
+
+class WallpaperDropSrc : public IDropSource
+{
+    ULONG m_ref = 1;
+public:
+    virtual ~WallpaperDropSrc() = default;
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IDropSource) {
+            *ppv = static_cast<IDropSource*>(this); AddRef(); return S_OK;
+        }
+        *ppv = nullptr; return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return (ULONG)InterlockedIncrement((volatile LONG*)&m_ref); }
+    STDMETHODIMP_(ULONG) Release() override {
+        ULONG r = (ULONG)InterlockedDecrement((volatile LONG*)&m_ref);
+        if (!r) delete this;
+        return r;
+    }
+    STDMETHODIMP QueryContinueDrag(BOOL escape, DWORD keys) override {
+        if (escape) return DRAGDROP_S_CANCEL;
+        if (!(keys & MK_LBUTTON)) return DRAGDROP_S_DROP;
+        return S_OK;
+    }
+    STDMETHODIMP GiveFeedback(DWORD) override { return DRAGDROP_S_USEDEFAULTCURSORS; }
+};
+
+// 阻塞直到用户松手 / Esc。返回 DoDragDrop 的 HRESULT，eff 为最终效果。
+static HRESULT DoOleFileDrag(const std::vector<std::wstring>& files, DWORD* eff)
+{
+    if (!eff) return E_POINTER;
+    *eff = DROPEFFECT_NONE;
+    if (files.empty()) return E_INVALIDARG;
+    // DoDragDrop 需要 OLE 库初始化（CoInitializeEx 只初始化 COM，不初始化 OLE 拖放服务）。
+    HRESULT co = OleInitialize(nullptr);
+    WallpaperDataObj* data = new WallpaperDataObj(files);
+    WallpaperDropSrc* src  = new WallpaperDropSrc();
+    DWORD e = DROPEFFECT_NONE;
+    HRESULT hr = DoDragDrop(data, src, DROPEFFECT_COPY | DROPEFFECT_MOVE, &e);
+    data->Release();
+    src->Release();
+    if (co == S_OK) OleUninitialize();
+    *eff = e;
+    return hr;
+}
+
+// 投放方式：和 Windows 原生桌面一致 —— 同盘移动、跨盘复制、按住 Ctrl 复制、按住 Shift 移动
+enum DropMode { DROP_AUTO = 0, DROP_COPY = 1, DROP_MOVE = 2 };
+
+// 把拖入的文件移动/复制到某个文件夹（可撤销；同名文件自动改名不覆盖）
+static void DropFilesToFolder(const std::vector<std::wstring>& files, const std::wstring& folder, int mode = DROP_AUTO)
 {
     if (files.empty() || folder.empty()) return;
     wchar_t dstRoot[MAX_PATH] = {};
@@ -4471,14 +4725,17 @@ static void DropFilesToFolder(const std::vector<std::wstring>& files, const std:
     std::wstring to = folder;
     to.push_back(0);
     to.push_back(0);
-    const bool copyMode = !sameDrive || (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    bool copyMode = !sameDrive || (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    if (mode == DROP_COPY) copyMode = true;
+    else if (mode == DROP_MOVE) copyMode = false;
     SHFILEOPSTRUCTW op = {};
     op.hwnd = g.hwnd;
     op.wFunc = copyMode ? FO_COPY : FO_MOVE;
     op.pFrom = from.c_str();
     op.pTo = to.c_str();
-    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_RENAMEONCOLLISION;
     SHFileOperationW(&op);
+    LogA(copyMode ? "drop: copy files -> folder" : "drop: move files -> folder");
 }
 
 // 解析 .lnk 快捷方式的目标程序
@@ -4505,30 +4762,173 @@ static bool ResolveLnkTarget(const std::wstring& lnk, std::wstring& target)
 }
 
 // 文件拖到图标上：和 Windows 原版桌面一样，用该图标对应的程序打开被拖入的文件
-static bool OpenFilesWithIcon(const std::wstring& iconPath, const std::vector<std::wstring>& files)
+static bool OpenFilesWithIcon(const std::wstring& iconPath, const std::vector<std::wstring>& files,
+                              bool* movedOut = nullptr, int mode = DROP_AUTO)
 {
+    if (movedOut) *movedOut = false;
     if (iconPath.empty() || files.empty()) return false;
     const DWORD attr = GetFileAttributesW(iconPath.c_str());
     if (attr == INVALID_FILE_ATTRIBUTES) return false;
     if (attr & FILE_ATTRIBUTE_DIRECTORY) {
-        DropFilesToFolder(files, iconPath);    // 拖到文件夹图标：移进/复制进这个文件夹
+        DropFilesToFolder(files, iconPath, mode);    // 拖到文件夹图标：同盘移动 / Ctrl 或跨盘复制
+        if (movedOut) *movedOut = true;
         return true;
     }
     std::wstring app = iconPath;
+    std::wstring ext;
     const size_t dot = iconPath.find_last_of(L'.');
-    if (dot != std::wstring::npos && _wcsicmp(iconPath.c_str() + dot, L".lnk") == 0) {
+    if (dot != std::wstring::npos && dot + 1 < iconPath.size()) {
+        ext = iconPath.substr(dot + 1);
+        for (wchar_t& c : ext) c = (wchar_t)towlower(c);
+    }
+    if (ext == L"lnk") {
         std::wstring tgt;
-        if (ResolveLnkTarget(iconPath, tgt)) app = tgt;
+        if (!ResolveLnkTarget(iconPath, tgt) || tgt.empty()) return false;
+        const DWORD ta = GetFileAttributesW(tgt.c_str());
+        if (ta != INVALID_FILE_ATTRIBUTES && (ta & FILE_ATTRIBUTE_DIRECTORY)) {
+            DropFilesToFolder(files, tgt, mode);   // 文件夹快捷方式：同上
+            if (movedOut) *movedOut = true;
+            return true;
+        }
+        app = tgt;
+    } else if (ext != L"exe" && ext != L"com" && ext != L"bat" && ext != L"cmd") {
+        return false;                          // 拖到普通文件 / 文档图标上不算「用软件打开」
     }
-    std::wstring args;
+    EnqueueOpenFilesAsync(app, files);         // 后台线程启动，别卡住桌面渲染
+    return true;
+}
+
+static std::wstring LowerPathKey(std::wstring s)
+{
+    for (wchar_t& c : s) c = (wchar_t)towlower(c);
+    while (s.size() > 1 && (s.back() == L'\\' || s.back() == L'/')) s.pop_back();
+    return s;
+}
+
+// child 是否等于 parent，或位于 parent 目录之内
+static bool PathIsSameOrInside(const std::wstring& child, const std::wstring& parent)
+{
+    const std::wstring c = LowerPathKey(child), p = LowerPathKey(parent);
+    if (c.empty() || p.empty()) return false;
+    if (c == p) return true;
+    return c.size() > p.size() && c.compare(0, p.size(), p) == 0 &&
+           (c[p.size()] == L'\\' || c[p.size()] == L'/');
+}
+
+// 取窗口所属进程的可执行文件路径（拿不到返回空）
+static std::wstring WindowProcessExe(HWND hwnd)
+{
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (!pid || pid == GetCurrentProcessId()) return std::wstring();
+    HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!hp) return std::wstring();
+    wchar_t buf[MAX_PATH * 4] = {};
+    DWORD len = MAX_PATH * 4;
+    std::wstring out;
+    if (QueryFullProcessImageNameW(hp, 0, buf, &len)) out = buf;
+    CloseHandle(hp);
+    return out;
+}
+
+// 资源管理器文件夹窗口当前打开的目录（任务栏 / 虚拟文件夹拿不到，返回空）
+static std::wstring ExplorerWindowFolder(HWND root)
+{
+    std::wstring out;
+    if (!root) return out;
+    IShellWindows* windows = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_ALL,
+                                IID_IShellWindows, (void**)&windows)) || !windows) return out;
+    long cnt = 0;
+    if (SUCCEEDED(windows->get_Count(&cnt)) && cnt > 0) {
+        for (long i = 0; i < cnt && out.empty(); ++i) {
+            VARIANT vi; VariantInit(&vi); vi.vt = VT_I4; vi.lVal = i;
+            IDispatch* disp = nullptr;
+            if (FAILED(windows->Item(vi, &disp)) || !disp) continue;
+            IWebBrowser2* wb = nullptr;
+            if (SUCCEEDED(disp->QueryInterface(IID_IWebBrowser2, (void**)&wb)) && wb) {
+                SHANDLE_PTR hw = 0;
+                if (SUCCEEDED(wb->get_HWND(&hw)) && hw) {
+                    const HWND h = (HWND)hw;
+                    if (h == root || GetAncestor(h, GA_ROOT) == root) {
+                        BSTR url = nullptr;
+                        if (SUCCEEDED(wb->get_LocationURL(&url)) && url) {
+                            wchar_t buf[MAX_PATH * 4] = {};
+                            DWORD len = MAX_PATH * 4;
+                            if (SUCCEEDED(PathCreateFromUrlW(url, buf, &len, 0)) && buf[0]) out = buf;
+                            SysFreeString(url);
+                        }
+                    }
+                }
+                wb->Release();
+            }
+            disp->Release();
+        }
+    }
+    windows->Release();
+    return out;
+}
+
+// 把拖拽的桌面文件放进目标文件夹（同盘移动 / 跨盘或 Ctrl 复制）；全部被跳过返回 false
+static bool DropDraggedFilesInto(const std::vector<std::wstring>& files, const std::wstring& folder, int mode = DROP_AUTO)
+{
+    if (files.empty() || folder.empty()) return false;
+    const DWORD fa = GetFileAttributesW(folder.c_str());
+    if (fa == INVALID_FILE_ATTRIBUTES || !(fa & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    std::vector<std::wstring> move;
     for (const auto& f : files) {
-        if (!args.empty()) args += L' ';
-        args += L'"';
-        args += f;
-        args += L'"';
+        if (f.empty()) continue;
+        if (PathIsSameOrInside(folder, f)) continue;         // 把文件夹拖进它自己 / 子目录：跳过
+        const size_t sl = f.find_last_of(L"\\/");
+        const std::wstring parent = (sl == std::wstring::npos) ? std::wstring() : f.substr(0, sl);
+        if (LowerPathKey(parent) == LowerPathKey(folder)) continue;   // 已经在这个文件夹里
+        move.push_back(f);
     }
-    const HINSTANCE r = ShellExecuteW(nullptr, L"open", app.c_str(), args.c_str(), nullptr, SW_SHOWNORMAL);
-    return (INT_PTR)r > 32;
+    if (move.empty()) return false;
+    DropFilesToFolder(move, folder, mode);
+    return true;
+}
+
+// 拖到别的程序窗口上松手：Explorer 文件夹窗口 = 移进该文件夹；普通软件窗口 = 用该软件打开文件。
+// 返回 true 表示已处理（movedIntoFolder 区分是移入文件夹还是交给软件打开）；false 表示这个窗口不认，松手作废。
+static bool DropFilesOnExternalWindow(HWND root, HWND at, const std::vector<std::wstring>& files,
+                                      bool& movedIntoFolder, int mode = DROP_AUTO)
+{
+    movedIntoFolder = false;
+    if (!root || files.empty()) return false;
+    wchar_t cls[64] = {};
+    GetClassNameW(root, cls, 63);
+    const std::wstring exe = WindowProcessExe(root);
+    const wchar_t* base = exe.empty() ? L"" : PathFindFileNameW(exe.c_str());
+
+    // 资源管理器（文件夹窗口 / 桌面 / 任务栏）：只有文件夹窗口能移进去，其余不处理
+    const bool isExplorer = _wcsicmp(base, L"explorer.exe") == 0;
+    if (isExplorer || !wcscmp(cls, L"CabinetWClass") || !wcscmp(cls, L"ExploreWClass")) {
+        const std::wstring folder = ExplorerWindowFolder(root);
+        if (folder.empty()) return false;
+        if (!DropDraggedFilesInto(files, folder, mode)) return false;
+        movedIntoFolder = true;
+        {
+            char b[512] = {};
+            WideCharToMultiByte(CP_UTF8, 0, folder.c_str(), -1, b, sizeof(b), nullptr, nullptr);
+            char lb[640];
+            snprintf(lb, sizeof(lb), "drop -> %s explorer folder: %s", mode == DROP_COPY ? "copy into" : "move into", b);
+            LogA(lb);
+        }
+        return true;
+    }
+    if (exe.empty() || _wcsicmp(base, L"ApplicationFrameHost.exe") == 0 || _wcsicmp(base, L"ShellExperienceHost.exe") == 0) {
+        return false;     // 拿不到进程 / UWP 外壳窗口：没法「用这个软件打开」
+    }
+    {
+        char b[512] = {};
+        WideCharToMultiByte(CP_UTF8, 0, base, -1, b, sizeof(b), nullptr, nullptr);
+        char lb[640];
+        snprintf(lb, sizeof(lb), "drop -> open with app: %s (files=%d)", b, (int)files.size());
+        LogA(lb);
+    }
+    EnqueueOpenFilesAsync(exe, files);
+    return true;
 }
 
 // 在资源管理器的「桌面背景」右键菜单里挂一项「新建 3A 桌面格子」（走系统原版右键菜单）
@@ -4801,7 +5201,7 @@ static void UpdateChromeHotRects()
     if (!chrome::Hwnd()) return;
     chrome::ClearHotRects();
     if (g.cfg.nativeDesk && g.icons.Style() == 0) {
-    // 图标隐藏期间框也不可见：别再把框标题/缩放角设成热区，否则双击空白恢复时会被误拦
+    // 图标隐藏期间框也不可见：别再把框标题/缩放角设成热区，否则恢复显示时会被误拦
     if (!g.icons.IconsHidden()) {
     for (int i = 0; i < g.icons.FenceCount(); ++i) {
         RECT r = {};
@@ -4942,6 +5342,124 @@ static void UpdateMouse()
     g.overWallpaper = CursorOverWallpaper(g);
 }
 
+static bool DesktopOwnsForeground();     // 前向声明：定义在文件后段
+static bool DesktopContextMenuOpen();
+static bool OtherAppForeground();
+
+// ---------------------------------------------------------------- 桌面文件剪贴板（Ctrl+C / Ctrl+X / Ctrl+V）
+// 与 Windows 资源管理器互通：写标准 CF_HDROP + "Preferred Dropeffect"，
+// 这样在桌面 Ctrl+C 的文件能直接在资源管理器里 Ctrl+V，反之亦然。
+static UINT g_cfDropEffect = 0;   // RegisterClipboardFormat 结果，按需初始化
+
+// 把一组文件路径写到剪贴板。cut=true 表示剪切（DROPEFFECT_MOVE），false 复制（COPY）。
+static void DesktopCopyPathsToClipboard(const std::vector<std::wstring>& paths, bool cut)
+{
+    if (paths.empty()) return;
+    if (!g_cfDropEffect) g_cfDropEffect = RegisterClipboardFormatW(L"Preferred Dropeffect");
+    if (!OpenClipboard(nullptr)) return;
+    EmptyClipboard();
+
+    // DROPFILES：pFiles 后紧跟双 \\0 结尾的宽字符路径列表
+    size_t bytes = sizeof(DROPFILES);
+    for (const auto& p : paths) bytes += (p.size() + 1) * sizeof(wchar_t);
+    bytes += sizeof(wchar_t);   // 结尾额外一个 \\0
+    HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (hg) {
+        DROPFILES* df = (DROPFILES*)GlobalLock(hg);
+        ZeroMemory(df, sizeof(DROPFILES));
+        df->pFiles = sizeof(DROPFILES);
+        df->fWide = TRUE;
+        wchar_t* dst = (wchar_t*)((BYTE*)df + df->pFiles);
+        for (const auto& p : paths) {
+            memcpy(dst, p.c_str(), (p.size() + 1) * sizeof(wchar_t));
+            dst += p.size() + 1;
+        }
+        *dst = 0;
+        GlobalUnlock(hg);
+        SetClipboardData(CF_HDROP, hg);   // 成功后系统接管 hg
+    }
+    HGLOBAL hEffect = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+    if (hEffect) {
+        DWORD* e = (DWORD*)GlobalLock(hEffect);
+        *e = cut ? 2 /*DROPEFFECT_MOVE*/ : 1 /*DROPEFFECT_COPY*/;
+        GlobalUnlock(hEffect);
+        SetClipboardData(g_cfDropEffect, hEffect);
+    }
+    CloseClipboard();
+    char lb[128];
+    sprintf_s(lb, sizeof(lb), "desktop clipboard: %s %d item(s)", cut ? "cut" : "copy", (int)paths.size());
+    LogA(lb);
+}
+
+// 从剪贴板读回文件路径与剪切/复制标志
+static bool DesktopReadClipboard(std::vector<std::wstring>& paths, bool& cut)
+{
+    paths.clear();
+    cut = false;
+    if (!OpenClipboard(nullptr)) return false;
+    HANDLE h = GetClipboardData(CF_HDROP);
+    if (h) {
+        HDROP hd = (HDROP)GlobalLock(h);
+        UINT n = DragQueryFileW(hd, 0xFFFFFFFF, nullptr, 0);
+        for (UINT i = 0; i < n; ++i) {
+            UINT len = DragQueryFileW(hd, i, nullptr, 0);
+            std::wstring buf(len + 1, L'\0');
+            DragQueryFileW(hd, i, &buf[0], len + 1);
+            buf.resize(len);
+            paths.push_back(buf);
+        }
+        GlobalUnlock(h);
+    }
+    if (g_cfDropEffect) {
+        HANDLE he = GetClipboardData(g_cfDropEffect);
+        if (he) {
+            DWORD* e = (DWORD*)GlobalLock(he);
+            if (e) cut = ((*e & 2) != 0);
+            GlobalUnlock(he);
+        }
+    }
+    CloseClipboard();
+    return !paths.empty();
+}
+
+// 把剪贴板里的文件复制/移动到用户桌面。同名自动改名，可撤销。
+static void DesktopPasteToDesktop(const std::vector<std::wstring>& paths, bool cut)
+{
+    if (paths.empty()) return;
+    PWSTR desk = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desk)) || !desk) return;
+    std::wstring dest = desk;
+    CoTaskMemFree(desk);
+
+    std::vector<wchar_t> from, to;
+    for (const auto& p : paths) {
+        from.insert(from.end(), p.begin(), p.end());
+        from.push_back(L'\0');
+    }
+    from.push_back(L'\0');
+    to.insert(to.end(), dest.begin(), dest.end());
+    to.push_back(L'\0');
+    to.push_back(L'\0');
+
+    SHFILEOPSTRUCTW op = {};
+    op.hwnd = g.hwnd;
+    op.wFunc = cut ? FO_MOVE : FO_COPY;
+    op.pFrom = from.data();
+    op.pTo = to.data();
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT |
+                FOF_RENAMEONCOLLISION;   // 同名自动改名，绝不覆盖
+    int r = SHFileOperationW(&op);
+    char lb[160];
+    sprintf_s(lb, sizeof(lb), "desktop paste: %s %d item(s) rc=%d", cut ? "move" : "copy", (int)paths.size(), r);
+    LogA(lb);
+    // 若本程序持有剪贴板的剪切，粘贴后清空剪贴板（对齐原生：剪切粘贴一次即失效）
+    if (cut) {
+        if (OpenClipboard(nullptr)) { EmptyClipboard(); CloseClipboard(); }
+    }
+    // 触发桌面图标重建与重绘（轻量）
+    if (g.renderer.Device()) g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
+}
+
 static void HandleHotkeys()
 {
     if (wpgal::IsOpen() && !wpgal::IsMinimized()) {   // 面板展开：只响应 Esc / 退出热键
@@ -4974,6 +5492,59 @@ static void HandleHotkeys()
         !g.icons.DockDragActive() && g.icons.SelectedCount() > 0) {
         const int nd = g.icons.DeleteSelected();
         if (nd > 0) LogA("desktop delete (Delete key)");
+    }
+
+    // Ctrl+C / Ctrl+X / Ctrl+V：复制 / 剪切 / 粘贴桌面文件（与 Windows 原生桌面一致）。
+    // 门槛比方向键导航宽松：只要在自绘桌面、光标在桌面上、没有菜单/重命名/Launchpad 就响应，
+    // 不额外要求 DesktopOwnsForeground（覆盖层窗口 NOACTIVATE，前台未必是 Progman）。
+    if (!g.icons.NativeDesktop() && g.overWallpaper && !g.icons.LaunchpadOpen() &&
+        !g.icons.DockDragActive() && !DesktopContextMenuOpen() && !g_irEdit && !wpgal::IsPanelActive()) {
+        const bool ctrl = g.keyNow[VK_CONTROL] || g.keyNow[VK_LCONTROL] || g.keyNow[VK_RCONTROL];
+        if (ctrl && KeyPressed('C')) {
+            DesktopCopyPathsToClipboard(g.icons.SelectedPaths(), false);
+        } else if (ctrl && KeyPressed('X')) {
+            DesktopCopyPathsToClipboard(g.icons.SelectedPaths(), true);
+        } else if (ctrl && KeyPressed('V')) {
+            std::vector<std::wstring> files;
+            bool cut = false;
+            if (DesktopReadClipboard(files, cut)) DesktopPasteToDesktop(files, cut);
+        }
+    }
+
+    // ---- 桌面键盘导航（对齐 Windows 原生桌面）：方向键 / Ctrl+A / Enter / 首字母跳转。
+    // 只在「自绘桌面 + 桌面拥有前台 + 无 Launchpad/浮条/重命名」时才响应，
+    // 避免方向键/字母键被浏览器等应用使用时误触发桌面选中。
+    if (!g.icons.NativeDesktop() && !g.icons.LaunchpadOpen() &&
+        !wpgal::IsPanelActive() && !g_peek && !OtherAppForeground() &&
+        !DesktopContextMenuOpen() && !g_irEdit) {
+        const bool shift = g.keyNow[VK_SHIFT] || g.keyNow[VK_LSHIFT] || g.keyNow[VK_RSHIFT];
+        const bool ctrl  = g.keyNow[VK_CONTROL] || g.keyNow[VK_LCONTROL] || g.keyNow[VK_RCONTROL];
+
+        if (KeyPressed(VK_LEFT))       g.icons.NavNext(0, shift);
+        else if (KeyPressed(VK_UP))    g.icons.NavNext(2, shift);
+        else if (KeyPressed(VK_RIGHT)) g.icons.NavNext(1, shift);
+        else if (KeyPressed(VK_DOWN))  g.icons.NavNext(3, shift);
+        else if (ctrl && KeyPressed('A')) {
+            g.icons.NavSelectAll();
+            LogA("desktop nav: Ctrl+A select all");
+        } else if (KeyPressed(VK_RETURN)) {
+            const int op = g.icons.NavOpenFocus();
+            if (op >= 0) {
+                char lb[96]; sprintf(lb, "desktop nav: Enter open idx=%d", op); LogA(lb);
+                if (g_peek) TogglePeek(false);
+            }
+        } else if (!ctrl && !shift) {
+            // 首字母跳转：单个字母键（配色数字键 1-9 由下面的循环处理，不冲突）
+            for (int c = (int)'A'; c <= (int)'Z'; ++c) {
+                if (KeyPressed(c)) {
+                    const int jumped = g.icons.NavByInitial((wchar_t)c, false);
+                    if (jumped >= 0) {
+                        char lb[96]; sprintf(lb, "desktop nav: initial %c -> idx=%d", (char)c, jumped); LogA(lb);
+                    }
+                    break;
+                }
+            }
+        }
     }
 
     for (int i = 0; i < kPaletteCount; ++i) {
@@ -5096,17 +5667,18 @@ static void SaveWindowShot(const std::wstring& path)
 static volatile LONG g_wheelAccum = 0;
 static volatile LONG g_hookClicks = 0;
 static volatile LONG g_hookClickX = 0, g_hookClickY = 0;
-static volatile LONG g_dblClicks = 0;          // 桌面空白处「双击」次数（屏幕坐标在下两个变量里）
-static volatile LONG g_dblClickX = 0, g_dblClickY = 0;
+static volatile LONG g_hookDownTick = 0;   // 钩子收到按下时的系统 tick（ms->time），用于双击判定与统计
+static volatile LONG64 g_hookDownQpcUs = 0; // 钩子收到按下时的 QPC（微秒），用于亚毫秒延迟统计
 // 左键按住 / 拖动状态（只观察，给“拖真图标到框上高亮”和“拖动期间暂停归属同步”用）
 static volatile LONG g_lbDown = 0;             // 左键按下中
 static volatile LONG g_lbDrag = 0;             // 按下后移动超过阈值 → 视为拖拽中
 static volatile LONG g_lbDownX = 0, g_lbDownY = 0;   // 按下点（屏幕坐标）
 static volatile LONG g_lbCurX = 0, g_lbCurY = 0;     // 当前光标（屏幕坐标）
+static volatile LONG g_dropCtrl = 0, g_dropShift = 0;   // 松手瞬间是否按着 Ctrl / Shift（决定复制还是移动）
 static HHOOK g_wheelHook = nullptr;
 static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp);
 
-// ---------------------------------------------------------------- 双击桌面空白：隐藏 / 显示全部图标（Fences 经典交互）
+// ---------------------------------------------------------------- 隐藏 / 显示全部图标（由右键菜单「隐藏桌面图标」切换）
 static void ApplyDesktopIconsHidden(bool hide)
 {
     g.icons.SetIconsHidden(hide);
@@ -5120,7 +5692,7 @@ static void ApplyDesktopIconsHidden(bool hide)
             g_realLvHiddenByUs = true;
         }
     }
-    LogA(hide ? "desktop: icons hidden (double-click blank)" : "desktop: icons shown (double-click blank)");
+    LogA(hide ? "desktop: icons hidden (menu)" : "desktop: icons shown (menu)");
 }
 
 // 点是否落在某个真桌面图标格上（explorer 图标比图标格小，按整格算更宽容、避免双击到图标边缘误触发）
@@ -5141,40 +5713,24 @@ static bool PointOnRealDesktopIcon(int sx, int sy)
     return false;
 }
 
-static void TryToggleDesktopIconsHidden(int sx, int sy)
+// 输入唤醒：低级钩子收到离散输入时 SetEvent，主循环在等待帧预算/空闲时立刻醒来处理，
+// 不再睡满一个帧周期（原来空闲 30fps 下点击最多要等 33ms 才被轮询到）。
+static HANDLE g_uiWakeEv = nullptr;
+static volatile LONG g_loopIdle = 0;      // 主循环处于空闲等待（此时鼠标移动也唤醒它切到交互帧率）
+static inline void WakeUi() { if (g_uiWakeEv) SetEvent(g_uiWakeEv); }
+
+static LRESULT CALLBACK WakeKeyProc(int code, WPARAM wp, LPARAM lp)
 {
-    if (wpgal::IsPanelActive()) return;
-    if (g.icons.Style() != 0) { LogA("dbl: skip (not win style)"); return; }
-    if (g.icons.LaunchpadOpen()) return;
-    // 前台必须是桌面（Progman / WorkerW）或我们自己的窗口；别的程序在前台时不理会
-    HWND fg = GetForegroundWindow();
-    if (fg && fg != g.hwnd && fg != g.trayHost) {
-        wchar_t cls[64] = {};
-        GetClassNameW(fg, cls, 64);
-        if (wcscmp(cls, L"Progman") && wcscmp(cls, L"WorkerW") && wcscmp(cls, L"SHELLDLL_DefView") &&
-            wcscmp(cls, L"Shell_TrayWnd") && wcscmp(cls, L"Shell_SecondaryTrayWnd") &&
-            wcscmp(cls, L"WallMotionChrome")) {   // 任务栏/桌面壳/我们的 Chrome 层都算"在桌面上"，点是否在任务栏另由坐标判断
-            char b[128]; sprintf(b, "dbl: skip fg=%ls", cls); LogA(b);
-            return;
+    if (code == HC_ACTION && (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN)) {
+        const KBDLLHOOKSTRUCT* k = (const KBDLLHOOKSTRUCT*)lp;
+        // F2/F3/F4/F8/F9 等桌面热键随时唤醒；空闲时任何按键也唤醒（PollKeys 只看这一小撮键）
+        if (k->vkCode == VK_F2 || k->vkCode == VK_F3 || k->vkCode == VK_F4 ||
+            k->vkCode == VK_F8 || k->vkCode == VK_F9 || g_loopIdle) {
+            InterlockedIncrement(&g_wkKey);
+            WakeUi();
         }
     }
-    // 任务栏 / Dock / 搜索框 / 框标题、按钮、缩放角 / 框内区域 上都不触发
-    RECT wa = {};
-    if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0) && wa.bottom > wa.top) {
-        if (sy >= wa.bottom || sy < wa.top || sx < wa.left || sx >= wa.right) { LogA("dbl: skip outside workarea"); return; }
-    }
-    const float fx = (float)sx, fy = (float)sy;
-    if (g.icons.DockOn() && g.icons.DockArea(fx, fy)) return;
-    if (g.icons.SearchBoxOn() && g.icons.SearchBoxHitTest(fx, fy)) return;
-    if (!g.icons.IconsHidden()) {
-        if (g.icons.FenceAt(fx, fy) >= 0) { LogA("dbl: skip on fence"); return; }
-        if (g.icons.FenceButtonAt(fx, fy) >= 0) return;
-        if (g.icons.FenceCornerAt(fx, fy) >= 0) return;
-        if (g.cfg.nativeDesk) {
-            if (PointOnRealDesktopIcon(sx, sy)) { LogA("dbl: skip on icon"); return; }
-        } else if (g.icons.HitTest(fx, fy) >= 0) { LogA("dbl: skip on icon"); return; }
-    }
-    ApplyDesktopIconsHidden(!g.icons.IconsHidden());
+    return CallNextHookEx(nullptr, code, wp, lp);
 }
 
 static DWORD WINAPI MouseHookThread(LPVOID)
@@ -5183,11 +5739,13 @@ static DWORD WINAPI MouseHookThread(LPVOID)
     // 主线程再忙也不会拖慢系统鼠标/桌面操作。
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     g_wheelHook = SetWindowsHookExW(WH_MOUSE_LL, WheelHookProc, nullptr, 0);
+    HHOOK wakeKeyHook = SetWindowsHookExW(WH_KEYBOARD_LL, WakeKeyProc, nullptr, 0);
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    if (wakeKeyHook) UnhookWindowsHookEx(wakeKeyHook);
     if (g_wheelHook) { UnhookWindowsHookEx(g_wheelHook); g_wheelHook = nullptr; }
     return 0;
 }
@@ -5198,10 +5756,14 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
         MSLLHOOKSTRUCT* ms = (MSLLHOOKSTRUCT*)lp;
         if (wp == WM_MOUSEWHEEL) {
             InterlockedExchangeAdd(&g_wheelAccum, GET_WHEEL_DELTA_WPARAM(ms->mouseData));
+            InterlockedIncrement(&g_wkOther);
+            WakeUi();
         } else if (wp == WM_LBUTTONDOWN || wp == WM_LBUTTONDBLCLK) {
             // 低帧率下轮询可能漏掉快速点击：用低级钩子记下点击坐标
             InterlockedExchange(&g_hookClickX, ms->pt.x);
             InterlockedExchange(&g_hookClickY, ms->pt.y);
+            InterlockedExchange(&g_hookDownTick, (LONG)ms->time);
+            InterlockedExchange64(&g_hookDownQpcUs, (LONG64)(PerfNowMs() * 1000.0));
             InterlockedIncrement(&g_hookClicks);
             InterlockedExchange(&g_lbDown, 1);
             InterlockedExchange(&g_lbDrag, 0);
@@ -5209,33 +5771,33 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
             InterlockedExchange(&g_lbDownY, ms->pt.y);
             InterlockedExchange(&g_lbCurX, ms->pt.x);
             InterlockedExchange(&g_lbCurY, ms->pt.y);
-            // 双击识别：两次左键按下间隔 ≤ 系统双击时间、位移 ≤ 6px（只观察，不吞事件，explorer 照常收到）
-            static DWORD lastDown = 0;
-            static LONG lastX = 0, lastY = 0;
-            const DWORD now = GetTickCount();
-            if (lastDown && now - lastDown <= GetDoubleClickTime() &&
-                labs(ms->pt.x - lastX) <= 6 && labs(ms->pt.y - lastY) <= 6) {
-                InterlockedExchange(&g_dblClickX, ms->pt.x);
-                InterlockedExchange(&g_dblClickY, ms->pt.y);
-                InterlockedIncrement(&g_dblClicks);
-                lastDown = 0;             // 三击不重复触发
-            } else {
-                lastDown = now;
-                lastX = ms->pt.x;
-                lastY = ms->pt.y;
-            }
+            InterlockedExchange(&g_dropCtrl, 0);
+            InterlockedExchange(&g_dropShift, 0);
+            InterlockedIncrement(&g_wkClick);
+            WakeUi();                         // 点击立即唤醒主循环，不等帧预算睡完
         } else if (wp == WM_MOUSEMOVE) {
             if (g_lbDown) {
                 InterlockedExchange(&g_lbCurX, ms->pt.x);
                 InterlockedExchange(&g_lbCurY, ms->pt.y);
                 if (!g_lbDrag && (labs(ms->pt.x - g_lbDownX) > 6 || labs(ms->pt.y - g_lbDownY) > 6))
                     InterlockedExchange(&g_lbDrag, 1);
+            } else if (g_loopIdle) {
+                InterlockedIncrement(&g_wkMove);
+                WakeUi();                     // 空闲时鼠标一动力刻切到交互帧率
             }
+        } else if (wp == WM_RBUTTONDOWN || wp == WM_RBUTTONUP || wp == WM_MBUTTONDOWN) {
+            InterlockedIncrement(&g_wkOther);
+            WakeUi();
         } else if (wp == WM_LBUTTONUP) {
             InterlockedExchange(&g_lbCurX, ms->pt.x);
             InterlockedExchange(&g_lbCurY, ms->pt.y);
+            // 松手瞬间的修饰键：主循环晚几帧处理松手也能拿到「按住 Ctrl 复制 / Shift 移动」
+            InterlockedExchange(&g_dropCtrl, (GetAsyncKeyState(VK_CONTROL) & 0x8000) ? 1 : 0);
+            InterlockedExchange(&g_dropShift, (GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 1 : 0);
             InterlockedExchange(&g_lbDown, 0);
             InterlockedExchange(&g_lbDrag, 0);
+            InterlockedIncrement(&g_wkClick);
+            WakeUi();                         // 松手立即处理：投放/打开/双击不等下一帧
         }
     }
     return CallNextHookEx(nullptr, code, wp, lp);
@@ -5330,8 +5892,80 @@ static void SoftDesktopRefresh(const char* why)
     g.icons.SyncCheck();
 }
 
-static void Frame(float dt)
+// ---------------------------------------------------------------- 刷新率 / 场景缓存 / 输入唤醒等待
+static int DisplayRefreshHz()
 {
+    static int cached = 0;
+    if (cached > 0) return cached;
+    DEVMODEW dm = {};
+    dm.dmSize = sizeof(dm);
+    int hz = 60;
+    if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency >= 30)
+        hz = (int)dm.dmDisplayFrequency;
+    if (hz < 30) hz = 60;
+    if (hz > 240) hz = 240;
+    cached = hz;
+    return cached;
+}
+
+static double g_lastSceneRenderMs = -1.0;   // 上次真正渲染场景的时间（PerfNowMs）
+static float  g_sceneDtAccum = 0.0f;        // 两次场景渲染之间累积的时间，交给场景 Update 保持动画速度
+static int    g_cacheSceneIdx = -1;
+static int    g_cacheW = 0, g_cacheH = 0;
+
+// 场景此刻是否该重新渲染：静态壁纸（图片 / 本机壁纸）缓存后每 2 秒复查一次（跟随系统壁纸变化）；
+// 动态壁纸按配置 fps 更新；尺寸/场景切换立即失效缓存。
+static bool SceneDueNow(double nowMs, bool& animated)
+{
+    Scene* sc = CurrentScene();
+    animated = sc ? sc->IsAnimated() : false;
+    if (g_cacheSceneIdx != g.sceneIndex || g_cacheW != g.width || g_cacheH != g.height) {
+        g_cacheSceneIdx = g.sceneIndex;
+        g_cacheW = g.width;
+        g_cacheH = g.height;
+        g.renderer.InvalidateSceneCache();
+        g_lastSceneRenderMs = -1.0;
+    }
+    if (!g.renderer.SceneCacheValid() || g_lastSceneRenderMs <= 0.0) return true;
+    const int fps = std::min(165, std::max(15, g.cfg.fps));
+    const double interval = animated ? (1000.0 / (double)fps) : 2000.0;
+    return (nowMs - g_lastSceneRenderMs) >= interval - 0.5;
+}
+
+// 高精度等待：睡满 seconds，或输入事件（点击/按键/空闲时鼠标移动）到达时立刻返回 true
+static bool WaitLoop(double seconds)
+{
+    if (seconds < 0.0005) seconds = 0.0005;
+    if (seconds > 0.2) seconds = 0.2;
+    HANDLE ev = g_uiWakeEv;
+    if (ev && WaitForSingleObject(ev, 0) == WAIT_OBJECT_0) return true;
+    static HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr,
+                                                  CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                                  TIMER_ALL_ACCESS);
+    HANDLE hs[2];
+    DWORD n = 0;
+    if (timer) {
+        LARGE_INTEGER due;
+        due.QuadPart = -(LONGLONG)(seconds * 10000000.0);
+        if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) hs[n++] = timer;
+    }
+    if (ev) hs[n++] = ev;
+    if (n == 0) { Sleep((DWORD)(seconds * 1000.0)); return false; }
+    const DWORD ms = (DWORD)(seconds * 1000.0) + 20;
+    const DWORD r = MsgWaitForMultipleObjectsEx(n, hs, ms, QS_ALLINPUT, 0);
+    if (ev && r == WAIT_OBJECT_0 + (n - 1)) return true;   // 事件在数组末尾
+    return false;
+}
+
+static void Frame(float dt, bool renderFrame)
+{
+    g_perfSceneMs = g_perfIconsMs = g_perfPresentMs = 0.0;
+    g_perfClickDetectMs = g_perfClickFullMs = -1.0;
+    g_clickDownMs = -1.0;
+    g_clickEvTick = 0;
+    g.renderer.ResetDrawCalls();
+    g_sceneDtAccum += dt;
+    if (g_sceneDtAccum > 0.25f) g_sceneDtAccum = 0.25f;
     UpdateMouse();
     GuardRealDesktopIconList();
     SyncChromeLayer();
@@ -5423,9 +6057,6 @@ static void Frame(float dt)
             g.icons.WheelAt((float)g.mousePos.x, (float)g.mousePos.y, (int)wd);
         }
     }
-    // 双击桌面空白 → 隐藏/显示全部图标与框（Fences 经典交互）
-    if (InterlockedExchange(&g_dblClicks, 0) > 0)
-        TryToggleDesktopIconsHidden((int)g_dblClickX, (int)g_dblClickY);
     // 桌面文件变化同步：每 2 秒比对一次桌面文件夹签名，有新文件/删除就自动重扫
     {
         static float s_syncT = 0.0f;
@@ -5535,6 +6166,33 @@ static void Frame(float dt)
             if (g.icons.NativeDesktop()) TidyRealDesktopIcons();
         }
     }
+    if (g_dumpItems) {
+        static float s_dumpT = -10.0f;
+        if (g.time - s_dumpT > 2.0f && !g.icons.Pending()) {
+            s_dumpT = g.time;
+            char b[1600];
+            for (int i = 0; i < g.icons.Count(); ++i) {
+                const std::wstring nm = g.icons.ItemName(i), pth = g.icons.ItemPath(i);
+                char n8[256] = {}, p8[1024] = {};
+                WideCharToMultiByte(CP_UTF8, 0, nm.c_str(), -1, n8, sizeof(n8), nullptr, nullptr);
+                WideCharToMultiByte(CP_UTF8, 0, pth.c_str(), -1, p8, sizeof(p8), nullptr, nullptr);
+                snprintf(b, sizeof(b), "dump item[%d] x=%.0f y=%.0f w=%d h=%d group=%d name=%s path=%s",
+                         i, g.icons.ItemX(i), g.icons.ItemY(i), g.icons.GridW(), g.icons.GridH(),
+                         g.icons.ItemGroup(i), n8, p8);
+                LogA(b);
+            }
+            for (int f = 0; f < g.icons.FenceCount(); ++f) {
+                RECT r = {};
+                g.icons.FenceRect(f, r);
+                char fn8[256] = {};
+                WideCharToMultiByte(CP_UTF8, 0, g.icons.FenceName(f).c_str(), -1, fn8, sizeof(fn8), nullptr, nullptr);
+                snprintf(b, sizeof(b), "dump fence[%d] (%ld,%ld)-(%ld,%ld) vis=%d portal=%d name=%s",
+                         f, r.left, r.top, r.right, r.bottom,
+                         g.icons.FenceVisible(f) ? 1 : 0, g.icons.FenceIsPortal(f) ? 1 : 0, fn8);
+                LogA(b);
+            }
+        }
+    }
 
     // 光标反馈：标题条 → 移动；右下角 → 缩放
     {
@@ -5568,6 +6226,15 @@ static void Frame(float dt)
     }
     g.mouseClicked = g.mouseDown && !g.mousePrev;
     if (InterlockedExchange(&g_hookClicks, 0) > 0) {
+        const LONG dtick = InterlockedCompareExchange(&g_hookDownTick, 0, 0);
+        g_clickEvTick = dtick ? (DWORD)dtick : GetTickCount();
+        const LONG64 qus = InterlockedCompareExchange64(&g_hookDownQpcUs, 0, 0);
+        if (qus > 0) {
+            g_clickDownMs = (double)qus / 1000.0;
+            g_perfClickDetectMs = PerfNowMs() - g_clickDownMs;
+        } else if (dtick) {
+            g_perfClickDetectMs = (double)(DWORD)((DWORD)GetTickCount() - (DWORD)dtick);
+        }
         POINT origin = { 0, 0 };
         ClientToScreen(g.hwnd, &origin);
         // 按下点单独记下来（命中测试 / 起拖偏移用按下位置），不能拿它当"当前光标"：
@@ -5647,6 +6314,7 @@ static void Frame(float dt)
             g.dragIdx = -1;
             g.fenceIdx = -1;
             g.fenceMode = 0;
+            g.ctrlClickDeselect = -1;
 
 
             if (g.icons.DockArea(px, py)) {
@@ -5700,16 +6368,27 @@ static void Frame(float dt)
                 } else {
                     const int hit = g.icons.HitTest(px, py);
                     if (hit >= 0) {
+                        // Ctrl+点击仍然可以起拖（和 Windows 原生桌面一致：Ctrl+拖 = 复制）。
+                        // 已选中的图标先不取消，等松手确认没拖动再取消选中；未选中的立刻加入选区，
+                        // 这样 Ctrl+拖动已有多选的一组会整组一起复制。
                         const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-                        if (ctrl) {
-                            // Ctrl+点击只切换选中，不开始拖动
-                            g.icons.ToggleSelection(hit);
-                            g.dragIdx = -1;
+                        const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                        if (shift) {
+                            // Shift+点击：从上一个锚点到 hit 的区间连选（对齐原生桌面）
+                            g.icons.NavRangeTo(hit);
+                            g.icons.SetKeyboardFocus(hit);   // NavRangeTo 内部保留锚点
+                        } else if (ctrl) {
+                            if (g.icons.IsSelected(hit)) g.ctrlClickDeselect = hit;
+                            else                         g.icons.ToggleSelection(hit);
+                            g.icons.SetKeyboardFocus(hit);
+                            g.icons.SetNavAnchor(hit);
                         } else {
                             if (!g.icons.IsSelected(hit)) g.icons.SelectOnly(hit);
-                            g.dragIdx = hit;
-                            g.icons.BeginDrag(hit, px, py);   // 多选时整组一起拖
+                            g.icons.SetKeyboardFocus(hit);
+                            g.icons.SetNavAnchor(hit);
                         }
+                        g.dragIdx = hit;
+                        g.icons.BeginDrag(hit, px, py);   // 多选时整组一起拖
                     } else {
                         g.icons.BeginMarquee(px, py);          // 空白处按下：开始框选
                     }
@@ -5791,6 +6470,50 @@ static void Frame(float dt)
             }
         }
 
+        // 拖出桌面到外部窗口：交给 Windows 标准 OLE 拖放，目标以原生 IDropTarget 接收 CF_HDROP。
+        // 桌面内部的图标整理 / 拖进格子仍走下面的原逻辑，两条路径互斥。
+        {
+            static int s_oleDragTried = 0, s_prevLbDown = 0;
+            if (!g_lbDown && s_prevLbDown) s_oleDragTried = 0;   // 新的一次按下，重置
+            s_prevLbDown = (int)g_lbDown;
+
+            // 注意：这里刻意不看 g_lbDrag / g_lbCurX —— 低级鼠标钩子在按键按下期间
+            // 可能收不到 WM_MOUSEMOVE（实测模拟拖动时 g_lbCur 一直停在按下点），
+            // 用主循环轮询的坐标 + ClientToScreen 判断目标窗口才可靠。
+            if (g.dragIdx >= 0 && !s_oleDragTried && g_lbDown) {
+                const int md = abs((int)mx - g.pressPos.x) + abs((int)my - g.pressPos.y);
+                if (md >= 8) {
+                    POINT opt = { (LONG)mx, (LONG)my };
+                    ClientToScreen(g.hwnd, &opt);
+                    HWND oh = WindowFromPoint(opt);
+                    HWND oroot = oh ? GetAncestor(oh, GA_ROOT) : nullptr;
+                    DWORD opid = 0;
+                    if (oroot) GetWindowThreadProcessId(oroot, &opid);
+                    const bool external = oroot && oroot != g.hwnd && oroot != g.trayHost &&
+                                          opid && opid != GetCurrentProcessId() &&
+                                          !IsShellDesktopWindow(oroot);
+                    if (external) {
+                        std::vector<std::wstring> oleFiles = g.icons.DraggedPaths();
+                        if (!oleFiles.empty()) {
+                            s_oleDragTried = 1;
+                            DWORD eff = DROPEFFECT_NONE;
+                            HRESULT hr = DoOleFileDrag(oleFiles, &eff);
+                            char ob[256];
+                            snprintf(ob, sizeof(ob), "ole dnd: hr=0x%08lx eff=%lu files=%zu",
+                                     (unsigned long)hr, (unsigned long)eff, oleFiles.size());
+                            LogA(ob);
+                            g.icons.CancelDrag();       // 图标回原位；文件已由系统搬走的话下一步重扫会消失
+                            g.dragIdx = -1;
+                            g.mouseDown = false;
+                            if (hr == DRAGDROP_S_DROP &&
+                                (eff & (DROPEFFECT_COPY | DROPEFFECT_MOVE)))
+                                g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
+                        }
+                    }
+                }
+            }
+        }
+
         if (g.dragIdx >= 0) {
             float dragX = mx, dragY = my;
             if (!g.mouseDown) {
@@ -5807,36 +6530,117 @@ static void Frame(float dt)
             if (!g.mouseDown) {
                 const int moved = abs((int)dragX - g.pressPos.x) + abs((int)dragY - g.pressPos.y);
                 const int idx = g.dragIdx;
+                // 松手点（屏幕坐标）以及光标底下是谁：桌面（我们 / explorer 桌面壳）还是别的软件窗口。
+                // 窗口可能盖着底下的自绘图标和整理框，所以必须先分辨这个，不能直接拿 wallpaper 坐标去命中测试。
+                LONG dsx = 0, dsy = 0;
+                if (g_lbCurX != 0 || g_lbCurY != 0) { dsx = (LONG)g_lbCurX; dsy = (LONG)g_lbCurY; }
+                else {
+                    POINT o = { 0, 0 };
+                    ClientToScreen(g.hwnd, &o);
+                    dsx = o.x + (LONG)dragX; dsy = o.y + (LONG)dragY;
+                }
+                POINT spt = { dsx, dsy };
+                HWND at = WindowFromPoint(spt);
+                HWND atRoot = at ? GetAncestor(at, GA_ROOT) : nullptr;
+                if (!atRoot) atRoot = at;
+                DWORD atPid = 0;
+                if (atRoot) GetWindowThreadProcessId(atRoot, &atPid);
+                const bool overOwn = !atRoot || atRoot == g.hwnd || atRoot == g.trayHost ||
+                                     atPid == GetCurrentProcessId() || IsShellDesktopWindow(atRoot);
+
+                // 松手瞬间的修饰键决定放进文件夹时是复制还是移动（同盘默认移动，跨盘默认复制）
+                int dropMode = DROP_AUTO;
+                if (g_dropCtrl)       dropMode = DROP_COPY;
+                else if (g_dropShift) dropMode = DROP_MOVE;
+
+                bool dropConsumed = false;    // 已由外部目标（软件 / 文件夹 / 图标）接管，不按整理框摆放
+                bool movedIntoFolder = false; // 文件已放进文件夹：要重扫桌面图标
+                if (!overOwn && moved >= 6) {
+                    // 拖到别的软件窗口上：Explorer 文件夹窗口 = 移进该文件夹；普通软件 = 用这个软件打开文件；
+                    // 不认识的窗口就松手回原位（和 Windows 桌面一致，不会悄悄归进被窗口盖住的整理框）。
+                    dropConsumed = true;
+                    std::vector<std::wstring> files = g.icons.DraggedPaths();
+                    if (!files.empty())
+                        DropFilesOnExternalWindow(atRoot, at, files, movedIntoFolder, dropMode);
+                }
+                if (!dropConsumed && overOwn && moved >= 6) {
+                    std::vector<std::wstring> files = g.icons.DraggedPaths();
+                    if (!files.empty()) {
+                        // 1) 落到另一个自绘图标上：文件夹 = 移进去；软件快捷方式 = 用这个软件打开
+                        const int hit = g.icons.HitTest(dragX, dragY, true);
+                        if (hit >= 0) {
+                            bool mv = false;
+                            if (OpenFilesWithIcon(g.icons.ItemPath(hit), files, &mv, dropMode)) {
+                                dropConsumed = true;
+                                movedIntoFolder = mv;
+                                if (mv)
+                                    LogA(dropMode == DROP_COPY ? "drop -> copy into desktop folder icon"
+                                                               : "drop -> move into desktop folder icon");
+                                else
+                                    LogA("drop -> open with desktop app icon");
+                            }
+                        }
+                        // 2) 落到文件夹门户格子里：移进这个格子映射的文件夹（当前浏览目录）
+                        if (!dropConsumed) {
+                            const int pf = g.icons.FenceAt(dragX, dragY);
+                            if (pf >= 0 && g.icons.FenceVisible(pf) && g.icons.FenceIsPortal(pf)) {
+                                std::wstring dir = g.icons.PortalView(pf);
+                                if (dir.empty()) dir = g.icons.PortalPath(pf);
+                                if (DropDraggedFilesInto(files, dir, dropMode)) {
+                                    dropConsumed = true;
+                                    movedIntoFolder = true;
+                                    LogA(dropMode == DROP_COPY ? "drop -> copy into portal folder"
+                                                               : "drop -> move into portal folder");
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 拖到回收站（Dock 回收站 / 桌面回收站图标）松手 = 移到回收站；
                 // 拖的本身就是回收站图标时不算「拖到回收站」，否则双击回收站会被当成删除操作而打不开。
-                const bool onRecycle = g.icons.IsRecycleAt(dragX, dragY) && !g.icons.IsRecycleItem(idx);
+                const bool onRecycle = overOwn && g.icons.IsRecycleAt(dragX, dragY) && !g.icons.IsRecycleItem(idx);
                 // 拖到 Dock 面板上松手 = 把这个桌面图标加进 Dock（图标本身仍留在桌面）
-                const bool onDock = g.icons.DockOn() && g.icons.Style() == 1 && g.icons.DockArea(dragX, dragY);
+                const bool onDock = overOwn && g.icons.DockOn() && g.icons.Style() == 1 && g.icons.DockArea(dragX, dragY);
                 {
-                    char db[160];
-                    sprintf(db, "icon drag end idx=%d press=(%ld,%ld) drop=(%.0f,%.0f) fence=%d moved=%d",
+                    char db[260];
+                    sprintf(db, "icon drag end idx=%d press=(%ld,%ld) drop=(%.0f,%.0f) fence=%d moved=%d ctrl=%ld shift=%ld mode=%d overOwn=%d consumed=%d",
                             idx, (long)g.pressPos.x, (long)g.pressPos.y, dragX, dragY,
-                            g.icons.FenceAt(dragX, dragY), moved);
+                            g.icons.FenceAt(dragX, dragY), moved, (long)g_dropCtrl, (long)g_dropShift, dropMode,
+                            overOwn ? 1 : 0, dropConsumed ? 1 : 0);
                     LogA(db);
                 }
-                g.icons.EndDrag(dragX, dragY);
-                if (onRecycle) {
-                    if (g.icons.IsSelected(idx) && g.icons.SelectedCount() > 1) g.icons.DeleteSelected();
-                    else g.icons.DeleteAt(idx);
-                    LogA("desktop move to recycle bin");
-                } else if (onDock && g.icons.AddToDock(idx, dragX, dragY)) {
-                    LogA("dock add");
-                } else if (moved < 6) {
-                    const DWORD now = GetTickCount();
-                    if (g.lastClickIdx == idx && (now - g.lastClickTick) < 420) {
-                        g.icons.Launch(idx);
-                        if (g_peek) TogglePeek(false);     // 速览里双击打开文件：自动收回速览
-                        g.lastClickIdx = -1;
-                    } else {
-                        // 多选里只点了一下某个已选图标（没拖动）→ 收敛成只选它
-                        if (g.icons.SelectedCount() > 1 && g.icons.IsSelected(idx)) g.icons.SelectOnly(idx);
-                        g.lastClickIdx = idx;
-                        g.lastClickTick = now;
+                if (dropConsumed) {
+                    g.icons.CancelDrag();    // 图标回到原位（文件已移走的话马上重扫就会消失）
+                    if (movedIntoFolder) g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
+                } else {
+                    g.icons.EndDrag(dragX, dragY);
+                    if (onRecycle) {
+                        if (g.icons.IsSelected(idx) && g.icons.SelectedCount() > 1) g.icons.DeleteSelected();
+                        else g.icons.DeleteAt(idx);
+                        LogA("desktop move to recycle bin");
+                    } else if (onDock && g.icons.AddToDock(idx, dragX, dragY)) {
+                        LogA("dock add");
+                    } else if (moved < 6) {
+                        const DWORD now = g_clickEvTick ? g_clickEvTick : GetTickCount();
+                        if (g.ctrlClickDeselect == idx) {
+                            // Ctrl+点击已选中的图标、而且没拖动 → 取消选中
+                            g.icons.ToggleSelection(idx);
+                            g.ctrlClickDeselect = -1;
+                            g.lastClickIdx = -1;
+                        } else if (g_dropCtrl || g_dropShift) {
+                            // Ctrl/Shift+点击只是多选/连选，不触发双击打开
+                            g.lastClickIdx = -1;
+                        } else if (g.lastClickIdx == idx && (DWORD)(now - g.lastClickTick) < GetDoubleClickTime()) {
+                            g.icons.Launch(idx);
+                            if (g_peek) TogglePeek(false);     // 速览里双击打开文件：自动收回速览
+                            g.lastClickIdx = -1;
+                        } else {
+                            // 多选里只点了一下某个已选图标（没拖动）→ 收敛成只选它
+                            if (g.icons.SelectedCount() > 1 && g.icons.IsSelected(idx)) g.icons.SelectOnly(idx);
+                            g.lastClickIdx = idx;
+                            g.lastClickTick = now;
+                        }
                     }
                 }
                 g.dragIdx = -1;
@@ -5931,28 +6735,51 @@ static void Frame(float dt)
     in.width   = g.width;
     in.height  = g.height;
 
-    if (Scene* sc = CurrentScene()) {
-        sc->Update(in);
-        sc->Render(g.renderer, in);
-    }
-
-    g.icons.Draw(g.renderer, g.width, g.height);
     const bool nativeShell = g.icons.NativeDesktop();
-    if (g.icons.SearchBoxOn() && !g.icons.LaunchpadOpen())
-        g.icons.DrawSearchBox(g.renderer, g.width, g.height);
-    if (!nativeShell) {
-        g.icons.RefreshRunningApps(g.renderer.Device());   // 每 2 秒枚举一次运行中的软件（内部节流）
-        g.icons.DrawDock(g.renderer, g.width, g.height);
-        if (g.icons.LaunchpadOpen())
-            g.icons.DrawLaunchpad(g.renderer, g.width, g.height);
-    }
-    if (wpgal::IsOpen() && !nativeShell) wpgal::Draw(g.renderer, g.width, g.height);
-    g.renderer.Present();
+    if (renderFrame) {
+        double tRender0 = PerfNowMs();
+        if (Scene* sc = CurrentScene()) {
+            bool sceneAnimated = false;
+            const bool sceneDue = SceneDueNow(tRender0, sceneAnimated);
+            const bool cached = !sceneDue && g.renderer.DrawCachedScene();
+            if (!cached) {
+                // 场景帧：按累积时间推进（UI 帧不渲染场景也能保持动画速度一致）
+                in.dt = g.paused ? 0.0f : g_sceneDtAccum;
+                sc->Update(in);
+                sc->Render(g.renderer, in);
+                g.renderer.CaptureSceneCache();
+                g_lastSceneRenderMs = PerfNowMs();
+                g_sceneDtAccum = 0.0f;
+            }
+        }
+        double tRender1 = PerfNowMs();
+        g_perfSceneMs = tRender1 - tRender0;
 
-    // Chrome 层：壁纸已经上屏，再把"桌面之上"的那一层合成上去（预乘 alpha，空白处透明）
-    if (nativeShell || chrome::TestBadge()) {
-        chrome::Draw(g.renderer, g.width, g.height, g.time);
-        if (chrome::TestBadge() && g.time > 9.0f) g.running = false;   // 自检模式自动退出
+        g.icons.Draw(g.renderer, g.width, g.height);
+        if (g.icons.SearchBoxOn() && !g.icons.LaunchpadOpen())
+            g.icons.DrawSearchBox(g.renderer, g.width, g.height);
+        if (!nativeShell) {
+            g.icons.RefreshRunningApps(g.renderer.Device());   // 每 2 秒枚举一次运行中的软件（内部节流）
+            g.icons.DrawDock(g.renderer, g.width, g.height);
+            if (g.icons.LaunchpadOpen())
+                g.icons.DrawLaunchpad(g.renderer, g.width, g.height);
+        }
+        if (wpgal::IsOpen() && !nativeShell) wpgal::Draw(g.renderer, g.width, g.height);
+        double tRender2 = PerfNowMs();
+        g_perfIconsMs = tRender2 - tRender1;
+        g_pfDraws.add((double)g.renderer.DrawCalls());
+        g.renderer.ResetDrawCalls();
+        g.renderer.Present();
+        double tRender3 = PerfNowMs();
+        g_perfPresentMs = tRender3 - tRender2;
+        if (g_clickDownMs > 0.0 && g_perfClickDetectMs >= 0.0)
+            g_perfClickFullMs = PerfNowMs() - g_clickDownMs;
+
+        // Chrome 层：壁纸已经上屏，再把"桌面之上"的那一层合成上去（预乘 alpha，空白处透明）
+        if (nativeShell || chrome::TestBadge()) {
+            chrome::Draw(g.renderer, g.width, g.height, g.time);
+            if (chrome::TestBadge() && g.time > 9.0f) g.running = false;   // 自检模式自动退出
+        }
     }
     {
         static int  diagN = 0;
@@ -5980,6 +6807,9 @@ static void PresentFirstWallpaperFrame()
     in.width = g.width;
     in.height = g.height;
     if (Scene* sc = CurrentScene()) sc->Render(g.renderer, in);
+    g.renderer.CaptureSceneCache();
+    g_lastSceneRenderMs = PerfNowMs();
+    g_sceneDtAccum = 0.0f;
     g.renderer.Present();
 }
 
@@ -6085,8 +6915,29 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 static void PollKeys()
 {
     memcpy(g.keyPrev, g.keyNow, sizeof(g.keyNow));
-    for (int vk = 0; vk < 256; ++vk) {
-        g.keyNow[vk] = (BYTE)((GetAsyncKeyState(vk) & 0x8000) ? 0x80 : 0);
+    memset(g.keyNow, 0, sizeof(g.keyNow));
+    // 只轮询真正会被读取的键（HandleHotkeys / KeyPressed）：原来每轮 256 次 GetAsyncKeyState，
+    // 空闲等待被子窗口 WM_TIMER 唤醒时白调 250 多次；现在缩到热键 + 配色键 + 桌面导航键。
+    static const int kPolled[] = {
+        VK_ESCAPE, VK_F2, VK_F3, VK_F4, VK_F8, VK_F9, VK_SPACE, VK_DELETE,
+        VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_RETURN, VK_TAB, VK_BACK,
+        VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL
+    };
+    for (int vk : kPolled) {
+        if (GetAsyncKeyState(vk) & 0x8000) g.keyNow[vk] = 0x80;
+    }
+    for (int i = 0; i < kPaletteCount && i < 10; ++i) {
+        const int vk = '1' + i;
+        if (GetAsyncKeyState(vk) & 0x8000) g.keyNow[vk] = 0x80;
+    }
+    // 桌面首字母跳转 A-Z + Ctrl+C/X/V 剪贴板键：自绘桌面且光标在桌面上时读，
+    // 成本 = 26 次 GetAsyncKeyState/帧，可忽略。覆盖层窗口 NOACTIVATE 前台未必是 Progman，
+    // 所以用 overWallpaper 放宽门槛，避免剪贴板快捷键失效。
+    if (!g.icons.NativeDesktop() && !g.icons.LaunchpadOpen() &&
+        (DesktopOwnsForeground() || g.overWallpaper)) {
+        for (int c = (int)'A'; c <= (int)'Z'; ++c) {
+            if (GetAsyncKeyState(c) & 0x8000) g.keyNow[c] = 0x80;
+        }
     }
     g.mouseDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
 }
@@ -7400,6 +8251,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     LogA("scene applied");
     InitTray(inst);
     LogA("tray ok");
+    if (!g_uiWakeEv) g_uiWakeEv = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     { HANDLE st = CreateThread(nullptr, 0, SortWatchThread, nullptr, 0, nullptr); if (st) CloseHandle(st); }
     { HANDLE mh = CreateThread(nullptr, 0, MouseHookThread, nullptr, 0, nullptr); if (mh) CloseHandle(mh); }
     macbar::Init(inst, OnMacBarClick);
@@ -7422,17 +8274,27 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     DWORD lastMoveTick = GetTickCount();
     POINT lastCursor = { -32000, -32000 };
 
+    bool wokeInput = false;
     while (g.running) {
+        bool hadMsg = false;
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            g_perfLastMsg = (int)msg.message;
             if (msg.message == WM_QUIT) {
                 g.running = false;
                 break;
             }
+            // 只有这些消息可能改变画面（尺寸/主题/显示设置）；WM_TIMER 等周期消息不触发出帧
+            if (msg.message == WM_SIZE || msg.message == WM_DISPLAYCHANGE ||
+                msg.message == WM_DPICHANGED || msg.message == WM_THEMECHANGED ||
+                msg.message == WM_SETTINGCHANGE || msg.message == WM_POWERBROADCAST)
+                hadMsg = true;
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
         if (!g.running) break;
+        if (g_uiWakeEv && WaitForSingleObject(g_uiWakeEv, 0) == WAIT_OBJECT_0) wokeInput = true;
+        g_perfLoops++;
 
         // 自愈：explorer 重启/桌面重建时，旧 WorkerW 连同挂在它下面的壁纸窗口一起被销毁，
         // 我们手里的 hwnd 变成失效句柄（进程还在、画面和栅栏全没了）。探测到就重建窗口。
@@ -7491,9 +8353,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             }
         }
 
-        // ---- 省 GPU：① 看不见就不画 ② 静止时降帧 ③ 精确节流
-        // 光标只要在动，就按 60fps 跑（拖图标 / 悬停 Dock / 翻 Launchpad 要跟手）；
-        // 静止下来回落到配置里的 fps（默认 30），星云本来漂得就慢，看不出差别。
+        // ---- 节奏控制：交互期间按显示器刷新率出帧；静态壁纸静止时零重绘零 Present，等输入唤醒 ----
         POINT cur = {};
         if (GetCursorPos(&cur)) {
             if (cur.x != lastCursor.x || cur.y != lastCursor.y) {
@@ -7501,17 +8361,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
                 lastMoveTick = GetTickCount();
             }
         }
-        // 只有前台是别的窗口「且光标在别的窗口上」时才降帧；光标在桌面上（即便别的窗口仍是前台，
-        // 因为本窗口是 NOACTIVATE 不会抢前台）必须保持正常帧率，否则桌面点击/拖动会失灵
+        // 只有前台是别的窗口「且光标在别的窗口上」时才认为桌面不在交互；
+        // 光标在桌面上（即便别的窗口仍是前台，因为本窗口是 NOACTIVATE 不会抢前台）保持交互帧率
         const bool otherFgSlow = OtherAppForeground() && !g.overWallpaper;
         const bool cursorActive = (DWORD)(GetTickCount() - lastMoveTick) < 1200;
-        const bool interacting = !otherFgSlow && (g.dragIdx >= 0 || g.fenceIdx >= 0 ||
-                                                  g.icons.MarqueeActive() || (g.overWallpaper && cursorActive));
 
         LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
-        // 整屏窗口盖住桌面（最大化浏览器 / 游戏 / 播放器）：一个像素都看不见，一帧都不画
-        if (WallpaperHidden()) {
+        // 整屏窗口盖住桌面（最大化浏览器 / 游戏 / 播放器）：一个像素都看不见，一帧都不画；
+        // 但正在拖桌面图标时除外——要接住松手，才能把文件拖进这个全屏/最大化窗口里打开。
+        if (WallpaperHidden() && g.dragIdx < 0) {
             if (!idleHidden) {
                 char b[220];
                 sprintf(b, "power: wallpaper hidden -> idle (%s)", g_coverWhy);
@@ -7521,7 +8380,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             g.fpsFrames = 0;
             g.fpsTimer  = 0.0f;
             prev = now;                       // 恢复时不要拿一段巨大的 dt 去补动画
-            PreciseSleep(0.05);
+            wokeInput = false;
+            g_loopIdle = 1;
+            WaitLoop(0.05);
+            g_loopIdle = 0;
             continue;
         }
         if (idleHidden) {
@@ -7534,33 +8396,106 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         prev = now;
         if (dt > 0.25f) dt = 0.25f;
 
-        Frame(dt);
+        const double nowMs = PerfNowMs();
+        bool sceneAnimated = false;
+        const bool sceneDue = SceneDueNow(nowMs, sceneAnimated);
+        const bool uiBusy = g.dragIdx >= 0 || g.fenceIdx >= 0 || g.icons.MarqueeActive() ||
+                            g.icons.LaunchpadOpen() || wpgal::IsOpen() || wpgal::IsMinimized() ||
+                            g.icons.Pending() || g.mouseDown || g_lbDown != 0 || g.time < 4.0f;
+        const bool uiActive = uiBusy || (cursorActive && g.overWallpaper);
+        const bool needRender = sceneDue || uiActive || wokeInput || hadMsg;
+        if (needRender) {
+            if (sceneDue) ++g_rzScene;
+            if (uiActive) ++g_rzUi;
+            if (wokeInput) ++g_rzWoke;
+            if (hadMsg) ++g_rzMsg;
+        }
 
+        const double tFrameStart = PerfNowMs();
+        Frame(dt, needRender);
+        if (needRender) {
+            if (g_perfPrevFrameStart > 0.0) g_pfGap.add(tFrameStart - g_perfPrevFrameStart);
+            g_perfPrevFrameStart = tFrameStart;
+            g_pfWork.add(PerfNowMs() - tFrameStart);
+            if (g_perfSceneMs > 0.0 || g_perfIconsMs > 0.0 || g_perfPresentMs > 0.0) {
+                g_pfScene.add(g_perfSceneMs);
+                g_pfIcons.add(g_perfIconsMs);
+                g_pfPresent.add(g_perfPresentMs);
+                g_pfRenders.add(1.0);
+            }
+            if (g_perfClickDetectMs >= 0.0) g_pfClickDetect.add(g_perfClickDetectMs);
+            if (g_perfClickFullMs >= 0.0) g_pfClickFull.add(g_perfClickFullMs);
+        } else {
+            const double iw = PerfNowMs() - tFrameStart;
+            g_pfIdleWork.add(iw);
+            g_idleWorkSum += iw;
+        }
+        PerfMaybeLog();
 
-        // 前台是别的应用（尤其拖动窗口时）大幅降帧，避免全屏壁纸抢占 GPU 导致窗口拖动卡顿
-        const int baseFps = g.cfg.fps < 15 ? 30 : g.cfg.fps;
-        const int targetFps = otherFgSlow ? 8 : (interacting ? 60 : baseFps);
-        QueryPerformanceCounter(&now);
-        const double used = (double)(now.QuadPart - prev.QuadPart) / (double)freq.QuadPart;
-        const double budget = 1.0 / (double)targetFps;
-        if (used < budget) PreciseSleep(budget - used);
+        if (!needRender) {
+            // 空闲：静态壁纸不重绘、不 Present，靠输入事件唤醒；动态壁纸按场景帧率醒来
+            double waitMs = 100.0;
+            if (sceneAnimated) {
+                const int sfps = std::min(165, std::max(15, g.cfg.fps));
+                const double next = g_lastSceneRenderMs + 1000.0 / (double)sfps - PerfNowMs();
+                if (next < 1.0) waitMs = 0.001;
+                else if (next < waitMs) waitMs = next;
+            }
+            g_loopIdle = 1;
+            POINT cp2 = {};
+            const bool moved = GetCursorPos(&cp2) &&
+                               (cp2.x != lastCursor.x || cp2.y != lastCursor.y);
+            if (moved) {
+                lastCursor = cp2;
+                lastMoveTick = GetTickCount();
+                wokeInput = false;            // 下一轮 cursorActive=true 自然会出帧
+                g_loopIdle = 0;
+            } else if (waitMs > 1.0) {
+                wokeInput = WaitLoop(waitMs / 1000.0);
+                g_loopIdle = 0;
+            } else {
+                wokeInput = false;
+                g_loopIdle = 0;
+            }
+        } else {
+            const int baseFps = std::min(165, std::max(15, g.cfg.fps));
+            int targetFps;
+            if (uiActive) {
+                // 交互反馈对齐显示器刷新率；前台是别的应用且壁纸是动态渲染时，避免抢 GPU 降到场景帧率
+                targetFps = (otherFgSlow && sceneAnimated && g.dragIdx < 0)
+                              ? std::min(165, std::max(30, baseFps)) : DisplayRefreshHz();
+            } else {
+                targetFps = baseFps;          // 仅动态壁纸的场景帧
+            }
+            const double used = (PerfNowMs() - tFrameStart) / 1000.0;
+            double remain = 1.0 / (double)targetFps - used;
+            if (remain > 0.0005) wokeInput = WaitLoop(remain);
+            else wokeInput = false;
 
-        g.fpsFrames++;
-        g.fpsTimer += dt;
-        if (g.fpsTimer >= 0.5f) {
-            g.fps = (float)g.fpsFrames / g.fpsTimer;
-            g.fpsFrames = 0;
-            g.fpsTimer = 0.0f;
-            if (g.cfg.autoQuality) {
-                if (g.fps < 46.0f) {
-                    g.slowTimer += 0.5f;
-                    if (g.slowTimer > 2.0f && g.cfg.density > 0.30f) {
-                        SetDensity(g.cfg.density - 0.12f);
-                        g.slowTimer = 0.0f;
+            // 只有连续出帧（交互帧 / 动态壁纸场景帧）才参与帧率与自动降质统计；
+            // 静态壁纸空闲时每 2 秒一次的巡检帧不算帧率，否则 auto_quality 会把巡检误判成卡顿降密度
+            if (uiActive || sceneAnimated) {
+                g.fpsFrames++;
+                g.fpsTimer += dt;
+                if (g.fpsTimer >= 0.5f) {
+                    g.fps = (float)g.fpsFrames / g.fpsTimer;
+                    g.fpsFrames = 0;
+                    g.fpsTimer = 0.0f;
+                    if (g.cfg.autoQuality) {
+                        if (g.fps < 46.0f) {
+                            g.slowTimer += 0.5f;
+                            if (g.slowTimer > 2.0f && g.cfg.density > 0.30f) {
+                                SetDensity(g.cfg.density - 0.12f);
+                                g.slowTimer = 0.0f;
+                            }
+                        } else {
+                            g.slowTimer = 0.0f;
+                        }
                     }
-                } else {
-                    g.slowTimer = 0.0f;
                 }
+            } else {
+                g.fpsFrames = 0;
+                g.fpsTimer = 0.0f;
             }
         }
     }

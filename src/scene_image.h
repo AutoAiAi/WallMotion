@@ -13,6 +13,7 @@ public:
     void Resize(Renderer& r, int w, int h) override { (void)r; (void)w; (void)h; }
     void Update(const SceneInput& in) override { (void)in; }
     void Render(Renderer& r, const SceneInput& in) override;
+    bool IsAnimated() const override { return false; }
 
     bool Open(Renderer& r, const std::wstring& path);   // 加载图片；失败保留上一张
     bool IsOpen() const { return m_open; }

@@ -61,6 +61,12 @@ public:
     void DrawTexture(ID3D11ShaderResourceView* srv, float x, float y, float w, float h, float alpha);
     void DrawText(const TextLayer& layer, float x, float y, float alpha);
 
+    // ---- 场景缓存：静态壁纸只渲染一次，UI 帧直接贴缓存（不再重跑场景）
+    void CaptureSceneCache();                 // 场景刚渲染完后调用：拷进缓存纹理并递增代次
+    bool DrawCachedScene();                   // UI 帧用缓存纹理铺满整屏；无缓存返回 false
+    bool SceneCacheValid() const { return m_sceneCacheValid; }
+    void InvalidateSceneCache() { m_sceneCacheValid = false; ++m_sceneGen; }
+
     // ---- 壁纸选择器缩略图（纹理由调用方 Release）
     // 解码图片文件为 GPU 纹理（WIC，超大图自动缩小，最长边上限约 480×270）
     ID3D11ShaderResourceView* LoadFileTexture(const wchar_t* path, int* outW = nullptr, int* outH = nullptr);
@@ -88,6 +94,9 @@ public:
 
     int  Width()  const { return m_w; }
     int  Height() const { return m_h; }
+    // 本帧发出的 UI DrawCall 次数（诊断/合批评估用）
+    int  DrawCalls() const { return m_drawCalls; }
+    void ResetDrawCalls() { m_drawCalls = 0; }
     // 程序化背景的离屏分辨率：1=全分辨率，2=半分辨率（默认，像素开销 1/4），3=三分之一
     void SetBgScale(int n) { if (n < 1) n = 1; if (n > 4) n = 4; m_bgScale = n; }
     void SetBgScaleLive(int n) { SetBgScale(n); if (m_device) CreateBgTexture(); }
@@ -203,5 +212,13 @@ private:
     ID3D11PixelShader*        m_blurPS = nullptr;
     ID3D11Buffer*             m_blurCB = nullptr;
     bool m_blurReady = false;
+    // 毛玻璃缓存：同一代场景画面（壁纸没变）只算一次模糊
+    unsigned m_sceneGen = 0;                 // 场景缓存代次（每次场景重绘 +1）
+    unsigned m_blurGen = 0xFFFFFFFFu;        // 当前模糊结果对应的场景代次
+    float    m_blurSpread = -1.0f;
+    ID3D11Texture2D*          m_sceneCache = nullptr;      // 场景缓存（整屏壁纸）
+    ID3D11ShaderResourceView* m_sceneCacheSRV = nullptr;
+    bool m_sceneCacheValid = false;
+    int  m_drawCalls = 0;
     long m_lastHr = 0;
 };
