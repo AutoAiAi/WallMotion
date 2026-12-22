@@ -686,6 +686,12 @@ void DesktopIcons::LoadMap(ID3D11Device* dev)
             continue;
         }
 
+        // "@autoarrange|0/1" —— Windows「自动排列图标」镜像状态（开启后桌面布局以模型为准，持续守护）
+        if (s.rfind("@autoarrange|", 0) == 0) {
+            m_autoArrange = (s.size() > 13 && s[13] == '1');
+            continue;
+        }
+
         // "@searchbox|0/1" —— 桌面右下角搜索框
         if (s.rfind("@searchbox|", 0) == 0) {
             m_searchBox = (s.size() > 11 && s[11] == '1');
@@ -791,6 +797,7 @@ void DesktopIcons::SaveMap() const
     FILE* f = _wfopen(IniPath().c_str(), L"wb");
     if (!f) return;
     fprintf(f, "@auto|%d\n", m_autoLoose ? 1 : 0);
+    fprintf(f, "@autoarrange|%d\n", m_autoArrange ? 1 : 0);
     fprintf(f, "@style|%d\n", m_style);
     fprintf(f, "@searchbox|%d\n", m_searchBox ? 1 : 0);
     if (m_sbPosSet && m_screenW > 0 && m_screenH > 0)

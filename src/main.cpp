@@ -4614,6 +4614,7 @@ static bool ExplorerAutoArrangeOn();
 static bool ExplorerAutoArrangeBit();
 static bool ExplorerAutoArrangeRecovering();
 static void GuardExplorerAutoArrange();   // 真桌面守护：拦截用户点 Windows「自动排列图标」
+static void MaintainAutoArrangeLayout();  // 真桌面自动排列守护：explorer 从旧 IconLayouts 恢复布局后补摆回来
 static void SyncWindowsAutoArrange();     // 自绘桌面：镜像 Windows「自动排列图标」勾选状态
 
 // ---------------------------------------------------------------- 标准 OLE 文件拖放
@@ -6233,6 +6234,22 @@ static void Frame(float dt, bool renderFrame)
                 TidyRealDesktopIcons();
             }
         }
+        // 自动排列守护：用户点了「自动排列图标」后（AutoArrange()==true），explorer 在视图刷新 /
+        // SetCurrentFolderFlags 异步生效时，会从注册表 Bag\IconLayouts 里把旧布局恢复回来，
+        // 把真图标悄悄挪回旧位置——表现就是第一列顶部空出一截（实测 2026-12-22）。
+        // 定期核对真图标位置与模型目标，发现漂移就静默补摆一次（用户正在拖动时不抢）。
+        {
+            static DWORD lastAutoWatch = 0;
+            const DWORD wnow = GetTickCount();
+            if (wnow - lastAutoWatch > 500) {
+                lastAutoWatch = wnow;
+                if (g.icons.AutoArrange() && g.icons.Style() == 0 && g.time > 2.0f &&
+                    !g.icons.LaunchpadOpen() && !g.icons.IconsHidden() &&
+                    g.fenceIdx < 0 && !g.mouseDown && !(g_lbDown && g_lbDrag) &&
+                    g.icons.NewAutoCount() == 0 && !ExplorerAutoArrangeRecovering())
+                    MaintainAutoArrangeLayout();
+            }
+        }
         static DWORD lastSync = 0;
         const DWORD nowTick = GetTickCount();
         if (nowTick - lastSync > 900) {
@@ -7634,6 +7651,42 @@ static void GuardExplorerAutoArrange()
     if (TidyRealDesktopIcons()) {          // 收敛（全部落回目标格）才算还原完成
         g_arrGuardUntil = 0;
         LogA("native guard: icons restored, fence membership kept");
+    }
+}
+
+// 自动排列后的持续守护：核对真桌面图标是否仍落在模型算好的目标坐标上。
+// explorer 在「自动排列图标」关掉后的异步刷新里，会从注册表 Bag\IconLayouts 恢复旧的手动布局，
+// 把散放图标挪回旧位置（第一列顶部空出一截）；发现漂移就静默重摆一次，直到真图标与模型一致。
+static void MaintainAutoArrangeLayout()
+{
+    if (!g.cfg.nativeDesk || g.icons.Count() <= 0) return;
+    std::vector<std::wstring> names;
+    std::vector<POINT> pts;
+    if (!LvReadItems(names, &pts) || names.empty()) return;
+
+    const int cnt = g.icons.Count();
+    int checked = 0, off = 0;
+    for (int i = 0; i < cnt; ++i) {
+        const std::wstring nm = g.icons.ItemName(i);
+        if (nm.empty()) continue;
+        const LONG tx = (LONG)llround(g.icons.ItemX(i));
+        const LONG ty = (LONG)llround(g.icons.ItemY(i));
+        if (tx <= 0 && ty <= 0) continue;
+        for (size_t k = 0; k < names.size(); ++k) {
+            if (names[k] != nm) continue;
+            ++checked;
+            if (pts[k].x != tx || pts[k].y != ty) ++off;
+            break;
+        }
+    }
+    if (checked <= 0 || off == 0) return;      // 没有漂移：不动桌面
+    g_tidySilent = true;
+    const bool ok = TidyRealDesktopIcons();
+    g_tidySilent = false;
+    if (ok) {
+        char b[128];
+        sprintf(b, "native auto-arrange watch: %d icon(s) drifted -> restored", off);
+        LogA(b);
     }
 }
 
