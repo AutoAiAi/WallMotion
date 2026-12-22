@@ -322,12 +322,11 @@ static bool PlaceAboveProgman()
 
     HWND host = FindIconHost();
 
-    // 桌面分层模式：桌面图标在这台机器上是 Progman 的子窗口 SHELLDLL_DefView，
-    // 只要还是顶层窗口，怎么排都压在图标上面。成熟做法（Lively / Weebp）是把自己的窗口
-    // 变成 Progman 的子窗口，并压到它所有子窗口的最下面 —— 于是"壁纸在图标之下"，
-    // 图标的一切（选中/拖拽/右键/重命名/角标）都还是 explorer 原生的。
+    // 桌面分层模式：桌面图标是 SHELLDLL_DefView，只要还是顶层窗口，怎么排都压在图标上面。
+    // 成熟做法（Lively / Weebp）是把自己的窗口变成桌面壳的子窗口，压在图标层之下 ——
+    // 于是"壁纸在图标之下"，图标的一切（选中/拖拽/右键/重命名/角标）都还是 explorer 原生的。
     if (g.cfg.nativeDesk) {
-        // 挂到「图标层后面的那个 WorkerW」（背景层）；拆不出来才退回 Progman 最底的老办法
+        // 挂到「图标层后面的那个 WorkerW」（背景层）；拆不出来才退回 Progman
         HWND target = FindWallpaperWorkerW();
         if (!target) target = progman;
         if (GetParent(g.hwnd) != target) {
@@ -338,7 +337,15 @@ static bool PlaceAboveProgman()
         RECT pr = {};
         GetWindowRect(target, &pr);
         const int tw = pr.right - pr.left, th = pr.bottom - pr.top;
-        SetWindowPos(g.hwnd, HWND_BOTTOM, 0, 0, tw > 0 ? tw : 0, th > 0 ? th : 0,
+        // 关键：必须紧贴「图标层 SHELLDLL_DefView」的正下方，而不是盲目 HWND_BOTTOM。
+        // 有些机器（如本机 Win11）没有拆出独立背景 WorkerW，Progman 下同时挂着
+        // SHELLDLL_DefView（图标）、画 Windows 静态壁纸的 WorkerW 和我们的窗口；
+        // 若用 HWND_BOTTOM 会沉到那个 WorkerW 之下，动态壁纸和画在壁纸层上的栅栏卡片
+        // 全被系统壁纸盖住（表现为"新建格子没反应 / 看不到任何格子"）。
+        // SetWindowPos(hwnd, X) 把 hwnd 插到 X 正下方，于是夹在「图标层」和「系统壁纸层」之间。
+        HWND defview = FindWindowExW(target, nullptr, L"SHELLDLL_DefView", nullptr);
+        HWND after = defview ? defview : HWND_BOTTOM;
+        SetWindowPos(g.hwnd, after, 0, 0, tw > 0 ? tw : 0, th > 0 ? th : 0,
                      SWP_NOACTIVATE | SWP_SHOWWINDOW);
         return true;
     }
