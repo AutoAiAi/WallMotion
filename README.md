@@ -1,10 +1,22 @@
-# 3A动态桌面 · WALLMOTION
+# WallMotion · 3A动态桌面
 
+> **Real-time live wallpapers + a cleaner desktop, in one ~1 MB executable.** Every frame is rendered live by your own GPU — no video loops, no bundled media.
+>
 > 动态壁纸 + 桌面整理，两套桌面，一键切换。约 1.1 MB 的单文件 exe，全部画面由你自己的显卡实时渲染。
 
-- **官网**：https://autoaiai.com/wallmotion/index.html
-- **下载**：https://autoaiai.com/wallmotion/3A-WallMotion.exe （Windows x64 · 约 1.1 MB · 免安装 · 不绑账号）
-- **问题反馈与功能建议**：https://github.com/AutoAiAi/WallMotion/issues
+- **Official Website / 官网**：https://autoaiai.com/wallmotion/
+- **Download / 下载**：https://autoaiai.com/wallmotion/3A-WallMotion.exe （Windows x64 · Portable · No account needed / 免安装 · 不绑账号）
+- **Issues & Feedback / 问题反馈**：https://github.com/AutoAiAi/WallMotion/issues
+
+## About / 关于
+
+**WallMotion (3A动态桌面)** is a lightweight Windows desktop companion that combines six GPU-rendered dynamic wallpapers, a wallpaper library (Bing daily photos plus local images and videos), a fenced desktop organizer, a macOS-style Dock and menu bar, a built-in desktop pet, phone-to-PC QR file transfer, and a playable **Fishing Master** wallpaper you can play directly on the desktop.
+
+**WallMotion（3A动态桌面）** 是一款轻量的 Windows 桌面增强工具：六款 GPU 实时渲染的动态壁纸、壁纸库（必应每日壁纸与本地图片 / 视频）、图标栅栏桌面整理、macOS 风格 Dock 与菜单栏、桌面宠物、手机扫码文件互传，以及可直接在桌面上玩的「捕鱼达人」动态壁纸。
+
+- **Official Website / 官网**：https://autoaiai.com/wallmotion/
+- **Source & Releases / 源码与发布**：https://github.com/AutoAiAi/WallMotion
+- **Current Version / 当前版本**：v1.2.2
 
 ## 六款动态壁纸，全是实时画的
 
@@ -92,7 +104,7 @@
 | `Ctrl+Alt+Space` | 速览桌面栅栏（再按 / Esc 收回） |
 | `F9` | 退出 |
 
-## 关于
+## 使用说明 / Usage Notes
 
 - 程序没有主窗口，入口在右上角白色小鱼图标（macOS 菜单栏）或右下角托盘图标（Windows 桌面）。
 - 托盘菜单 / 苹果菜单里的「关于 3A动态桌面」可检查更新、一键下载新版本并自动重启升级，也有官网与交流群入口。
@@ -102,4 +114,4 @@
 
 ---
 
-官网：https://autoaiai.com/wallmotion/index.html · GitHub：https://github.com/AutoAiAi/WallMotion
+官网 / Website：https://autoaiai.com/wallmotion/ · GitHub：https://github.com/AutoAiAi/WallMotion
