@@ -361,7 +361,7 @@ private:
     bool m_gridValid = false;            // 是否已从 explorer 实测到格网（未实测前按 0 原点、不吸附框）
     int m_perRow = 4;
     // 对标腾讯桌面整理：框允许贴到屏幕最右/最上（留 4px 边），不再强制内缩 18/16
-    int m_pad = 24, m_titleH = 32, m_gap = 14, m_marginX = 4, m_marginY = 4;
+    int m_pad = 24, m_titleH = 32, m_gap = 14, m_marginX = 24, m_marginY = 14;
     int m_seen = 0, m_textured = 0;
     int m_texCursor = 0;           // 增量提取进度（已处理的图标数）
     std::vector<int> m_order;      // 栅栏叠放顺序（最后画的在最上）
