@@ -1,0 +1,29 @@
+{
+  "lang": "fr",
+  "auto_update": true,
+  "autostart": true,
+  "auto_sort": true,
+  "version": "1.5.0",
+  "fences": [
+    {
+      "id": 1,
+      "x": 40,
+      "y": 60,
+      "w": 360,
+      "h": 240,
+      "tabs": [{ "id": 1, "title": "Courses", "note": "{note|Georgia|14}\n# Samedi\n- Pain\n[x] **Lait**\n[ ] {f|Consolas}{s|18}Café{/f}{/s}\n1. {#5548e8}rouge{/} \\{brut}" }]
+    },
+    {
+      "id": 2,
+      "x": 440,
+      "y": 60,
+      "w": 360,
+      "h": 240,
+      "tab": 1,
+      "tabs": [
+        { "id": 2, "title": "Jeux", "kinds": ["Games"] },
+        { "id": 3, "title": "Mémo", "note": "" }
+      ]
+    }
+  ]
+}

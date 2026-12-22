@@ -1023,6 +1023,14 @@ bool DesktopIcons::RefreshBegin(ID3D11Device* dev, int screenW, int screenH)
         m_sbHint.Build(dev, L"Ctrl+Alt+F", 12, 120, 0, 0.62f, 0.72f, 0.86f, false, false);
     m_lpTextDirty = true;
 
+    if (m_extOrg) {
+        // 外部桌面整理引擎（Rust Desktop Icons）接管：本层只保留图标/本机软件枚举（启动台等），
+        // 不按类型建分类框、不读写 icons.ini 归属、不布局桌面图标、不接管桌面。
+        m_newAuto.clear();
+        m_deskSig = CalcDeskSig();
+        return !m_items.empty();
+    }
+
     m_newAuto.clear();
     int freshNew = 0;
     if (firstRun) {
@@ -1701,6 +1709,7 @@ void DesktopIcons::DetachIcon(int idx, float px, float py)
 
 void DesktopIcons::Organize()
 {
+    if (m_extOrg) return;             // 外部整理引擎接管：本层不整理
     PushUndo();
     EnsureGroups();
     AssignByType();
@@ -1712,6 +1721,7 @@ static int CompareDeskName(const DeskIcon& a, const DeskIcon& b);
 
 void DesktopIcons::SetExplorerSort(int key, bool desc)
 {
+    if (m_extOrg) return;             // 外部整理引擎接管：本层不按 explorer 排序方式重排
     if (key == m_sortKey && desc == m_sortDesc) return;
     if (m_items.empty()) return;   // 图标尚未加载完成，别提前记住状态
     m_sortKey = key;
@@ -1765,6 +1775,7 @@ float DesktopIcons::GridSnapY(float y) const
 
 void DesktopIcons::SetExplorerGrid(int ox, int oy, int gw, int gh)
 {
+    if (m_extOrg) return;             // 外部整理引擎接管：本层不按 explorer 格网重排
     if (gw < 48 || gw > 240 || gh < 48 || gh > 260) return;
     const int nox = ((ox % gw) + gw) % gw;
     const int noy = ((oy % gh) + gh) % gh;
@@ -1819,6 +1830,7 @@ static void AutoArrangeSortKey(int sysKey, bool sysDesc, int& key, bool& desc)
 
 void DesktopIcons::LayoutFences()
 {
+    if (m_extOrg) return;               // 外部整理引擎接管：本层没有任何栅栏/归属，布局整块停用
     if (m_style == 1) {                 // macOS 显示方式：不摆框，图标由 ArrangeMacAll 摆
         GetWorkArea(m_workL, m_workT, m_workW, m_workH);
         return;
@@ -2321,6 +2333,7 @@ void DesktopIcons::ArrangeLoose()
 // 和 ArrangeLoose（只给新图标找位、不挪已有）区别：这个是「整理」，会把散落的图标摆齐。
 void DesktopIcons::ReflowLoose()
 {
+    if (m_extOrg) return;             // 外部整理引擎接管：本层不布局
     std::vector<int> loose;
     for (int i = 0; i < (int)m_items.size(); ++i)
         if (m_items[i].group < 0) loose.push_back(i);
@@ -2452,7 +2465,8 @@ void DesktopIcons::AutoArrangeAll()
 // 像 macOS 桌面那样：没有整理框，图标贴屏幕右侧一列列往下排，排满一列往左再起一列。
 void DesktopIcons::ArrangeMacAll()
 {
-    if (m_items.empty()) return;
+    if (m_extOrg || m_items.empty()) return;   // 外部整理引擎接管：本层不布局
+
 
     float L = 0, T = 0, W = (float)m_screenW, H = (float)m_screenH;
     GetWorkArea(L, T, W, H);
@@ -2496,6 +2510,7 @@ void DesktopIcons::SetDockOn(bool on) { m_dockOn = on; SaveMap(); }
 
 void DesktopIcons::Relayout()
 {
+    if (m_extOrg) return;             // 外部整理引擎接管：本层不布局
     if (m_style == 1) ArrangeMacAll();
     else              LayoutFences();
 }
@@ -3232,6 +3247,7 @@ void DesktopIcons::ResetDock()
 
 int DesktopIcons::DockSlotHit(float px, float py)
 {
+    if (m_extOrg) return -1;
     std::vector<DockCell> cells;
     LayoutDock(m_screenW, m_screenH, cells);
     for (const DockCell& c : cells) {
@@ -3251,6 +3267,7 @@ int DesktopIcons::DockSlotHit(float px, float py)
 
 bool DesktopIcons::DockArea(float px, float py)
 {
+    if (m_extOrg) return false;
     std::vector<DockCell> cells;
     LayoutDock(m_screenW, m_screenH, cells);
     if (cells.empty()) return false;
@@ -3260,6 +3277,7 @@ bool DesktopIcons::DockArea(float px, float py)
 
 int DesktopIcons::DockHitTest(float px, float py)
 {
+    if (m_extOrg) return -1;
     std::vector<DockCell> cells;
     LayoutDock(m_screenW, m_screenH, cells);
     for (const DockCell& c : cells) {
@@ -3597,7 +3615,7 @@ int DesktopIcons::LaunchpadHitTest(float px, float py)
 
 int DesktopIcons::FenceAt(float px, float py) const
 {
-    if (m_style == 1 || m_hidden) return -1;
+    if (m_extOrg || m_style == 1 || m_hidden) return -1;
     for (int i = (int)m_fences.size() - 1; i >= 0; --i) {
         const IconFence& fn = m_fences[i];
         if ((fn.items.empty() && !fn.custom) || fn.w <= 0.0f) continue;
@@ -3622,7 +3640,7 @@ void DesktopIcons::TidyFence(int idx)
 
 int DesktopIcons::FenceTitleAt(float px, float py) const
 {
-    if (m_style == 1 || m_hidden) return -1;
+    if (m_extOrg || m_style == 1 || m_hidden) return -1;
     for (int i = 0; i < (int)m_fences.size(); ++i) {
         const IconFence& fn = m_fences[i];
         if ((fn.items.empty() && !fn.custom) || fn.w <= 0.0f) continue;
@@ -3633,7 +3651,7 @@ int DesktopIcons::FenceTitleAt(float px, float py) const
 
 int DesktopIcons::FenceCornerAt(float px, float py) const
 {
-    if (m_style == 1 || m_hidden) return -1;
+    if (m_extOrg || m_style == 1 || m_hidden) return -1;
     const float k = 20.0f;
     for (int i = 0; i < (int)m_fences.size(); ++i) {
         const IconFence& fn = m_fences[i];
@@ -3648,7 +3666,7 @@ int DesktopIcons::FenceCornerAt(float px, float py) const
 // 标题条上的小按钮：1 = 缩小/展开（左侧箭头），2 = 锁定/解锁
 int DesktopIcons::FenceButtonAt(float px, float py) const
 {
-    if (m_style == 1 || m_hidden) return -1;
+    if (m_extOrg || m_style == 1 || m_hidden) return -1;
     for (int i = (int)m_fences.size() - 1; i >= 0; --i) {
         const IconFence& fn = m_fences[i];
         if ((fn.items.empty() && !fn.custom) || fn.w <= 0.0f) continue;
@@ -3898,6 +3916,7 @@ void DesktopIcons::RaiseFence(int idx)
 
 void DesktopIcons::ResetLayout()
 {
+    if (m_extOrg) return;             // 外部整理引擎接管：本层不布局
     for (auto& fn : m_fences) fn.custom = false;
     LayoutFences();
     SaveMap();
@@ -3905,6 +3924,7 @@ void DesktopIcons::ResetLayout()
 
 void DesktopIcons::OnResize(int screenW, int screenH)
 {
+    if (m_extOrg) return;             // 外部整理引擎接管：本层不布局
     if (screenW == m_screenW && screenH == m_screenH) return;
     m_screenW = screenW;
     m_screenH = screenH;
@@ -3950,6 +3970,7 @@ void DesktopIcons::SetItemFence(int idx, int fenceIdx, float px, float py)
 
 int DesktopIcons::HitTest(float px, float py, bool skipDragging) const
 {
+    if (m_extOrg) return -1;
     // 桌面分层：真实桌面图标归 explorer；但文件夹抽屉里映射的文件不在桌面上，
     // 由本程序自绘，所以只命中门户项（portal），其余项目交给 explorer。
     if (m_hidden) return -1;
@@ -3979,7 +4000,7 @@ int DesktopIcons::HitTest(float px, float py, bool skipDragging) const
 
 int DesktopIcons::HitVisualAt(float px, float py) const
 {
-    if (m_hidden) return -1;
+    if (m_extOrg || m_hidden) return -1;
     for (int i = 0; i < (int)m_items.size(); ++i) {
         const DeskIcon& it = m_items[i];
         if (m_native && !it.portal) continue;   // 桌面分层：真图标归 explorer，仅抽屉映射项由本程序命中
@@ -4739,7 +4760,7 @@ bool DesktopIcons::AddFenceRect(float x, float y, float w, float h)
 
 bool DesktopIcons::WheelAt(float px, float py, int delta)
 {
-    if (m_style != 0 || delta == 0) return false;
+    if (m_extOrg || m_style != 0 || delta == 0) return false;
     const int fi = FenceAt(px, py);
     if (fi < 0) return false;
     IconFence& fn = m_fences[fi];
@@ -4806,6 +4827,7 @@ unsigned long long DesktopIcons::CalcDeskSig()
 
 void DesktopIcons::SyncCheck()
 {
+    if (m_extOrg) return;             // 外部引擎接管：桌面文件变化由 Rust Desktop Icons 负责
     if (m_style == 0) {
         for (const auto& it : m_items) if (it.dragging) return;
     }
@@ -5132,6 +5154,7 @@ void DesktopIcons::ShowShellMenu(int idx, HWND owner)
 
 void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
 {
+    if (m_extOrg) return;             // 外部桌面整理引擎接管：栅栏/图标/搜索框都不在本层画
     if (m_items.empty()) return;
     OnResize(screenW, screenH);
 
@@ -5502,7 +5525,7 @@ float DesktopIcons::SearchBoxY(int screenH) const
 
 bool DesktopIcons::SearchBoxHitTest(float px, float py) const
 {
-    if (!m_searchBox) return false;
+    if (m_extOrg || !m_searchBox) return false;
     const float x = SearchBoxX(m_screenW), y = SearchBoxY(m_screenH);
     const float w = SearchBoxW(m_screenW), h = SearchBoxH();
     return px >= x && px <= x + w && py >= y && py <= y + h;
@@ -5511,7 +5534,7 @@ bool DesktopIcons::SearchBoxHitTest(float px, float py) const
 bool DesktopIcons::SearchBoxRect(RECT& out) const
 {
     out = {};
-    if (!m_searchBox) return false;
+    if (m_extOrg || !m_searchBox) return false;
     const float x = SearchBoxX(m_screenW), y = SearchBoxY(m_screenH);
     const float w = SearchBoxW(m_screenW), h = SearchBoxH();
     out.left = (LONG)x; out.top = (LONG)y;
@@ -5574,7 +5597,7 @@ void DesktopIcons::ResetSearchBoxPos()
 bool DesktopIcons::SearchBoxResizeHitTest(float px, float py, int* mode) const
 {
     if (mode) *mode = 0;
-    if (!m_searchBox) return false;
+    if (m_extOrg || !m_searchBox) return false;
     const float x = SearchBoxX(m_screenW), y = SearchBoxY(m_screenH);
     const float w = SearchBoxW(m_screenW), h = SearchBoxH();
     const float r = x + w, b = y + h;
@@ -5676,6 +5699,7 @@ void DesktopIcons::NudgeSearchBoxSize(float dw, float dh)
 
 void DesktopIcons::DrawSearchBox(Renderer& r, int screenW, int screenH)
 {
+    if (m_extOrg) return;
     const float x = SearchBoxX(screenW), y = SearchBoxY(screenH);
     const float w = SearchBoxW(screenW), h = SearchBoxH();
 

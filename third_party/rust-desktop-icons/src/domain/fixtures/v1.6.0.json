@@ -1,0 +1,14 @@
+{
+  "lang": "en",
+  "version": "1.6.0",
+  "cloud_asked": true,
+  "type_filter": true,
+  "short": { "on": true, "hidden": ["Properties", "Hologram"], "pins": [{ "verb": "", "path": ["Edit with &Notepad++"] }] },
+  "faces": [{ "path": "C:\\Fences\\1\\Game.lnk", "file": "C:\\icons\\star.ico", "index": 3 }],
+  "look": { "click": "Double" },
+  "fences": [
+    { "id": 1, "x": 40, "y": 60, "w": 360, "h": 240, "lock_items": true, "click": "Single", "custom": ["Click"],
+      "tabs": [{ "id": 1, "title": "Apps", "sort": "Custom", "order": ["b.txt", "|space|1", "a.txt", "|line|2"] }] },
+    { "id": 2, "x": 440, "y": 60, "w": 360, "h": 240, "click": "Triple", "custom": [], "tabs": [{ "id": 2, "title": "Docs" }] }
+  ]
+}

@@ -19,6 +19,7 @@ struct Config {
     int   fps         = 30;      // 壁纸目标帧率（24/30/60），只在桌面可见时才按这个跑
     int   bgScale     = 2;       // 程序化背景按 1/N 分辨率渲染再放大（1=全分辨率最高画质，2=默认半分辨率）
     bool  nativeDesk  = false;   // 桌面分层：壁纸压到真图标之下，图标交还 explorer，自己只画栅栏/装饰
+    bool  rdiOrganizer = true;   // 桌面整理交给 Rust Desktop Icons（同目录 rust-desktop-icons.exe）；找不到时回退内置整理
 };
 
 std::wstring ExeDir();

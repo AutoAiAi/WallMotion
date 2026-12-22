@@ -1,0 +1,40 @@
+[package]
+name = "rust-desktop-icons"
+version = "1.6.0"
+edition = "2024"
+description = "Rust Desktop Icons - An Alternative To Fences 6"
+license = "MIT"
+repository = "https://github.com/Flybrow/rust-desktop-icons"
+authors = ["Flybrow", "vincentxjoubert-lang"]
+publish = false
+
+[workspace]
+members = ["hook"]
+
+[dependencies]
+rdi-hook = { path = "hook" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+sha2 = "0.11.0"
+ureq = { version = "3.5.1", default-features = false, features = ["rustls"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Controls", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_Globalization", "Win32_System_Com", "Win32_UI_HiDpi", "Win32_Storage_FileSystem", "Win32_Security", "Win32_UI_Shell_Common", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_System_Memory", "Win32_System_Diagnostics_Debug", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_SystemInformation", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_System_Time", "Win32_Media", "Win32_System_TaskScheduler", "Win32_Security_Authorization", "Win32_System_Kernel"] }
+windows-core = "0.62"
+
+[build-dependencies]
+winresource = "0.1.31"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "allow"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[dev-dependencies]
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }

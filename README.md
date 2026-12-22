@@ -12,7 +12,7 @@
 
 **WallMotion (3A动态桌面)** is a lightweight Windows desktop companion that combines six GPU-rendered dynamic wallpapers, a wallpaper library (Bing daily photos plus local images and videos), a fenced desktop organizer, a macOS-style Dock and menu bar, a built-in desktop pet, phone-to-PC QR file transfer, and a playable **Fishing Master** wallpaper you can play directly on the desktop.
 
-**WallMotion（3A动态桌面）** 是一款轻量的 Windows 桌面增强工具：六款 GPU 实时渲染的动态壁纸、壁纸库（必应每日壁纸与本地图片 / 视频）、图标栅栏桌面整理、macOS 风格 Dock 与菜单栏、桌面宠物、手机扫码文件互传，以及可直接在桌面上玩的「捕鱼达人」动态壁纸。
+**WallMotion（3A动态桌面）** 是一款轻量的 Windows 桌面增强工具：六款 GPU 实时渲染的动态壁纸、壁纸库（必应每日壁纸与本地图片 / 视频）、图标栅栏桌面整理（默认由开源引擎 Rust Desktop Icons 驱动，也可一键切回内置整理）、macOS 风格 Dock 与菜单栏、桌面宠物、手机扫码文件互传，以及可直接在桌面上玩的「捕鱼达人」动态壁纸。内置栅栏引擎基于 Rust Desktop Icons（MIT License）。
 
 - **Official Website / 官网**：https://autoaiai.com/wallmotion/
 - **Source & Releases / 源码与发布**：https://github.com/AutoAiAi/WallMotion
@@ -47,6 +47,16 @@
 - **在线壁纸库**：后台从必应每日壁纸历史抓取最多 15 张（缩略图缓存到 `online_cache\thumbs\`，列表缓存到 `online_cache\gallery_index.txt`，6 小时内不重复抓列表）；卡片右上角标「已下载 / 可下载」，点卡片时已缓存直接应用，未缓存则后台下载原图（约 30 秒超时提示下载失败）再应用；支持「‹ ›」按钮或滚轮翻页、「刷新在线列表」。
 - **本地壁纸页**：本机壁纸、图片壁纸、视频壁纸、选择本地图片…、选择本地视频…，一页直达；**自动壁纸**开关在面板标题栏右侧（紧挨「—」最小化按钮，任意标签页都可点，绿色 = 已开启），开启后每 30 秒换一张联网美图。
 - **不会自动隐藏**：鼠标移开不关闭面板；左键点桌面空白处/面板外也不会关闭选择器（面板保持展开，也不误触下面的图标或开始框选）；右键点面板外会关闭面板并照常弹出桌面原生右键菜单；右上角「—」最小化成任务栏上方的一条常驻小浮条（点浮条展开、点浮条上的 × 关闭），最小化期间桌面点击 / 右键 / 滚轮 / 自动壁纸全部照常工作；「×」或 Esc 关闭整个选择器。
+
+## 桌面整理引擎：Rust Desktop Icons（默认启用）
+
+桌面整理默认交给随程序分发的开源引擎 **[Rust Desktop Icons](https://github.com/Flybrow/rust-desktop-icons)**（MIT，`rust-desktop-icons.exe`，放在 `3A Wall Motion.exe` 同目录）：独立栅栏窗口 + 真实桌面图标，壁纸沉到真实图标之下，系统图标 / 选中 / 右键 / 重命名全部保持 explorer 原生行为。
+
+- **随主程序启动 / 关闭**：主程序带起引擎，退出时按正常流程关闭引擎并恢复图标；不需要单独启动它，也不会额外注册开机启动项或自行升级替换。
+- **新建整理框**：托盘菜单「桌面整理 ▸ 新建整理框（Rust Desktop Icons）」、桌面空白处右键「创建 RDI 区域」，或直接按引擎自己的快捷键；「新建门户整理框…」把任意文件夹映射成实时栅栏。
+- **引擎设置**：托盘菜单「桌面整理 ▸ Rust Desktop Icons 设置…」打开引擎的设置面板（外观 / 隐私 / 快捷键 / 备份等）。
+- **切回内置整理**：托盘菜单「桌面整理 ▸ 改用内置桌面整理（重启生效）」；之后桌面回归下方「Windows 桌面 · 图标栅栏」那套内置整理，`icons.ini` 里原来的归属和坐标都还在。想再切回来选「启用 Rust Desktop Icons 桌面整理（重启生效）」。
+- **热键归属**：引擎接管时 `Ctrl+Alt+F`（引擎的桌面搜索）与 `Ctrl+Alt+Space`（引擎的速览）由引擎使用；本程序的本地搜索仍可从托盘菜单「桌面整理 ▸ 本地搜索」打开。切回内置整理后恢复为本程序的本地搜索 / 速览热键。
 
 ## 两套桌面，一键切换
 
@@ -100,8 +110,8 @@
 | `F8` | 打开 / 关闭 Launchpad |
 | `F3` / `F4` | 壁纸密度 减 / 加 |
 | `空格` | 暂停 / 继续动画 |
-| `Ctrl+Alt+F` | 本地搜索 |
-| `Ctrl+Alt+Space` | 速览桌面栅栏（再按 / Esc 收回） |
+| `Ctrl+Alt+F` | 本地搜索（Rust Desktop Icons 接管时：引擎的桌面搜索） |
+| `Ctrl+Alt+Space` | 速览桌面栅栏（再按 / Esc 收回；Rust Desktop Icons 接管时：引擎的速览） |
 | `F9` | 退出 |
 
 ## 使用说明 / Usage Notes

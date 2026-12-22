@@ -81,6 +81,10 @@ public:
     void Organize();                       // 自动分类 + 排布
     // 桌面分层（真桌面图标）：置 true 后本类只画栅栏/装饰，不再画图标、不再接管图标的点击与拖拽
     void SetNativeDesktop(bool on) { m_native = on; }
+    // 外部桌面整理引擎（Rust Desktop Icons）：桌面图标与栅栏全部交给外部进程，
+    // 本类不再画栅栏/图标/搜索框、不再接管桌面命中与文件同步，只保留图标/应用枚举（启动台等）与图标位图
+    void SetExternalOrganizer(bool on) { m_extOrg = on; }
+    bool ExternalOrganizer() const { return m_extOrg; }
     // 「隐藏桌面图标」（右键菜单切换）：由 main 统一隐藏 explorer 的图标列表与本层画的框，
     // 这里只负责隐藏期间不再画框（真图标由 main 里 ShowWindow(lv, SW_HIDE) 负责）
     void SetIconsHidden(bool on) { m_iconsHidden = on; m_hidden = on; }
@@ -120,13 +124,13 @@ public:
     int  FenceCornerAt(float px, float py) const;  // 点右下角 → 可改大小
     int  FenceButtonAt(float px, float py) const;  // 标题条按钮：高 4 位 = 框索引，低 4 位 1=缩小 2=锁定；-1 无
     bool FenceLocked(int idx) const { return idx >= 0 && idx < (int)m_fences.size() && m_fences[idx].locked; }
-    int  FenceCount() const { return (int)m_fences.size(); }
+    int  FenceCount() const { return m_extOrg ? 0 : (int)m_fences.size(); }
     // 标题条矩形（屏幕坐标）：给 Chrome 层设热区用，让"拖框 / 框上右键"的点击不再落到真桌面上
     void FenceTitleRect(int idx, RECT& out) const;
     void FenceRect(int idx, RECT& out) const;      // 整个框（含标题、内容区）
     // 这个框是不是"看得见"的：有图标或有手工尺寸（默认分类里没内容的框是隐形的，不能当投放目标）
     bool FenceVisible(int idx) const {
-        if (idx < 0 || idx >= (int)m_fences.size()) return false;
+        if (m_extOrg || idx < 0 || idx >= (int)m_fences.size()) return false;
         const IconFence& fn = m_fences[idx];
         return fn.w > 0.0f && (!fn.items.empty() || fn.custom);
     }
@@ -366,6 +370,7 @@ private:
     bool  m_autoArrange = false;  // Windows「自动排列图标」镜像：每个格子/散放图标都自动排序排齐
     bool  m_appendNewLayout = false;   // 同步刷新时：新图标只追加到末尾，不重排已有布局
     bool  m_native = false;       // 桌面分层：图标交还 explorer，本类只画栅栏
+    bool  m_extOrg = false;       // 外部引擎（Rust Desktop Icons）接管桌面整理：本层整块停用，只枚举图标/软件
     bool  m_iconsHidden = false;  // 隐藏桌面图标：隐藏期间不画栅栏与图标（保留 Dock / 搜索框 / 菜单栏）
     int   m_dropHi = -1;           // 拖动投放高亮：光标下的格子索引（-1 无）
     bool  m_hidden = false;       // Draw() 用的简化标志（与 m_iconsHidden 同步）
