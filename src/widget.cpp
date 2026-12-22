@@ -192,15 +192,15 @@ float MeasureW(Graphics& g, const std::wstring& s, float px, int style) {
 // 白色毛玻璃卡片底：乳白半透明底（透出 DWM 模糊）+ 斜向高光 + 淡彩柔光 + 玻璃描边
 void DrawCardBase(Graphics& g, int w, int h, const Color& top, const Color& bot, const Color& accent, float rad) {
     LinearGradientBrush lg(PointF(0, 0), PointF((float)w, (float)h),
-                           Color(210, top.GetR(), top.GetG(), top.GetB()),
-                           Color(156, bot.GetR(), bot.GetG(), bot.GetB()));
+                           Color(150, top.GetR(), top.GetG(), top.GetB()),
+                           Color(98, bot.GetR(), bot.GetG(), bot.GetB()));
     g.FillRectangle(&lg, 0, 0, w, h);
     // 玻璃斜向反光（左上更亮）
     LinearGradientBrush sheen(PointF(0, 0), PointF((float)w, (float)h),
-                              Color(126, 255, 255, 255), Color(8, 255, 255, 255));
+                              Color(72, 255, 255, 255), Color(6, 255, 255, 255));
     g.FillRectangle(&sheen, 0, 0, w, h);
-    DrawGlow(g, (float)w - 20.0f, -16.0f, (float)w * 0.66f, Color(70, accent.GetR(), accent.GetG(), accent.GetB()));
-    DrawGlow(g, -16.0f, (float)h + 14.0f, (float)w * 0.55f, Color(48, accent.GetR(), accent.GetG(), accent.GetB()));
+    DrawGlow(g, (float)w - 20.0f, -16.0f, (float)w * 0.66f, Color(54, accent.GetR(), accent.GetG(), accent.GetB()));
+    DrawGlow(g, -16.0f, (float)h + 14.0f, (float)w * 0.55f, Color(36, accent.GetR(), accent.GetG(), accent.GetB()));
     // 外圈淡灰蓝描边（白卡边缘更立体）+ 内侧白色玻璃高光
     GraphicsPath path;
     RoundPath(path, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, rad);
@@ -225,7 +225,7 @@ void ApplyGlass(HWND h) {
     WmAccentPolicy ap = {};
     ap.AccentState = 4;              // ACCENT_ENABLE_ACRYLICBLURBEHIND
     ap.AccentFlags = 2;
-    ap.GradientColor = 0x66FFF8F0;   // ABGR: 乳白浅着色（alpha 0x66），模糊后的壁纸泛白
+    ap.GradientColor = 0x40FFF8F0;   // ABGR: 乳白浅着色（alpha 0x40），更通透
     ap.AnimationId = 0;
     WmCompData data = {19 /* WCA_ACCENT_POLICY */, &ap, sizeof(ap)};
     fn(h, &data);
