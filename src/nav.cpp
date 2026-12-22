@@ -1,0 +1,1553 @@
+// nav.cpp —— 桌面「导航」：桌面组件风格的毛玻璃网址导航面板
+// 左侧分类栏 + 顶部百度搜索 + 站点网格（真实网站图标，联网拉取 favicon 并缓存）；支持拖动、缩放、固定；
+// 站点点击用默认浏览器打开，「+」添加自定义站点（存 nav.ini）、右键删除。
+#include <windows.h>
+#include <windowsx.h>
+#include <gdiplus.h>
+#include <shellapi.h>
+#include <wininet.h>
+#include <string>
+#include <vector>
+#include <map>
+#include <set>
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cwctype>
+#include "nav.h"
+#ifndef EM_SETCUEBANNER
+#define EM_SETCUEBANNER 0x1501
+#endif
+
+using namespace Gdiplus;
+
+namespace nav {
+namespace {
+
+// ---------------------------------------------------------------- 基础工具
+Color C(int a, int r, int g, int b) { return Color((BYTE)a, (BYTE)r, (BYTE)g, (BYTE)b); }
+
+std::wstring Trim(const std::wstring& s) {
+    size_t a = s.find_first_not_of(L" \t\r\n");
+    if (a == std::wstring::npos) return L"";
+    size_t b = s.find_last_not_of(L" \t\r\n");
+    return s.substr(a, b - a + 1);
+}
+
+std::string WideToUtf8(const std::wstring& w) {
+    if (w.empty()) return "";
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    std::string s(n, 0);
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &s[0], n, nullptr, nullptr);
+    return s;
+}
+
+std::wstring Utf8ToWide(const std::string& s) {
+    if (s.empty()) return L"";
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
+    std::wstring w(n, 0);
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), &w[0], n);
+    return w;
+}
+
+std::wstring UrlEncodeUtf8(const std::wstring& w) {
+    std::string u = WideToUtf8(w);
+    std::wstring out;
+    const wchar_t* hex = L"0123456789ABCDEF";
+    for (unsigned char c : u) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~') {
+            out.push_back((wchar_t)c);
+        } else if (c == ' ') {
+            out.push_back(L'+');
+        } else {
+            out.push_back(L'%');
+            out.push_back(hex[c >> 4]);
+            out.push_back(hex[c & 15]);
+        }
+    }
+    return out;
+}
+
+void OpenUrl(const std::wstring& url) {
+    ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+// ---------------------------------------------------------------- 绘制基础
+void RoundPath(GraphicsPath& p, float x, float y, float w, float h, float r) {
+    p.Reset();
+    float d = r * 2.0f;
+    if (d > w) d = w;
+    if (d > h) d = h;
+    p.AddArc(x, y, d, d, 180.0f, 90.0f);
+    p.AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
+    p.AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
+    p.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
+    p.CloseFigure();
+}
+
+void FillRound(Graphics& g, float x, float y, float w, float h, float r, const Color& c) {
+    GraphicsPath p;
+    RoundPath(p, x, y, w, h, r);
+    SolidBrush b(c);
+    g.FillPath(&b, &p);
+}
+
+void FillRoundGrad(Graphics& g, float x, float y, float w, float h, float r,
+                   const Color& top, const Color& bot) {
+    GraphicsPath p;
+    RoundPath(p, x, y, w, h, r);
+    LinearGradientBrush b(PointF(x, y), PointF(x, y + h), top, bot);
+    g.FillPath(&b, &p);
+}
+
+void StrokeRound(Graphics& g, float x, float y, float w, float h, float r, const Color& c, float width = 1.0f) {
+    GraphicsPath p;
+    RoundPath(p, x, y, w, h, r);
+    Pen pen(c, width);
+    g.DrawPath(&pen, &p);
+}
+
+void FillCircle(Graphics& g, float cx, float cy, float r, const Color& c) {
+    SolidBrush b(c);
+    g.FillEllipse(&b, cx - r, cy - r, r * 2.0f, r * 2.0f);
+}
+
+void FillCircleGrad(Graphics& g, float cx, float cy, float r, const Color& top, const Color& bot) {
+    LinearGradientBrush b(PointF(cx, cy - r), PointF(cx, cy + r), top, bot);
+    g.FillEllipse(&b, cx - r, cy - r, r * 2.0f, r * 2.0f);
+}
+
+void DrawGlow(Graphics& g, float cx, float cy, float r, const Color& c) {
+    if (r <= 1.0f || c.GetA() == 0) return;
+    GraphicsPath p;
+    p.AddEllipse(cx - r, cy - r, r * 2.0f, r * 2.0f);
+    PathGradientBrush pb(&p);
+    pb.SetCenterPoint(PointF(cx, cy));
+    pb.SetCenterColor(c);
+    Color surround(0, c.GetR(), c.GetG(), c.GetB());
+    int cnt = 1;
+    pb.SetSurroundColors(&surround, &cnt);
+    g.FillPath(&pb, &p);
+}
+
+void TextIn(Graphics& g, const std::wstring& s, const RectF& rc, float px, const Color& c,
+            int style = FontStyleRegular, int align = 0, int valign = 0) {
+    if (s.empty()) return;
+    SolidBrush br(c);
+    Font f(L"Microsoft YaHei UI", px, style, UnitPixel);
+    StringFormat sf;
+    sf.SetFormatFlags(StringFormatFlagsNoWrap);
+    sf.SetAlignment(align == 0 ? StringAlignmentNear : (align == 1 ? StringAlignmentCenter : StringAlignmentFar));
+    sf.SetLineAlignment(valign == 1 ? StringAlignmentCenter : StringAlignmentNear);
+    sf.SetTrimming(StringTrimmingEllipsisCharacter);
+    g.DrawString(s.c_str(), (int)s.size(), &f, rc, &sf, &br);
+}
+
+// 深色玻璃：DWM 亚克力模糊 + 深蓝灰着色
+typedef BOOL (WINAPI *SetWindowCompositionAttributeFn)(HWND, void*);
+struct WmAccentPolicy { DWORD AccentState; DWORD AccentFlags; DWORD GradientColor; DWORD AnimationId; };
+struct WmCompData { DWORD Attrib; PVOID pvData; SIZE_T cbData; };
+
+void ApplyLightGlass(HWND h) {
+    HMODULE mod = GetModuleHandleW(L"user32.dll");
+    if (!mod) return;
+    auto fn = (SetWindowCompositionAttributeFn)GetProcAddress(mod, "SetWindowCompositionAttribute");
+    if (!fn) return;
+    WmAccentPolicy ap = {};
+    ap.AccentState = 4;              // ACCENT_ENABLE_ACRYLICBLURBEHIND
+    ap.AccentFlags = 2;
+    ap.GradientColor = 0x66FFF8F0;   // ABGR: 乳白浅着色（与小组件一致）
+    ap.AnimationId = 0;
+    WmCompData data = {19 /* WCA_ACCENT_POLICY */, &ap, sizeof(ap)};
+    fn(h, &data);
+    HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+    if (dwm) {
+        typedef HRESULT (WINAPI *DwmSetWindowAttributeFn)(HWND, DWORD, LPCVOID, DWORD);
+        auto setAttr = (DwmSetWindowAttributeFn)GetProcAddress(dwm, "DwmSetWindowAttribute");
+        if (setAttr) {
+            DWORD pref = 2; // DWMWCP_ROUND
+            setAttr(h, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &pref, sizeof(pref));
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 数据
+struct Item {
+    std::wstring name, url, glyph;
+    Color col;
+    bool custom;
+    int cat;
+};
+struct Cat {
+    std::wstring name, glyph;
+};
+
+std::vector<Cat> g_cats;
+std::vector<Item> g_items;
+
+std::wstring g_cfgDir;
+std::wstring g_iniPath;
+HINSTANCE g_inst = nullptr;
+HWND g_hwnd = nullptr;
+HWND g_search = nullptr;
+HBRUSH g_brushEdit = nullptr;    // EDIT 控件背景画刷
+WNDPROC g_searchOldProc = nullptr;
+HFONT g_editFont = nullptr;
+ULONG_PTR g_gdiToken = 0;
+bool g_gdiReady = false;
+
+int g_w = 0, g_h = 0;
+int g_cat = 0;
+int g_hotTile = -1;
+int g_hotSide = -1;
+bool g_hotClose = false;
+bool g_hotSearch = false;
+bool g_tracking = false;
+
+// 添加弹窗
+const wchar_t* kDlgClass = L"WmDesktopNavAdd";
+HWND g_dlg = nullptr, g_dName = nullptr, g_dUrl = nullptr;
+WNDPROC g_dNameOld = nullptr, g_dUrlOld = nullptr;
+
+// 固定按钮：固定后不随失焦隐藏，且不再置顶（像桌面组件一样贴在桌面层）
+bool g_pinned = false;
+bool g_hotPin = false;
+
+// 网站图标（favicon）：后台线程下载到 navicons 缓存目录，主线程解码缓存并重绘
+CRITICAL_SECTION g_icCs;
+bool g_icCsInit = false;
+std::vector<std::wstring> g_icQueue;
+std::set<std::wstring> g_icTried;     // 已入队/已尝试过的域名（主线程访问）
+std::map<std::wstring, Bitmap*> g_icMap;   // 已成功加载的图标（仅主线程访问）
+HANDLE g_icThread = nullptr;
+HANDLE g_icEvent = nullptr;
+volatile LONG g_icStop = 0;
+const UINT kMsgIconDone = WM_APP + 7;
+
+// ---------------------------------------------------------------- 布局（桌面组件风格窗口：可拖动、可缩放、记住位置）
+const int kRailX = 10, kRailY = 16, kRailW = 50;
+const int kRowH = 38, kRowPitch = 42, kIconSide = 30;
+const int kGridX0 = 150, kTileW = 104, kTileH = 112, kIcon = 62;
+const int kSearchH = 44, kSearchY = 22;
+const int kGrip = 18;
+const int kDefW = 800, kDefH = 520;
+
+int g_wx = 0, g_wy = 0;          // 窗口左上角（屏幕坐标）
+bool g_geoLoaded = false;
+bool g_dragging = false, g_resizing = false;
+POINT g_dragCursor = {0, 0}, g_dragWin = {0, 0};
+POINT g_rsCursor = {0, 0};
+int g_rsW = 0, g_rsH = 0;
+bool g_hotGrip = false;
+
+void CloseAddDialog();
+void AcceptAddDialog();
+void DoSearch();
+void SaveGeo();
+
+std::vector<int> CatItems(int cat) {
+    std::vector<int> v;
+    for (int i = 0; i < (int)g_items.size(); ++i)
+        if (g_items[i].cat == cat) v.push_back(i);
+    return v;
+}
+
+int SearchW() {
+    int w = g_w - 150 - 100;
+    if (w > 560) w = 560;
+    if (w < 220) w = 220;
+    return w;
+}
+
+int GridCols() {
+    int cols = (g_w - kGridX0 - 34) / kTileW;
+    return cols < 1 ? 1 : cols;
+}
+
+int GridRows() {
+    int n = (int)CatItems(g_cat).size();
+    if (n > 300) n = 300;
+    int cols = GridCols();
+    return (n + 1 + cols - 1) / cols;
+}
+
+int SideStart() {
+    int n = (int)g_cats.size();
+    int avail = (g_h - 32) - n * kRowPitch;
+    int s = kRailY + avail / 2;
+    if (s < kRailY + 8) s = kRailY + 8;
+    return s;
+}
+
+int GridY0() {
+    int rows = GridRows();
+    int avail = g_h - 74 - rows * kTileH;
+    int y = 74 + avail / 2;
+    if (y < 84) y = 84;
+    return y;
+}
+
+int MinW() {
+    int w = kGridX0 + 34 + 3 * kTileW;
+    if (w < 500) w = 500;
+    return w;
+}
+
+int MinH() {
+    int h = 76 + GridRows() * kTileH + 20;
+    if (h < 476) h = 476;   // 侧栏 10 项分类至少需要的高度
+    return h;
+}
+
+struct Hit {
+    int side = -1;
+    int tile = -1;   // 0..n-1 站点，n=添加按钮
+    bool close = false;
+    bool pin = false;
+    bool search = false;
+    bool grip = false;
+};
+
+Hit HitTest(int x, int y) {
+    Hit h;
+    if (x >= g_w - kGrip && y >= g_h - kGrip) { h.grip = true; return h; }
+    {
+        int dx = x - (g_w - 32), dy = y - 30;
+        if (dx * dx + dy * dy <= 20 * 20) { h.close = true; return h; }
+    }
+    {
+        int dx = x - (g_w - 64), dy = y - 30;
+        if (dx * dx + dy * dy <= 20 * 20) { h.pin = true; return h; }
+    }
+    int sx = (g_w - SearchW()) / 2;
+    if (x >= sx && x < sx + SearchW() && y >= kSearchY && y < kSearchY + kSearchH) { h.search = true; return h; }
+    int ss = SideStart();
+    for (int i = 0; i < (int)g_cats.size(); ++i) {
+        int top = ss + i * kRowPitch;
+        if (x >= 4 && x <= 142 && y >= top && y < top + kRowH) { h.side = i; return h; }
+    }
+    int cols = GridCols();
+    int gy = GridY0();
+    int n = (int)CatItems(g_cat).size();
+    for (int i = 0; i <= n && i < 320; ++i) {
+        int tx = kGridX0 + (i % cols) * kTileW;
+        int ty = gy + (i / cols) * kTileH;
+        if (x >= tx && x < tx + kTileW && y >= ty && y < ty + kTileH) { h.tile = i; return h; }
+    }
+    return h;
+}
+
+Color Lighten(const Color& c, float k) {
+    return C(c.GetA(),
+             (int)(c.GetR() + (255 - c.GetR()) * k),
+             (int)(c.GetG() + (255 - c.GetG()) * k),
+             (int)(c.GetB() + (255 - c.GetB()) * k));
+}
+
+// ---------------------------------------------------------------- 网站图标（favicon 后台下载 + 本地缓存）
+std::wstring DomainOf(const std::wstring& url) {
+    size_t p = url.find(L"://");
+    size_t s = (p == std::wstring::npos) ? 0 : p + 3;
+    size_t e = url.find(L'/', s);
+    std::wstring d = (e == std::wstring::npos) ? url.substr(s) : url.substr(s, e - s);
+    size_t q = d.find_first_of(L"?#");
+    if (q != std::wstring::npos) d = d.substr(0, q);
+    for (auto& ch : d) ch = (wchar_t)towlower(ch);
+    return d;
+}
+
+std::wstring IconDir() { return g_cfgDir + L"\\navicons"; }
+std::wstring IconPath(const std::wstring& domain) { return IconDir() + L"\\" + domain + L".ico"; }
+
+DWORD WINAPI IconThreadProc(LPVOID) {
+    HINTERNET net = InternetOpenW(L"WallMotionNav/1.0", INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
+    DWORD to = 4000;
+    if (net) {
+        InternetSetOptionW(net, INTERNET_OPTION_CONNECT_TIMEOUT, &to, sizeof(to));
+        InternetSetOptionW(net, INTERNET_OPTION_SEND_TIMEOUT, &to, sizeof(to));
+        InternetSetOptionW(net, INTERNET_OPTION_RECEIVE_TIMEOUT, &to, sizeof(to));
+    }
+    while (!g_icStop) {
+        WaitForSingleObject(g_icEvent, 400);
+        while (!g_icStop) {
+            std::wstring dom;
+            EnterCriticalSection(&g_icCs);
+            if (g_icQueue.empty()) { LeaveCriticalSection(&g_icCs); break; }
+            dom = g_icQueue.front();
+            g_icQueue.erase(g_icQueue.begin());
+            LeaveCriticalSection(&g_icCs);
+            if (!dom.empty() && net) {
+                // 先直连站点 /favicon.ico，失败再走公共 favicon 服务兜底
+                std::wstring urls[2] = {L"https://" + dom + L"/favicon.ico",
+                                        L"https://api.iowen.cn/favicon/" + dom + L".png"};
+                std::string data;
+                for (int ui = 0; ui < 2 && data.empty() && !g_icStop; ++ui) {
+                    HINTERNET h = InternetOpenUrlW(net, urls[ui].c_str(), nullptr, 0,
+                                                   INTERNET_FLAG_RELOAD | INTERNET_FLAG_SECURE | INTERNET_FLAG_NO_CACHE_WRITE, 0);
+                    if (!h) continue;
+                    DWORD rd = 0;
+                    char buf[4096];
+                    while (InternetReadFile(h, buf, sizeof(buf), &rd) && rd > 0) {
+                        data.append(buf, rd);
+                        if (data.size() > 512 * 1024) break;
+                    }
+                    InternetCloseHandle(h);
+                    if (data.size() >= 16) {
+                        const unsigned char* d = (const unsigned char*)data.data();
+                        bool img = (d[0] == 0 && d[1] == 0 && d[2] == 1 && d[3] == 0) ||   // ICO
+                                   (d[0] == 0x89 && d[1] == 0x50 && d[2] == 0x4E && d[3] == 0x47) || // PNG
+                                   (d[0] == 0x42 && d[1] == 0x4D) ||   // BMP
+                                   (d[0] == 0x47 && d[1] == 0x49 && d[2] == 0x46) ||   // GIF
+                                   (d[0] == 0xFF && d[1] == 0xD8);     // JPEG
+                        if (!img) data.clear();
+                    } else {
+                        data.clear();
+                    }
+                }
+                if (!data.empty()) {
+                    CreateDirectoryW(IconDir().c_str(), nullptr);
+                    std::wstring path = IconPath(dom);
+                    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                    if (f != INVALID_HANDLE_VALUE) {
+                        DWORD wr = 0;
+                        WriteFile(f, data.data(), (DWORD)data.size(), &wr, nullptr);
+                        CloseHandle(f);
+                    }
+                }
+            }
+            if (g_hwnd) {
+                wchar_t* heap = new wchar_t[dom.size() + 1]();
+                if (!dom.empty()) memcpy(heap, dom.c_str(), dom.size() * sizeof(wchar_t));
+                PostMessageW(g_hwnd, kMsgIconDone, 0, (LPARAM)heap);
+            }
+        }
+    }
+    if (net) InternetCloseHandle(net);
+    return 0;
+}
+
+void StartIconWorker() {
+    if (g_icThread) return;
+    InitializeCriticalSection(&g_icCs);
+    g_icCsInit = true;
+    g_icEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    g_icStop = 0;
+    CreateDirectoryW(IconDir().c_str(), nullptr);
+    g_icThread = CreateThread(nullptr, 0, IconThreadProc, nullptr, 0, nullptr);
+}
+
+void StopIconWorker() {
+    if (!g_icThread) return;
+    InterlockedExchange(&g_icStop, 1);
+    if (g_icEvent) SetEvent(g_icEvent);
+    WaitForSingleObject(g_icThread, 3500);
+    CloseHandle(g_icThread);
+    g_icThread = nullptr;
+    if (g_icEvent) { CloseHandle(g_icEvent); g_icEvent = nullptr; }
+    for (auto& kv : g_icMap) delete kv.second;
+    g_icMap.clear();
+    if (g_icCsInit) { DeleteCriticalSection(&g_icCs); g_icCsInit = false; }
+}
+
+void EnqueueIconsForCat(int cat) {
+    if (!g_icCsInit) return;
+    std::vector<int> ids = CatItems(cat);
+    bool any = false;
+    for (int gi : ids) {
+        std::wstring dom = DomainOf(g_items[gi].url);
+        if (dom.empty()) continue;
+        if (g_icTried.count(dom)) continue;
+        g_icTried.insert(dom);
+        std::wstring path = IconPath(dom);
+        if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            Bitmap* bmp = Bitmap::FromFile(path.c_str());
+            if (bmp && bmp->GetLastStatus() == Ok && bmp->GetWidth() > 0) {
+                g_icMap[dom] = bmp;
+                continue;
+            }
+            if (bmp) delete bmp;
+            DeleteFileW(path.c_str());
+        }
+        EnterCriticalSection(&g_icCs);
+        g_icQueue.push_back(dom);
+        LeaveCriticalSection(&g_icCs);
+        any = true;
+    }
+    if (any && g_icEvent) SetEvent(g_icEvent);
+}
+
+// ---------------------------------------------------------------- 绘制
+void DrawGrip(Graphics& g, bool hot) {
+    Pen p(hot ? C(230, 56, 100, 184) : C(120, 90, 104, 136), 1.6f);
+    p.SetStartCap(LineCapRound);
+    p.SetEndCap(LineCapRound);
+    float x = (float)g_w, y = (float)g_h;
+    for (int i = 1; i <= 3; ++i) {
+        float o = i * 4.5f;
+        g.DrawLine(&p, x - 4 - o, y - 4, x - 4, y - 4 - o);
+    }
+}
+
+void PaintNav(Graphics& g) {
+    // 1. 白色毛玻璃卡片底（与桌面小组件一致的风格）
+    float rad = 12.0f;
+    GraphicsPath card;
+    RoundPath(card, 0.5f, 0.5f, (float)g_w - 1.0f, (float)g_h - 1.0f, rad);
+    {
+        LinearGradientBrush lg(PointF(0, 0), PointF((float)g_w, (float)g_h),
+                               C(212, 250, 252, 255), C(168, 238, 243, 252));
+        g.FillPath(&lg, &card);
+        LinearGradientBrush sheen(PointF(0, 0), PointF((float)g_w, (float)g_h),
+                                  C(120, 255, 255, 255), C(10, 255, 255, 255));
+        g.FillPath(&sheen, &card);
+        g.SetClip(&card);
+        DrawGlow(g, (float)g_w - 40.0f, -20.0f, (float)g_w * 0.62f, C(70, 120, 160, 255));
+        DrawGlow(g, -30.0f, (float)g_h + 20.0f, (float)g_w * 0.55f, C(46, 90, 150, 255));
+        g.ResetClip();
+    }
+    StrokeRound(g, 0.5f, 0.5f, (float)g_w - 1.0f, (float)g_h - 1.0f, rad, C(96, 48, 62, 96), 1.0f);
+    StrokeRound(g, 1.5f, 1.5f, (float)g_w - 3.0f, (float)g_h - 3.0f, rad - 1.0f, C(190, 255, 255, 255), 1.0f);
+
+    // 2. 左侧分类栏
+    float railH = (float)(g_h - 32);
+    FillRound(g, (float)kRailX, (float)kRailY, (float)kRailW, railH, 20, C(58, 118, 142, 214));
+    StrokeRound(g, kRailX + 0.5f, kRailY + 0.5f, kRailW - 1.0f, railH - 1.0f, 20, C(88, 255, 255, 255));
+    int ss = SideStart();
+    for (int i = 0; i < (int)g_cats.size(); ++i) {
+        int top = ss + i * kRowPitch;
+        bool act = (i == g_cat), hov = (i == g_hotSide);
+        float bx = kRailX + (kRailW - kIconSide) / 2.0f;
+        float by = top + (kRowH - kIconSide) / 2.0f;
+        if (act) {
+            DrawGlow(g, bx + kIconSide / 2.0f, by + kIconSide / 2.0f, 26, C(96, 116, 156, 255));
+            FillRoundGrad(g, bx, by, (float)kIconSide, (float)kIconSide, 10, C(255, 255, 255, 255), C(232, 240, 255, 255));
+            StrokeRound(g, bx + 0.5f, by + 0.5f, kIconSide - 1.0f, kIconSide - 1.0f, 10, C(150, 255, 255, 255));
+        } else if (hov) {
+            FillRound(g, bx, by, (float)kIconSide, (float)kIconSide, 10, C(76, 255, 255, 255));
+        } else {
+            FillRound(g, bx, by, (float)kIconSide, (float)kIconSide, 10, C(54, 255, 255, 255));
+        }
+        float gpx = g_cats[i].glyph.size() >= 2 ? 12.5f : 14.5f;
+        TextIn(g, g_cats[i].glyph, RectF(bx, by, (float)kIconSide, (float)kIconSide), gpx,
+               act ? C(255, 40, 96, 214) : (hov ? C(255, 70, 86, 120) : C(228, 68, 84, 112)),
+               FontStyleBold, 1, 1);
+        TextIn(g, g_cats[i].name, RectF(68, (float)top, 72, (float)kRowH), 14.0f,
+               act ? C(255, 34, 78, 196) : (hov ? C(255, 40, 54, 86) : C(255, 76, 90, 118)),
+               act ? FontStyleBold : FontStyleRegular, 0, 1);
+    }
+
+    // 3. 固定按钮 + 关闭按钮
+    {
+        // 固定图钉
+        float px = (float)(g_w - 64), py = 30.0f;
+        if (g_pinned) {
+            DrawGlow(g, px, py, 24.0f, C(92, 90, 150, 255));
+            FillCircleGrad(g, px, py, 14, C(255, 84, 144, 255), C(255, 42, 104, 226));
+        } else {
+            FillCircle(g, px, py, 14, g_hotPin ? C(210, 82, 152, 226) : C(62, 90, 104, 136));
+        }
+        Pen pp(C(255, 255, 255, 255), 1.7f);
+        pp.SetStartCap(LineCapRound);
+        pp.SetEndCap(LineCapRound);
+        if (g_pinned) {
+            FillCircle(g, px, py - 3.6f, 4.0f, C(255, 255, 255, 255));
+            g.DrawLine(&pp, px - 2.4f, py + 0.2f, px + 2.4f, py + 0.2f);
+            g.DrawLine(&pp, px, py + 1.0f, px, py + 7.0f);
+        } else {
+            g.DrawEllipse(&pp, px - 3.8f, py - 7.4f, 7.6f, 7.6f);
+            g.DrawLine(&pp, px - 2.4f, py + 0.6f, px + 2.4f, py + 0.6f);
+            g.DrawLine(&pp, px, py + 1.2f, px, py + 7.0f);
+        }
+        // 关闭
+        float cx = (float)(g_w - 32), cy = 30.0f;
+        FillCircle(g, cx, cy, 14, g_hotClose ? C(236, 226, 60, 70) : C(62, 90, 104, 136));
+        Pen pen(C(255, 255, 255, 255), 1.8f);
+        pen.SetStartCap(LineCapRound);
+        pen.SetEndCap(LineCapRound);
+        g.DrawLine(&pen, cx - 5, cy - 5, cx + 5, cy + 5);
+        g.DrawLine(&pen, cx + 5, cy - 5, cx - 5, cy + 5);
+    }
+
+    // 4. 搜索框（白底圆角，EDIT 宿主窗口覆盖在内）
+    {
+        int sw = SearchW();
+        float sx = (float)((g_w - sw) / 2), sy = (float)kSearchY;
+        DrawGlow(g, sx + sw / 2.0f, sy + kSearchH / 2.0f + 4.0f, sw * 0.46f, C(44, 80, 110, 170));
+        FillRoundGrad(g, sx, sy, (float)sw, (float)kSearchH, kSearchH / 2.0f, C(255, 255, 255, 252), C(244, 247, 252, 252));
+        StrokeRound(g, sx + 0.5f, sy + 0.5f, (float)sw - 1.0f, (float)kSearchH - 1.0f, kSearchH / 2.0f,
+                    g_hotSearch ? C(255, 110, 150, 226) : C(150, 150, 172, 200), 1.2f);
+        FillCircleGrad(g, sx + 28, sy + kSearchH / 2.0f, 14, C(255, 84, 140, 255), C(255, 30, 86, 224));
+        TextIn(g, L"百", RectF(sx + 14, sy + kSearchH / 2.0f - 11.0f, 28, 22), 13.0f, C(255, 255, 255, 255), FontStyleBold, 1, 1);
+    }
+
+    // 5. 站点网格
+    {
+        std::vector<int> ids = CatItems(g_cat);
+        int n = (int)ids.size();
+        int cols = GridCols();
+        int gy = GridY0();
+        for (int i = 0; i <= n; ++i) {
+            int tx = kGridX0 + (i % cols) * kTileW;
+            int ty = gy + (i / cols) * kTileH;
+            float cx = tx + kTileW / 2.0f;
+            float ix = cx - kIcon / 2.0f, iy = (float)ty + 4.0f;
+            bool hov = (i == g_hotTile);
+            if (i < n) {
+                const Item& it = g_items[ids[i]];
+                if (hov) {
+                    DrawGlow(g, cx, iy + kIcon / 2.0f, 58.0f, C(60, 110, 150, 255));
+                    FillRound(g, ix - 6, iy - 6, (float)kIcon + 12.0f, (float)kIcon + 12.0f, 25, C(46, 130, 170, 255));
+                }
+                FillRound(g, ix, iy + 4, (float)kIcon, (float)kIcon, 18, C(46, 40, 60, 100));
+                Bitmap* fav = nullptr;
+                {
+                    std::wstring dom = DomainOf(it.url);
+                    auto fnd = g_icMap.find(dom);
+                    if (fnd != g_icMap.end()) fav = fnd->second;
+                }
+                if (fav && fav->GetWidth() > 0 && fav->GetHeight() > 0) {
+                    // 真实网站图标：白色圆角玻璃底 + 居中图标
+                    FillRoundGrad(g, ix, iy, (float)kIcon, (float)kIcon, 18, C(255, 255, 255, 252), C(236, 240, 247, 250));
+                    StrokeRound(g, ix + 0.5f, iy + 0.5f, (float)kIcon - 1.0f, (float)kIcon - 1.0f, 18, C(146, 150, 170, 200), 1.0f);
+                    float bw = (float)fav->GetWidth(), bh = (float)fav->GetHeight();
+                    float box = 38.0f;
+                    float sc = box / std::max(bw, bh);
+                    float dw = bw * sc, dh = bh * sc;
+                    float dx = ix + (kIcon - dw) / 2.0f, dy = iy + (kIcon - dh) / 2.0f;
+                    InterpolationMode oldMode = g.GetInterpolationMode();
+                    g.SetInterpolationMode(std::max(bw, bh) <= 24.0f ? InterpolationModeNearestNeighbor : InterpolationModeHighQualityBicubic);
+                    g.DrawImage(fav, RectF(dx, dy, dw, dh), 0.0f, 0.0f, bw, bh, UnitPixel);
+                    g.SetInterpolationMode(oldMode);
+                } else {
+                    // 未取到图标：品牌色字标兜底
+                    FillRoundGrad(g, ix, iy, (float)kIcon, (float)kIcon, 18, Lighten(it.col, 0.26f), it.col);
+                    FillRound(g, ix + 1, iy + 1, (float)kIcon - 2.0f, kIcon * 0.46f, 17, C(46, 255, 255, 255));
+                    StrokeRound(g, ix + 0.5f, iy + 0.5f, (float)kIcon - 1.0f, (float)kIcon - 1.0f, 18, C(96, 255, 255, 255));
+                    float gpx = it.glyph.size() <= 1 ? 29.0f : (it.glyph.size() == 2 ? 23.0f : 17.0f);
+                    TextIn(g, it.glyph, RectF(ix, iy + 1.5f, (float)kIcon, (float)kIcon), gpx, C(90, 0, 0, 0), FontStyleBold, 1, 1);
+                    TextIn(g, it.glyph, RectF(ix, iy, (float)kIcon, (float)kIcon), gpx, C(255, 255, 255, 255), FontStyleBold, 1, 1);
+                }
+                TextIn(g, it.name, RectF((float)tx, (float)ty + 74, (float)kTileW, 22), 13.5f,
+                       hov ? C(255, 30, 84, 198) : C(255, 48, 58, 82), FontStyleRegular, 1, 0);
+            } else {
+                // 添加按钮
+                if (hov) {
+                    DrawGlow(g, cx, iy + kIcon / 2.0f, 56.0f, C(56, 110, 150, 255));
+                    FillRound(g, ix, iy, (float)kIcon, (float)kIcon, 18, C(44, 110, 150, 255));
+                }
+                GraphicsPath p;
+                RoundPath(p, ix + 1, iy + 1, (float)kIcon - 2.0f, (float)kIcon - 2.0f, 17);
+                Pen pen(hov ? C(225, 56, 100, 190) : C(160, 110, 130, 172), 2.0f);
+                pen.SetDashStyle(DashStyleDash);
+                g.DrawPath(&pen, &p);
+                Pen pp(hov ? C(255, 56, 100, 190) : C(230, 110, 130, 172), 2.6f);
+                pp.SetStartCap(LineCapRound);
+                pp.SetEndCap(LineCapRound);
+                g.DrawLine(&pp, cx - 11, iy + kIcon / 2.0f, cx + 11, iy + kIcon / 2.0f);
+                g.DrawLine(&pp, cx, iy + kIcon / 2.0f - 11, cx, iy + kIcon / 2.0f + 11);
+                TextIn(g, L"添加", RectF((float)tx, (float)ty + 74, (float)kTileW, 22), 13.5f,
+                       hov ? C(255, 30, 84, 198) : C(255, 76, 90, 122), FontStyleRegular, 1, 0);
+            }
+        }
+    }
+
+    // 6. 右下角缩放 grip
+    DrawGrip(g, g_hotGrip || g_resizing);
+}
+
+void PaintNavWindow() {
+    if (!g_hwnd || g_w <= 0 || g_h <= 0) return;
+    HDC screen = GetDC(nullptr);
+    HDC mem = CreateCompatibleDC(screen);
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = g_w;
+    bi.bmiHeader.biHeight = -g_h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(screen, (BITMAPINFO*)&bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (bmp && mem) {
+        HBITMAP old = (HBITMAP)SelectObject(mem, bmp);
+        {
+            Graphics g(mem);
+            g.SetSmoothingMode(SmoothingModeAntiAlias);
+            g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+            g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+            g.Clear(Color(0, 0, 0, 0));
+            PaintNav(g);
+        }
+        POINT ptSrc = {0, 0};
+        SIZE sz = {g_w, g_h};
+        BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        // pptDst 传 nullptr：保持窗口当前位置（窗口可被拖动）
+        UpdateLayeredWindow(g_hwnd, screen, nullptr, &sz, mem, &ptSrc, 0, &bf, ULW_ALPHA);
+        SelectObject(mem, old);
+    }
+    if (bmp) DeleteObject(bmp);
+    if (mem) DeleteDC(mem);
+    if (screen) ReleaseDC(nullptr, screen);
+}
+
+// ---------------------------------------------------------------- 自定义站点存储
+void AppendIni(const Item& it) {
+    if (g_iniPath.empty()) return;
+    std::wstring line = std::to_wstring(it.cat) + L"|" + it.name + L"|" + it.url + L"\r\n";
+    std::string u8 = WideToUtf8(line);
+    HANDLE f = CreateFileW(g_iniPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f != INVALID_HANDLE_VALUE) {
+        DWORD wr = 0;
+        WriteFile(f, u8.data(), (DWORD)u8.size(), &wr, nullptr);
+        CloseHandle(f);
+    }
+}
+
+void RewriteIni() {
+    if (g_iniPath.empty()) return;
+    std::string all;
+    for (const Item& it : g_items) {
+        if (!it.custom) continue;
+        std::wstring line = std::to_wstring(it.cat) + L"|" + it.name + L"|" + it.url + L"\r\n";
+        all += WideToUtf8(line);
+    }
+    {
+        std::wstring geo = L"geo|" + std::to_wstring(g_wx) + L"|" + std::to_wstring(g_wy) + L"|" +
+                           std::to_wstring(g_w) + L"|" + std::to_wstring(g_h) + L"\r\n";
+        all += WideToUtf8(geo);
+        std::wstring pinl = L"pin|" + std::to_wstring(g_pinned ? 1 : 0) + L"\r\n";
+        all += WideToUtf8(pinl);
+    }
+    HANDLE f = CreateFileW(g_iniPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f != INVALID_HANDLE_VALUE) {
+        DWORD wr = 0;
+        if (!all.empty()) WriteFile(f, all.data(), (DWORD)all.size(), &wr, nullptr);
+        CloseHandle(f);
+    }
+}
+
+void SaveGeo() {
+    RewriteIni();
+}
+
+void LoadIni() {
+    if (g_iniPath.empty()) return;
+    HANDLE f = CreateFileW(g_iniPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    DWORD sz = GetFileSize(f, nullptr);
+    if (sz == INVALID_FILE_SIZE || sz > 1024 * 256) { CloseHandle(f); return; }
+    std::string buf(sz, 0);
+    DWORD rd = 0;
+    ReadFile(f, &buf[0], sz, &rd, nullptr);
+    CloseHandle(f);
+    buf.resize(rd);
+    // 去掉 UTF-8 BOM
+    if (buf.size() >= 3 && (unsigned char)buf[0] == 0xEF && (unsigned char)buf[1] == 0xBB && (unsigned char)buf[2] == 0xBF)
+        buf.erase(0, 3);
+    std::wstring all = Utf8ToWide(buf);
+    size_t pos = 0;
+    while (pos <= all.size()) {
+        size_t nl = all.find(L'\n', pos);
+        std::wstring line = (nl == std::wstring::npos) ? all.substr(pos) : all.substr(pos, nl - pos);
+        pos = (nl == std::wstring::npos) ? all.size() + 1 : nl + 1;
+        line = Trim(line);
+        if (line.empty()) continue;
+        if (line.rfind(L"pin|", 0) == 0) {
+            g_pinned = _wtoi(line.substr(4).c_str()) != 0;
+            continue;
+        }
+        if (line.rfind(L"geo|", 0) == 0) {
+            // geo|x|y|w|h
+            std::vector<std::wstring> parts;
+            size_t st = 0;
+            while (true) {
+                size_t q = line.find(L'|', st);
+                if (q == std::wstring::npos) { parts.push_back(line.substr(st)); break; }
+                parts.push_back(line.substr(st, q - st));
+                st = q + 1;
+            }
+            if (parts.size() >= 5) {
+                g_wx = _wtoi(parts[1].c_str());
+                g_wy = _wtoi(parts[2].c_str());
+                g_w = _wtoi(parts[3].c_str());
+                g_h = _wtoi(parts[4].c_str());
+                if (g_w >= 400 && g_h >= 300) g_geoLoaded = true;
+            }
+            continue;
+        }
+        size_t p1 = line.find(L'|');
+        if (p1 == std::wstring::npos) continue;
+        size_t p2 = line.find(L'|', p1 + 1);
+        if (p2 == std::wstring::npos) continue;
+        int cat = _wtoi(line.substr(0, p1).c_str());
+        if (cat < 0 || cat >= (int)g_cats.size()) continue;
+        std::wstring name = Trim(line.substr(p1 + 1, p2 - p1 - 1));
+        std::wstring url = Trim(line.substr(p2 + 1));
+        if (name.empty() || url.empty()) continue;
+        Item it;
+        it.name = name;
+        it.url = url;
+        // 字形：取名称首字符
+        it.glyph = name.substr(0, 1);
+        it.col = C(255, 82, 128, 224);
+        it.custom = true;
+        it.cat = cat;
+        g_items.push_back(it);
+    }
+}
+
+// ---------------------------------------------------------------- 默认站点
+std::wstring MakeGlyph(const std::wstring& name) {
+    if (name.empty()) return L"?";
+    wchar_t c0 = name[0];
+    if (c0 < 128) {
+        std::wstring up;
+        for (size_t i = 0; i < name.size() && up.size() < 2; ++i) {
+            wchar_t ch = name[i];
+            if ((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') || (ch >= L'0' && ch <= L'9'))
+                up.push_back((wchar_t)towupper(ch));
+        }
+        return up.empty() ? L"W" : up;
+    }
+    return name.substr(0, 1);
+}
+
+Color PaletteColor(const std::wstring& name) {
+    static const Color pal[] = {
+        C(255, 76, 132, 240), C(255, 255, 112, 67), C(255, 56, 160, 120), C(255, 138, 96, 232),
+        C(255, 238, 160, 62), C(255, 232, 78, 120), C(255, 64, 152, 214), C(255, 110, 178, 92),
+        C(255, 232, 102, 172), C(255, 84, 110, 238),
+    };
+    unsigned h = 5381;
+    for (wchar_t c : name) h = h * 33 + (unsigned)c;
+    int idx = (int)(h % (sizeof(pal) / sizeof(pal[0])));
+    return pal[idx];
+}
+
+void BuildDefaults() {
+    g_cats = {
+        {L"主页", L"主"}, {L"AI工具", L"AI"}, {L"设计", L"设"}, {L"影视", L"影"}, {L"程序", L"码"},
+        {L"购物", L"购"}, {L"音乐", L"乐"}, {L"游戏", L"游"}, {L"广告", L"广"}, {L"网络", L"网"},
+    };
+    auto add = [](int cat, const wchar_t* name, const wchar_t* url, const wchar_t* glyph, int r, int g, int b) {
+        Item it;
+        it.name = name; it.url = url; it.glyph = glyph; it.col = C(255, r, g, b); it.custom = false; it.cat = cat;
+        g_items.push_back(it);
+    };
+    // 0 主页
+    add(0, L"今日头条", L"https://www.toutiao.com", L"头", 246, 72, 72);
+    add(0, L"百度", L"https://www.baidu.com", L"百", 41, 103, 255);
+    add(0, L"抖音", L"https://www.douyin.com", L"抖", 28, 28, 34);
+    add(0, L"淘宝", L"https://www.taobao.com", L"淘", 255, 102, 0);
+    add(0, L"小红书", L"https://www.xiaohongshu.com", L"红", 255, 40, 70);
+    add(0, L"京东", L"https://www.jd.com", L"京", 224, 36, 46);
+    add(0, L"哔哩哔哩", L"https://www.bilibili.com", L"B", 251, 114, 153);
+    add(0, L"微博", L"https://weibo.com", L"微", 230, 22, 45);
+    add(0, L"知乎", L"https://www.zhihu.com", L"知", 0, 106, 255);
+    add(0, L"腾讯视频", L"https://v.qq.com", L"腾", 16, 166, 250);
+    add(0, L"爱奇艺", L"https://www.iqiyi.com", L"爱", 0, 190, 60);
+    add(0, L"网易新闻", L"https://www.163.com", L"易", 210, 30, 30);
+    // 1 AI工具
+    add(1, L"豆包", L"https://www.doubao.com", L"豆", 62, 110, 255);
+    add(1, L"DeepSeek", L"https://chat.deepseek.com", L"DS", 76, 96, 255);
+    add(1, L"KIMI", L"https://www.kimi.com", L"K", 42, 44, 60);
+    add(1, L"通义千问", L"https://tongyi.aliyun.com", L"通", 104, 78, 240);
+    add(1, L"文心一言", L"https://yiyan.baidu.com", L"文", 41, 103, 255);
+    add(1, L"ChatGPT", L"https://chat.openai.com", L"G", 16, 163, 127);
+    add(1, L"即梦", L"https://jimeng.jianying.com", L"即", 58, 62, 232);
+    add(1, L"可灵", L"https://klingai.kuaishou.com", L"可", 255, 84, 44);
+    // 2 设计
+    add(2, L"站酷", L"https://www.zcool.com.cn", L"站", 255, 200, 32);
+    add(2, L"花瓣", L"https://huaban.com", L"花", 232, 52, 100);
+    add(2, L"即时设计", L"https://js.design", L"即", 64, 100, 255);
+    add(2, L"Figma", L"https://www.figma.com", L"F", 162, 89, 255);
+    add(2, L"Canva", L"https://www.canva.cn", L"可", 0, 196, 204);
+    add(2, L"千图网", L"https://www.58pic.com", L"千", 255, 120, 34);
+    add(2, L"包图网", L"https://ibaotu.com", L"包", 250, 78, 90);
+    add(2, L"稿定设计", L"https://www.gaoding.com", L"稿", 44, 126, 255);
+    // 3 影视
+    add(3, L"腾讯视频", L"https://v.qq.com", L"腾", 16, 166, 250);
+    add(3, L"爱奇艺", L"https://www.iqiyi.com", L"爱", 0, 190, 60);
+    add(3, L"优酷", L"https://www.youku.com", L"优", 255, 58, 92);
+    add(3, L"芒果TV", L"https://www.mgtv.com", L"芒", 255, 128, 0);
+    add(3, L"哔哩哔哩", L"https://www.bilibili.com", L"B", 251, 114, 153);
+    add(3, L"抖音", L"https://www.douyin.com", L"抖", 28, 28, 34);
+    add(3, L"YouTube", L"https://www.youtube.com", L"Y", 255, 0, 0);
+    add(3, L"TikTok", L"https://www.tiktok.com", L"T", 24, 24, 28);
+    // 4 程序
+    add(4, L"GitHub", L"https://github.com", L"GH", 36, 41, 47);
+    add(4, L"Gitee", L"https://gitee.com", L"G", 200, 34, 46);
+    add(4, L"CSDN", L"https://www.csdn.net", L"C", 220, 44, 44);
+    add(4, L"掘金", L"https://juejin.cn", L"掘", 30, 110, 255);
+    add(4, L"StackOverflow", L"https://stackoverflow.com", L"SO", 244, 128, 36);
+    add(4, L"博客园", L"https://www.cnblogs.com", L"博", 60, 140, 90);
+    add(4, L"npm", L"https://www.npmjs.com", L"npm", 203, 56, 55);
+    add(4, L"Docker", L"https://hub.docker.com", L"D", 28, 136, 226);
+    // 5 购物
+    add(5, L"淘宝", L"https://www.taobao.com", L"淘", 255, 102, 0);
+    add(5, L"天猫", L"https://www.tmall.com", L"猫", 226, 30, 40);
+    add(5, L"京东", L"https://www.jd.com", L"京", 224, 36, 46);
+    add(5, L"拼多多", L"https://www.pinduoduo.com", L"拼", 230, 44, 64);
+    add(5, L"1688", L"https://www.1688.com", L"16", 255, 108, 0);
+    add(5, L"小红书", L"https://www.xiaohongshu.com", L"红", 255, 40, 70);
+    add(5, L"唯品会", L"https://www.vip.com", L"唯", 240, 70, 140);
+    add(5, L"苏宁", L"https://www.suning.com", L"苏", 255, 200, 0);
+    // 6 音乐
+    add(6, L"网易云音乐", L"https://music.163.com", L"云", 216, 30, 34);
+    add(6, L"QQ音乐", L"https://y.qq.com", L"Q", 40, 180, 90);
+    add(6, L"酷狗音乐", L"https://www.kugou.com", L"酷", 40, 130, 255);
+    add(6, L"酷我音乐", L"https://www.kuwo.cn", L"我", 255, 160, 0);
+    add(6, L"咪咕音乐", L"https://music.migu.cn", L"咪", 226, 30, 90);
+    add(6, L"Spotify", L"https://open.spotify.com", L"S", 30, 185, 84);
+    add(6, L"喜马拉雅", L"https://www.ximalaya.com", L"喜", 255, 90, 0);
+    add(6, L"汽水音乐", L"https://music.douyin.com", L"汽", 30, 190, 190);
+    // 7 游戏
+    add(7, L"Steam", L"https://store.steampowered.com", L"ST", 27, 60, 110);
+    add(7, L"Epic", L"https://store.epicgames.com", L"EP", 44, 44, 52);
+    add(7, L"原神", L"https://ys.mihoyo.com", L"原", 74, 110, 214);
+    add(7, L"星穹铁道", L"https://sr.mihoyo.com", L"星", 84, 96, 178);
+    add(7, L"WeGame", L"https://www.wegame.com.cn", L"W", 255, 140, 0);
+    add(7, L"4399", L"https://www.4399.com", L"43", 255, 108, 34);
+    add(7, L"TapTap", L"https://www.taptap.cn", L"T", 0, 196, 204);
+    add(7, L"游民星空", L"https://www.gamersky.com", L"游", 44, 92, 190);
+    // 8 广告
+    add(8, L"巨量引擎", L"https://engine.oceanengine.com", L"巨", 38, 100, 240);
+    add(8, L"腾讯广告", L"https://e.qq.com", L"腾", 16, 166, 250);
+    add(8, L"百度营销", L"https://e.baidu.com", L"百", 41, 103, 255);
+    add(8, L"阿里妈妈", L"https://www.alimama.com", L"阿", 255, 96, 0);
+    add(8, L"小红书聚光", L"https://ad.xiaohongshu.com", L"聚", 255, 40, 70);
+    add(8, L"抖音创作者", L"https://creator.douyin.com", L"创", 36, 36, 44);
+    add(8, L"微信公众平台", L"https://mp.weixin.qq.com", L"公", 40, 178, 92);
+    add(8, L"飞书", L"https://www.feishu.cn", L"飞", 64, 130, 255);
+    // 9 网络
+    add(9, L"七麦数据", L"https://www.qimai.cn", L"七", 255, 150, 30);
+    add(9, L"阿里云", L"https://www.aliyun.com", L"阿", 255, 108, 0);
+    add(9, L"腾讯云", L"https://cloud.tencent.com", L"云", 38, 122, 255);
+    add(9, L"站长工具", L"https://tool.chinaz.com", L"站", 44, 130, 240);
+    add(9, L"IP138", L"https://www.ip138.com", L"IP", 54, 154, 90);
+    add(9, L"Speedtest", L"https://www.speedtest.net", L"SP", 30, 190, 110);
+    add(9, L"小皮面板", L"https://www.xp.cn", L"皮", 250, 90, 60);
+    add(9, L"网易邮箱", L"https://mail.163.com", L"邮", 210, 30, 30);
+}
+
+// ---------------------------------------------------------------- 搜索
+void DoSearch() {
+    wchar_t buf[512] = {0};
+    if (g_search) GetWindowTextW(g_search, buf, 512);
+    std::wstring q = Trim(buf);
+    std::wstring url = q.empty() ? L"https://www.baidu.com" : (L"https://www.baidu.com/s?wd=" + UrlEncodeUtf8(q));
+    OpenUrl(url);
+    if (g_search) SetWindowTextW(g_search, L"");
+    Close();
+}
+
+// ---------------------------------------------------------------- 添加弹窗
+void RefreshNav() {
+    if (g_hwnd && IsWindowVisible(g_hwnd)) PaintNavWindow();
+}
+
+void CloseAddDialog() {
+    if (g_dlg) { DestroyWindow(g_dlg); g_dlg = nullptr; g_dName = g_dUrl = nullptr; }
+    if (g_hwnd) { SetForegroundWindow(g_hwnd); if (g_search) SetFocus(g_search); RefreshNav(); }
+}
+
+void AcceptAddDialog() {
+    if (!g_dlg || !g_dName || !g_dUrl) return;
+    wchar_t nb[128] = {0}, ub[512] = {0};
+    GetWindowTextW(g_dName, nb, 128);
+    GetWindowTextW(g_dUrl, ub, 512);
+    std::wstring name = Trim(nb), url = Trim(ub);
+    if (url.empty()) { SetFocus(g_dUrl); return; }
+    if (name.empty()) name = url;
+    if (url.find(L"://") == std::wstring::npos) {
+        if (url.find(L'.') == std::wstring::npos) { SetFocus(g_dUrl); return; }
+        url = L"https://" + url;
+    }
+    Item it;
+    it.name = name;
+    it.url = url;
+    it.glyph = MakeGlyph(name);
+    it.col = PaletteColor(name);
+    it.custom = true;
+    it.cat = g_cat;
+    g_items.push_back(it);
+    AppendIni(it);
+    CloseAddDialog();
+}
+
+// EDIT 占位提示：系统未启用视觉样式时 EM_SETCUEBANNER 不生效，EDIT 自绘文本后再叠画占位（同 search.cpp）
+void DrawCueEdit(HWND h, const wchar_t* cue) {
+    if (GetWindowTextLengthW(h) != 0) return;
+    HDC dc = GetDC(h);
+    RECT rc = {};
+    GetClientRect(h, &rc);
+    HGDIOBJ of = SelectObject(dc, g_editFont);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(150, 160, 178));
+    RECT rt = {8, 0, rc.right - 8, rc.bottom};
+    DrawTextW(dc, cue, -1, &rt, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    SelectObject(dc, of);
+    ReleaseDC(h, dc);
+}
+
+LRESULT CALLBACK DlgEditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_KEYDOWN) {
+        if (wp == VK_RETURN) { AcceptAddDialog(); return 0; }
+        if (wp == VK_ESCAPE) { CloseAddDialog(); return 0; }
+    }
+    WNDPROC old = (h == g_dName) ? g_dNameOld : g_dUrlOld;
+    return CallWindowProcW(old, h, msg, wp, lp);
+}
+
+LRESULT CALLBACK DlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        int w = 420, ht = 248;
+        HDC mem = CreateCompatibleDC(dc);
+        HBITMAP bmp = CreateCompatibleBitmap(dc, w, ht);
+        HBITMAP old = (HBITMAP)SelectObject(mem, bmp);
+        {
+            Graphics g(mem);
+            g.SetSmoothingMode(SmoothingModeAntiAlias);
+            g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+            g.Clear(C(255, 250, 251, 253));
+            StrokeRound(g, 0.5f, 0.5f, w - 1.0f, ht - 1.0f, 16, C(255, 200, 206, 220), 1.2f);
+            std::wstring title = L"添加到「" + (g_cat >= 0 && g_cat < (int)g_cats.size() ? g_cats[g_cat].name : L"") + L"」";
+            TextIn(g, title, RectF(28, 20, 364, 26), 16.5f, C(255, 32, 38, 56), FontStyleBold, 0, 0);
+            TextIn(g, L"名称（如：淘宝）", RectF(28, 60, 200, 20), 12.5f, C(255, 108, 118, 140), FontStyleRegular, 0, 0);
+            TextIn(g, L"网址（如：taobao.com）", RectF(28, 126, 260, 20), 12.5f, C(255, 108, 118, 140), FontStyleRegular, 0, 0);
+            // 取消
+            FillRound(g, 206, 198, 84, 34, 10, C(255, 238, 241, 247));
+            StrokeRound(g, 206.5f, 198.5f, 83, 33, 10, C(255, 214, 220, 232));
+            TextIn(g, L"取消", RectF(206, 198, 84, 34), 13.5f, C(255, 70, 80, 100), FontStyleRegular, 1, 1);
+            // 添加
+            FillRoundGrad(g, 300, 198, 92, 34, 10, C(255, 84, 146, 255), C(255, 46, 104, 240));
+            TextIn(g, L"添加", RectF(300, 198, 92, 34), 13.5f, C(255, 255, 255, 255), FontStyleBold, 1, 1);
+        }
+        BitBlt(dc, 0, 0, w, ht, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_NCHITTEST: {
+        LRESULT r = DefWindowProcW(h, msg, wp, lp);
+        if (r == HTCLIENT) {
+            POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ScreenToClient(h, &pt);
+            if (pt.y < 46) return HTCAPTION;
+        }
+        return r;
+    }
+    case WM_LBUTTONUP: {
+        int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        if (x >= 206 && x < 290 && y >= 198 && y < 232) { CloseAddDialog(); return 0; }
+        if (x >= 300 && x < 392 && y >= 198 && y < 232) { AcceptAddDialog(); return 0; }
+        return 0;
+    }
+    case WM_CLOSE:
+        CloseAddDialog();
+        return 0;
+    case WM_DESTROY:
+        g_dlg = nullptr;
+        g_dName = g_dUrl = nullptr;
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+void OpenAddDialog() {
+    if (g_dlg) return;
+    int w = 420, ht = 248;
+    int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+    int x = g_wx + (g_w - w) / 2, y = g_wy + (g_h - ht) / 2 - 30;
+    if (x < 10) x = 10;
+    if (x + w > sw - 10) x = sw - 10 - w;
+    if (y < 10) y = 10;
+    if (y + ht > sh - 10) y = sh - 10 - ht;
+    g_dlg = CreateWindowExW(WS_EX_TOOLWINDOW | (g_pinned ? 0 : WS_EX_TOPMOST), kDlgClass, L"添加导航", WS_POPUP,
+                            x, y, w, ht, g_hwnd, nullptr, g_inst, nullptr);
+    if (!g_dlg) return;
+    HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, ht + 1, 32, 32);
+    SetWindowRgn(g_dlg, rgn, TRUE);
+    auto mkEdit = [&](int ex, int ey, int ew, int eh, int id) -> HWND {
+        HWND e = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_LEFT,
+                                 ex, ey, ew, eh, g_dlg, (HMENU)(INT_PTR)id, g_inst, nullptr);
+        SendMessageW(e, WM_SETFONT, (WPARAM)g_editFont, TRUE);
+        SendMessageW(e, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(8, 8));
+        return e;
+    };
+    g_dName = mkEdit(28, 82, 364, 34, 201);
+    g_dUrl = mkEdit(28, 148, 364, 34, 202);
+    g_dNameOld = (WNDPROC)SetWindowLongPtrW(g_dName, GWLP_WNDPROC, (LONG_PTR)DlgEditProc);
+    g_dUrlOld = (WNDPROC)SetWindowLongPtrW(g_dUrl, GWLP_WNDPROC, (LONG_PTR)DlgEditProc);
+    ShowWindow(g_dlg, SW_SHOW);
+    UpdateWindow(g_dlg);
+    SetForegroundWindow(g_dlg);
+    SetFocus(g_dName);
+}
+
+// ---------------------------------------------------------------- 搜索框 EDIT 宿主（独立非分层弹窗，内含子 EDIT：ULW 父窗口会盖住子控件）
+const wchar_t* kSearchHostClass = L"WmNavSearchHost";
+HWND g_searchHost = nullptr;
+
+LRESULT CALLBACK SearchHostProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        RECT rc;
+        GetClientRect(h, &rc);
+        HBRUSH b = CreateSolidBrush(RGB(255, 255, 255));
+        FillRect(dc, &rc, b);
+        DeleteObject(b);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_CTLCOLOREDIT: {
+        HDC dc = (HDC)wp;
+        SetTextColor(dc, RGB(32, 38, 56));
+        SetBkColor(dc, RGB(255, 255, 255));
+        if (!g_brushEdit) g_brushEdit = CreateSolidBrush(RGB(255, 255, 255));
+        return (LRESULT)g_brushEdit;
+    }
+    case WM_LBUTTONDOWN:
+        if (g_search) { SetFocus(g_search); return 0; }
+        break;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+LRESULT CALLBACK SearchProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_KEYDOWN) {
+        if (wp == VK_RETURN) { DoSearch(); return 0; }
+        if (wp == VK_ESCAPE) { Close(); return 0; }
+    }
+    if (msg == WM_PAINT) {
+        LRESULT r = CallWindowProcW(g_searchOldProc, h, msg, wp, lp);
+        DrawCueEdit(h, L"输入搜索内容，回车搜索");
+        return r;
+    }
+    if (msg == WM_CHAR && (wp == L'\r' || wp == L'\n')) return 0;
+    return CallWindowProcW(g_searchOldProc, h, msg, wp, lp);
+}
+
+void CreateSearchEdit() {
+    int w = 200, ht = kSearchH - 12;
+    g_searchHost = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kSearchHostClass, L"",
+                                   WS_POPUP | WS_VISIBLE, 0, 0, w, ht, g_hwnd, nullptr, g_inst, nullptr);
+    if (!g_searchHost) return;
+    g_search = CreateWindowExW(0, L"EDIT", L"",
+                               WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_LEFT,
+                               0, 0, w, ht, g_searchHost, (HMENU)1001, g_inst, nullptr);
+    if (!g_search) return;
+    SendMessageW(g_search, WM_SETFONT, (WPARAM)g_editFont, TRUE);
+    SendMessageW(g_search, EM_SETCUEBANNER, TRUE, (LPARAM)L"输入搜索内容，回车搜索");
+    SendMessageW(g_search, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(6, 10));
+    g_searchOldProc = (WNDPROC)SetWindowLongPtrW(g_search, GWLP_WNDPROC, (LONG_PTR)SearchProc);
+}
+
+void LayoutSearch() {
+    if (!g_searchHost || !g_search || !g_hwnd) return;
+    int sw = SearchW();
+    int cx = (g_w - sw) / 2 + 52;
+    int cy = kSearchY + 6;
+    int w = sw - 68, ht = kSearchH - 12;
+    if (w < 80) w = 80;
+    POINT pt = {cx, cy};
+    ClientToScreen(g_hwnd, &pt);
+    SetWindowPos(g_searchHost, g_pinned ? HWND_NOTOPMOST : HWND_TOPMOST, pt.x, pt.y, w, ht, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, ht + 1, 18, 18);
+    SetWindowRgn(g_searchHost, rgn, TRUE);
+    SetWindowPos(g_search, nullptr, 0, 0, w, ht, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+// ---------------------------------------------------------------- 主窗口
+void UpdateHover(int x, int y) {
+    Hit h = HitTest(x, y);
+    bool changed = (h.side != g_hotSide) || (h.tile != g_hotTile) || (h.close != g_hotClose) || (h.pin != g_hotPin) ||
+                   (h.search != g_hotSearch) || (h.grip != g_hotGrip);
+    g_hotSide = h.side; g_hotTile = h.tile; g_hotClose = h.close; g_hotPin = h.pin; g_hotSearch = h.search; g_hotGrip = h.grip;
+    if (changed) RefreshNav();
+}
+
+void ClearHover() {
+    if (g_hotSide != -1 || g_hotTile != -1 || g_hotClose || g_hotPin || g_hotSearch || g_hotGrip) {
+        g_hotSide = g_hotTile = -1; g_hotClose = g_hotPin = g_hotSearch = g_hotGrip = false;
+        RefreshNav();
+    }
+}
+
+void ApplyZOrder() {
+    if (!g_hwnd) return;
+    HWND ins = g_pinned ? HWND_NOTOPMOST : HWND_TOPMOST;
+    SetWindowPos(g_hwnd, ins, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (g_searchHost) SetWindowPos(g_searchHost, ins, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+void TogglePin() {
+    g_pinned = !g_pinned;
+    ApplyZOrder();
+    SaveGeo();
+    RefreshNav();
+}
+
+void ApplyDrag() {
+    POINT cur;
+    GetCursorPos(&cur);
+    int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+    int nx = g_dragWin.x + (cur.x - g_dragCursor.x);
+    int ny = g_dragWin.y + (cur.y - g_dragCursor.y);
+    if (nx < -(g_w - 120)) nx = -(g_w - 120);
+    if (nx > sw - 120) nx = sw - 120;
+    if (ny < 0) ny = 0;
+    if (ny > sh - 100) ny = sh - 100;
+    g_wx = nx; g_wy = ny;
+    SetWindowPos(g_hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    LayoutSearch();
+}
+
+void ApplyResize() {
+    POINT cur;
+    GetCursorPos(&cur);
+    int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+    int nw = g_rsW + (cur.x - g_rsCursor.x);
+    int nh = g_rsH + (cur.y - g_rsCursor.y);
+    int maxW = sw - 40, maxH = sh - 80;
+    if (nw < MinW()) nw = MinW();
+    if (nw > maxW) nw = maxW;
+    if (nh < MinH()) nh = MinH();
+    if (nh > maxH) nh = maxH;
+    if (g_wx + nw > sw - 10) {
+        int fw = sw - 10 - g_wx;
+        nw = fw > MinW() ? fw : MinW();
+    }
+    if (g_wy + nh > sh - 30) {
+        int fh = sh - 30 - g_wy;
+        nh = fh > MinH() ? fh : MinH();
+    }
+    if (nw == g_w && nh == g_h) return;
+    g_w = nw; g_h = nh;
+    SetWindowPos(g_hwnd, nullptr, 0, 0, nw, nh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    LayoutSearch();
+    PaintNavWindow();
+}
+
+void ResetSizeAndCenter() {
+    int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+    int nw = kDefW, nh = kDefH;
+    if (nw > sw - 40) nw = sw - 40;
+    if (nh > sh - 80) nh = sh - 80;
+    g_w = nw; g_h = nh;
+    g_wx = (sw - g_w) / 2;
+    g_wy = (sh - g_h) / 2 - 20;
+    SetWindowPos(g_hwnd, nullptr, g_wx, g_wy, g_w, g_h, SWP_NOZORDER | SWP_NOACTIVATE);
+    LayoutSearch();
+    PaintNavWindow();
+    SaveGeo();
+}
+
+void HandleClick(int x, int y) {
+    Hit h = HitTest(x, y);
+    if (h.close) { Close(); return; }
+    if (h.pin) { TogglePin(); return; }
+    if (h.search) { if (g_search) SetFocus(g_search); return; }
+    if (h.side >= 0) {
+        if (g_cat != h.side) {
+            g_cat = h.side;
+            ClearHover();
+            EnqueueIconsForCat(g_cat);
+            RefreshNav();
+        }
+        return;
+    }
+    if (h.tile >= 0) {
+        std::vector<int> ids = CatItems(g_cat);
+        if (h.tile < (int)ids.size()) {
+            OpenUrl(g_items[ids[h.tile]].url);
+            Close();
+        } else {
+            OpenAddDialog();
+        }
+        return;
+    }
+}
+
+void RemoveCustomAt(int tile) {
+    std::vector<int> ids = CatItems(g_cat);
+    if (tile < 0 || tile >= (int)ids.size()) return;
+    int gi = ids[tile];
+    if (!g_items[gi].custom) return;
+    g_items.erase(g_items.begin() + gi);
+    RewriteIni();
+    ClearHover();
+    RefreshNav();
+}
+
+LRESULT CALLBACK NavWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        BeginPaint(h, &ps);
+        PaintNavWindow();
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_MOUSEMOVE: {
+        if (g_dragging) { ApplyDrag(); return 0; }
+        if (g_resizing) { ApplyResize(); return 0; }
+        if (!g_tracking) {
+            TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, h, 0};
+            TrackMouseEvent(&tme);
+            g_tracking = true;
+        }
+        UpdateHover(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        g_tracking = false;
+        ClearHover();
+        return 0;
+    case WM_LBUTTONDOWN: {
+        SetFocus(h);
+        int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        Hit ht = HitTest(x, y);
+        if (ht.grip) {
+            g_resizing = true;
+            g_rsW = g_w; g_rsH = g_h;
+            GetCursorPos(&g_rsCursor);
+            SetCapture(h);
+            RefreshNav();
+            return 0;
+        }
+        if (ht.side < 0 && ht.tile < 0 && !ht.close && !ht.pin && !ht.search) {
+            // 空白处按住拖动窗口
+            g_dragging = true;
+            g_dragWin.x = g_wx; g_dragWin.y = g_wy;
+            GetCursorPos(&g_dragCursor);
+            SetCapture(h);
+            return 0;
+        }
+        return 0;
+    }
+    case WM_LBUTTONUP:
+        if (g_resizing) {
+            g_resizing = false;
+            ReleaseCapture();
+            SaveGeo();
+            RefreshNav();
+            return 0;
+        }
+        if (g_dragging) {
+            g_dragging = false;
+            ReleaseCapture();
+            SaveGeo();
+            return 0;
+        }
+        HandleClick(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+        return 0;
+    case WM_CAPTURECHANGED: {
+        bool was = g_dragging || g_resizing;
+        g_dragging = false;
+        g_resizing = false;
+        if (was) { SaveGeo(); RefreshNav(); }
+        return 0;
+    }
+    case WM_ACTIVATE:
+        if (LOWORD(wp) == WA_INACTIVE) PostMessageW(h, WM_APP + 1, 0, 0);
+        return 0;
+    case WM_APP + 1: {
+        // 未固定：点击别处（失焦）自动隐藏；固定后常驻桌面不隐藏
+        if (!g_hwnd || !IsWindowVisible(g_hwnd) || g_pinned) return 0;
+        HWND fg = GetForegroundWindow();
+        if (fg == h || (g_searchHost && (fg == g_searchHost || fg == g_search)) ||
+            (g_dlg && (fg == g_dlg || fg == g_dName || fg == g_dUrl))) return 0;
+        Close();
+        return 0;
+    }
+    case kMsgIconDone: {
+        wchar_t* pdom = (wchar_t*)lp;
+        if (pdom) {
+            std::wstring dom = pdom;
+            delete[] pdom;
+            if (!dom.empty() && !g_icMap.count(dom)) {
+                std::wstring path = IconPath(dom);
+                if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                    Bitmap* bmp = Bitmap::FromFile(path.c_str());
+                    if (bmp && bmp->GetLastStatus() == Ok && bmp->GetWidth() > 0 && bmp->GetHeight() > 0) {
+                        g_icMap[dom] = bmp;
+                    } else {
+                        if (bmp) delete bmp;
+                        DeleteFileW(path.c_str());
+                    }
+                }
+            }
+            if (IsWindowVisible(h)) RefreshNav();
+        }
+        return 0;
+    }
+    case WM_RBUTTONUP: {
+        int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        Hit ht = HitTest(x, y);
+        HMENU m = CreatePopupMenu();
+        bool customTile = false;
+        if (ht.tile >= 0) {
+            std::vector<int> ids = CatItems(g_cat);
+            if (ht.tile < (int)ids.size() && g_items[ids[ht.tile]].custom) {
+                AppendMenuW(m, MF_STRING, 1, L"删除此快捷方式");
+                customTile = true;
+            }
+        }
+        if (customTile) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(m, MF_STRING | (g_pinned ? MF_CHECKED : 0), 4, L"固定在桌面");
+        AppendMenuW(m, MF_STRING, 2, L"重置大小");
+        AppendMenuW(m, MF_STRING, 3, L"隐藏导航");
+        POINT pt = {x, y};
+        ClientToScreen(h, &pt);
+        int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, h, nullptr);
+        DestroyMenu(m);
+        if (cmd == 1) RemoveCustomAt(ht.tile);
+        else if (cmd == 2) ResetSizeAndCenter();
+        else if (cmd == 3) Close();
+        else if (cmd == 4) TogglePin();
+        return 0;
+    }
+    case WM_KEYDOWN:
+        if (wp == VK_ESCAPE) { Close(); return 0; }
+        return 0;
+    case WM_CTLCOLOREDIT: {
+        HDC dc = (HDC)wp;
+        SetTextColor(dc, RGB(32, 38, 56));
+        SetBkColor(dc, RGB(255, 255, 255));
+        if (!g_brushEdit) g_brushEdit = CreateSolidBrush(RGB(255, 255, 255));
+        return (LRESULT)g_brushEdit;
+    }
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) {
+            if (g_resizing || g_hotGrip) SetCursor(LoadCursorW(nullptr, IDC_SIZENWSE));
+            else SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+            return TRUE;
+        }
+        break;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+void EnsureWindow() {
+    if (g_hwnd) return;
+    WNDCLASSEXW wc = {sizeof(wc)};
+    wc.lpfnWndProc = NavWndProc;
+    wc.hInstance = g_inst;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = L"WmDesktopNav";
+    RegisterClassExW(&wc);
+    g_hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"WmDesktopNav", L"",
+                             WS_POPUP, g_wx, g_wy, g_w, g_h, nullptr, nullptr, g_inst, nullptr);
+    if (!g_hwnd) return;
+    ApplyLightGlass(g_hwnd);
+}
+
+} // namespace
+
+// ---------------------------------------------------------------- 对外接口
+void Init(HINSTANCE inst, const std::wstring& cfgDir) {
+    g_inst = inst;
+    g_cfgDir = cfgDir;
+    g_iniPath = cfgDir + L"\\nav.ini";
+    GdiplusStartupInput si;
+    if (GdiplusStartup(&g_gdiToken, &si, nullptr) == Ok) g_gdiReady = true;
+    g_editFont = CreateFontW(-18, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0,
+                             L"Microsoft YaHei UI");
+    BuildDefaults();
+    LoadIni();
+    // 注册弹窗类
+    WNDCLASSEXW wc = {sizeof(wc)};
+    wc.lpfnWndProc = DlgProc;
+    wc.hInstance = g_inst;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = kDlgClass;
+    RegisterClassExW(&wc);
+    wc.lpfnWndProc = SearchHostProc;
+    wc.lpszClassName = kSearchHostClass;
+    RegisterClassExW(&wc);
+    StartIconWorker();
+}
+
+void Shutdown() {
+    StopIconWorker();
+    if (g_dlg) { DestroyWindow(g_dlg); g_dlg = nullptr; }
+    if (g_searchHost) { DestroyWindow(g_searchHost); g_searchHost = nullptr; g_search = nullptr; }
+    if (g_hwnd) { DestroyWindow(g_hwnd); g_hwnd = nullptr; }
+    if (g_brushEdit) { DeleteObject(g_brushEdit); g_brushEdit = nullptr; }
+    if (g_editFont) { DeleteObject(g_editFont); g_editFont = nullptr; }
+    if (g_gdiReady) { GdiplusShutdown(g_gdiToken); g_gdiReady = false; }
+}
+
+void Open() {
+    int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+    if (!g_geoLoaded) {
+        g_w = kDefW; g_h = kDefH;
+        g_wx = (sw - g_w) / 2;
+        g_wy = (sh - g_h) / 2 - 20;
+    }
+    // 尺寸/位置合法性校验
+    if (g_w < MinW()) g_w = MinW();
+    if (g_w > sw - 40) g_w = sw - 40;
+    if (g_h < MinH()) g_h = MinH();
+    if (g_h > sh - 80) g_h = sh - 80;
+    if (g_wx < -(g_w - 120)) g_wx = -(g_w - 120);
+    if (g_wx > sw - 120) g_wx = sw - 120;
+    if (g_wy < 0) g_wy = 0;
+    if (g_wy > sh - 100) g_wy = sh - 100;
+    EnsureWindow();
+    if (!g_hwnd) return;
+    if (!g_search) CreateSearchEdit();
+    ShowWindow(g_hwnd, SW_SHOW);
+    // 固定后不置顶（像桌面组件一样贴在普通窗口层），未固定时置顶显示
+    SetWindowPos(g_hwnd, g_pinned ? HWND_NOTOPMOST : HWND_TOPMOST, g_wx, g_wy, g_w, g_h, SWP_SHOWWINDOW);
+    LayoutSearch();
+    EnqueueIconsForCat(g_cat);
+    PaintNavWindow();
+    if (g_search) SetWindowTextW(g_search, L"");
+    if (!g_pinned) {
+        SetForegroundWindow(g_hwnd);
+        if (g_search) SetFocus(g_search);
+    }
+    g_tracking = false;
+    g_hotSide = g_hotTile = -1; g_hotClose = g_hotSearch = g_hotPin = g_hotGrip = false;
+    g_dragging = g_resizing = false;
+}
+
+void Close() {
+    if (g_dlg) { DestroyWindow(g_dlg); g_dlg = nullptr; }
+    if (g_searchHost) ShowWindow(g_searchHost, SW_HIDE);
+    if (g_hwnd) ShowWindow(g_hwnd, SW_HIDE);
+}
+
+void Toggle() {
+    if (IsOpen()) Close();
+    else Open();
+}
+
+bool IsOpen() {
+    return g_hwnd && IsWindowVisible(g_hwnd);
+}
+
+bool IsPinned() {
+    return g_pinned;
+}
+
+} // namespace nav

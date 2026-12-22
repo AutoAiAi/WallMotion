@@ -29,7 +29,8 @@ $srcs = @(
   "$root\src\kantu.cpp",
   "$root\src\pet.cpp",
   "$root\src\transfer.cpp",
-  "$root\src\widget.cpp"
+  "$root\src\widget.cpp",
+  "$root\src\nav.cpp"
 )
 $libs = @("-ld3d11","-ldxgi","-ldcomp","-ld3dcompiler","-lshell32","-luser32","-lgdi32","-lole32","-luuid","-lshlwapi","-luxtheme","-lcomctl32","-lcomdlg32","-loleaut32","-lwindowscodecs","-lmfplat","-lmfreadwrite","-lmfuuid","-lpropsys","-lwininet","-lmsimg32","-lgdiplus","-lws2_32","-liphlpapi")
 $common = @("-std=c++17","-O2","-municode","-DNOMINMAX","-Wall","-Wno-unused-variable","-I","$root\src")

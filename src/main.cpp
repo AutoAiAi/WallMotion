@@ -57,6 +57,7 @@
 #include "pet.h"
 #include "transfer.h"
 #include "widget.h"
+#include "nav.h"
 
 static const wchar_t* kClassName  = L"DynamicWallpaperWnd";
 static const wchar_t* kTrayClass  = L"DynamicWallpaperTray";
@@ -535,7 +536,8 @@ enum {
     IDM_PORTAL = 1040, IDM_RULE = 1041, IDM_HIDE_ICONS = 1042, IDM_RULE_MGR = 1043,
     IDM_WP_GALLERY = 1044, IDM_SEARCHBOX_BIGGER = 1045, IDM_SEARCHBOX_SMALLER = 1046,
     IDM_PET_START = 1047, IDM_PET_EXIT = 1048, IDM_TRANSFER = 1049,
-    IDM_WIDGET_WEATHER = 1050, IDM_WIDGET_CALENDAR = 1051, IDM_WIDGET_CALC = 1052, IDM_WIDGET_NOTE = 1053, IDM_WIDGET_NEWNOTE = 1054
+    IDM_WIDGET_WEATHER = 1050, IDM_WIDGET_CALENDAR = 1051, IDM_WIDGET_CALC = 1052, IDM_WIDGET_NOTE = 1053, IDM_WIDGET_NEWNOTE = 1054,
+    IDM_NAV = 1055
 };
 
 static HICON CreateFishIcon(int S)
@@ -2001,6 +2003,7 @@ static HMENU BuildTrayMenu()
                 IDM_WIDGET_NOTE, L"便签");
     AppendMenuW(widgetMenu, MF_STRING, IDM_WIDGET_NEWNOTE, L"新建便签");
     AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)widgetMenu, L"小组件");
+    AppendMenuW(m, MF_STRING, IDM_NAV, L"导航");
 
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     // 两个主选项：点一下整套界面（图标布局 / Dock / 菜单栏 / 任务栏 / 默认壁纸）一次到位
@@ -5184,6 +5187,7 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_WIDGET_CALC:     widgets::Toggle(widgets::kCalculator); break;
         case IDM_WIDGET_NOTE:     widgets::Toggle(widgets::kNote); break;
         case IDM_WIDGET_NEWNOTE:  widgets::AddNote(); break;
+        case IDM_NAV:             nav::Toggle(); break;
         case IDM_WP_VIDEO:
             if (g_videoScene) {
                 if (g.sceneIndex == 2 && g_videoScene->IsOpen()) break;
@@ -8685,6 +8689,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         size_t sl = wdir.find_last_of(L"\\/");
         if (sl != std::wstring::npos) wdir.resize(sl);
         widgets::Init(inst, wdir);
+        nav::Init(inst, wdir);
+        if (nav::IsPinned()) { nav::Open(); LogA("nav auto open (pinned)"); }
         LogA("widgets init ok");
     }
     LogA("ready");
@@ -8924,6 +8930,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     }
 
     SaveConfig(g.cfgPath, g.cfg);
+    nav::Shutdown();
     widgets::Shutdown();
     pet::Stop();
     ShutdownTray();
