@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cwctype>
 #include "nav.h"
+#include "navbrowser.h"
 #ifndef EM_SETCUEBANNER
 #define EM_SETCUEBANNER 0x1501
 #endif
@@ -255,6 +256,8 @@ void AcceptAddDialog();
 void DoSearch();
 void SaveGeo();
 std::wstring MakeGlyph(const std::wstring& name);
+void LayoutSearch();
+extern HWND g_searchHost;
 
 std::vector<int> CatItems(int cat) {
     std::vector<int> v;
@@ -1133,14 +1136,34 @@ void BuildDefaults() {
     add(9, L"网易邮箱", L"https://mail.163.com", L"邮", 210, 30, 30);
 }
 
+// ---------------------------------------------------------------- 内嵌浏览器视图（在导航面板内用系统自带 Edge WebView2 打开）
+void SyncBrowserRect() {
+    if (!navbrowser::IsOpen() || !g_hwnd) return;
+    RECT rc = {};
+    GetWindowRect(g_hwnd, &rc);
+    navbrowser::SetRect(rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top);
+}
+
+void OpenUrlOrEmbedded(const std::wstring& url) {
+    RECT rc = {};
+    if (!g_hwnd || !GetWindowRect(g_hwnd, &rc)) { OpenUrl(url); return; }
+    if (g_searchHost) ShowWindow(g_searchHost, SW_HIDE);
+    std::wstring dataDir = g_cfgDir + L"\\webview2";
+    if (!navbrowser::Open(g_hwnd, g_pinned, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, url, dataDir)) {
+        // 本机无 WebView2 运行时：回退系统默认浏览器
+        LayoutSearch();
+        OpenUrl(url);
+    }
+}
+
 // ---------------------------------------------------------------- 搜索
 void DoSearch() {
     wchar_t buf[512] = {0};
     if (g_search) GetWindowTextW(g_search, buf, 512);
     std::wstring q = Trim(buf);
     std::wstring url = q.empty() ? L"https://www.baidu.com" : (L"https://www.baidu.com/s?wd=" + UrlEncodeUtf8(q));
-    OpenUrl(url);
     if (g_search) SetWindowTextW(g_search, L"");
+    OpenUrlOrEmbedded(url);
 }
 
 // ---------------------------------------------------------------- 添加弹窗
@@ -1455,9 +1478,13 @@ HWND g_searchHost = nullptr;
 LRESULT CALLBACK SearchHostProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_WINDOWPOSCHANGING: {
-        // 常驻桌面时保持在最底层：点击激活/重绘都不浮到其它窗口上面
+        // 常驻桌面时紧贴在网址导航面板正上方，不浮到普通窗口上面
         WINDOWPOS* wpz = (WINDOWPOS*)lp;
-        if (wpz && g_pinned && !(wpz->flags & SWP_NOZORDER)) wpz->hwndInsertAfter = HWND_BOTTOM;
+        if (wpz && g_pinned && g_hwnd && !(wpz->flags & SWP_NOZORDER)) {
+            HWND above = GetWindow(g_hwnd, GW_HWNDPREV);
+            if (above == h) above = GetWindow(h, GW_HWNDPREV);
+            wpz->hwndInsertAfter = above ? above : HWND_TOP;
+        }
         break;
     }
     case WM_ERASEBKGND:
@@ -1525,7 +1552,15 @@ void LayoutSearch() {
     if (w < 80) w = 80;
     POINT pt = {cx, cy};
     ClientToScreen(g_hwnd, &pt);
-    SetWindowPos(g_searchHost, g_pinned ? g_hwnd : HWND_TOPMOST, pt.x, pt.y, w, ht, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    if (g_pinned) {
+        // 常驻桌面（最底层）：紧贴在网址导航面板正上方，不盖住普通窗口
+        HWND above = GetWindow(g_hwnd, GW_HWNDPREV);
+        if (above == g_searchHost) above = GetWindow(g_searchHost, GW_HWNDPREV);
+        if (!above) above = HWND_TOP;
+        SetWindowPos(g_searchHost, above, pt.x, pt.y, w, ht, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    } else {
+        SetWindowPos(g_searchHost, HWND_TOPMOST, pt.x, pt.y, w, ht, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
     HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, ht + 1, 18, 18);
     SetWindowRgn(g_searchHost, rgn, TRUE);
     SetWindowPos(g_search, nullptr, 0, 0, w, ht, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -1565,6 +1600,7 @@ void ApplyZOrder() {
 void TogglePin() {
     g_pinned = !g_pinned;
     ApplyZOrder();
+    if (navbrowser::IsOpen()) navbrowser::SetDocked(g_pinned);
     SaveGeo();
     RefreshNav();
 }
@@ -1582,6 +1618,7 @@ void ApplyDrag() {
     g_wx = nx; g_wy = ny;
     SetWindowPos(g_hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     LayoutSearch();
+    SyncBrowserRect();
 }
 
 void ApplyResize() {
@@ -1607,6 +1644,7 @@ void ApplyResize() {
     g_w = nw; g_h = nh;
     SetWindowPos(g_hwnd, nullptr, 0, 0, nw, nh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     LayoutSearch();
+    SyncBrowserRect();
     PaintNavWindow();
 }
 
@@ -1620,6 +1658,7 @@ void ResetSizeAndCenter() {
     g_wy = (sh - g_h) / 2 - 20;
     SetWindowPos(g_hwnd, nullptr, g_wx, g_wy, g_w, g_h, SWP_NOZORDER | SWP_NOACTIVATE);
     LayoutSearch();
+    SyncBrowserRect();
     PaintNavWindow();
     SaveGeo();
 }
@@ -1642,7 +1681,7 @@ void HandleClick(int x, int y) {
     if (h.tile >= 0) {
         std::vector<int> ids = CatItems(g_cat);
         if (h.tile < (int)ids.size()) {
-            OpenUrl(g_items[ids[h.tile]].url);
+            OpenUrlOrEmbedded(g_items[ids[h.tile]].url);
         } else {
             OpenAddDialog();
         }
@@ -1661,11 +1700,27 @@ void RemoveCustomAt(int tile) {
     RefreshNav();
 }
 
+// 内嵌浏览器关闭后把网址导航面板拉回前台（未固定态避免被失焦自动隐藏）
+ULONGLONG g_noAutoHideUntil = 0;
+void ForceToFront(HWND h) {
+    if (!h) return;
+    HWND fg = GetForegroundWindow();
+    DWORD tf = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+    DWORD tm = GetCurrentThreadId();
+    bool att = (tf && tf != tm && AttachThreadInput(tm, tf, TRUE));
+    ShowWindow(h, SW_SHOW);
+    SetForegroundWindow(h);
+    BringWindowToTop(h);
+    SetActiveWindow(h);
+    if (att) AttachThreadInput(tm, tf, FALSE);
+}
+
 LRESULT CALLBACK NavWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_WINDOWPOSCHANGING: {
+        // 常驻桌面时保持在最底层：点击激活/重绘都不浮到其它窗口上面
         WINDOWPOS* wpz = (WINDOWPOS*)lp;
-        if (wpz && g_pinned && g_hwnd && !(wpz->flags & SWP_NOZORDER)) wpz->hwndInsertAfter = g_hwnd;
+        if (wpz && g_pinned && !(wpz->flags & SWP_NOZORDER)) wpz->hwndInsertAfter = HWND_BOTTOM;
         break;
     }
     case WM_ERASEBKGND:
@@ -1741,8 +1796,9 @@ LRESULT CALLBACK NavWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (LOWORD(wp) == WA_INACTIVE) PostMessageW(h, WM_APP + 1, 0, 0);
         return 0;
     case WM_APP + 1: {
-        // 未固定：点击别处（失焦）自动隐藏；固定后常驻桌面不隐藏
-        if (!g_hwnd || !IsWindowVisible(g_hwnd) || g_pinned) return 0;
+        // 未固定：点击别处（失焦）自动隐藏；固定后常驻桌面不隐藏；内嵌浏览器打开期间不隐藏面板
+        if (!g_hwnd || !IsWindowVisible(g_hwnd) || g_pinned || navbrowser::IsOpen()) return 0;
+        if (GetTickCount64() < g_noAutoHideUntil) return 0;
         HWND fg = GetForegroundWindow();
         if (fg == h || (g_searchHost && (fg == g_searchHost || fg == g_search)) ||
             (g_dlg && (fg == g_dlg || fg == g_dName || fg == g_dUrl)) ||
@@ -1768,6 +1824,24 @@ LRESULT CALLBACK NavWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 }
             }
             if (IsWindowVisible(h)) RefreshNav();
+        }
+        return 0;
+    }
+    case navbrowser::kMsgClosed: {
+        // 内嵌浏览器已关闭：wp=2 点了关闭键（连同网址导航面板一起隐藏）；
+        // 否则（返回导航/最小化/初始化失败回退系统浏览器）恢复网格与搜索框
+        if (wp == 2) {
+            Close();
+            return 0;
+        }
+        if (g_hwnd && IsWindowVisible(g_hwnd)) {
+            if (!g_pinned) {
+                g_noAutoHideUntil = GetTickCount64() + 600;
+                ForceToFront(g_hwnd);
+            }
+            LayoutSearch();
+            RefreshNav();
+            if (g_search) SetWindowTextW(g_search, L"");
         }
         return 0;
     }
@@ -1875,6 +1949,7 @@ void Init(HINSTANCE inst, const std::wstring& cfgDir) {
 }
 
 void Shutdown() {
+    navbrowser::Shutdown();
     StopIconWorker();
     if (g_catDlg) { DestroyWindow(g_catDlg); g_catDlg = nullptr; }
     if (g_dlg) { DestroyWindow(g_dlg); g_dlg = nullptr; }
@@ -1927,6 +2002,7 @@ void Open() {
 }
 
 void Close() {
+    navbrowser::Close();
     if (g_catDlg) { DestroyWindow(g_catDlg); g_catDlg = nullptr; g_catName = nullptr; }
     if (g_dlg) { DestroyWindow(g_dlg); g_dlg = nullptr; }
     if (g_searchHost) ShowWindow(g_searchHost, SW_HIDE);

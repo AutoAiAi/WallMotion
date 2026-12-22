@@ -30,10 +30,11 @@ $srcs = @(
   "$root\src\pet.cpp",
   "$root\src\transfer.cpp",
   "$root\src\widget.cpp",
-  "$root\src\nav.cpp"
+  "$root\src\nav.cpp",
+  "$root\src\navbrowser.cpp"
 )
 $libs = @("-ld3d11","-ldxgi","-ldcomp","-ld3dcompiler","-lshell32","-luser32","-lgdi32","-lole32","-luuid","-lshlwapi","-luxtheme","-lcomctl32","-lcomdlg32","-loleaut32","-lwindowscodecs","-lmfplat","-lmfreadwrite","-lmfuuid","-lpropsys","-lwininet","-lmsimg32","-lgdiplus","-lws2_32","-liphlpapi")
-$common = @("-std=c++17","-O2","-municode","-DNOMINMAX","-Wall","-Wno-unused-variable","-I","$root\src")
+$common = @("-std=c++17","-O2","-municode","-DNOMINMAX","-Wall","-Wno-unused-variable","-I","$root\src","-I","$root\third_party\webview2")
 
 $tmp = Join-Path $env:TEMP "nebula_build"
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
@@ -80,6 +81,8 @@ try {
   }
   # 清理旧版本误写出的无空格文件名（历史 bug 留下的副本）
   Remove-Item "$root\build\3A WallMotion.exe" -ErrorAction SilentlyContinue
+  # 网址导航内嵌浏览器所需的 WebView2 加载器（无此 DLL 时程序会回退为系统浏览器打开）
+  Copy-Item "$root\third_party\webview2\WebView2Loader.dll" "$root\build\WebView2Loader.dll" -Force
 
   # 预热着色器缓存：让用户第一次启动也不必等 500ms 的 HLSL 编译。
   # 结果写到 build\shader_cache\*.cso，运行时按 exe 同目录查找，随 build 目录一起分发。
