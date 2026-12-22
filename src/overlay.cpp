@@ -22,9 +22,9 @@ static DrawHook  g_hook  = nullptr;
 static bool      g_test  = false;
 static bool      g_topmost = false;
 static int       g_w = 0, g_h = 0;
-static RECT      g_pend[32] = {};     // 本帧喂进来的热区（CommitHotRects 前）
+static RECT      g_pend[96] = {};     // 本帧喂进来的热区（CommitHotRects 前）
 static int       g_pendN = 0;
-static RECT      g_hot[32] = {};      // 已生效的热区（= 窗口区域）
+static RECT      g_hot[96] = {};      // 已生效的热区（= 窗口区域）
 static int       g_hotN = 0;
 static bool      g_regionReady = false;   // 是否已经给窗口设过区域（没设过时系统按整个窗口矩形参与命中）
 static TextLayer g_label;
@@ -160,7 +160,7 @@ void ReapplyZOrder() { ApplyZOrder(); }
 void SetHotRect(const RECT& r, bool on)
 {
     if (!on) return;
-    if (g_pendN < 32) g_pend[g_pendN++] = r;
+    if (g_pendN < 96) g_pend[g_pendN++] = r;
 }
 
 void ClearHotRects()

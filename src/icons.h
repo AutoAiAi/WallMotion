@@ -208,7 +208,17 @@ public:
     void PortalOpenRoot(int idx) const;
     bool SetFencePortal(int idx, const std::wstring& path);   // 把已有格子变成文件夹门户（映射一个源文件夹）
     void ClearFencePortal(int idx);                            // 取消文件夹映射，恢复普通格子
+    // ---- 真实文件夹抽屉（DeskBox 风格）：把整理框变成绑定真实文件夹的抽屉
+    int  FenceMoveableFileCount(int idx) const;                  // 本格内可移入抽屉的普通文件数（不含子文件夹/门户项）
+    bool CreateDrawer(int fenceIdx, const std::wstring& folderName, bool moveItems,
+                      std::wstring& outDir, int& movedCount);    // 新建抽屉文件夹（文档\3A桌面抽屉），可选把本格文件复制校验后移入（原文件进回收站）
     bool ItemIsPortal(int idx) const { return idx >= 0 && idx < (int)m_items.size() && m_items[idx].portal; }
+    // ---- 整理撤销（Ctrl+Z）：规则变更 / 整理框整理之前自动快照归属（仅内存，会话内有效）
+    void PushUndo();
+    bool UndoLast();
+    bool CanUndo() const { return !m_undo.empty(); }
+    // 规则命中预览（只读）：当前桌面项会被哪些规则、归入哪个目标格
+    std::wstring PreviewRules() const;
     // ---- 自动归类规则
     bool AddRule(const std::wstring& target, const std::wstring& exts, const std::wstring& keywords,
                  long long minBytes, int maxAgeDays);
@@ -369,6 +379,9 @@ private:
     std::vector<std::wstring> m_newAuto;   // 新文件自动归类：待摆进框的新图标名
     std::vector<AutoRule> m_rules;         // 用户自动归类规则（icons.ini @rule）
     int   m_roll = -1;             // 悬停临时展开的折叠框（-1 无）
+    float m_guideX = -1.0f, m_guideY = -1.0f;   // 拖动/缩放框时的对齐参考线（<0 无）
+    struct UndoItem { std::wstring path; int group; bool manual; };
+    std::vector<std::vector<UndoItem>> m_undo;  // 整理撤销栈（最多 20 步）
     unsigned long long CalcDeskSig();
     bool  m_searchBox = true;     // 桌面右下角搜索框
     int   m_style = 0;            // 0 栅栏收纳  1 macOS 桌面

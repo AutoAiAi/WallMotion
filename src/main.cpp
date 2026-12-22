@@ -646,11 +646,11 @@ static void ShowHelpBox()
         L"  · 自动壁纸：每 30 秒自动切换一张联网精选美图（必应每日壁纸，后台下载缓存；离线时轮换缓存或内置动态壁纸）\n\n"
         L"桌面整理\n"
         L"  · 格子标题栏：− 缩小/展开、锁形按钮 锁定位置（锁定后不能拖动/缩放）\n"
-        L"  · 右键格子：锁定 / 缩小 / 重命名 / 显示方式（大图标网格 · 紧凑列表）/ 整理这个格子…\n"
+        L"  · 右键格子：锁定 / 缩小 / 重命名 / 显示方式（大图标网格 · 紧凑列表）/ 文件夹抽屉 / 整理这个格子…\n"
         L"  · 拖标题条移动格子，拖右下角改大小；把图标拖到框外，就摆在桌面上自动排整齐\n"
         L"  · 图标右键是系统原生菜单（打开 / 发送到 / 删除 / 属性…）\n"
         L"  · 自动归类规则：右键格子 →「添加自动归类规则…」；「管理自动归类规则…」集中查看 / 新增 / 编辑 / 删除规则，↑上移 / ↓下移 调优先级（越靠上越优先），按扩展名 / 关键词 / 大小 / 最近天数把新文件自动归进对应格子\n"
-        L"  · 文件夹门户：右键格子 →「映射文件夹到此格子…」，把任意文件夹实时映射成格子；格子内双击子文件夹进入，右键可返回 / 打开源文件夹 / 取消映射\n"
+        L"  · 文件夹抽屉（真实文件夹）：右键格子 →「文件夹抽屉」→ 绑定已有文件夹（就地映射，文件不动）或新建抽屉文件夹并收纳本格文件（复制校验后原文件进回收站）；格子内双击子文件夹进入，右键可返回 / 在资源管理器中打开 / 解除绑定\n"
         L"  · 悬停折叠的格子自动展开；右键菜单「隐藏桌面图标」可隐藏 / 显示全部图标与栅栏；桌面空白处按住拖拽只做框选，不会自动新建格子（新建格子请用右键菜单）；移动/缩放格子 8px 吸附\n"
         L"  · 桌面文件可拖到软件图标/窗口上打开，拖到文件夹图标/文件夹窗口/门户格子里放入；同盘拖拽默认移动、跨盘自动复制，按住 Ctrl 拖拽复制、Shift 拖拽强制移动（对齐 Windows 原生桌面）\n"
         L"  · Ctrl+Alt+Space 速览：把桌面栅栏临时提到所有窗口之上，再按一次 / Esc / 双击打开文件后收回\n\n"
@@ -1955,7 +1955,7 @@ static HMENU BuildTrayMenu()
 
     HMENU tidyMenu = CreatePopupMenu();
     AppendMenuW(tidyMenu, MF_STRING, IDM_NEW_FENCE, L"新建桌面格子");
-    AppendMenuW(tidyMenu, MF_STRING, IDM_PORTAL, L"映射文件夹为桌面格子（文件夹门户）…");
+    AppendMenuW(tidyMenu, MF_STRING, IDM_PORTAL, L"新建文件夹抽屉（映射已有文件夹）…");
     AppendMenuW(tidyMenu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(tidyMenu, MF_STRING, IDM_RULE, L"自动归类规则…");
     AppendMenuW(tidyMenu, MF_STRING, IDM_RULE_MGR, L"管理自动归类规则…");
@@ -2931,7 +2931,7 @@ static void AddRuleByDialog(HWND owner, const std::wstring& defaultTarget)
 }
 
 // ---- 方案 A：归类规则管理窗口（查看 / 新增 / 编辑 / 删除） ----
-enum { RL_LIST = 500, RL_ADD = 601, RL_EDIT, RL_DEL, RL_CLOSE, RL_UP, RL_DOWN };
+enum { RL_LIST = 500, RL_ADD = 601, RL_EDIT, RL_DEL, RL_CLOSE, RL_UP, RL_DOWN, RL_PREVIEW };
 static HWND g_rlList = nullptr;
 static HFONT g_rlFont = nullptr;
 
@@ -3014,6 +3014,12 @@ static void RuleListDelete()
         SendMessageW(g_rlList, LB_SETCURSEL, sel < g.icons.RuleCount() ? sel : g.icons.RuleCount() - 1, 0);
 }
 
+static void RuleListPreview(HWND h)
+{
+    const std::wstring t = g.icons.PreviewRules();
+    MessageBoxW(h, t.c_str(), L"规则命中预览（只读）", MB_OK | MB_ICONINFORMATION);
+}
+
 static void RuleListMove(int dir)
 {
     if (!g_rlList) return;
@@ -3033,27 +3039,29 @@ static LRESULT CALLBACK RuleListWndProc(HWND h, UINT m, WPARAM w, LPARAM l)
         g_rlFont = CreateFontW(-15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
                                CLEARTYPE_QUALITY, 0, L"Microsoft YaHei UI");
         HWND tip = CreateWindowExW(0, L"STATIC",
-            L"规则按从上到下优先匹配；只决定桌面图标的显示归属，磁盘上的文件本身不会移动或改动。",
+            L"规则按从上到下优先匹配；只决定显示归属，不改动磁盘文件。整理/改规则后可按 Ctrl+Z 撤销上一步。",
             WS_CHILD | WS_VISIBLE, 16, 12, 588, 20, h, nullptr, nullptr, nullptr);
         g_rlList = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", nullptr,
             WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
             16, 38, 588, 272, h, (HMENU)(INT_PTR)RL_LIST, nullptr, nullptr);
         HWND bAdd = CreateWindowExW(0, L"BUTTON", L"新增规则…", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-                                    16, 328, 100, 30, h, (HMENU)RL_ADD, nullptr, nullptr);
+                                    16, 328, 86, 30, h, (HMENU)RL_ADD, nullptr, nullptr);
         HWND bEdit = CreateWindowExW(0, L"BUTTON", L"编辑选中…", WS_CHILD | WS_VISIBLE,
-                                     122, 328, 100, 30, h, (HMENU)RL_EDIT, nullptr, nullptr);
+                                     106, 328, 86, 30, h, (HMENU)RL_EDIT, nullptr, nullptr);
         HWND bDel = CreateWindowExW(0, L"BUTTON", L"删除选中", WS_CHILD | WS_VISIBLE,
-                                    228, 328, 100, 30, h, (HMENU)RL_DEL, nullptr, nullptr);
+                                    196, 328, 86, 30, h, (HMENU)RL_DEL, nullptr, nullptr);
+        HWND bPrev = CreateWindowExW(0, L"BUTTON", L"预览命中", WS_CHILD | WS_VISIBLE,
+                                     286, 328, 92, 30, h, (HMENU)RL_PREVIEW, nullptr, nullptr);
         HWND bUp = CreateWindowExW(0, L"BUTTON", L"↑ 上移", WS_CHILD | WS_VISIBLE,
-                                   352, 328, 64, 30, h, (HMENU)RL_UP, nullptr, nullptr);
+                                   382, 328, 58, 30, h, (HMENU)RL_UP, nullptr, nullptr);
         HWND bDn = CreateWindowExW(0, L"BUTTON", L"↓ 下移", WS_CHILD | WS_VISIBLE,
-                                   422, 328, 64, 30, h, (HMENU)RL_DOWN, nullptr, nullptr);
+                                   444, 328, 58, 30, h, (HMENU)RL_DOWN, nullptr, nullptr);
         HWND bClose = CreateWindowExW(0, L"BUTTON", L"关闭", WS_CHILD | WS_VISIBLE,
-                                      504, 328, 100, 30, h, (HMENU)RL_CLOSE, nullptr, nullptr);
+                                      506, 328, 98, 30, h, (HMENU)RL_CLOSE, nullptr, nullptr);
         // 隐藏的取消按钮：注册 IDCANCEL，让 IsDialogMessage 把 Esc 转成 WM_COMMAND(IDCANCEL)
         CreateWindowExW(0, L"BUTTON", L"", WS_CHILD, 0, 0, 0, 0, h, (HMENU)IDCANCEL, nullptr, nullptr);
         if (g_rlFont) {
-            HWND ws[] = { tip, g_rlList, bAdd, bEdit, bDel, bUp, bDn, bClose };
+            HWND ws[] = { tip, g_rlList, bAdd, bEdit, bDel, bPrev, bUp, bDn, bClose };
             for (HWND c : ws) SendMessageW(c, WM_SETFONT, (WPARAM)g_rlFont, TRUE);
         }
         RuleListRefresh();
@@ -3070,6 +3078,7 @@ static LRESULT CALLBACK RuleListWndProc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (id == RL_ADD)        RuleListAdd(h);
         else if (id == RL_EDIT)  RuleListEdit(h);
         else if (id == RL_DEL)   RuleListDelete();
+        else if (id == RL_PREVIEW) RuleListPreview(h);
         else if (id == RL_UP)    RuleListMove(-1);
         else if (id == RL_DOWN)  RuleListMove(+1);
         else if (id == RL_CLOSE || id == IDCANCEL) DestroyWindow(h);
@@ -3119,7 +3128,7 @@ static void ManageRulesDialog(HWND owner)
 static bool TidyRealDesktopIcons();
 enum { FM_LOCK = 9101, FM_COLLAPSE, FM_RENAME, FM_VIEW_GRID, FM_VIEW_LIST, FM_TIDY, FM_DISSOLVE, FM_NEW_FENCE,
        FM_SORT_DEFAULT, FM_SORT_NAME, FM_SORT_TYPE, FM_SORT_SIZE, FM_SORT_TIME, FM_SORT_DESC,
-       FM_RULE_ADD = 9121, FM_PORTAL_MAP, FM_PORTAL_BACK, FM_PORTAL_OPEN, FM_PORTAL_CLEAR , FM_RULE_MGR };
+       FM_RULE_ADD = 9121, FM_PORTAL_MAP, FM_PORTAL_BACK, FM_PORTAL_OPEN, FM_PORTAL_CLEAR, FM_RULE_MGR, FM_DRAWER_NEW };
 
 static void HandleFenceMenuCommand(int idx, int cmd)
 {
@@ -3147,6 +3156,26 @@ static void HandleFenceMenuCommand(int idx, int cmd)
     else if (cmd == FM_PORTAL_BACK)     { g.icons.PortalBack(idx); }
     else if (cmd == FM_PORTAL_OPEN)     g.icons.PortalOpenRoot(idx);
     else if (cmd == FM_PORTAL_CLEAR)    g.icons.ClearFencePortal(idx);
+    else if (cmd == FM_DRAWER_NEW) {
+        std::wstring nm, dir;
+        const std::wstring init = g.icons.FenceName(idx);
+        if (PromptText(g.trayHost, L"新建文件夹抽屉", L"抽屉文件夹名称（保存到 文档\\3A桌面抽屉）", init, nm)) {
+            const int nfiles = g.icons.FenceMoveableFileCount(idx);
+            bool go = true;
+            if (nfiles > 0) {
+                wchar_t q[600] = {};
+                swprintf(q, 600, L"新建文件夹抽屉「%ls」，并把本格 %d 个文件收进抽屉？\n\n会先复制到抽屉并校验大小，再把原文件移入回收站（可还原）；子文件夹保持原位。", nm.c_str(), nfiles);
+                go = MessageBoxW(g.trayHost, q, L"文件夹抽屉", MB_YESNO | MB_ICONQUESTION) == IDYES;
+            }
+            if (go) {
+                int moved = 0;
+                if (g.icons.CreateDrawer(idx, nm, true, dir, moved)) {
+                    LogA("drawer: created with folder-backed fence");
+                    g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
+                } else LogA("drawer: create failed");
+            }
+        }
+    }
     else if (cmd == IDM_SEARCH)         dwsearch::OpenWindow(g.inst, nullptr);
     else if (cmd == IDM_RESET_LAYOUT)   g.icons.ResetLayout();
     else if (cmd == IDM_RESCAN)         g.icons.Refresh(g.renderer.Device(), g.width, g.height);
@@ -3193,18 +3222,21 @@ static DWORD WINAPI FenceMenuThread(LPVOID param)
     AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)sm, L"排序方式");
     AppendMenuW(m, MF_STRING, FM_RENAME, L"重命名…");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    // 方案 A：规则引擎 + 文件夹门户
+    // 真实文件夹抽屉（绑定真实文件夹；可把本格文件复制校验后收纳进去）
     const bool isPortal = g.icons.FenceIsPortal(idx);
     if (isPortal) {
         const bool atRoot = g.icons.PortalView(idx) == g.icons.PortalPath(idx);
         HMENU pm = CreatePopupMenu();
         AppendMenuW(pm, MF_STRING | (atRoot ? (MF_GRAYED | MF_DISABLED) : 0), FM_PORTAL_BACK, L"返回上一级");
-        AppendMenuW(pm, MF_STRING, FM_PORTAL_OPEN, L"打开源文件夹");
+        AppendMenuW(pm, MF_STRING, FM_PORTAL_OPEN, L"在资源管理器中打开");
         AppendMenuW(pm, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(pm, MF_STRING, FM_PORTAL_CLEAR, L"取消文件夹映射");
-        AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)pm, L"文件夹门户");
+        AppendMenuW(pm, MF_STRING, FM_PORTAL_CLEAR, L"解除抽屉绑定（文件保留）");
+        AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)pm, L"文件夹抽屉");
     } else {
-        AppendMenuW(m, MF_STRING, FM_PORTAL_MAP, L"映射文件夹到此格子…");
+        HMENU pm = CreatePopupMenu();
+        AppendMenuW(pm, MF_STRING, FM_PORTAL_MAP, L"绑定已有文件夹（就地映射）…");
+        AppendMenuW(pm, MF_STRING, FM_DRAWER_NEW, L"新建抽屉文件夹并收纳本格文件…");
+        AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)pm, L"文件夹抽屉");
     }
     AppendMenuW(m, MF_STRING, FM_RULE_ADD, L"添加自动归类规则…");
     AppendMenuW(m, MF_STRING, FM_RULE_MGR, L"管理自动归类规则…");
@@ -3266,7 +3298,7 @@ static void ShowDesktopMenu(POINT screenPt)
         AppendMenuW(m, MF_STRING, DM_NEW_FENCE,  L"新建格子");
         AppendMenuW(m, MF_STRING, DM_NEW_FOLDER, L"新建文件夹");
         AppendMenuW(m, MF_STRING, DM_NEW_TXT,    L"新建文本文档");
-        AppendMenuW(m, MF_STRING, DM_PORTAL,     L"映射文件夹为桌面格子（文件夹门户）…");
+        AppendMenuW(m, MF_STRING, DM_PORTAL,     L"新建文件夹抽屉（映射已有文件夹）…");
         AppendMenuW(m, MF_STRING, DM_RULE,       L"自动归类规则…");
         AppendMenuW(m, MF_STRING, DM_RULE_MGR,   L"管理自动归类规则…");
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
@@ -5265,6 +5297,12 @@ static void UpdateChromeHotRects()
             g.icons.FenceRect(i, f);
             RECT h = { f.right - 18, f.bottom - 18, f.right, f.bottom };
             if (h.right > h.left && h.bottom > h.top) chrome::SetHotRect(h, true);
+            // 文件夹抽屉（映射真实文件夹的格子）：内容由本程序绘制并交互（拖入文件/双击打开/右键菜单），
+            // 整块内容区都要设为热区，否则点击会穿透到真桌面被 explorer 吃掉。
+            if (g.icons.FenceIsPortal(i)) {
+                RECT body = { f.left, f.top, f.right, f.bottom };
+                chrome::SetHotRect(body, true);
+            }
         }
     }
     }
@@ -5544,6 +5582,18 @@ static void HandleHotkeys()
         !g.icons.DockDragActive() && g.icons.SelectedCount() > 0) {
         const int nd = g.icons.DeleteSelected();
         if (nd > 0) LogA("desktop delete (Delete key)");
+    }
+
+    // Ctrl+Z：撤销上一步自动整理 / 规则归类（桌面归属快照恢复；会话内有效）
+    if (g.overWallpaper && !g.icons.LaunchpadOpen() && !g.icons.DockDragActive() &&
+        !DesktopContextMenuOpen() && !g_irEdit && !wpgal::IsPanelActive()) {
+        const bool ctrl = g.keyNow[VK_CONTROL] || g.keyNow[VK_LCONTROL] || g.keyNow[VK_RCONTROL];
+        if (ctrl && KeyPressed('Z')) {
+            if (g.icons.UndoLast()) {
+                LogA("undo: restored desktop organization");
+                if (g.cfg.nativeDesk) TidyRealDesktopIcons();
+            }
+        }
     }
 
     // Ctrl+C / Ctrl+X / Ctrl+V：复制 / 剪切 / 粘贴桌面文件（与 Windows 原生桌面一致）。
