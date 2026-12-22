@@ -5146,7 +5146,8 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_DOCK:         g.icons.SetDockOn(!g.icons.DockOn()); break;
         case IDM_DOCK_RESET:   g.icons.ResetDock(); break;
         case IDM_LAUNCHPAD:    if (g.icons.LaunchpadOpen()) g.icons.CloseLaunchpad();
-                               else                         g.icons.OpenLaunchpad(); break;
+                               else g.icons.OpenLaunchpad();
+                               break;
         case IDM_MACBAR:       macbar::SetVisible(!macbar::Visible());
                                g.icons.Relayout();          // 工作区已随菜单栏开合改变，重排图标
                                SyncTrayIconWithMacBar();    // 右上角有图标了，右下角就不再重复
@@ -5288,6 +5289,15 @@ static void SyncChromeLayer()
 
 // 每帧刷新 Chrome 层热区：落在这些矩形里的点击归我们，其余原样穿透给真桌面。
 // 桌面分层模式下这一条很关键——不然拖栅栏标题会同时在桌面上拖出选择框、右键会弹两份菜单。
+// 光标是否落在「整理框内的空白（非真图标）」上：由主循环每帧算好，低级鼠标钩子只读它。
+// 真桌面分层下这块的右键会被 explorer 弹系统桌面菜单，而我们要弹自己的格子菜单——两份叠加。
+// 钩子据此吞掉这次右键（不让 explorer 收到），主循环再弹唯一的一份格子菜单。
+static volatile LONG g_rmbEatByFence = 0;
+// 钩子吞掉右键后，由它自己记录一次「格子空白处右键」事件，主循环据此弹唯一的一份格子菜单
+// （不再依赖 GetAsyncKeyState 轮询：事件被钩子拦截后异步按键状态可能读不到，表现为右键无反应）。
+static volatile LONG g_rmbFenceClick = 0;
+static volatile LONG g_rmbFenceX = 0, g_rmbFenceY = 0;
+
 static void UpdateChromeHotRects()
 {
     if (!chrome::Hwnd()) return;
@@ -5338,6 +5348,26 @@ static void UpdateChromeHotRects()
     // 命中测试永远命中不到我们，栅栏标题就拖不动了；热区是我们唯一还能拿到的交互面。
     if (chrome::Visible() && chrome::HitTest(g.mousePos.x, g.mousePos.y))
         g.overWallpaper = true;
+
+    // 真桌面分层下，格子「内容区空白」（非标题热区、非真图标）的右键会穿透到 explorer 弹系统桌面菜单，
+    // 同时主循环又弹本程序的格子菜单，两份叠加。这里算好标志交给低级鼠标钩子吞掉 explorer 那份。
+    // 只吞「格子矩形内 + 不在真图标上」的右键：真图标上仍要 explorer 原生文件菜单，桌面空白仍是原生桌面菜单。
+    bool eat = false;
+    if (g.cfg.nativeDesk && g.icons.Style() == 0 && !g.icons.IconsHidden()) {
+        const float fx = (float)g.mousePos.x, fy = (float)g.mousePos.y;
+        const int fi = g.icons.FenceAt(fx, fy);
+        if (fi >= 0) {
+            // 真图标坐标与模型一致（Tidy 摆过去的），用模型格位判断即可，不必每帧跨进程读 explorer
+            const int gw = g.icons.GridW(), gh = g.icons.GridH();
+            bool onIcon = false;
+            for (int i = 0; i < g.icons.Count() && !onIcon; ++i) {
+                const int ix = (int)llround(g.icons.ItemX(i)), iy = (int)llround(g.icons.ItemY(i));
+                if (fx >= ix && fx < ix + gw && fy >= iy && fy < iy + gh) onIcon = true;
+            }
+            if (!onIcon) eat = true;
+        }
+    }
+    InterlockedExchange(&g_rmbEatByFence, eat ? 1 : 0);
 }
 
 // Chrome 层每帧要画的东西：这些是"桌面之上"的元素，画在壁纸层会被真图标压穿
@@ -5951,6 +5981,16 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
         } else if (wp == WM_RBUTTONDOWN || wp == WM_RBUTTONUP || wp == WM_MBUTTONDOWN) {
             InterlockedIncrement(&g_wkOther);
             WakeUi();
+            // 光标在整理框内空白（非真图标）时吞掉右键：explorer 因此不弹系统桌面菜单，
+            // 主循环只弹本程序格子菜单一份，不再两份叠加。真图标 / 桌面空白不吞，保持原生菜单。
+            if (wp != WM_MBUTTONDOWN && InterlockedCompareExchange(&g_rmbEatByFence, 0, 0)) {
+                if (wp == WM_RBUTTONDOWN) {
+                    InterlockedExchange(&g_rmbFenceX, ms->pt.x);
+                    InterlockedExchange(&g_rmbFenceY, ms->pt.y);
+                    InterlockedExchange(&g_rmbFenceClick, 1);
+                }
+                return 1;
+            }
         } else if (wp == WM_LBUTTONUP) {
             InterlockedExchange(&g_lbCurX, ms->pt.x);
             InterlockedExchange(&g_lbCurY, ms->pt.y);
@@ -6851,6 +6891,11 @@ static void Frame(float dt, bool renderFrame)
 
     // 桌面右键：图标上 → 分类菜单；空白处 → 交还给系统桌面（原生 刷新/查看/个性化 菜单）
     // 面板展开时右键落在面板外：先关掉面板，再把这次右键交给桌面原生菜单（否则右键像没反应）
+    // 真桌面分层下，格子空白处的右键被低级钩子吞掉并记到这里，只弹本程序的一份格子菜单。
+    if (InterlockedExchange(&g_rmbFenceClick, 0)) {
+        const int f = g.icons.FenceAt((float)g_rmbFenceX, (float)g_rmbFenceY);
+        if (f >= 0 && !g.icons.LaunchpadOpen()) ShowFenceMenu(f);
+    }
     if (g.overWallpaper && !g.icons.LaunchpadOpen() &&
         !wpgal::IsChipAt((float)g.mousePos.x, (float)g.mousePos.y)) {
         const bool rmb = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
@@ -6863,10 +6908,16 @@ static void Frame(float dt, bool renderFrame)
                 const int hit = g.icons.HitVisualAt((float)g.mousePos.x, (float)g.mousePos.y);
                 const int fence = (hit >= 0) ? -1 : g.icons.FenceAt((float)g.mousePos.x, (float)g.mousePos.y);
                 const int dock  = (hit >= 0 || fence >= 0) ? -1 : g.icons.DockHitTest((float)g.mousePos.x, (float)g.mousePos.y);
-                if (hit >= 0) {
+                // 真桌面分层：真图标右键完全交给 explorer 的原生文件菜单，本程序一律不弹
+                // （否则格子内的真图标会同时出 explorer 文件菜单 + 本程序格子菜单两份）。
+                const bool onRealIcon = g.cfg.nativeDesk &&
+                                        PointOnRealDesktopIcon(g.mousePos.x, g.mousePos.y);
+                if (onRealIcon) {
+                    // 交给 explorer
+                } else if (hit >= 0) {
                     g.icons.ShowShellMenu(hit, g.trayHost);   // 图标右键 = 系统原生菜单
                 } else if (fence >= 0) {
-                    ShowFenceMenu(fence);
+                    if (!g.cfg.nativeDesk) ShowFenceMenu(fence); // 真桌面分层下由钩子事件路径弹出，避免重复弹两份
                 } else if (dock >= 0) {
                     g.icons.ShowShellMenu(dock, g.trayHost);  // Dock 图标右键同样是原生菜单
                 } else {
@@ -7673,6 +7724,32 @@ static bool TidyRealDesktopIcons()
     std::vector<std::wstring> names;
     std::vector<POINT> pts;
     if (!LvReadItems(names, &pts) || names.empty()) { LogA("native tidy: lv read failed"); return false; }
+    // 一次性校准：清掉模型里 explorer 实际没有的散放幽灵项（Win11 默认隐藏的「网络 / 用户文件夹」），
+    // 它们占着 icons.ini 的 @new 坐标会让桌面第一列出现空洞。缺失集合连续两次一致才清，避免同步抖动期误删。
+    {
+        static bool s_pruned = false;
+        static std::vector<std::wstring> s_missing;
+        if (!s_pruned && names.size() >= 10 && g.icons.Count() > (int)names.size()) {
+            std::vector<std::wstring> missing;
+            for (int i = 0; i < g.icons.Count(); ++i) {
+                const std::wstring nm = g.icons.ItemName(i);
+                if (nm.empty() || g.icons.ItemGroup(i) >= 0 || g.icons.ItemPortal(i)) continue;  // 只清散放项，框内/门户不动
+                bool found = false;
+                for (size_t k = 0; k < names.size(); ++k) if (names[k] == nm) { found = true; break; }
+                if (!found) missing.push_back(nm);
+            }
+            std::sort(missing.begin(), missing.end());
+            if (!missing.empty() && missing == s_missing) {
+                if (g.icons.PruneGhostLoose(names)) {
+                    s_pruned = true;
+                    LogA("native tidy: ghost loose items pruned");
+                    return TidyRealDesktopIcons();   // 模型已重排，按新布局重新摆一遍
+                }
+            } else {
+                s_missing = missing;
+            }
+        }
+    }
     // explorer 的自动排列与「对齐网格」都已关闭（EnsureDesktopAutoArrangeOff），模型坐标直接写过去即可，
     // 不能再吸附到 explorer 的旧格点：那会把框整体压回下一行（顶部空一整行）。
     const int gw = g.icons.GridW(), gh = g.icons.GridH();

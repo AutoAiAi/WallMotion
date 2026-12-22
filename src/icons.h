@@ -1,6 +1,7 @@
 // icons.h —— 桌面图标层：栅栏式分类（收纳盒）、拖拽、整理、双击打开
 #pragma once
 #include <d3d11.h>
+#include <set>
 #include <string>
 #include <vector>
 #include "textlayer.h"
@@ -107,6 +108,7 @@ public:
     float ItemX(int idx) const { return (idx >= 0 && idx < (int)m_items.size()) ? m_items[idx].x : 0.0f; }
     float ItemY(int idx) const { return (idx >= 0 && idx < (int)m_items.size()) ? m_items[idx].y : 0.0f; }
     int   ItemGroup(int idx) const { return (idx >= 0 && idx < (int)m_items.size()) ? m_items[idx].group : -1; }
+    bool  ItemPortal(int idx) const { return (idx >= 0 && idx < (int)m_items.size()) ? m_items[idx].portal : false; }
     void SetExplorerSort(int key, bool desc); // 跟随系统桌面排序：0 名称 1 大小 2 类型 3 日期
     void LayoutFences();
     void Draw(Renderer& r, int screenW, int screenH);
@@ -233,6 +235,9 @@ public:
     void OnResize(int screenW, int screenH);
     void ArrangeLoose();                            // 桌面散放图标自动排列（列优先填空）
     void ReflowLoose();                             // 散放图标强制重排：全部收进空网格（绕开整理框），用于「整理」/ native 启动
+    // 真桌面模式：剔除模型里 explorer 实际上没有的散放项（如 Win11 默认隐藏的「网络 / 用户文件夹」），
+    // 它们占着 icons.ini 的 @new 坐标会在桌面留下空洞。返回是否删除了项（删后已紧凑回填 + 保存）。
+    bool PruneGhostLoose(const std::vector<std::wstring>& liveNames);
     bool AutoLoose() const { return m_autoLoose; }
     void SetAutoLoose(bool on);                     // 开关：桌面图标自动排列
     // 镜像 Windows 桌面右键「查看 → 自动排列图标」：开启后每个格子 + 桌面散放图标都自动排序排齐
@@ -379,6 +384,7 @@ private:
     int   m_navAnchor = -1;        // Shift 连选锚点（上一次点击/导航的起点）
     unsigned long long m_deskSig = 0;   // 桌面目录签名（检测桌面文件变化）
     std::vector<std::wstring> m_newAuto;   // 新文件自动归类：待摆进框的新图标名
+    std::set<std::wstring> m_ghostNames;   // 真桌面模式下已确认 explorer 不显示的 Shell 项（如网络/用户文件夹），刷新时跳过，避免反复补回占位
     std::vector<AutoRule> m_rules;         // 用户自动归类规则（icons.ini @rule）
     int   m_roll = -1;             // 悬停临时展开的折叠框（-1 无）
     float m_guideX = -1.0f, m_guideY = -1.0f;   // 拖动/缩放框时的对齐参考线（<0 无）

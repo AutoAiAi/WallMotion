@@ -813,6 +813,12 @@ void DesktopIcons::SaveMap() const
         WideCharToMultiByte(CP_UTF8, 0, p.c_str(), -1, pathU, sizeof(pathU), nullptr, nullptr);
         fprintf(f, "@dockitem|%s\n", pathU);
     }
+    // 已确认 explorer 桌面不显示的 Shell 项（网络 / 用户文件夹等）：记住名字，后续刷新不再补回来占位
+    for (const auto& g : m_ghostNames) {
+        char gU[512] = {};
+        WideCharToMultiByte(CP_UTF8, 0, g.c_str(), -1, gU, sizeof(gU), nullptr, nullptr);
+        fprintf(f, "@ghost|%s\n", gU);
+    }
     // 栅栏自定义几何：以 # 开头，避免和“图标|分类”冲突；门户格子追加 |portalPath|portalView
     for (const auto& fn : m_fences) {
         if (!fn.custom && !fn.locked && !fn.collapsed && fn.viewMode == 0 && fn.sortKey < 0 && fn.portalPath.empty()) continue;
@@ -859,6 +865,24 @@ bool DesktopIcons::RefreshBegin(ID3D11Device* dev, int screenW, int screenH)
     m_texCursor = 0;
     m_rules.clear();
     LoadRulesFromIni();        // 规则要先于 AssignByType / LoadMap 读入，新文件才能按规则归类
+    // 读回已记住的「幽灵项」名字（真桌面模式下 explorer 桌面不显示的 Shell 项），枚举时直接跳过
+    m_ghostNames.clear();
+    {
+        FILE* gf = _wfopen(IniPath().c_str(), L"rb");
+        if (gf) {
+            char line[1024];
+            while (fgets(line, sizeof(line), gf)) {
+                if (strncmp(line, "@ghost|", 7) != 0) continue;
+                char* p = line + 7;
+                size_t len = strlen(p);
+                while (len > 0 && (p[len - 1] == '\n' || p[len - 1] == '\r')) p[--len] = '\0';
+                std::wstring g = Utf8ToWide(p, (int)len);
+                for (wchar_t& c : g) c = (wchar_t)towlower(c);
+                if (!g.empty()) m_ghostNames.insert(g);
+            }
+            fclose(gf);
+        }
+    }
 
     IShellFolder* desk = nullptr;
     if (FAILED(SHGetDesktopFolder(&desk)) || !desk) return false;
@@ -961,6 +985,13 @@ bool DesktopIcons::RefreshBegin(ID3D11Device* dev, int screenW, int screenH)
                 if (!seenPath.insert(np).second || !seenName.insert(nn).second) {
                     CoTaskMemFree(pidl);
                     continue;                       // 重复项，跳过
+                }
+                if (m_native && !m_ghostNames.empty()) {
+                    // 已确认 explorer 桌面不显示的 Shell 项（网络 / 用户文件夹等）：
+                    // 刷新时别再补回模型，否则会作为「新图标」反复追加占位，散放布局又出现空洞。
+                    std::wstring low = nn;
+                    for (wchar_t& c : low) c = (wchar_t)towlower(c);
+                    if (m_ghostNames.count(low)) { CoTaskMemFree(pidl); continue; }
                 }
                 ++m_seen;
                 const DWORD attr = GetFileAttributesW(pathBuf);
@@ -2050,8 +2081,7 @@ void DesktopIcons::LayoutFences()
                 fn.h = (float)m_titleH + gTop + (float)rows * m_cellH + gBot;
                 fn.scroll = 0;
             } else if (fn.custom || resizing) {
-                // 用户调过尺寸 / 正在拖动缩放：宽高完全跟随用户，不再自动吸附或加高，
-                // 图标放不下就在格子内部滚动（右侧滚动条 + 滚轮）
+                // 用户调过尺寸 / 正在拖动缩放：宽高跟随用户
                 const float minW = (float)(m_pad * 2 + m_cellW);
                 const float minH = (float)m_titleH + gTop + m_cellH + gBot;
                 const float maxW = std::max(minW, std::min(workW - m_marginX * 2, workL + workW - fn.x - 4.0f));
@@ -2060,9 +2090,30 @@ void DesktopIcons::LayoutFences()
                 fn.h = ClampF(fn.h, minH, maxH);
                 cols = std::max(1, std::min((int)((fn.w - m_pad * 2) / m_cellW), maxCols));
                 rows = (n + cols - 1) / cols;
-                const int visRows = std::max(1, (int)((fn.h - m_titleH - gTop - gBot) / m_cellH));
-                const int maxScroll = std::max(0, (rows - visRows) * m_cellH);
-                fn.scroll = std::max(0, std::min(fn.scroll, maxScroll));
+                if (m_native && !resizing) {
+                    // 真桌面图标是 explorer 摆在模型坐标上的，没法裁剪 / 滚动：
+                    // 卡片必须自动加高到装得下全部图标，否则 explorer 格网变大（实测 76x98 → 106x160）
+                    // 时列数变少、行数变多，多余的图标就会掉到卡片外（看起来像排序错乱）。
+                    // 高度顶到工作区还装不下时，加宽列数来减少行数。
+                    const float needH = (float)m_titleH + gTop + rows * m_cellH + gBot;
+                    if (needH > fn.h) {
+                        float wantH = std::min(maxH, needH);
+                        const int fitRows = std::max(1, (int)((wantH - (float)m_titleH - gTop - gBot + 0.5f) / (float)m_cellH));
+                        if (fitRows < rows) {
+                            cols = std::min(maxCols, (n + fitRows - 1) / fitRows);
+                            rows = (n + cols - 1) / cols;
+                            wantH = std::min(maxH, (float)m_titleH + gTop + rows * m_cellH + gBot);
+                        }
+                        fn.h = wantH;
+                        fn.w = ClampF((float)(m_pad * 2 + cols * m_cellW), minW, maxW);
+                    }
+                    fn.scroll = 0;
+                } else {
+                    // 自绘模式可以滚动 / 裁剪，宽高完全跟随用户
+                    const int visRows = std::max(1, (int)((fn.h - m_titleH - gTop - gBot) / m_cellH));
+                    const int maxScroll = std::max(0, (rows - visRows) * m_cellH);
+                    fn.scroll = std::max(0, std::min(fn.scroll, maxScroll));
+                }
             } else {
                 rows = (n + cols - 1) / cols;
                 if (rows > maxRows) {               // 放不下就往宽里长，保证所有图标都看得见
@@ -2315,6 +2366,41 @@ void DesktopIcons::ArrangeLoose()
             m_items[idx].y = ClampF(m_items[idx].y, T, T + H - ch);
         }
     }
+}
+
+// 真桌面模式：剔除模型里 explorer 实际上没有的散放项，避免它们在桌面留下空洞。
+// Win11 上「网络 / 用户文件夹(Administrator)」这类系统图标：Shell 枚举能拿到（进了 m_items 和 icons.ini），
+// 但 explorer 默认不在真桌面显示它们（SysListView32 里没有），Tidy 时 nomatch 跳过 → 那一格永远空着。
+// 只清「散放（group<0）+ 非门户 + 名字不在 liveNames 里」的项；归进框里的项一律不动（误删会破坏用户的整理）。
+bool DesktopIcons::PruneGhostLoose(const std::vector<std::wstring>& liveNames)
+{
+    if (!m_native || liveNames.empty()) return false;
+    auto alive = [&](const std::wstring& n) {
+        for (const auto& s : liveNames) if (s == n) return true;
+        return false;
+    };
+    const size_t before = m_items.size();
+    for (const auto& it : m_items) {
+        if (it.group < 0 && !it.portal && !alive(it.name)) {
+            std::wstring low = it.name;
+            for (wchar_t& c : low) c = (wchar_t)towlower(c);
+            m_ghostNames.insert(low);
+        }
+    }
+    m_items.erase(std::remove_if(m_items.begin(), m_items.end(), [&](const DeskIcon& it) {
+        return it.group < 0 && !it.portal && !alive(it.name);
+    }), m_items.end());
+    const int removed = (int)(before - m_items.size());
+    if (removed <= 0) return false;
+
+    // 删掉幽灵项后原来的坐标出现空洞：把散放图标紧凑重排、重算框内布局，并写回 icons.ini
+    ReflowLoose();
+    LayoutFences();
+    SaveMap();
+    char b[96];
+    sprintf(b, "native: pruned %d ghost loose item(s), reflowed", removed);
+    Dbg(b);
+    return true;
 }
 
 // 散放图标强制重排：不管原来有没有坐标，全部按「列优先从上到下」收进空格子（绕开整理框）。
