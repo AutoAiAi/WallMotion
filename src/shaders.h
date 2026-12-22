@@ -383,7 +383,8 @@ float4 PSMain(PSIn i) : SV_Target
         if (cos(i.col.w) < 0.0) pp.y = -pp.y;          // 朝左时折回 y，鱼肚永远朝下
         float2 q  = float2(pp.x, pp.y * 0.72);
 
-        float variant = flag;                           // 0 蓝吊 1 小丑鱼 2 银鱼
+        float variant = flag;                           // 0 蓝吊 1 小丑鱼 2 银鱼 3 黄金蝶鱼 4 鲨鱼 5 金龙鱼
+        float shark = (variant > 3.5 && variant < 4.5) ? 1.0 : 0.0;
         float sway = sin(t * 7.2 + phase);
 
         float yc = -0.015 * saturate(q.x * 0.5 + 0.5);   // 中轴微弯
@@ -413,7 +414,7 @@ float4 PSMain(PSIn i) : SV_Target
 
         // ===== 背鳍
         float dtl = saturate((q.x + 0.26) / 0.60);
-        float hf  = 0.150 * pow(sin(3.14159265 * dtl), 0.70) + 0.004;
+        float hf  = 0.150 * pow(sin(3.14159265 * dtl), 0.70) * (1.0 + 0.85 * shark) + 0.004;
         float dorsal = (1.0 - smoothstep(hf - 0.016, hf + 0.010, q.y - bt))
                      * step(bt - 0.02, q.y) * step(-0.26, q.x) * step(q.x, 0.34);
 
@@ -435,12 +436,22 @@ float4 PSMain(PSIn i) : SV_Target
 
         // ===== 体色
         float3 bodyCol = rgb;
-        if (variant > 1.5)
+        if (variant > 3.5 && variant < 4.5)
         {
-            bodyCol = lerp(float3(0.30, 0.48, 0.62), float3(0.97, 0.99, 1.0),
-                           smoothstep(0.08, 0.85, upn));
-            float lat = 1.0 - smoothstep(0.010, 0.035, abs(yy + 0.02));
-            bodyCol = lerp(bodyCol, float3(0.20, 0.44, 0.66), lat * 0.50);
+            // 鲨鱼：钢灰背 + 银白腹 + 深色背脊
+            bodyCol = lerp(float3(0.20, 0.29, 0.38), float3(0.66, 0.77, 0.86),
+                           smoothstep(0.05, 0.92, upn));
+            bodyCol = lerp(bodyCol, float3(0.94, 0.97, 0.99), smoothstep(0.30, 0.0, n) * 0.92);
+            bodyCol = lerp(bodyCol, float3(0.28, 0.38, 0.48), smoothstep(0.55, 1.0, upn) * 0.40);
+        }
+        else if (variant > 4.5)
+        {
+            // 金龙鱼：鎏金鳞片 + 流动高光
+            bodyCol = lerp(float3(0.88, 0.30, 0.02), float3(1.0, 0.84, 0.22),
+                           smoothstep(0.06, 0.88, upn));
+            float shimmer = 0.5 + 0.5 * sin(q.x * 17.0 + q.y * 21.0 + t * 4.2 + phase);
+            bodyCol += float3(0.32, 0.24, 0.05) * pow(shimmer, 6.0) * smoothstep(0.20, 0.95, upn);
+            bodyCol = lerp(bodyCol, float3(1.0, 0.72, 0.28), smoothstep(0.32, 0.0, n) * 0.45);
         }
         else if (variant > 2.5)
         {
@@ -453,6 +464,14 @@ float4 PSMain(PSIn i) : SV_Target
             bodyCol = lerp(bodyCol, float3(0.045, 0.045, 0.060), band * 0.88);
             float tailSpot = smoothstep(0.12, 0.02, length(q - float2(-0.58, 0.02)));
             bodyCol = lerp(bodyCol, float3(1.0, 0.98, 0.92), tailSpot * 0.85);
+        }
+        else if (variant > 1.5)
+        {
+            // 银鱼群：银蓝渐变 + 侧线
+            bodyCol = lerp(float3(0.30, 0.48, 0.62), float3(0.97, 0.99, 1.0),
+                           smoothstep(0.08, 0.85, upn));
+            float lat = 1.0 - smoothstep(0.010, 0.035, abs(yy + 0.02));
+            bodyCol = lerp(bodyCol, float3(0.20, 0.44, 0.66), lat * 0.50);
         }
         else if (variant > 0.5)
         {
@@ -497,9 +516,20 @@ float4 PSMain(PSIn i) : SV_Target
         {
             finCol = lerp(float3(0.52, 0.70, 0.84), float3(0.95, 0.99, 1.0), 0.55);
         }
+        else if (variant < 3.5)
+        {
+            // 黄金蝶鱼
+            finCol = lerp(float3(1.0, 0.66, 0.14), float3(1.0, 0.94, 0.46), tail);
+        }
+        else if (variant < 4.5)
+        {
+            // 鲨鱼：深灰蓝鳍
+            finCol = lerp(float3(0.24, 0.33, 0.43), float3(0.50, 0.60, 0.70), 0.55);
+        }
         else
         {
-            finCol = lerp(float3(1.0, 0.66, 0.14), float3(1.0, 0.94, 0.46), tail);
+            // 金龙鱼：焰红尾 + 金鳍
+            finCol = lerp(float3(1.0, 0.42, 0.06), float3(1.0, 0.90, 0.46), tail);
         }
 
         float3 col = lerp(finCol, bodyCol, body);
@@ -526,6 +556,9 @@ float4 PSMain(PSIn i) : SV_Target
         float mo = (1.0 - smoothstep(0.0, 0.022, abs(yy + 0.012)))
                  * smoothstep(0.76, 0.84, q.x) * body;
         col = lerp(col, col * 0.40, mo * 0.85);
+        // 鲨鱼：锯齿白牙
+        col = lerp(col, float3(0.97, 0.98, 1.0),
+                   mo * shark * step(0.5, frac(q.x * 30.0)) * 0.85);
 
         // ===== 眼
         float2 ep = q - float2(0.525, 0.030);
@@ -661,7 +694,7 @@ float4 PSMain(PSIn i) : SV_Target
         rgb = col;
         a = inside;
     }
-    else
+    else if (kind < 8.5)
     {
         // ---------- 水母：脉动伞盖 + 内发光 + 细长触手
         float pulse = sin(t * 1.6 + phase);
@@ -695,6 +728,135 @@ float4 PSMain(PSIn i) : SV_Target
         }
         rgb = col;
         a = alphaJ;
+    }
+    else if (kind < 9.5)
+    {
+        // ---------- 捕鱼炮管：深海蓝金属 + 金色箍环 + 炮口能量光
+        float2 q = p;
+        float taper = lerp(0.86, 0.58, saturate(q.x * 0.5 + 0.5));
+        float edge  = smoothstep(taper, taper - 0.16, abs(q.y));
+        float ends  = smoothstep(-1.0, -0.90, q.x) * (1.0 - smoothstep(0.92, 1.0, q.x));
+        float body  = edge * ends;
+        float shade = saturate(0.55 - q.y * 0.78);
+        float3 col  = lerp(rgb * 0.30, rgb * 1.22 + float3(0.18, 0.24, 0.28), shade);
+        col += float3(0.40, 0.50, 0.60) * exp(-pow((q.y + 0.32) / 0.15, 2.0)) * 0.50;
+        // 金色箍环（炮口 / 中部 / 尾部）
+        [unroll] for (int k = 0; k < 3; ++k)
+        {
+            float cxr = (k == 0) ? 0.76 : ((k == 1) ? 0.16 : -0.62);
+            float cw  = (k == 0) ? 0.10 : 0.065;
+            float band = 1.0 - smoothstep(cw - 0.025, cw + 0.020, abs(q.x - cxr));
+            col = lerp(col, lerp(float3(0.70, 0.42, 0.07), float3(1.0, 0.90, 0.48), shade), band * 0.95);
+        }
+        // 炮口发光
+        float2 mq = q - float2(0.94, 0.0);
+        float mr  = length(mq / float2(0.16, 0.64));
+        float mg  = 1.0 - smoothstep(0.20, 1.0, mr);
+        col = lerp(col, float3(0.52, 0.93, 1.0), mg * 0.88);
+        col += float3(0.22, 0.52, 0.72) * exp(-pow(mr * 1.5, 2.0)) * 0.45;
+        col *= 1.0 - 0.34 * smoothstep(taper - 0.16, taper, abs(q.y));
+        rgb = col;
+        a = max(body, mg * 0.80 * ends);
+    }
+    else if (kind < 10.5)
+    {
+        // ---------- 炮台底座：穹顶 + 托盘 + 金色包边 + 能量核心
+        float2 q = p;
+        float tray = 1.0 - smoothstep(0.92, 1.0, length(float2(q.x / 1.0, (q.y - 0.60) / 0.36)));
+        float2 dq  = float2(q.x / 0.82, (q.y + 0.30) / 0.94);
+        float dome = (1.0 - smoothstep(0.94, 1.02, length(dq))) * (1.0 - smoothstep(0.48, 0.62, q.y));
+        float mask = saturate(max(tray, dome));
+        float shade = saturate(0.55 - q.y * 0.62 - q.x * 0.12);
+        float3 col = lerp(rgb * 0.26, rgb * 1.08 + float3(0.14, 0.20, 0.26), shade);
+        float ang = atan2(q.y + 0.30, q.x);
+        col += float3(0.14, 0.20, 0.26) * (0.5 + 0.5 * cos(ang * 2.0)) * dome * 0.38;
+        // 金色弧边 + 托盘金线
+        float rimArc  = (1.0 - smoothstep(0.045, 0.11, abs(length(dq) - 0.93))) * (1.0 - smoothstep(0.42, 0.62, q.y));
+        float rimLine = (1.0 - smoothstep(0.035, 0.080, abs(q.y - 0.34))) * (1.0 - smoothstep(0.82, 0.98, abs(q.x)));
+        float goldM = saturate(max(rimArc, rimLine)) * mask;
+        col = lerp(col, lerp(float3(0.66, 0.40, 0.07), float3(1.0, 0.90, 0.50), shade), goldM * 0.95);
+        // 核心宝石
+        float2 gq = q - float2(0.0, 0.08);
+        float gem = 1.0 - smoothstep(0.20, 0.30, length(gq));
+        float gp  = 0.78 + 0.22 * sin(t * 3.0 + phase);
+        col = lerp(col, float3(0.24, 0.84, 1.0) * gp, gem);
+        col += float3(0.18, 0.56, 0.82) * exp(-dot(gq, gq) * 6.0) * 0.45;
+        rgb = col;
+        a = mask;
+    }
+    else if (kind < 11.5)
+    {
+        // ---------- 渔网：金绳外圈 + 发光网眼 + 径向筋
+        float r = length(p);
+        float ang = atan2(p.y, p.x);
+        float cells = lerp(3.2, 5.2, flag);
+        float ca = cos(phase), sa = sin(phase);
+        float2 q = float2(p.x * ca - p.y * sa, p.x * sa + p.y * ca);
+        float l1 = abs(frac(q.x * cells + 0.5) - 0.5);
+        float l2 = abs(frac(q.y * cells + 0.5) - 0.5);
+        float mesh = smoothstep(0.075, 0.025, min(l1, l2)) * (1.0 - smoothstep(0.80, 0.98, r));
+        float ringIn = 1.0 - smoothstep(0.045, 0.10, abs(r - 0.58));
+        float rim  = smoothstep(0.78, 0.86, r) * (1.0 - smoothstep(0.95, 1.03, r));
+        float rope = 0.5 + 0.5 * sin(ang * 16.0 + phase * 2.0);
+        float3 rimCol  = lerp(float3(0.78, 0.52, 0.14), float3(1.0, 0.95, 0.66), rope);
+        float3 meshCol = lerp(float3(0.55, 0.92, 1.0), float3(1.0, 1.0, 1.0), 0.35 + 0.35 * rope);
+        float3 col = rimCol * rim;
+        col = lerp(col, meshCol, saturate(mesh + ringIn * 0.62));
+        float glow = exp(-pow((r - 0.88) / 0.12, 2.0)) * 0.55 + exp(-r * r * 2.2) * 0.18;
+        col += float3(0.30, 0.78, 1.0) * glow;
+        rgb = col;
+        a = saturate(rim * 0.98 + mesh * 0.80 + ringIn * 0.55 + glow * 0.60)
+          * (1.0 - smoothstep(1.0, 1.08, r));
+    }
+    else if (kind < 12.5)
+    {
+        // ---------- 准星：旋转刻线环
+        float ca = cos(phase), sa = sin(phase);
+        float2 q = float2(p.x * ca - p.y * sa, p.x * sa + p.y * ca);
+        float r = length(p);
+        float ring = 1.0 - smoothstep(0.035, 0.075, abs(r - 0.58));
+        float tick = max(
+            (1.0 - smoothstep(0.030, 0.065, abs(q.x))) * step(0.68, abs(q.y)) * step(abs(q.y), 0.96),
+            (1.0 - smoothstep(0.030, 0.065, abs(q.y))) * step(0.68, abs(q.x)) * step(abs(q.x), 0.96));
+        float dotc = 1.0 - smoothstep(0.06, 0.11, r);
+        float m = saturate(max(max(ring, tick), dotc));
+        rgb = lerp(rgb, float3(1.0, 1.0, 1.0), dotc * 0.8);
+        a = m * 0.85;
+    }
+    else if (kind < 13.5)
+    {
+        // ---------- 金币：旋转厚边 + 鱼形压印 + 流光
+        float spinX = 0.28 + 0.72 * abs(cos(t * 4.2 + phase));
+        float2 q = float2(p.x / max(spinX, 0.22), p.y);
+        float r = length(q);
+        float coin = 1.0 - smoothstep(0.86, 0.93, r);
+        float rim  = smoothstep(0.66, 0.74, r);
+        float shade = saturate(0.58 - q.y * 0.72);
+        float3 col = lerp(float3(0.86, 0.55, 0.08), float3(1.0, 0.94, 0.58), shade);
+        col = lerp(col, lerp(float3(0.78, 0.46, 0.05), float3(1.0, 0.88, 0.42), shade), rim * 0.65);
+        col = lerp(col, float3(0.70, 0.42, 0.06), (1.0 - smoothstep(0.03, 0.07, abs(r - 0.62))) * 0.55);
+        // 小鱼压印
+        float fb = 1.0 - smoothstep(0.84, 1.0, length(float2((q.x + 0.07) / 0.36, q.y / 0.24)));
+        float ft = 1.0 - smoothstep(0.80, 1.0, length(float2((q.x + 0.40) / 0.22, q.y / 0.28)));
+        col = lerp(col, float3(0.74, 0.44, 0.06), saturate(max(fb, ft)) * 0.85);
+        // 流光
+        float shine = exp(-pow((q.x * 0.8 + q.y * 0.5 - 0.55) / 0.14, 2.0)) * 0.55;
+        col += float3(0.55, 0.50, 0.30) * shine;
+        rgb = col;
+        a = coin;
+    }
+    else if (kind < 14.5)
+    {
+        // ---------- 星芒：十字闪光
+        float2 q = abs(p);
+        float sp = exp(-q.x * 10.0) * exp(-q.y * 2.4) + exp(-q.y * 10.0) * exp(-q.x * 2.4);
+        float core = exp(-dot(p, p) * 12.0);
+        rgb = lerp(rgb, float3(1.0, 1.0, 1.0), core * 0.85) * 1.12;
+        a = saturate(sp * 1.1 + core * 0.9);
+    }
+    else
+    {
+        a = 0.0;                 // 未知类型：透明
     }
 
     return float4(rgb, saturate(a) * alpha);

@@ -24,6 +24,7 @@ struct IAudioMeterInformation : public IUnknown {
 };
 #include <gdiplus.h>
 #include <shellapi.h>
+#include <commdlg.h>
 #include <atomic>
 #include <string>
 #include <vector>
@@ -39,11 +40,19 @@ using std::min;
 using std::max;
 
 static const int kW = 340, kH = 310;              // 逻辑画布（所有绘制坐标都按这套）
-static const float kPetScale = 1.0f / 3.0f;       // 桌面实际显示比例：缩小到原来的 1/3
-static const int kOutW = (int)(kW * kPetScale + 0.5f);
-static const int kOutH = (int)(kH * kPetScale + 0.5f);
+// 三档桌面显示尺寸：小 / 中 / 大（默认是原来的 1/3，保持老用户习惯）
+enum PetSize { PET_SIZE_SMALL = 0, PET_SIZE_MEDIUM = 1, PET_SIZE_LARGE = 2 };
+static const float kSizeScales[3] = { 0.24f, 1.0f / 3.0f, 0.50f };
+static const wchar_t* kSizeNames[3] = { L"小", L"中", L"大" };
+static int g_sizeIdx = PET_SIZE_MEDIUM;
+static float g_petScale = kSizeScales[PET_SIZE_MEDIUM];
+static int g_outW = (int)(kW * g_petScale + 0.5f);
+static int g_outH = (int)(kH * g_petScale + 0.5f);
+static bool g_petSizeWindowSync = false;   // 切档后下一帧校正窗口位置/尺寸
 static const wchar_t* kClass = L"DesktopPetCat";
 static const float kPi = 3.14159265f;
+static const float kTapDur = 0.115f;              // 单次敲键抬落时长：短促有力，打字快时也不拖沓
+static const float kTypeLift = 21.0f;             // 敲键时爪子抬起高度（逻辑像素，输出约 7px）
 
 // 布局锚点
 static const float CAT_CX = 112.0f;
@@ -103,7 +112,7 @@ static void DrawTextRect(Graphics& g, const wchar_t* text, const Font& font, Bru
 
 // ---------------------------------------------------------------- 全局状态
 struct HeartFx { float x, y, vy, life, maxLife, size, seed; };
-struct SparkFx { float x, y, life, maxLife; };
+struct SparkFx { float x, y, vx, vy, life, maxLife; };
 struct CharFx  { wchar_t ch; float x, y, vy, life, maxLife, size; int r, g, b; };
 
 enum PetCmd {
@@ -112,6 +121,11 @@ enum PetCmd {
     CMD_SLEEP,
     CMD_SYNC,
     CMD_TOPMOST,
+    CMD_SET_LOGO,
+    CMD_CLEAR_LOGO,
+    CMD_SIZE_SMALL,
+    CMD_SIZE_MEDIUM,
+    CMD_SIZE_LARGE,
     CMD_ABOUT,
     CMD_EXIT
 };
@@ -145,10 +159,11 @@ struct AppState {
     std::wstring bubbleText;
     float blinkTimer = 2.0f, blinkT = 0.0f;
 
-    // 打字
+    // 打字：每只爪子各自跑一次抬落相位（0..1，>=1 表示不在敲击），敲得越快 typeEnergy 越高
     int lastKeyCount = 0;
-    float tapT = 9.0f;
+    float tapPhaseL = 9.0f, tapPhaseR = 9.0f;
     int tapPaw = 0;
+    float typeEnergy = 0.0f;
     float codeScroll = 0.0f, codeScrollTarget = 0.0f;
 
     // 鼠标
@@ -359,6 +374,8 @@ static Font* g_fSmall = nullptr;
 static Font* g_fZ = nullptr;
 static Font* g_fNote = nullptr;
 static Font* g_fTiny = nullptr;
+static Font* g_fTinySizes[3] = { nullptr, nullptr, nullptr };  // 小/中/大三档气泡字体
+static Bitmap* g_deskLogo = nullptr;   // 用户上传到办公桌前挡板上的 Logo（GDI+ 位图）
 
 static void InitFonts() {
     if (g_ff) return;      // 进程内可能多次启停宠物，字体只创建一次
@@ -373,7 +390,10 @@ static void InitFonts() {
     g_fSmall = new Font(g_ff, 9.0f, FontStyleRegular, UnitPixel);
     g_fZ = new Font(g_ff, 16.0f, FontStyleBold, UnitPixel);
     g_fNote = new Font(g_ff, 15.0f, FontStyleBold, UnitPixel);
-    g_fTiny = new Font(g_ff, 10.0f, FontStyleRegular, UnitPixel);
+    const float tinySizes[3] = { 8.0f, 10.0f, 14.0f };
+    for (int i = 0; i < 3; ++i)
+        g_fTinySizes[i] = new Font(g_ff, tinySizes[i], FontStyleRegular, UnitPixel);
+    g_fTiny = g_fTinySizes[PET_SIZE_MEDIUM];
 }
 
 // ---------------------------------------------------------------- 显示器画面
@@ -516,6 +536,15 @@ static void DrawScreen(Graphics& g, float x, float y, float w, float h) {
 
 // ---------------------------------------------------------------- 整帧绘制
 static void Render() {
+    if (g_petSizeWindowSync && s.hwnd) {
+        RECT r = {};
+        GetWindowRect(s.hwnd, &r);
+        if (r.left != s.winX || r.top != s.winY ||
+            r.right - r.left != g_outW || r.bottom - r.top != g_outH)
+            SetWindowPos(s.hwnd, nullptr, s.winX, s.winY, g_outW, g_outH,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+        g_petSizeWindowSync = false;
+    }
     static Bitmap* bmp = nullptr;
     static Graphics* gp = nullptr;
     if (!bmp) {
@@ -543,29 +572,33 @@ static void Render() {
     const float wi = ClampF(1.0f - wt - wm - wv, 0.0f, 1.0f);
     const float sleepW = s.sleepW, petW = s.petW, feedW = s.feedW;
     const float breath = std::sin(t * 2.1f);
+    const float energy = s.typeEnergy;
+    const float boost = 1.0f + 0.55f * energy;   // 连敲越快，抬爪越高、身体摆幅越大
+    auto tapWave = [](float ph) {
+        return ph >= 1.0f ? 0.0f : std::sin(kPi * ClampF(ph, 0.0f, 1.0f));
+    };
+    const float tapL = tapWave(s.tapPhaseL) * wt * boost;
+    const float tapR = tapWave(s.tapPhaseR) * wt * boost;
+    const float tapPulse = max(tapL, tapR);
 
-    // ---- 姿态
-    const float bodyDx = -4.0f * wv;
-    const float bodyDy = breath * 1.4f + 3.5f * sleepW;
-    const float headDx = bodyDx - 2.0f * wv - 1.5f * wt + s.mouseVecX * 0.12f * wm;
+    // ---- 姿态（打字时爪子大幅抬起、身体轻弹、脑袋一点一点跟着敲）
+    const float bodyDx = -4.0f * wv + 2.5f * wt * (tapL - tapR);
+    const float bodyDy = breath * 1.4f + 3.5f * sleepW - 3.5f * wt * tapPulse;
+    const float headDx = bodyDx - 2.0f * wv - 3.0f * wt + s.mouseVecX * 0.12f * wm;
     const float headDy = -2.5f * wv + breath * 1.1f + 17.0f * sleepW + 1.5f * petW +
-                         ((s.tapT < 0.18f) ? -0.8f * wt : 0.0f);
-    const float headTilt = 0.085f * wv - 0.055f * wm * (s.lookX / 2.6f) - 0.11f * sleepW - 0.05f * petW;
+                         3.0f * wt * tapPulse;
+    const float headTilt = 0.085f * wv - 0.055f * wm * (s.lookX / 2.6f) - 0.11f * sleepW -
+                           0.05f * petW + 0.075f * wt * (tapL - tapR);
     const float hx = CAT_CX + headDx, hy = HEAD_CY + headDy;
 
-    float tapL = 0.0f, tapR = 0.0f;
-    if (s.tapT < 0.18f) {
-        const float v = std::sin(s.tapT / 0.18f * kPi);
-        if (s.tapPaw == 0) tapL = v; else tapR = v;
-    }
     const float petMouseX = 196.0f + s.petMouseX;
     const float petMouseY = 208.0f + s.petMouseY;
 
     // 爪子位置：待机/打字/鼠标/电视 四个姿态按权重混合
     const float restLx = 88.0f, restLy = 199.0f;
     const float restRx = 140.0f, restRy = 199.0f;
-    const float typeLx = 88.0f, typeLy = 199.0f - tapL * 5.0f;
-    const float typeRx = 140.0f, typeRy = 199.0f - tapR * 5.0f;
+    const float typeLx = 84.0f - 5.0f * tapL, typeLy = 199.0f - kTypeLift * tapL;
+    const float typeRx = 144.0f + 5.0f * tapR, typeRy = 199.0f - kTypeLift * tapR;
     const float mLx = 88.0f, mLy = 199.0f;
     const float mRx = petMouseX, mRy = petMouseY - 5.0f;
     const float tvLx = 133.0f, tvLy = 196.0f;
@@ -577,7 +610,10 @@ static void Render() {
 
     // ---- 尾巴（椅背后方）
     {
-        const float sway = std::sin(t * 1.7f) * (7.0f + 5.0f * wt + 6.0f * wv) + std::sin(t * 0.9f) * 3.0f;
+        // 打字时尾巴甩得又快又大，是"卖力敲键盘"最显眼的信号
+        const float sway = std::sin(t * (1.7f + 11.0f * wt)) *
+                           (7.0f + 8.0f * wt * boost + 6.0f * wv) +
+                           std::sin(t * 0.9f) * 3.0f;
         PointF tp[4] = {
             PointF(66.0f, 198.0f), PointF(46.0f, 206.0f),
             PointF(28.0f, 192.0f + sway * 0.25f), PointF(20.0f + sway * 0.55f, 158.0f - sway * 0.4f)
@@ -633,8 +669,9 @@ static void Render() {
         // 耳朵
         const float droop = 6.0f * sad + 9.0f * sleepW;
         auto ear = [&](float dir) {
+            const float twitch = 4.0f * wt * tapPulse;   // 敲键时耳朵跟着一抖一抖
             const PointF p1(dir * 40.0f, -16.0f + droop * 0.4f);
-            const PointF p2(dir * 37.0f, -56.0f + droop * 1.6f);
+            const PointF p2(dir * 37.0f, -56.0f + droop * 1.6f - twitch);
             const PointF p3(dir * 7.0f, -33.0f);
             GraphicsPath ep;
             ep.AddLine(p1, p2);
@@ -646,8 +683,10 @@ static void Render() {
             g.FillPath(&bFur, &ep);
             g.DrawPath(&pOut, &ep);
             GraphicsPath ip;
-            ip.AddLine(PointF(dir * 33.0f, -24.0f + droop * 0.5f), PointF(dir * 31.0f, -46.0f + droop * 1.5f));
-            ip.AddLine(PointF(dir * 31.0f, -46.0f + droop * 1.5f), PointF(dir * 16.0f, -33.0f));
+            ip.AddLine(PointF(dir * 33.0f, -24.0f + droop * 0.5f),
+                       PointF(dir * 31.0f, -46.0f + droop * 1.5f - twitch * 0.8f));
+            ip.AddLine(PointF(dir * 31.0f, -46.0f + droop * 1.5f - twitch * 0.8f),
+                       PointF(dir * 16.0f, -33.0f));
             ip.CloseFigure();
             SolidBrush bIn(Col(255, 246, 168, 178));
             g.FillPath(&bIn, &ip);
@@ -733,6 +772,13 @@ static void Render() {
                     FillRound(g, &refl, ex + s.lookX + 2.0f, ey + s.lookY - 5.0f, 3.2f, 4.6f, 1.2f);
                 }
             }
+            // 打字时专注的小眉毛（让"认真敲键盘"的表情更到位）
+            if (wt > 0.35f && !tvEye) {
+                Pen focus(Col((int)(190 * wt), 107, 58, 22), 2.2f);
+                focus.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+                g.DrawLine(&focus, -26.0f, -18.0f, -11.0f, -14.0f);
+                g.DrawLine(&focus, 26.0f, -18.0f, 11.0f, -14.0f);
+            }
             if (sad > 0.05f && !tvEye) {
                 Pen bp(Col((int)(200 * sad), 107, 58, 22), 2.4f);
                 bp.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
@@ -783,7 +829,7 @@ static void Render() {
         g.Restore(gs);
     }
 
-    // ---- 书桌
+    // ---- 办公桌：整块前挡板（可显示用户上传的 Logo）
     {
         SolidBrush leg(Col(255, 160, 102, 52));
         SolidBrush legD(Col(255, 122, 76, 38));
@@ -791,8 +837,36 @@ static void Render() {
         FillRound(g, &leg, 304.0f, 224.0f, 14.0f, 72.0f, 3.0f);
         FillRound(g, &legD, 16.0f, 292.0f, 26.0f, 6.0f, 3.0f);
         FillRound(g, &legD, 298.0f, 292.0f, 26.0f, 6.0f, 3.0f);
-        SolidBrush apron(Col(255, 168, 106, 52));
-        FillRound(g, &apron, 12.0f, 216.0f, 316.0f, 12.0f, 3.0f);
+
+        // 一整块木质挡板，比原来的细横板更像办公桌，也给 Logo 留出位置
+        LinearGradientBrush panel(PointF(16.0f, 216.0f), PointF(16.0f, 266.0f),
+                                  Col(255, 150, 94, 47), Col(255, 104, 62, 30));
+        FillRound(g, &panel, 16.0f, 216.0f, 308.0f, 50.0f, 5.0f);
+        Pen panelEdge(Col(255, 74, 42, 24), 2.0f);
+        DrawRound(g, &panelEdge, 16.0f, 216.0f, 308.0f, 50.0f, 5.0f);
+        SolidBrush panelHi(Col(44, 255, 222, 166));
+        FillRound(g, &panelHi, 20.0f, 219.0f, 300.0f, 3.0f, 1.5f);
+
+        if (g_deskLogo && g_deskLogo->GetWidth() > 0 && g_deskLogo->GetHeight() > 0) {
+            const float sw = (float)g_deskLogo->GetWidth();
+            const float sh = (float)g_deskLogo->GetHeight();
+            const float sc = min(190.0f / sw, 34.0f / sh);
+            const float lw = sw * sc, lh = sh * sc;
+            g.DrawImage(g_deskLogo, RectF(170.0f - lw * 0.5f, 241.0f - lh * 0.5f, lw, lh),
+                        0.0f, 0.0f, sw, sh, UnitPixel);
+        } else {
+            // 未上传时给一个低调的小鱼铭牌，提示这块区域可以放 Logo
+            SolidBrush mark(Col(90, 255, 238, 206));
+            FillEllipseC(g, &mark, 166.0f, 241.0f, 11.0f, 5.4f);
+            GraphicsPath tail;
+            tail.AddLine(PointF(176.0f, 241.0f), PointF(184.0f, 236.0f));
+            tail.AddLine(PointF(184.0f, 236.0f), PointF(184.0f, 246.0f));
+            tail.CloseFigure();
+            g.FillPath(&mark, &tail);
+            SolidBrush eye(Col(120, 92, 58, 40));
+            FillEllipseC(g, &eye, 160.0f, 240.0f, 1.6f, 1.6f);
+        }
+
         SolidBrush top(Col(255, 205, 143, 78));
         FillRound(g, &top, 4.0f, 202.0f, 332.0f, 17.0f, 4.0f);
         SolidBrush hi(Col(255, 228, 172, 104));
@@ -804,7 +878,7 @@ static void Render() {
     // ---- 椅子底座（桌下）
     {
         SolidBrush metal(Col(255, 46, 52, 66));
-        FillRound(g, &metal, 107.0f, 225.0f, 10.0f, 60.0f, 4.0f);
+        FillRound(g, &metal, 107.0f, 266.0f, 10.0f, 19.0f, 4.0f);
         Pen legPen(Col(255, 46, 52, 66), 7.0f);
         legPen.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
         g.DrawLine(&legPen, 112.0f, 282.0f, 78.0f, 294.0f);
@@ -843,13 +917,36 @@ static void Render() {
                 const float kx = 50.0f + i * 13.6f + row * 3.0f;
                 const float ky = 200.0f + row * 6.0f;
                 bool lit = false;
-                if (s.tapT < 0.18f) {
-                    if (s.tapPaw == 0 && row == 0 && i == 2) lit = true;
-                    if (s.tapPaw == 1 && row == 0 && i == 6) lit = true;
-                }
-                SolidBrush key(lit ? Col(255, 255, 214, 120) : Col(255, 72, 78, 94));
+                if (s.tapPhaseL < 0.65f && row == 0 && (i == 2 || i == 3)) lit = true;
+                if (s.tapPhaseR < 0.65f && row == 0 && (i == 5 || i == 6)) lit = true;
+                SolidBrush key(lit ? Col(255, 255, 232, 156) : Col(255, 72, 78, 94));
                 FillRound(g, &key, kx, ky, 10.0f, 4.2f, 1.8f);
             }
+        }
+        // 敲击瞬间键帽下方的暖光，让"噼里啪啦"更有冲击力
+        if (wt > 0.05f) {
+            auto keyGlow = [&](float ph, float px) {
+                if (ph >= 0.7f) return;
+                const int a = (int)(150.0f * (1.0f - ph / 0.7f) * wt);
+                SolidBrush gl(Col(a, 255, 226, 150));
+                FillEllipseC(g, &gl, px, 210.0f, 15.0f, 4.2f);
+            };
+            keyGlow(s.tapPhaseL, 78.0f);
+            keyGlow(s.tapPhaseR, 142.0f);
+            // 敲击瞬间的亮星：小尺寸下也能一眼看出"敲下去了"
+            auto tapFlash = [&](float ph, float px) {
+                if (ph >= 0.28f) return;
+                const int a = (int)(220.0f * (1.0f - ph / 0.28f) * wt);
+                SolidBrush core(Col(a, 255, 252, 220));
+                FillEllipseC(g, &core, px, 198.0f, 4.2f, 3.0f);
+                Pen ray(Col(a, 255, 226, 140), 2.2f);
+                ray.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+                g.DrawLine(&ray, px - 9.0f, 198.0f, px - 5.0f, 198.0f);
+                g.DrawLine(&ray, px + 5.0f, 198.0f, px + 9.0f, 198.0f);
+                g.DrawLine(&ray, px, 189.0f, px, 193.0f);
+            };
+            tapFlash(s.tapPhaseL, 82.0f);
+            tapFlash(s.tapPhaseR, 146.0f);
         }
     }
 
@@ -893,6 +990,20 @@ static void Render() {
             Brush* b = (i % 2) ? (Brush*)&pc2 : (Brush*)&pc;
             FillEllipseC(g, b, px[i], py[i] + std::sin(t * 6.0f + i) * 0.8f, 4.6f, 4.2f);
         }
+    }
+
+    // ---- 快速抬爪的残影：小尺寸下也能读出"动作很快"
+    if (wt > 0.05f) {
+        auto trail = [&](float px, float py, float ph) {
+            if (ph >= 1.0f) return;
+            const int a = (int)(105.0f * std::sin(kPi * ClampF(ph, 0.0f, 1.0f)) * wt);
+            if (a <= 0) return;
+            SolidBrush b(Col(a, 255, 236, 180));
+            FillEllipseC(g, &b, px, py + 8.0f, 7.5f, 4.8f);
+            FillEllipseC(g, &b, px, py + 15.0f, 5.2f, 3.2f);
+        };
+        trail(pawLx, pawLy, s.tapPhaseL);
+        trail(pawRx, pawRy, s.tapPhaseR);
     }
 
     // ---- 手臂 + 猫爪
@@ -951,9 +1062,9 @@ static void Render() {
     for (const auto& sp : s.sparks) {
         const float k = sp.life / sp.maxLife;
         const int a = (int)(225 * k);
-        Pen spk(Col(a, 255, 232, 146), 2.0f);
+        Pen spk(Col(a, 255, 232, 146), 2.4f);
         spk.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
-        const float r = 3.0f + (1.0f - k) * 6.0f;
+        const float r = 3.5f + (1.0f - k) * 7.0f;
         g.DrawLine(&spk, sp.x - r, sp.y, sp.x - r * 0.35f, sp.y - r * 0.55f);
         g.DrawLine(&spk, sp.x + r, sp.y, sp.x + r * 0.35f, sp.y - r * 0.55f);
         g.DrawLine(&spk, sp.x, sp.y - r, sp.x, sp.y - r * 1.5f);
@@ -989,17 +1100,22 @@ static void Render() {
         g.DrawArc(&fs, fx - 5.0f, fy - 2.0f, 8.0f, 6.0f, 300.0f, 120.0f);
     }
 
-    // ---- 缩放到 1/3 大小（逻辑 340x310 → 输出 113x103）
+    // ---- 缩放到当前档位大小（逻辑 340x310 → 输出 g_outW x g_outH）
     // 逻辑分辨率里画完再用高质量双三次缩下去：轮廓依旧平滑、细节不会锯齿；
     // 状态气泡改在输出分辨率上单独画，缩小后字号才看得清。
     static Bitmap* outBmp = nullptr;
     static Graphics* outGp = nullptr;
-    if (!outBmp) {
-        outBmp = new Bitmap(kOutW, kOutH, PixelFormat32bppPARGB);
+    static int outCacheW = 0, outCacheH = 0;
+    if (!outBmp || outCacheW != g_outW || outCacheH != g_outH) {
+        delete outGp; outGp = nullptr;
+        delete outBmp; outBmp = nullptr;
+        outBmp = new Bitmap(g_outW, g_outH, PixelFormat32bppPARGB);
         outGp = new Graphics(outBmp);
         outGp->SetSmoothingMode(SmoothingModeAntiAlias);
         outGp->SetPixelOffsetMode(PixelOffsetModeHalf);
         outGp->SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+        outCacheW = g_outW;
+        outCacheH = g_outH;
     }
     outGp->Clear(Color(0, 0, 0, 0));
     {
@@ -1008,7 +1124,7 @@ static void Render() {
         outGp->SetCompositingMode(CompositingModeSourceCopy);
         outGp->SetInterpolationMode(InterpolationModeHighQualityBicubic);
         outGp->SetPixelOffsetMode(PixelOffsetModeHighQuality);
-        outGp->DrawImage(bmp, Rect(0, 0, kOutW, kOutH), 0, 0, kW, kH, UnitPixel, &ia);
+        outGp->DrawImage(bmp, Rect(0, 0, g_outW, g_outH), 0, 0, kW, kH, UnitPixel, &ia);
         outGp->SetCompositingMode(CompositingModeSourceOver);
         outGp->SetPixelOffsetMode(PixelOffsetModeHalf);
     }
@@ -1018,10 +1134,11 @@ static void Render() {
         const int a = (int)(240 * s.bubbleA);
         RectF box;
         outGp->MeasureString(s.bubbleText.c_str(), -1, g_fTiny, PointF(0.0f, 0.0f), &box);
-        const float bhx = (CAT_CX + 20.0f) * kPetScale;
+        const float bhx = (CAT_CX + 20.0f) * g_petScale;
         const float tw = box.Width + 10.0f;
-        const float bh = 14.0f;
-        const float bx = ClampF(bhx - tw * 0.5f, 0.5f, (float)kOutW - tw - 0.5f);
+        const float bh = (g_sizeIdx == PET_SIZE_SMALL) ? 12.0f :
+                         (g_sizeIdx == PET_SIZE_LARGE) ? 18.0f : 14.0f;
+        const float bx = ClampF(bhx - tw * 0.5f, 0.5f, (float)g_outW - tw - 0.5f);
         const float by = 1.0f;
         SolidBrush bsh(Col((int)(a * 0.20f), 60, 40, 20));
         FillRound(*outGp, &bsh, bx + 0.5f, by + 1.0f, tw, bh, 7.0f);
@@ -1038,32 +1155,37 @@ static void Render() {
         DrawTextRect(*outGp, s.bubbleText.c_str(), *g_fTiny, &tb, bx, by, tw, bh);
     }
 
-    // ---- 拷贝到分层窗口（按 1/3 输出尺寸）
+    // ---- 拷贝到分层窗口（按当前档位的输出尺寸）
     static HDC hdcScreen = nullptr, hdcMem = nullptr;
     static HBITMAP hDib = nullptr;
     static void* dibBits = nullptr;
+    static int dibW = 0, dibH = 0;
     if (!hdcScreen) hdcScreen = GetDC(nullptr);
-    if (!hDib) {
+    if (!hDib || dibW != g_outW || dibH != g_outH) {
+        if (hDib) { DeleteObject(hDib); hDib = nullptr; }
+        if (hdcMem) { DeleteDC(hdcMem); hdcMem = nullptr; }
         BITMAPINFO bi = {};
         bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bi.bmiHeader.biWidth = kOutW;
-        bi.bmiHeader.biHeight = -kOutH;          // top-down
+        bi.bmiHeader.biWidth = g_outW;
+        bi.bmiHeader.biHeight = -g_outH;          // top-down
         bi.bmiHeader.biPlanes = 1;
         bi.bmiHeader.biBitCount = 32;
         bi.bmiHeader.biCompression = BI_RGB;
         hDib = CreateDIBSection(hdcScreen, &bi, DIB_RGB_COLORS, &dibBits, nullptr, 0);
         hdcMem = CreateCompatibleDC(hdcScreen);
         SelectObject(hdcMem, hDib);
+        dibW = g_outW;
+        dibH = g_outH;
     }
     BitmapData bd;
-    Rect lockRect(0, 0, kOutW, kOutH);
+    Rect lockRect(0, 0, g_outW, g_outH);
     if (outBmp->LockBits(&lockRect, ImageLockModeRead, PixelFormat32bppPARGB, &bd) == Ok) {
-        for (int y = 0; y < kOutH; ++y)
-            memcpy((BYTE*)dibBits + (size_t)y * kOutW * 4, (BYTE*)bd.Scan0 + (size_t)y * bd.Stride, (size_t)kOutW * 4);
+        for (int y = 0; y < g_outH; ++y)
+            memcpy((BYTE*)dibBits + (size_t)y * g_outW * 4, (BYTE*)bd.Scan0 + (size_t)y * bd.Stride, (size_t)g_outW * 4);
         outBmp->UnlockBits(&bd);
     }
     POINT src = { 0, 0 };
-    SIZE sz = { kOutW, kOutH };
+    SIZE sz = { g_outW, g_outH };
     BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
     UpdateLayeredWindow(s.hwnd, hdcScreen, nullptr, &sz, hdcMem, &src, 0, &bf, ULW_ALPHA);
 }
@@ -1087,23 +1209,34 @@ static void Tick(float dt) {
     s.time += dt;
     const DWORD now = GetTickCount();
 
-    // 键盘：每次按键触发一次爪子敲击（左右交替）
+    // 键盘：每次按键触发对应爪子一次大幅快速敲击（左右交替），连敲时能量升高、动作更夸张
     const int kc = g_keyCount.load();
     if (kc != s.lastKeyCount) {
         int d = kc - s.lastKeyCount;
         if (d > 6) d = 6;
         s.lastKeyCount = kc;
-        s.tapT = 0.0f;
         s.tapPaw ^= 1;
-        s.codeScrollTarget += 20.0f * d;
+        if (s.tapPaw == 0) s.tapPhaseL = 0.0f; else s.tapPhaseR = 0.0f;
+        s.typeEnergy = min(1.0f, s.typeEnergy + 0.16f + 0.05f * d);
+        s.codeScrollTarget += 24.0f * d;
         if (s.syncOn && !s.sleeping) {
             const float sx = (s.tapPaw == 0) ? 82.0f : 146.0f;
-            SparkFx sp = { sx, 196.0f, 0.2f, 0.2f };
-            s.sparks.push_back(sp);
+            for (int i = 0; i < 3; ++i) {
+                SparkFx sp;
+                sp.x = sx + (float)(rand() % 12 - 6);
+                sp.y = 195.0f;
+                sp.vx = (float)(rand() % 26 - 13);
+                sp.vy = -(20.0f + (float)(rand() % 24));
+                sp.maxLife = sp.life = 0.20f + (float)(rand() % 10) / 100.0f;
+                s.sparks.push_back(sp);
+            }
         }
         if (s.sleeping) WakeUp();
     }
-    s.tapT += dt;
+    const float phaseStep = dt / kTapDur;
+    if (s.tapPhaseL < 9.0f) s.tapPhaseL += phaseStep;
+    if (s.tapPhaseR < 9.0f) s.tapPhaseR += phaseStep;
+    s.typeEnergy *= std::exp(-dt * 2.4f);
 
     // 鼠标：累计移动量驱动爪子推鼠标 + 眼睛跟随方向
     const int mdx = g_mouseDx.exchange(0);
@@ -1125,8 +1258,8 @@ static void Tick(float dt) {
     // 瞳孔跟随真实光标
     POINT cur = {};
     if (GetCursorPos(&cur)) {
-        const float relX = (float)(cur.x - s.winX) - (CAT_CX + 40.0f) * kPetScale;
-        const float relY = (float)(cur.y - s.winY) - HEAD_CY * kPetScale;
+        const float relX = (float)(cur.x - s.winX) - (CAT_CX + 40.0f) * g_petScale;
+        const float relY = (float)(cur.y - s.winY) - HEAD_CY * g_petScale;
         const float d = std::sqrt(relX * relX + relY * relY);
         if (d > 1.0f) {
             const float tx = ClampF(relX / max(d, 160.0f) * 2.6f, -2.6f, 2.6f);
@@ -1206,7 +1339,12 @@ static void Tick(float dt) {
     s.hearts.erase(std::remove_if(s.hearts.begin(), s.hearts.end(),
                                   [](const HeartFx& h) { return h.life <= 0.0f; }), s.hearts.end());
 
-    for (auto& sp : s.sparks) sp.life -= dt;
+    for (auto& sp : s.sparks) {
+        sp.life -= dt;
+        sp.x += sp.vx * dt;
+        sp.y += sp.vy * dt;
+        sp.vy += 75.0f * dt;   // 轻微重力，火花落下更像敲击飞溅
+    }
     s.sparks.erase(std::remove_if(s.sparks.begin(), s.sparks.end(),
                                   [](const SparkFx& sp) { return sp.life <= 0.0f; }), s.sparks.end());
 
@@ -1242,7 +1380,7 @@ static void Tick(float dt) {
         s.mode = mode;
         s.bubbleT = 0.0f;
         switch (mode) {
-        case 1: s.bubbleText = L"一起敲键盘～"; break;
+        case 1: s.bubbleText = L"打字飞快～"; break;
         case 2: s.bubbleText = L"鼠标同步中～"; break;
         case 3: s.bubbleText = L"一起看电视～"; break;
         case 4: s.bubbleText = L"做个好梦…"; break;
@@ -1277,6 +1415,58 @@ static std::wstring DataDir() {
     std::wstring d = std::wstring(buf) + L"\\DesktopPet";
     CreateDirectoryW(d.c_str(), nullptr);
     return d;
+}
+
+// ---------------------------------------------------------------- 办公桌 Logo
+// 用户选的图片复制到 %LOCALAPPDATA%\DesktopPet\desk_logo.<ext>，固定文件名，
+// 避免把中文路径写进 ini 再处理编码；启动时自动加载，右键菜单可替换 / 清除。
+static std::wstring LogoBasePath() {
+    wchar_t buf[MAX_PATH] = {};
+    GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);
+    return std::wstring(buf) + L"\\DesktopPet\\desk_logo";
+}
+static const wchar_t* kLogoExts[] = { L".png", L".jpg", L".jpeg", L".bmp", L".gif" };
+
+static void ClearDeskLogoFiles() {
+    for (const wchar_t* e : kLogoExts)
+        DeleteFileW((LogoBasePath() + e).c_str());
+}
+static void LoadDeskLogo() {
+    delete g_deskLogo;
+    g_deskLogo = nullptr;
+    for (const wchar_t* e : kLogoExts) {
+        std::wstring p = LogoBasePath() + e;
+        if (GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+        Bitmap* b = new Bitmap(p.c_str());
+        if (b && b->GetLastStatus() == Ok) { g_deskLogo = b; return; }
+        delete b;
+    }
+}
+static void ChooseDeskLogo() {
+    DataDir();
+    wchar_t file[MAX_PATH] = {};
+    OPENFILENAMEW of = {};
+    of.lStructSize = sizeof(of);
+    of.hwndOwner = s.hwnd;
+    of.lpstrFilter = L"图片 (*.png;*.jpg;*.jpeg;*.bmp;*.gif)\0*.png;*.jpg;*.jpeg;*.bmp;*.gif\0所有文件 (*.*)\0*.*\0\0";
+    of.lpstrFile = file;
+    of.nMaxFile = MAX_PATH;
+    of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+    of.lpstrTitle = L"选择办公桌 Logo";
+    if (!GetOpenFileNameW(&of)) return;
+    std::wstring src(file);
+    const size_t dot = src.find_last_of(L'.');
+    const std::wstring ext = (dot == std::wstring::npos || dot + 1 >= src.size())
+                                 ? std::wstring(L".png") : src.substr(dot);
+    ClearDeskLogoFiles();
+    const std::wstring dst = LogoBasePath() + ext;
+    if (!CopyFileW(src.c_str(), dst.c_str(), FALSE)) {
+        MessageBoxW(s.hwnd, L"Logo 复制失败，请换一张图片试试。", L"设置桌牌 Logo", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    LoadDeskLogo();
+    if (!g_deskLogo)
+        MessageBoxW(s.hwnd, L"这张图片无法识别，请选择 PNG / JPG / BMP / GIF。", L"设置桌牌 Logo", MB_OK | MB_ICONWARNING);
 }
 
 // 主程序启动时是否自动带出宠物（pet.ini 的 enabled= 行；默认开启）
@@ -1317,14 +1507,25 @@ static void WriteEnabled(bool on) {
     }
 }
 
+// 应用尺寸档位（只更新全局缩放/输出尺寸，窗口和绘制缓冲区由调用方同步）
+static void ApplyPetSize(int idx) {
+    if (idx < PET_SIZE_SMALL || idx > PET_SIZE_LARGE) idx = PET_SIZE_MEDIUM;
+    g_sizeIdx = idx;
+    g_petScale = kSizeScales[idx];
+    g_outW = (int)(kW * g_petScale + 0.5f);
+    g_outH = (int)(kH * g_petScale + 0.5f);
+    if (g_fTinySizes[0]) g_fTiny = g_fTinySizes[idx];   // 气泡字号随档位变化
+}
+
 static void SaveIni() {
     if (!s.hwnd) return;
     const bool en = ReadEnabled();      // 保留主程序写入的启用开关
     std::wstring p = DataDir() + L"\\pet.ini";
     FILE* f = _wfopen(p.c_str(), L"wb");
     if (!f) return;
-    fprintf(f, "x=%d\ny=%d\nw=%d\ntopmost=%d\nsync=%d\nmood=%.1f\nenabled=%d\n",
-            s.winX, s.winY, kOutW, s.topmost ? 1 : 0, s.syncOn ? 1 : 0, s.mood, en ? 1 : 0);
+    fprintf(f, "x=%d\ny=%d\nw=%d\nsize=%d\ntopmost=%d\nsync=%d\nmood=%.1f\nenabled=%d\n",
+            s.winX, s.winY, g_outW, g_sizeIdx, s.topmost ? 1 : 0, s.syncOn ? 1 : 0,
+            s.mood, en ? 1 : 0);
     fclose(f);
 }
 
@@ -1334,24 +1535,42 @@ static void LoadIni() {
     if (!f) return;
     char line[256];
     bool hx = false, hy = false;
-    int savedW = 0;
+    int savedW = 0, savedSize = -1;
     while (fgets(line, sizeof(line), f)) {
         int v = 0;
         float m = 0.0f;
         if (sscanf(line, "x=%d", &v) == 1) { s.winX = v; hx = true; }
         else if (sscanf(line, "y=%d", &v) == 1) { s.winY = v; hy = true; }
         else if (sscanf(line, "w=%d", &v) == 1) savedW = v;
+        else if (sscanf(line, "size=%d", &v) == 1) savedSize = v;
         else if (sscanf(line, "topmost=%d", &v) == 1) s.topmost = v != 0;
         else if (sscanf(line, "sync=%d", &v) == 1) s.syncOn = v != 0;
         else if (sscanf(line, "mood=%f", &m) == 1) s.mood = ClampF(m, 0.0f, 100.0f);
     }
     fclose(f);
+    // 老配置没有 size 字段，按原样保持「中」；新版才需要应用用户选过的档位
+    ApplyPetSize(savedSize);
     // 老配置存的是缩小前的位置（窗口更小但位置不变会跑到屏幕中间）：按右下角锚点平移回来
     if (hx && hy && savedW == 0) {
-        s.winX += kW - kOutW;
-        s.winY += kH - kOutH;
+        s.winX += kW - g_outW;
+        s.winY += kH - g_outH;
     }
     s.hasSavedPos = hx && hy;
+}
+
+static void MoveWindowTo(int x, int y, bool clamp);   // 定义在本函数之后，先声明
+
+// 右键菜单切换尺寸：改窗口大小并保持中心位置不变，下一帧渲染会自动重建输出缓冲区
+static void SetPetSize(int idx) {
+    if (idx < PET_SIZE_SMALL || idx > PET_SIZE_LARGE || idx == g_sizeIdx) return;
+    const int oldW = g_outW, oldH = g_outH;
+    ApplyPetSize(idx);
+    if (s.hwnd) {
+        MoveWindowTo(s.winX + (oldW - g_outW) / 2, s.winY + (oldH - g_outH) / 2, true);
+        // 分层窗口改 psize 时 Windows 会挪动窗口，下一帧按 s.winX/s.winY 强制校正
+        g_petSizeWindowSync = true;
+    }
+    SaveIni();
 }
 
 static void MoveWindowTo(int x, int y, bool clamp) {
@@ -1360,8 +1579,8 @@ static void MoveWindowTo(int x, int y, bool clamp) {
         const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
         const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
         const int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-        x = max(vx - kOutW + 24, min(x, vx + vw - 24));
-        y = max(vy - kOutH + 24, min(y, vy + vh - 24));
+        x = max(vx - g_outW + 24, min(x, vx + vw - 24));
+        y = max(vy - g_outH + 24, min(y, vy + vh - 24));
     }
     s.winX = x;
     s.winY = y;
@@ -1372,7 +1591,7 @@ static void MoveWindowTo(int x, int y, bool clamp) {
 static bool HitScene(float x, float y) {
     if (y >= 30.0f && y <= 136.0f && x >= 60.0f && x <= 164.0f) return true;      // 头 + 耳朵
     if (x >= 54.0f && x <= 176.0f && y >= 98.0f && y <= 232.0f) return true;      // 身体 + 椅背
-    if (x >= 2.0f && x <= 338.0f && y >= 200.0f && y <= 232.0f) return true;      // 桌面 + 围板
+    if (x >= 2.0f && x <= 338.0f && y >= 200.0f && y <= 266.0f) return true;      // 桌面 + 整块前挡板
     if (x >= 14.0f && x <= 42.0f && y >= 224.0f && y <= 302.0f) return true;      // 左桌腿
     if (x >= 296.0f && x <= 328.0f && y >= 224.0f && y <= 302.0f) return true;    // 右桌腿
     if (x >= 62.0f && x <= 162.0f && y >= 228.0f && y <= 304.0f) return true;     // 椅子底座
@@ -1418,6 +1637,19 @@ static void HandleCommand(int cmd) {
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SaveIni();
         break;
+    case CMD_SET_LOGO:
+        ChooseDeskLogo();
+        break;
+    case CMD_CLEAR_LOGO:
+        delete g_deskLogo;
+        g_deskLogo = nullptr;
+        ClearDeskLogoFiles();
+        break;
+    case CMD_SIZE_SMALL:
+    case CMD_SIZE_MEDIUM:
+    case CMD_SIZE_LARGE:
+        SetPetSize(cmd - CMD_SIZE_SMALL);
+        break;
     case CMD_ABOUT:
         MessageBoxW(s.hwnd,
             L"桌面宠物 · 小橘猫\n\n"
@@ -1425,6 +1657,8 @@ static void HandleCommand(int cmd) {
             L"· 你敲键盘，它也噼里啪啦敲键盘\n"
             L"· 你移动鼠标，它的爪子也跟着推鼠标\n"
             L"· 你看视频 / 全屏播放时，它也靠在椅子里吃爆米花看电视\n\n"
+            L"右键菜单可以上传自己的 Logo，显示在办公桌前的整块挡板上；\n"
+            L"「大小」子菜单可切换 小 / 中 / 大，选择会自动记住。\n\n"
             L"左键点它：摸摸头  ·  按住拖动：换个位置  ·  右键：菜单",
             L"关于桌面宠物", MB_OK | MB_ICONINFORMATION);
         break;
@@ -1443,6 +1677,19 @@ static void ShowMenu() {
     AppendMenuW(m, MF_STRING | (s.syncOn ? MF_CHECKED : MF_UNCHECKED), CMD_SYNC,
                 L"同步我的操作（打字 / 鼠标 / 看视频）");
     AppendMenuW(m, MF_STRING | (s.topmost ? MF_CHECKED : MF_UNCHECKED), CMD_TOPMOST, L"窗口置顶");
+    {
+        HMENU sizeMenu = CreatePopupMenu();
+        for (int i = 0; i < 3; ++i) {
+            AppendMenuW(sizeMenu,
+                        MF_STRING | MFT_RADIOCHECK | (i == g_sizeIdx ? MF_CHECKED : MF_UNCHECKED),
+                        CMD_SIZE_SMALL + i, kSizeNames[i]);
+        }
+        std::wstring label = std::wstring(L"大小（当前：") + kSizeNames[g_sizeIdx] + L"）";
+        AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)sizeMenu, label.c_str());
+    }
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, CMD_SET_LOGO, L"设置办公桌 Logo…");
+    AppendMenuW(m, MF_STRING | (g_deskLogo ? MF_ENABLED : MF_GRAYED), CMD_CLEAR_LOGO, L"清除办公桌 Logo");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, CMD_ABOUT, L"关于桌面宠物");
     AppendMenuW(m, MF_STRING, CMD_EXIT, L"退出");
@@ -1465,10 +1712,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     switch (msg) {
     case WM_NCHITTEST: {
-        // 窗口只有输出尺寸（1/3），命中区域仍按逻辑画布定义 → 坐标乘回去
+        // 窗口只有当前档位的输出尺寸，命中区域仍按逻辑画布定义 → 坐标乘回去
         const int x = GET_X_LPARAM(lp) - s.winX;
         const int y = GET_Y_LPARAM(lp) - s.winY;
-        return HitScene((float)x / kPetScale, (float)y / kPetScale) ? HTCLIENT : HTTRANSPARENT;
+        return HitScene((float)x / g_petScale, (float)y / g_petScale) ? HTCLIENT : HTTRANSPARENT;
     }
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
@@ -1559,13 +1806,14 @@ static DWORD WINAPI PetThreadProc(LPVOID) {
         gdipStarted = true;
     }
     InitFonts();
+    LoadDeskLogo();
     LoadIni();
 
     RECT wa = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     if (!s.hasSavedPos) {
-        s.winX = wa.right - kOutW - 28;
-        s.winY = wa.bottom - kOutH - 6;
+        s.winX = wa.right - g_outW - 28;
+        s.winY = wa.bottom - g_outH - 6;
     }
 
     HINSTANCE inst = GetModuleHandleW(nullptr);
@@ -1579,7 +1827,7 @@ static DWORD WINAPI PetThreadProc(LPVOID) {
 
     const DWORD ex = WS_EX_LAYERED | WS_EX_TOOLWINDOW | (s.topmost ? WS_EX_TOPMOST : 0);
     s.hwnd = CreateWindowExW(ex, kClass, L"桌面宠物 · 小橘猫", WS_POPUP,
-                             s.winX, s.winY, kOutW, kOutH, nullptr, nullptr, inst, nullptr);
+                             s.winX, s.winY, g_outW, g_outH, nullptr, nullptr, inst, nullptr);
     if (!s.hwnd) return 1;
     s.taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
     s.lastKeyCount = g_keyCount.load();

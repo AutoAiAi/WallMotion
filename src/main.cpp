@@ -1,7 +1,7 @@
 // main.cpp —— 动态壁纸引擎（C++ / Win32 / Direct3D 11）
 //
 // 多壁纸：
-//   · 默认「海底世界」—— 小鱼会躲鼠标、左键投食会把鱼群吸引过来
+//   · 默认「捕鱼达人」—— 点击桌面发射渔网捕鱼，金币 / 连击计分
 //   · 第二款「星云磁场」—— 紫色深空星云与漂浮星尘
 //
 // 运行形态：
@@ -635,8 +635,8 @@ static void ShowHelpBox()
 {
     const std::wstring msg =
         L"3A动态桌面（WALLMOTION）\n\n"
-        L"多款动态壁纸（托盘或菜单栏「壁纸 ▸」切换）\n"
-        L"  · 海底世界：鼠标靠近小鱼会躲开，左键点击撒鱼食\n"
+        L"多款动态壁纸（托盘「壁纸选择」或 macOS 菜单栏「壁纸」打开壁纸选择器）\n"
+        L"  · 捕鱼达人：点击桌面朝目标发射渔网，网住鱼得金币；连续捕获触发连击加成（鲨鱼 100、金龙鱼 60）\n"
         L"  · 星云磁场：紫色星云团与暗尘带、柔和核心辉光、稀疏星点与漂浮星尘（鼠标点亮紫粉光晕）\n"
         L"  · 本机壁纸：直接使用当前 Windows 桌面壁纸（系统更换壁纸后自动更新）\n"
         L"  · 极光雪原：极光帘幕 + 雪山 + 冰湖倒影 + 飘雪（鼠标让极光微抬）\n"
@@ -655,25 +655,25 @@ static void ShowHelpBox()
         L"  · 桌面文件可拖到软件图标/窗口上打开，拖到文件夹图标/文件夹窗口/门户格子里放入；同盘拖拽默认移动、跨盘自动复制，按住 Ctrl 拖拽复制、Shift 拖拽强制移动（对齐 Windows 原生桌面）\n"
         L"  · Ctrl+Alt+Space 速览：把桌面栅栏临时提到所有窗口之上，再按一次 / Esc / 双击打开文件后收回\n\n"
         L"桌面搜索框 / 本地搜索\n"
-        L"  · 桌面上的搜索框点一下即可打开本地搜索；按住它可拖到桌面任意位置，松手记住位置\n"
+        L"  · 桌面搜索框点一下即可打开本地搜索；也可以直接在桌面上打字，自动打开搜索并输入\n"
         L"  · 拖搜索框的右边缘 / 下边缘 / 右下角可调整大小（尺寸自动记住）\n"
         L"  · 托盘菜单「桌面整理 ▸」可开关「桌面搜索框」、复位位置，或用「搜索框放大 / 缩小」微调\n"
         L"  · 搜索窗支持分类胶囊筛选，结果右键可打开所在位置 / 复制完整路径\n\n"
         L"文件互传（手机扫码）\n"
-        L"  · 托盘菜单最上方「文件互传（打开浏览器，手机扫码互传文件）…」：打开电脑端页面并显示二维码\n"
+        L"  · 托盘菜单「文件互传…」：打开电脑端页面并显示二维码\n"
         L"  · 手机和电脑连同一个 Wi-Fi，扫码后在手机页面选文件上传到电脑（保存在「下载\\3A互传」），或下载电脑发到发送区的文件\n"
         L"  · 只在局域网内直连，不经过外网；首次使用若 Windows 防火墙弹窗请点「允许访问」\n\n"
         L"托盘菜单分类\n"
-        L"  · 最上方「壁纸选择」直接打开壁纸选择器，「文件互传」打开手机扫码互传页面\n"
-        L"  · 「壁纸 ▸」切换动态壁纸 / 图片 / 视频 / 自动壁纸与壁纸密度\n"
+        L"  · 右侧「壁纸选择」直接打开壁纸选择器；壁纸密度在「动态壁纸」页底部调节\n"
+        L"  · 最上方「文件互传」打开手机扫码互传页面\n"
         L"  · 「桌面整理 ▸」桌面格子、自动归类规则、文件夹门户、图标整理与搜索框设置\n"
         L"  · 「桌面宠物 ▸」内置橘猫桌面宠物：你打字它也敲键盘、你动鼠标它也推鼠标、你看视频它也吃爆米花看电视\n\n"
         L"图片打不开 / 全能看图王\n"
         L"  · 点击系统打不开的图片（HEIC / PSD / RAW 等）会弹出下载提示\n"
         L"  · 点「立即下载并安装」自动下载官方最新版「全能看图王」：软件内多线路加速 + 断点续传，下载完自动启动安装\n\n"
         L"图片壁纸 / 视频壁纸\n"
-        L"  · 托盘菜单「壁纸 ▸ 图片壁纸」：选择本地 PNG / JPG / BMP 图片，等比铺满屏幕（不拉伸）\n"
-        L"  · 托盘菜单「壁纸 ▸ 视频壁纸」：选择本地 MP4 / MOV / WMV 等视频，静音循环、铺满屏幕\n"
+        L"  · 壁纸选择器「本地」标签：选择本地 PNG / JPG / BMP 图片，等比铺满屏幕（不拉伸）\n"
+        L"  · 壁纸选择器「本地」标签：选择本地 MP4 / MOV / WMV 等视频，静音循环、铺满屏幕\n"
         L"  · 空格暂停动画时视频壁纸会定格画面；两者的路径都会记住，下次启动直接还原\n\n"
         L"Dock 栏（macOS 显示方式下）\n"
         L"  · 按住图标左右拖：调顺序；往上拖出面板松手：从 Dock 移除\n"
@@ -685,7 +685,7 @@ static void ShowHelpBox()
         L"顶部菜单栏右上角：运行中 / 托盘里的软件图标\n"
         L"  · 点一下前置该窗口，右键弹它的系统菜单\n"
         L"左上或右下托盘图标右键：点 Windows 桌面 / macOS 桌面 一键切换整套界面\n"
-        L"  · Windows 桌面：原有桌面 + 文件整理框 + 海底世界壁纸\n"
+        L"  · Windows 桌面：原有桌面 + 文件整理框 + 捕鱼达人壁纸\n"
         L"  · macOS 桌面：图标靠右 + Dock + 顶部菜单栏 + 星云磁场壁纸\n"
         L"热键：F1 形态  F2 重命名选中图标  F8 Launchpad  F3 减密  F4 加密  Ctrl+Alt+F 本地搜索  Ctrl+Alt+Space 速览桌面栅栏  空格 暂停  F9 退出";
     ShowMessageAsync(msg, L"3A动态桌面 · 使用说明", MB_ICONINFORMATION);
@@ -699,7 +699,7 @@ static void ShowHelpBox()
 //     完成后「立即更新」→ 新 exe 的 --apply-update 等旧进程退出、覆盖、重启
 //   · 官网：https://autoaiai.com/wallmotion/
 //   · 交流群：GitHub Issues（问题反馈与功能建议）
-static const wchar_t* kAppVersion  = L"1.2.1";
+static const wchar_t* kAppVersion  = L"1.2.2";
 static const wchar_t* kWmSiteUrl   = L"https://autoaiai.com/wallmotion/";
 static const wchar_t* kWmGroupUrl  = L"https://github.com/AutoAiAi/WallMotion/issues";
 // 更新源：GitHub Releases 为主（latest/download 自动指向最新版本），官网作为备用镜像
@@ -1908,6 +1908,7 @@ enum WallpaperMenuCmd {
 static LONG g_menuBusy = 0;   // 同一时间只允许弹一个菜单
 
 static HMENU BuildWallpaperMenu();
+static void FillWallpaperMenu(HMENU m);
 
 // ---- 桌面宠物（内置在主程序进程内，不再依赖单独的 DesktopPet.exe）
 static void StartDesktopPet()
@@ -1944,14 +1945,13 @@ static HMENU BuildTrayMenu()
 
     HMENU m = CreatePopupMenu();
 
-    // 壁纸选择放最上面；文件互传（手机扫码）紧随其后，方便一键打开
-    AppendMenuW(m, MF_STRING, IDM_WP_GALLERY, L"壁纸选择（图片预览 / 在线下载更多）…");
-    AppendMenuW(m, MF_STRING, IDM_TRANSFER, L"文件互传（打开浏览器，手机扫码互传文件）…");
+    // 壁纸选择：点击直接打开壁纸选择器；密度调节在选择器「动态壁纸」页底部
+    AppendMenuW(m, MF_STRING, IDM_WP_GALLERY, L"壁纸选择…");
+
+    AppendMenuW(m, MF_STRING, IDM_TRANSFER, L"文件互传…");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
 
-    // 三个独立分类：壁纸 / 桌面整理 / 桌面宠物
-    HMENU wpMenu = BuildWallpaperMenu();
-    AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)wpMenu, L"壁纸");
+    // 两个独立分类：桌面整理 / 桌面宠物
 
     HMENU tidyMenu = CreatePopupMenu();
     AppendMenuW(tidyMenu, MF_STRING, IDM_NEW_FENCE, L"新建桌面格子");
@@ -1994,10 +1994,11 @@ static HMENU BuildTrayMenu()
     return m;
 }
 
-static HMENU BuildWallpaperMenu()
+// 壁纸分类里的具体项（场景 / 本地壁纸 / 自动壁纸 / 密度）。
+// 抽出来供托盘「壁纸选择」分类复用；顶部菜单栏的「壁纸」按钮仍用 BuildWallpaperMenu 单独成菜单。
+static void FillWallpaperMenu(HMENU m)
 {
-    HMENU m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING | (g.sceneIndex == 0 ? MF_CHECKED : 0), WP_OCEAN,  L"海底世界");
+    AppendMenuW(m, MF_STRING | (g.sceneIndex == 0 ? MF_CHECKED : 0), WP_OCEAN,  L"捕鱼达人");
     AppendMenuW(m, MF_STRING | (g.sceneIndex == 1 ? MF_CHECKED : 0), WP_NEBULA, L"星云磁场");
     AppendMenuW(m, MF_STRING | (g.sceneIndex == 4 ? MF_CHECKED : 0), WP_AURORA, L"极光雪原");
     AppendMenuW(m, MF_STRING | (g.sceneIndex == 5 ? MF_CHECKED : 0), WP_SAKURA, L"樱色黄昏");
@@ -2021,6 +2022,12 @@ static HMENU BuildWallpaperMenu()
     AppendMenuW(densMenu, MF_STRING, IDM_DENS_DOWN,  L"密度 -");
     AppendMenuW(densMenu, MF_STRING, IDM_DENS_RESET, L"密度复位");
     AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)densMenu, L"壁纸密度");
+}
+
+static HMENU BuildWallpaperMenu()
+{
+    HMENU m = CreatePopupMenu();
+    FillWallpaperMenu(m);
     return m;
 }
 
@@ -3447,7 +3454,7 @@ namespace wpgal {
 
 struct DynDef { int scene; const wchar_t* name; };
 static const DynDef kDyn[] = {
-    { 0, L"海底世界" }, { 1, L"星云磁场" }, { 4, L"极光雪原" },
+    { 0, L"捕鱼达人" }, { 1, L"星云磁场" }, { 4, L"极光雪原" },
     { 5, L"樱色黄昏" }, { 6, L"赛博霓虹" }, { 7, L"萤火森林" },
 };
 static const int kDynCount = (int)(sizeof(kDyn) / sizeof(kDyn[0]));
@@ -3594,6 +3601,13 @@ static bool AutoBtnFits(const GLayout& L)
     // 窄窗口时别压住标签页
     return L.px + L.pw - 94.0f - 12.0f - kAutoBtnW >= L.px + 132.0f + 3.0f * (kTabW + 8.0f) + 10.0f;
 }
+
+// 动态壁纸页底部的「壁纸密度」调节条（− / 数值 / + / 复位）
+static const float kDensBtnW = 32.0f, kDensBtnH = 26.0f, kDensResetW = 56.0f;
+static float DensityBarY(const GLayout& L) { return L.py + L.ph - 60.0f; }
+static void DensityMinusRect(const GLayout& L, float& x, float& y) { x = L.cx + 112.0f; y = DensityBarY(L); }
+static void DensityPlusRect(const GLayout& L, float& x, float& y)  { x = L.cx + 188.0f; y = DensityBarY(L); }
+static void DensityResetRect(const GLayout& L, float& x, float& y) { x = L.cx + 232.0f; y = DensityBarY(L); }
 
 // 动态壁纸卡片悬停时左上角的「预览」按钮
 static void PreviewBtnRect(const GLayout& L, int slot, float& x, float& y, float& w, float& h)
@@ -4098,6 +4112,26 @@ void Click(float mx, float my)
 
     const int hover = HitCard(L, mx, my);
     if (s_tab == 0) {
+        // 壁纸密度调节条
+        float mx1 = 0, my1 = 0, mx2 = 0, my2 = 0, rx = 0, ry = 0;
+        DensityMinusRect(L, mx1, my1);
+        DensityPlusRect(L, mx2, my2);
+        DensityResetRect(L, rx, ry);
+        if (InRect(mx, my, mx1, my1, kDensBtnW, kDensBtnH)) {
+            if (g.cfg.density > 0.25f) SetDensity(g.cfg.density - 0.15f);
+            SetMsg(L"壁纸密度 " + std::to_wstring((int)(g.cfg.density * 100.0f + 0.5f)) + L"%");
+            return;
+        }
+        if (InRect(mx, my, mx2, my2, kDensBtnW, kDensBtnH)) {
+            if (g.cfg.density < 2.5f) SetDensity(g.cfg.density + 0.15f);
+            SetMsg(L"壁纸密度 " + std::to_wstring((int)(g.cfg.density * 100.0f + 0.5f)) + L"%");
+            return;
+        }
+        if (InRect(mx, my, rx, ry, kDensResetW, kDensBtnH)) {
+            SetDensity(1.0f);
+            SetMsg(L"壁纸密度已复位 100%");
+            return;
+        }
         if (hover >= 0 && hover < kDynCount) {
             float pbx = 0, pby = 0, pbw = 0, pbh = 0;
             PreviewBtnRect(L, hover, pbx, pby, pbw, pbh);
@@ -4384,6 +4418,24 @@ void Draw(Renderer& r, int W, int H)
                                 1.0f, 1, 1, 1, pbHot ? 0.60f : 0.26f);
                 TextCenterAt(r, L"▶ 预览", 13, pbx + pbw * 0.5f, pby + pbh * 0.5f, 0.98f, true);
             }
+        }
+
+        // 壁纸密度调节条（放在动态壁纸页底部）
+        {
+            const float barY = DensityBarY(L);
+            TextAt(r, L"壁纸密度", 13, L.cx, barY + 6.0f, 0.66f);
+            float mx1 = 0, my1 = 0, mx2 = 0, my2 = 0, rx = 0, ry = 0;
+            DensityMinusRect(L, mx1, my1);
+            DensityPlusRect(L, mx2, my2);
+            DensityResetRect(L, rx, ry);
+            const bool mHot = InRect(mx, my, mx1, my1, kDensBtnW, kDensBtnH);
+            const bool pHot = InRect(mx, my, mx2, my2, kDensBtnW, kDensBtnH);
+            const bool rHot = InRect(mx, my, rx, ry, kDensResetW, kDensBtnH);
+            DrawPillBtn(r, mx1, my1, kDensBtnW, kDensBtnH, L"−", 18, mHot, g.cfg.density > 0.25f);
+            const std::wstring dval = std::to_wstring((int)(g.cfg.density * 100.0f + 0.5f)) + L"%";
+            TextCenterAt(r, dval, 13, mx1 + kDensBtnW + 22.0f, my1 + kDensBtnH * 0.5f, 0.82f, true);
+            DrawPillBtn(r, mx2, my2, kDensBtnW, kDensBtnH, L"+", 18, pHot, g.cfg.density < 2.5f);
+            DrawPillBtn(r, rx, ry, kDensResetW, kDensBtnH, L"复位", 13, rHot, true);
         }
     } else if (s_tab == 1) {
         const int pages = OnlinePages(L);
@@ -5574,8 +5626,42 @@ static void LaunchpadPasteClipboard()
     CloseClipboard();
 }
 
+// 桌面直接打字唤起本地搜索：前台是桌面/壁纸时，首个可打印字符直接送进搜索窗
+static bool DesktopTypingTarget()
+{
+    HWND fg = GetForegroundWindow();
+    if (!fg || fg == g.hwnd) return true;
+    wchar_t cls[64] = {};
+    GetClassNameW(fg, cls, 64);
+    if (!wcscmp(cls, L"DWFileSearchWnd")) return false;   // 搜索窗已打开，交给它正常输入
+    if (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") ||
+        !wcscmp(cls, L"DesktopPetCat")) return true;
+    return false;
+}
+
+static bool DesktopTypeToSearch(const KBDLLHOOKSTRUCT* k)
+{
+    BYTE ks[256] = {};
+    GetKeyboardState(ks);
+    wchar_t buf[8] = {};
+    const int n = ToUnicodeEx(k->vkCode, k->scanCode, ks, buf, 8, 0x4, GetKeyboardLayout(0));
+    std::wstring init;
+    for (int i = 0; i < n && i < 8; ++i)
+        if (buf[i] >= 0x20 && buf[i] != 0x7F) init.push_back(buf[i]);
+    if (init.empty()) return false;
+    dwsearch::OpenWindow(g.inst, init.c_str());
+    return true;
+}
+
 static LRESULT CALLBACK LaunchpadKeyProc(int code, WPARAM wp, LPARAM lp)
 {
+    if (code == HC_ACTION && !g.icons.LaunchpadOpen() && g.icons.SearchBoxOn() &&
+        (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN)) {
+        const KBDLLHOOKSTRUCT* k = (const KBDLLHOOKSTRUCT*)lp;
+        const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+        if (!ctrl && !alt && DesktopTypingTarget() && DesktopTypeToSearch(k)) return 1;
+    }
     if (code == HC_ACTION && g.icons.LaunchpadOpen()) {
         const KBDLLHOOKSTRUCT* k = (const KBDLLHOOKSTRUCT*)lp;
         if (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN) {
@@ -5607,7 +5693,7 @@ static LRESULT CALLBACK LaunchpadKeyProc(int code, WPARAM wp, LPARAM lp)
 
 static void SyncLaunchpadHook()
 {
-    const bool want = g.icons.LaunchpadOpen();
+    const bool want = g.icons.LaunchpadOpen() || g.icons.SearchBoxOn();
     if (want && !g_lpHook)
         g_lpHook = SetWindowsHookExW(WH_KEYBOARD_LL, LaunchpadKeyProc, nullptr, 0);
     else if (!want && g_lpHook) {
@@ -6735,6 +6821,16 @@ static void Frame(float dt, bool renderFrame)
     in.width   = g.width;
     in.height  = g.height;
 
+    // 场景帧率（默认 30fps）低于主循环：把落在 UI 帧里的左键点击暂存到下一次场景更新，
+    // 避免快速点击 / 点鱼时丢输入（只保留最近一次点击位置）。
+    static bool  s_sceneClickPending = false;
+    static float s_sceneClickX = 0.0f, s_sceneClickY = 0.0f;
+    if (g.mouseClicked && g.mouseInside) {
+        s_sceneClickPending = true;
+        s_sceneClickX = (float)g.mousePos.x;
+        s_sceneClickY = (float)g.mousePos.y;
+    }
+
     const bool nativeShell = g.icons.NativeDesktop();
     if (renderFrame) {
         double tRender0 = PerfNowMs();
@@ -6745,8 +6841,15 @@ static void Frame(float dt, bool renderFrame)
             if (!cached) {
                 // 场景帧：按累积时间推进（UI 帧不渲染场景也能保持动画速度一致）
                 in.dt = g.paused ? 0.0f : g_sceneDtAccum;
+                if (s_sceneClickPending) {
+                    in.clicked = true;
+                    in.inside  = true;
+                    in.mx      = s_sceneClickX;
+                    in.my      = s_sceneClickY;
+                }
                 sc->Update(in);
                 sc->Render(g.renderer, in);
+                s_sceneClickPending = false;
                 g.renderer.CaptureSceneCache();
                 g_lastSceneRenderMs = PerfNowMs();
                 g_sceneDtAccum = 0.0f;

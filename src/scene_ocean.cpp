@@ -2,6 +2,7 @@
 #include "renderer.h"
 
 #include <cmath>
+#include <cstdio>
 #include <algorithm>
 
 static inline float Clampf(float v, float a, float b) { return v < a ? a : (v > b ? b : v); }
@@ -13,20 +14,23 @@ struct Species {
     float sizeMin, sizeMax;
     float speedMin, speedMax;
     float r, g, b;
-    float flag;        // 1 = 小丑鱼（带白条纹）
+    float flag;        // 对应着色器里的鱼种编号
+    int   value;       // 捕获金币
 };
 
-const Species kSpecies[4] = {
-    { 12, 58.0f, 80.0f,  60.0f, 100.0f, 0.16f, 0.52f, 0.96f, 0.0f },   // 蓝吊
-    { 10, 40.0f, 54.0f,  48.0f,  84.0f, 1.00f, 0.42f, 0.10f, 1.0f },   // 小丑鱼
-    { 54, 17.0f, 26.0f,  95.0f, 158.0f, 0.78f, 0.90f, 0.98f, 0.0f },   // 银鱼群
-    {  9, 42.0f, 60.0f,  42.0f,  72.0f, 1.00f, 0.78f, 0.18f, 3.0f },   // 黄金蝶鱼
+const Species kSpecies[6] = {
+    { 12, 58.0f, 80.0f,  60.0f, 100.0f, 0.16f, 0.52f, 0.96f, 0.0f,  10 },   // 蓝吊
+    { 10, 40.0f, 54.0f,  48.0f,  84.0f, 1.00f, 0.42f, 0.10f, 1.0f,  15 },   // 小丑鱼
+    { 46, 17.0f, 26.0f,  95.0f, 158.0f, 0.78f, 0.90f, 0.98f, 2.0f,   3 },   // 银鱼群
+    {  8, 42.0f, 60.0f,  42.0f,  72.0f, 1.00f, 0.78f, 0.18f, 3.0f,  30 },   // 黄金蝶鱼
+    {  2, 150.0f, 190.0f, 62.0f,  92.0f, 0.36f, 0.46f, 0.56f, 4.0f, 100 },  // 鲨鱼
+    {  3, 88.0f, 112.0f, 52.0f,  78.0f, 1.00f, 0.72f, 0.16f, 5.0f,  60 },   // 金龙鱼
 };
-const int kSpeciesCount = 4;
+const int kSpeciesCount = 6;
 
 // 各鱼种偏好的水层（0~1 之间，相对于海床高度）
-static const float kBandLo[4] = { 0.16f, 0.60f, 0.22f, 0.18f };
-static const float kBandHi[4] = { 0.56f, 0.78f, 0.58f, 0.55f };
+static const float kBandLo[6] = { 0.16f, 0.60f, 0.22f, 0.18f, 0.30f, 0.20f };
+static const float kBandHi[6] = { 0.56f, 0.78f, 0.58f, 0.55f, 0.72f, 0.62f };
 
 inline void PushProp(float*& p, float x, float y, float hw, float hh,
                      float r, float g, float b, float ang,
@@ -36,6 +40,18 @@ inline void PushProp(float*& p, float x, float y, float hw, float hh,
     p[4] = r;  p[5] = g;  p[6] = b;  p[7] = ang;
     p[8] = kind; p[9] = phase; p[10] = alpha; p[11] = flag;
     p += 12;
+}
+
+// 点到线段的距离（渔网飞行命中检测，防止高速穿过小鱼）
+inline float DistPointSeg(float px, float py, float ax, float ay, float bx, float by)
+{
+    const float abx = bx - ax, aby = by - ay;
+    const float apx = px - ax, apy = py - ay;
+    const float len2 = abx * abx + aby * aby;
+    const float t = len2 > 1e-6f ? Clampf((apx * abx + apy * aby) / len2, 0.0f, 1.0f) : 0.0f;
+    const float cx = ax + abx * t, cy = ay + aby * t;
+    const float dx = px - cx, dy = py - cy;
+    return sqrtf(dx * dx + dy * dy);
 }
 
 // 海草色调（深绿 / 青绿 / 橄榄 / 墨绿）
@@ -53,6 +69,25 @@ const float kJellyPalette[5][3] = {
 };
 
 } // namespace
+
+OceanScene::~OceanScene()
+{
+    ClearTextCaches();
+}
+
+void OceanScene::ClearTextCaches()
+{
+    m_lblCoin.Release();
+    m_lblScore.Release();
+    m_numCoin.Release();
+    m_numScore.Release();
+    m_comboLayer.Release();
+    m_coinKey.clear();
+    m_scoreKey.clear();
+    m_comboKey.clear();
+    for (auto& e : m_textCache) e->layer.Release();
+    m_textCache.clear();
+}
 
 float OceanScene::Rand01()
 {
@@ -76,16 +111,58 @@ void OceanScene::Resize(Renderer& r, int w, int h)
     Reset(m_w, m_h);
 }
 
+void OceanScene::SpawnFish(int species, int side, bool anywhere)
+{
+    const Species& sp = kSpecies[species];
+    const float floorY = FloorY();
+    Fish f;
+    f.species = species;
+    f.size    = sp.sizeMin + Rand01() * (sp.sizeMax - sp.sizeMin);
+    f.homeY   = floorY * (kBandLo[species] + Rand01() * (kBandHi[species] - kBandLo[species]));
+    f.phase   = Rand01() * 6.2831853f;
+
+    const float topM = 24.0f + f.size * 0.22f;
+    const float botM = floorY - 26.0f - f.size * 0.30f;
+    if (botM < topM + 40.0f) { /* 极小窗口兜底 */ }
+    const float spd = sp.speedMin + Rand01() * (sp.speedMax - sp.speedMin);
+
+    if (anywhere) {
+        f.x = f.size + 24.0f + Rand01() * std::max(40.0f, (float)m_w - 2.0f * f.size - 48.0f);
+        f.y = Clampf(f.homeY + (Rand01() - 0.5f) * 120.0f, topM, std::max(topM, botM));
+        f.vx = (Rand01() < 0.5f ? -1.0f : 1.0f) * spd;
+        f.vy = (Rand01() - 0.5f) * spd * 0.16f;
+    } else {
+        if (side == 0) side = (Rand01() < 0.5f) ? -1 : 1;
+        f.x = (side < 0) ? -(f.size * 0.75f + 24.0f) : ((float)m_w + f.size * 0.75f + 24.0f);
+        f.y = Clampf(f.homeY + (Rand01() - 0.5f) * 130.0f, topM, std::max(topM, botM));
+        f.vx = (side < 0 ? 1.0f : -1.0f) * spd;
+        f.vy = (Rand01() - 0.5f) * spd * 0.18f;
+    }
+    m_fish.push_back(f);
+}
+
 void OceanScene::Reset(int w, int h)
 {
     m_rng = 0x1234567u;
     m_fish.clear();
     m_bubble.clear();
-    m_food.clear();
     m_weed.clear();
     m_weedFront.clear();
     m_decor.clear();
     m_jelly.clear();
+    m_net.clear();
+    m_coins.clear();
+    m_sparks.clear();
+    m_floats.clear();
+    m_aimRel = 0.0f;
+    m_fireCd = 0.0f;
+    m_recoil = 0.0f;
+    m_muzzleLife = 0.0f;
+    m_combo = 0;
+    m_comboTimer = 0.0f;
+    m_comboPulse = 0.0f;
+    m_coinIconX = HudX() + 30.0f;
+    m_coinIconY = kHudTop + kHudH * 0.5f;
 
     const float floorY = FloorY();
 
@@ -211,26 +288,193 @@ void OceanScene::Reset(int w, int h)
 
     // ---- 鱼群
     for (int s = 0; s < kSpeciesCount; ++s) {
-        const Species& sp = kSpecies[s];
-        int n = (int)((float)sp.count * m_density + 0.5f);
-        for (int i = 0; i < n; ++i) {
-            Fish f;
-            f.x = 60.0f + Rand01() * (float)(w - 120);
-            f.y = 70.0f + Rand01() * std::max(40.0f, floorY - 150.0f);
-            f.homeY = floorY * (kBandLo[s] + Rand01() * (kBandHi[s] - kBandLo[s]));
-            const float ang = Rand01() * 6.2831853f;
-            const float spd = sp.speedMin + Rand01() * (sp.speedMax - sp.speedMin);
-            f.vx = cosf(ang) * spd;
-            f.vy = sinf(ang) * spd * 0.4f;
-            f.size  = sp.sizeMin + Rand01() * (sp.sizeMax - sp.sizeMin);
-            f.phase = Rand01() * 6.2831853f;
-            f.fed   = 0.0f;
-            f.species = s;
-            m_fish.push_back(f);
-        }
+        int n = (int)((float)kSpecies[s].count * m_density + 0.5f);
+        if (n < 1) n = 1;
+        for (int i = 0; i < n; ++i) SpawnFish(s, 0, true);
     }
 
     m_inst.reserve(4096 * 12);
+}
+
+void OceanScene::FireNet(float mx, float my)
+{
+    const float px = CannonX(), py = PivotY();
+    float ang = atan2f(mx - px, -(my - py));       // 0 = 正上方，正 = 向右
+    ang = Clampf(ang, -1.25f, 1.25f);
+    const float dx = sinf(ang), dy = -cosf(ang);
+    const float clickDist = sqrtf((mx - px) * (mx - px) + (my - py) * (my - py));
+    const float dist = Clampf(clickDist, 150.0f, (float)m_h * 1.25f);
+
+    const float muzzleX = px + dx * 80.0f, muzzleY = py + dy * 80.0f;
+    // 目标点沿瞄准方向，并约束在屏幕内
+    float tx = muzzleX + dx * dist;
+    float ty = muzzleY + dy * dist;
+    tx = Clampf(tx, 14.0f, (float)m_w - 14.0f);
+    ty = Clampf(ty, 14.0f, (float)m_h - 130.0f);
+
+    float ndx = tx - muzzleX, ndy = ty - muzzleY;
+    const float tlen = sqrtf(ndx * ndx + ndy * ndy);
+    if (tlen < 30.0f) return;
+
+    Net n;
+    n.x = muzzleX; n.y = muzzleY;
+    n.vx = ndx / tlen * 1550.0f;
+    n.vy = ndy / tlen * 1550.0f;
+    n.dist = 0.0f; n.targetDist = tlen;
+    n.r = 15.0f; n.maxR = 78.0f;
+    n.spin = Rand01() * 6.2831853f;
+    n.spinV = (Rand01() < 0.5f ? -1.0f : 1.0f) * 8.5f;
+    n.life = 0.0f;
+    n.state = 0;
+    m_net.push_back(n);
+
+    m_fireCd = 0.15f;
+    m_recoil = 1.0f;
+    m_muzzleLife = 1.0f;
+    m_muzzleX = muzzleX;
+    m_muzzleY = muzzleY;
+    m_aimRel = ang;
+}
+
+void OceanScene::CatchFish(size_t idx)
+{
+    if (idx >= m_fish.size()) return;
+    const Fish& f = m_fish[idx];
+    const int s = f.species;
+    const float px = f.x, py = f.y, sz = f.size;
+    const int value = kSpecies[s].value;
+
+    // 连击：3.2 秒内连续捕获不断连，每层 +10%（最多 +100%）
+    if (m_comboTimer > 0.0f) m_combo++; else m_combo = 1;
+    m_comboTimer = 3.2f;
+    m_comboPulse = 1.0f;
+    const int multSteps = std::min(m_combo - 1, 10);
+    const int reward = (int)std::floor((double)value * (1.0 + 0.1 * multSteps) + 0.5);
+    // 金币按连击每层 +10% 结算；得分按连击倍数（×1、×2、×3…）累加，连击越高分越高
+    m_coinsGot += reward;
+    m_score    += value * std::min(m_combo, 20);
+
+    // 飘字
+    FloatText ft;
+    ft.x = px; ft.y = py - sz * 0.22f;
+    ft.vy = 40.0f + Rand01() * 18.0f;
+    ft.life = ft.life0 = 0.95f;
+    ft.style = (value >= 60) ? 1 : 0;
+    wchar_t buf[32];
+    swprintf(buf, 32, L"+%d", reward);
+    ft.text = buf;
+    m_floats.push_back(ft);
+    if (m_floats.size() > 48) m_floats.erase(m_floats.begin());
+
+    // 金币飞向 HUD 金币图标
+    const int nCoins = std::min(4, 1 + (value >= 60 ? 2 : (value >= 25 ? 1 : 0)));
+    const float hudCoinX = (m_coinIconX > 0.0f) ? m_coinIconX : (HudX() + 30.0f);
+    const float hudCoinY = (m_coinIconY > 0.0f) ? m_coinIconY : (kHudTop + kHudH * 0.5f);
+    for (int i = 0; i < nCoins; ++i) {
+        CoinFly cf;
+        cf.x0 = px + (Rand01() - 0.5f) * sz * 0.28f;
+        cf.y0 = py + (Rand01() - 0.5f) * sz * 0.18f;
+        cf.x1 = hudCoinX; cf.y1 = hudCoinY;
+        cf.t  = -0.06f * (float)i;
+        cf.dur = 0.55f + 0.25f * Rand01();
+        cf.phase = Rand01() * 6.2831853f;
+        m_coins.push_back(cf);
+    }
+
+    // 捕获星芒
+    const int nSparks = (value >= 60) ? 22 : 12;
+    for (int i = 0; i < nSparks; ++i) {
+        Spark sp;
+        const float a = Rand01() * 6.2831853f;
+        const float spd = 60.0f + Rand01() * (value >= 60 ? 240.0f : 150.0f);
+        sp.x = px; sp.y = py;
+        sp.vx = cosf(a) * spd;
+        sp.vy = sinf(a) * spd - 30.0f;
+        sp.life = sp.life0 = 0.45f + Rand01() * 0.35f;
+        sp.size = 9.0f + Rand01() * 10.0f;
+        if (s == 4)      { sp.r = 0.65f; sp.g = 0.88f; sp.b = 1.00f; }
+        else if (s == 5) { sp.r = 1.00f; sp.g = 0.86f; sp.b = 0.34f; }
+        else             { sp.r = 1.00f; sp.g = 0.82f + 0.15f * Rand01(); sp.b = 0.35f + 0.30f * Rand01(); }
+        m_sparks.push_back(sp);
+    }
+
+    // 原位置补一条同种鱼（从屏幕边缘游入），保持鱼群数量稳定
+    SpawnFish(s, 0, false);
+    m_fish[idx] = m_fish.back();
+    m_fish.pop_back();
+}
+
+void OceanScene::ExplodeNet(Net& n)
+{
+    n.state = 1;
+    n.life  = 0.0f;
+    n.r     = 16.0f;
+    n.spinV *= 1.6f;
+
+    const float R = n.maxR;
+    std::vector<size_t> caught;
+    caught.reserve(8);
+    for (size_t i = 0; i < m_fish.size(); ++i) {
+        const Fish& f = m_fish[i];
+        const float dx = f.x - n.x, dy = f.y - n.y;
+        const float rr = R + f.size * 0.36f;
+        if (dx * dx + dy * dy <= rr * rr) caught.push_back(i);
+    }
+
+    // 网外附近的鱼受惊散开
+    const float range = R * 2.3f + 90.0f;
+    for (size_t i = 0; i < m_fish.size(); ++i) {
+        bool isCaught = false;
+        for (size_t k : caught) if (k == i) { isCaught = true; break; }
+        if (isCaught) continue;
+        Fish& f = m_fish[i];
+        const float dx = f.x - n.x, dy = f.y - n.y;
+        const float d2 = dx * dx + dy * dy;
+        if (d2 < range * range && d2 > 1.0f) {
+            const float d = sqrtf(d2);
+            float k = 1.0f - d / range;
+            k *= k;
+            f.vx += dx / d * 420.0f * k;
+            f.vy += dy / d * 320.0f * k;
+        }
+    }
+
+    for (size_t k = 0; k < caught.size(); ++k) CatchFish(caught[k]);
+
+    // 爆破星点
+    for (int i = 0; i < 10; ++i) {
+        Spark sp;
+        const float a = Rand01() * 6.2831853f;
+        const float spd = 90.0f + Rand01() * 200.0f;
+        sp.x = n.x + cosf(a) * 10.0f; sp.y = n.y + sinf(a) * 10.0f;
+        sp.vx = cosf(a) * spd; sp.vy = sinf(a) * spd;
+        sp.life = sp.life0 = 0.30f + Rand01() * 0.28f;
+        sp.size = 8.0f + Rand01() * 9.0f;
+        sp.r = 0.55f; sp.g = 0.92f; sp.b = 1.0f;
+        m_sparks.push_back(sp);
+    }
+}
+
+TextLayer* OceanScene::GetFloatLayer(Renderer& r, const std::wstring& text, int style)
+{
+    std::wstring key;
+    key.reserve(text.size() + 2);
+    key.push_back(style == 1 ? L'B' : L'N');
+    key += text;
+    for (auto& e : m_textCache)
+        if (e->key == key) return &e->layer;
+    if (!r.Device() || m_textCache.size() >= 160) return nullptr;
+
+    std::unique_ptr<TextEntry> e(new TextEntry());
+    e->key = key;
+    const int fontPx = (style == 1) ? 30 : 22;
+    const float cr = 1.0f;
+    const float cg = (style == 1) ? 0.86f : 0.92f;
+    const float cb = (style == 1) ? 0.34f : 0.48f;
+    e->layer.Build(r.Device(), text.c_str(), fontPx, 420, 1, cr, cg, cb, true, false);
+    TextLayer* out = &e->layer;
+    m_textCache.push_back(std::move(e));
+    return out;
 }
 
 void OceanScene::Update(const SceneInput& in)
@@ -242,23 +486,64 @@ void OceanScene::Update(const SceneInput& in)
     const float t = in.time;
     const float floorY = FloorY();
 
-    // ---- 投食：左键在画面内按下 → 在该点撒一颗鱼食
-    if (in.clicked && in.inside && (int)m_food.size() < 16) {
-        Food fd;
-        fd.x = Clampf(in.mx, 10.0f, (float)m_w - 10.0f);
-        fd.y = Clampf(in.my, 10.0f, floorY - 20.0f);
-        fd.life = 16.0f;
-        m_food.push_back(fd);
+    const float pivotX = CannonX(), pivotY = PivotY();
+    const float baseY  = BaseY();
+
+    // ---- 炮管朝向：跟随鼠标平滑转动（限制在左右 ±72° 内）
+    if (in.inside) {
+        float ang = atan2f(in.mx - pivotX, -(in.my - pivotY));
+        ang = Clampf(ang, -1.25f, 1.25f);
+        m_aimRel += (ang - m_aimRel) * Clampf(dt * 17.0f, 0.0f, 1.0f);
     }
 
-    for (size_t i = 0; i < m_food.size();) {
-        m_food[i].y    += 13.0f * dt;
-        m_food[i].life -= dt;
-        if (m_food[i].life <= 0.0f || m_food[i].y > floorY - 6.0f) {
-            m_food.erase(m_food.begin() + i);
+    m_fireCd = std::max(0.0f, m_fireCd - dt);
+    m_recoil *= expf(-dt * 9.0f);
+    if (m_recoil < 0.002f) m_recoil = 0.0f;
+    m_muzzleLife = std::max(0.0f, m_muzzleLife - dt / 0.15f);
+
+    // ---- 左键点击：朝点击位置发射渔网
+    if (in.clicked && in.inside && m_fireCd <= 0.0f && m_net.size() < 12) {
+        FireNet(in.mx, in.my);
+    }
+
+    // ---- 连击计时
+    if (m_comboTimer > 0.0f) {
+        m_comboTimer -= dt;
+        if (m_comboTimer <= 0.0f) { m_comboTimer = 0.0f; m_combo = 0; }
+    }
+    m_comboPulse = std::max(0.0f, m_comboPulse - dt * 3.2f);
+
+    // ---- 渔网：飞行 → 命中 / 到达目标 → 展开捕获
+    for (size_t i = 0; i < m_net.size();) {
+        Net& n = m_net[i];
+        n.spin += n.spinV * dt;
+        n.life += dt;
+        bool dead = false;
+        if (n.state == 0) {
+            const float nx = n.x + n.vx * dt;
+            const float ny = n.y + n.vy * dt;
+            const float step = sqrtf((nx - n.x) * (nx - n.x) + (ny - n.y) * (ny - n.y));
+            bool hit = false;
+            for (const auto& f : m_fish) {
+                const float rr = f.size * 0.38f + 17.0f;
+                if (DistPointSeg(f.x, f.y, n.x, n.y, nx, ny) <= rr) { hit = true; break; }
+            }
+            n.x = nx; n.y = ny;
+            n.dist += step;
+            const bool out = n.x < -60.0f || n.x > (float)m_w + 60.0f ||
+                             n.y < -60.0f || n.y > (float)m_h + 60.0f;
+            if (hit || n.dist >= n.targetDist || n.life > 1.6f || out) {
+                n.x = Clampf(n.x, 20.0f, (float)m_w - 20.0f);
+                n.y = Clampf(n.y, 20.0f, floorY - 8.0f);
+                ExplodeNet(n);
+            }
         } else {
-            ++i;
+            const float k = Clampf(n.life / 0.26f, 0.0f, 1.0f);
+            const float e = 1.0f - (1.0f - k) * (1.0f - k) * (1.0f - k);
+            n.r = 16.0f + (n.maxR - 16.0f) * e;
+            if (n.life >= 0.40f) dead = true;
         }
+        if (dead) m_net.erase(m_net.begin() + i); else ++i;
     }
 
     // ---- 气泡上浮
@@ -266,7 +551,7 @@ void OceanScene::Update(const SceneInput& in)
         b.y -= b.vy * dt;
         b.x += sinf(t * 1.1f + b.phase) * 9.0f * dt;
         if (b.y < -30.0f) {
-            b.y = floorY + rand() % 40;                 // 从沙面冒出
+            b.y = floorY + (float)(rand() % 40);       // 从沙面冒出
             b.x = Rand01() * (float)m_w;
             b.vy = 20.0f + Rand01() * 50.0f;
             b.r  = 1.6f + Rand01() * Rand01() * 8.5f;
@@ -288,9 +573,7 @@ void OceanScene::Update(const SceneInput& in)
     }
 
     // ---- 鱼群 boid
-    const float R_MOUSE = 168.0f;
     const float M = 110.0f;
-
     for (size_t i = 0; i < m_fish.size(); ++i) {
         Fish& f = m_fish[i];
         const Species& sp = kSpecies[f.species];
@@ -329,47 +612,11 @@ void OceanScene::Update(const SceneInput& in)
         ay += (f.homeY - f.y) * 1.1f;
         ay -= f.vy * 1.4f;                                // 抑制竖着游，鱼以横向游动为主
 
-        // 躲避鼠标
-        if (in.inside) {
-            const float dx = f.x - in.mx;
-            const float dy = f.y - in.my;
-            const float d2 = dx * dx + dy * dy;
-            if (d2 < R_MOUSE * R_MOUSE) {
-                const float d = sqrtf(d2) + 0.001f;
-                float k = 1.0f - d / R_MOUSE;
-                k *= k;
-                ax += dx / d * 1250.0f * k;
-                ay += dy / d * 1250.0f * k;
-            }
-        }
-
-        // 追鱼食
-        if (!m_food.empty()) {
-            int best = -1;
-            float bestD2 = 560.0f * 560.0f;
-            for (size_t k = 0; k < m_food.size(); ++k) {
-                const float dx = m_food[k].x - f.x;
-                const float dy = m_food[k].y - f.y;
-                const float d2 = dx * dx + dy * dy;
-                if (d2 < bestD2) { bestD2 = d2; best = (int)k; }
-            }
-            if (best >= 0) {
-                const float dx = m_food[best].x - f.x;
-                const float dy = m_food[best].y - f.y;
-                const float d = sqrtf(bestD2) + 0.001f;
-                ax += dx / d * 520.0f;
-                ay += dy / d * 520.0f;
-                const float eat = f.size * 0.35f + 15.0f;
-                if (bestD2 < eat * eat) {
-                    m_food.erase(m_food.begin() + best);
-                    f.fed = 1.0f;
-                }
-            }
-        }
-
         // 只约束上下（水面 / 海床），左右不设墙：鱼可以自由游出画面
-        if (f.y < M * 0.65f)      ay += (M * 0.65f - f.y) * 6.0f;
-        if (f.y > floorY - 70.0f) ay -= (f.y - (floorY - 70.0f)) * 7.5f;
+        const float topM = 24.0f + f.size * 0.22f;
+        const float botM = floorY - 26.0f - f.size * 0.30f;
+        if (f.y < topM) ay += (topM - f.y) * 6.0f;
+        if (f.y > botM) ay -= (f.y - botM) * 7.5f;
         // 极弱的左右回中，避免长时间全部漂在同一侧
         ax += (m_w * 0.5f - f.x) * 0.06f;
 
@@ -382,7 +629,7 @@ void OceanScene::Update(const SceneInput& in)
 
         float s = sqrtf(f.vx * f.vx + f.vy * f.vy);
         const float sMin = sp.speedMin * 0.8f;
-        const float sMax = sp.speedMax * (1.0f + 0.6f * f.fed);
+        const float sMax = sp.speedMax;
         if (s < 1e-3f) { f.vx = sMin; f.vy = 0.0f; s = sMin; }
         if (s > sMax) { f.vx *= sMax / s; f.vy *= sMax / s; s = sMax; }
         else if (s < sMin) { f.vx *= sMin / s; f.vy *= sMin / s; s = sMin; }
@@ -395,26 +642,52 @@ void OceanScene::Update(const SceneInput& in)
         f.x += f.vx * dt;
         f.y += f.vy * dt;
 
-        // 游出画面后从另一侧游回来（方向翻转，看起来是无缝的）
-        const float exitX = 120.0f;
+        // 游出画面后从另一侧游回来
+        const float exitX = 70.0f + f.size * 0.65f;
         if (f.x < -exitX) {
-            f.x = (float)m_w + exitX * 0.5f;
+            f.x = (float)m_w + exitX * 0.65f;
             if (f.vx < 0.0f) f.vx = -f.vx;
         } else if (f.x > (float)m_w + exitX) {
-            f.x = -exitX * 0.5f;
+            f.x = -exitX * 0.65f;
             if (f.vx > 0.0f) f.vx = -f.vx;
         }
 
-        f.y = Clampf(f.y, 14.0f, floorY - 24.0f);
+        f.y = Clampf(f.y, topM, std::max(topM, botM));
+    }
 
-        if (f.fed > 0.0f) f.fed = std::max(0.0f, f.fed - dt * 0.7f);
+    // ---- 金币飞行
+    for (size_t i = 0; i < m_coins.size();) {
+        m_coins[i].t += dt;
+        if (m_coins[i].t >= m_coins[i].dur) m_coins.erase(m_coins.begin() + i);
+        else ++i;
+    }
+    // ---- 火花
+    for (size_t i = 0; i < m_sparks.size();) {
+        Spark& s = m_sparks[i];
+        s.life -= dt;
+        if (s.life <= 0.0f) { m_sparks.erase(m_sparks.begin() + i); continue; }
+        s.x += s.vx * dt;
+        s.y += s.vy * dt;
+        s.vx *= expf(-dt * 2.4f);
+        s.vy = s.vy * expf(-dt * 2.0f) + 55.0f * dt;
+        ++i;
+    }
+    // ---- 飘字
+    for (size_t i = 0; i < m_floats.size();) {
+        FloatText& f = m_floats[i];
+        f.life -= dt;
+        if (f.life <= 0.0f) { m_floats.erase(m_floats.begin() + i); continue; }
+        f.y -= f.vy * dt;
+        f.vy *= expf(-dt * 1.1f);
+        ++i;
     }
 
     // ---- 组装实例数据（绘制顺序 = 由远到近）
     m_inst.clear();
     float* p = nullptr;
     const size_t total = m_decor.size() + m_weed.size() + m_bubble.size() + m_jelly.size() +
-                         m_fish.size() + m_food.size() + m_weedFront.size();
+                         m_fish.size() + m_net.size() + m_coins.size() + m_sparks.size() +
+                         m_weedFront.size() + 5;
     m_inst.assign(total * 12, 0.0f);
     p = m_inst.data();
 
@@ -453,17 +726,65 @@ void OceanScene::Update(const SceneInput& in)
                  0.0f, f.phase, 1.0f, (float)f.species);
     }
 
-    // 鱼食
-    for (const auto& fd : m_food) {
-        const float a = Clampf(fd.life / 3.0f, 0.0f, 1.0f);
-        PushProp(p, fd.x, fd.y, 6.5f, 6.5f, 1.0f, 0.80f, 0.40f, 0.0f,
-                 3.0f, fd.life, a, 0.0f);
+    // 渔网（飞行中的小网团 / 展开的大网）
+    for (const auto& n : m_net) {
+        float alpha = 1.0f;
+        if (n.state == 1) alpha = Clampf(1.0f - (n.life - 0.24f) / 0.16f, 0.0f, 1.0f);
+        PushProp(p, n.x, n.y, n.r, n.r, 0.72f, 0.95f, 1.0f, 0.0f,
+                 11.0f, n.spin, alpha, n.state == 1 ? 1.0f : 0.0f);
     }
 
-    // 前景高海草（最后画）
+    // 飞向计分板的金币
+    for (const auto& c : m_coins) {
+        if (c.t < 0.0f) continue;
+        const float u = Clampf(c.t / c.dur, 0.0f, 1.0f);
+        const float e = u * u * (3.0f - 2.0f * u);
+        const float mxp = (c.x0 + c.x1) * 0.5f;
+        const float myp = std::min(c.y0, c.y1) - 70.0f;
+        const float iu = 1.0f - e;
+        const float x = iu * iu * c.x0 + 2.0f * iu * e * mxp + e * e * c.x1;
+        const float y = iu * iu * c.y0 + 2.0f * iu * e * myp + e * e * c.y1;
+        const float sz = 16.0f - 3.0f * e;
+        PushProp(p, x, y, sz, sz, 1.0f, 0.86f, 0.40f, 0.0f,
+                 13.0f, c.phase, 1.0f, 0.0f);
+    }
+
+    // 星芒
+    for (const auto& s : m_sparks) {
+        const float k = Clampf(s.life / s.life0, 0.0f, 1.0f);
+        const float sz = s.size * (0.45f + 0.55f * k);
+        PushProp(p, s.x, s.y, sz, sz, s.r, s.g, s.b, 0.0f,
+                 14.0f, 0.0f, k, 0.0f);
+    }
+
+    // 前景高海草
     for (const auto& wd : m_weedFront) {
         PushProp(p, wd.x, wd.y - wd.h * 0.5f, wd.w, wd.h * 0.5f, wd.r, wd.g, wd.b, 0.0f,
                  2.0f, wd.phase, 0.86f, 0.0f);
+    }
+
+    // ---- 炮台（底座先画，炮管压在底座上方，指向鼠标）
+    {
+        const float dx = sinf(m_aimRel), dy = -cosf(m_aimRel);
+        PushProp(p, pivotX, baseY, 88.0f, 50.0f, 0.22f, 0.52f, 0.90f, 0.0f,
+                 10.0f, 0.0f, 1.0f, 0.0f);
+        const float bLen = 56.0f;
+        const float bx = pivotX + dx * (bLen * 0.42f - m_recoil * 12.0f);
+        const float by = pivotY + dy * (bLen * 0.42f - m_recoil * 12.0f);
+        PushProp(p, bx, by, bLen, 17.0f, 0.26f, 0.56f, 0.92f, m_aimRel - 1.5707963f,
+                 9.0f, 0.0f, 1.0f, 0.0f);
+        if (m_muzzleLife > 0.0f) {
+            const float mf = Clampf(m_muzzleLife, 0.0f, 1.0f);
+            const float sz = 22.0f + 20.0f * (1.0f - mf);
+            PushProp(p, m_muzzleX, m_muzzleY, sz, sz, 0.55f, 0.92f, 1.0f, 0.0f,
+                     14.0f, 0.0f, mf, 0.0f);
+        }
+    }
+
+    // ---- 鼠标准星
+    if (in.inside) {
+        PushProp(p, in.mx, in.my, 24.0f, 24.0f, 0.62f, 0.94f, 1.0f, 0.0f,
+                 12.0f, t * 0.8f, 0.85f, 0.0f);
     }
 }
 
@@ -471,4 +792,104 @@ void OceanScene::Render(Renderer& r, const SceneInput& in)
 {
     r.BeginOceanBg(in.time);
     r.DrawProps(m_inst.data(), (int)(m_inst.size() / 12), in.time);
+
+    ID3D11Device* dev = r.Device();
+    if (!dev) return;
+
+    // ---- 顶部计分 HUD
+    const float hx = HudX(), hy = kHudTop;
+    r.DrawRoundRect(hx, hy, kHudW, kHudH, kHudH * 0.5f,
+                    0.02f, 0.09f, 0.17f, 0.66f,
+                    0.05f, 0.16f, 0.28f, 0.62f,
+                    1.5f, 0.35f, 0.78f, 1.0f, 0.50f);
+
+    // 标签：拆成独立文本层，避免测量误差导致末字被裁
+    if (!m_lblCoin.srv) m_lblCoin.Build(dev, L"金币", 15, 120, 0, 0.70f, 0.86f, 1.00f, true, false);
+    if (!m_lblScore.srv) m_lblScore.Build(dev, L"得分", 15, 120, 0, 0.70f, 0.86f, 1.00f, true, false);
+
+    // 数值（变化时才重建贴图）
+    wchar_t nb[32];
+    swprintf(nb, 32, L"%d", m_coinsGot);
+    if (m_coinKey != nb) {
+        m_coinKey = nb;
+        m_numCoin.Build(dev, nb, 22, 160, 0, 1.00f, 0.90f, 0.46f, true, false);
+    }
+    swprintf(nb, 32, L"%d", m_score);
+    if (m_scoreKey != nb) {
+        m_scoreKey = nb;
+        m_numScore.Build(dev, nb, 22, 160, 0, 1.00f, 0.98f, 0.88f, true, false);
+    }
+
+    // 整行动态居中：金币图标 + 金币数值 | 得分数值
+    const float gapIcon = 9.0f, gapLN = 6.0f, gapZone = 18.0f, divW = 1.5f;
+    const float wCoinZone  = 26.0f + gapIcon + (float)m_lblCoin.w + gapLN + (float)m_numCoin.w;
+    const float wScoreZone = (float)m_lblScore.w + gapLN + (float)m_numScore.w;
+    const float total = wCoinZone + gapZone + divW + gapZone + wScoreZone;
+    float cursor = hx + (kHudW - total) * 0.5f;
+    if (cursor < hx + 12.0f) cursor = hx + 12.0f;
+    const float cy = hy + kHudH * 0.5f;
+
+    const float coinX = cursor + 13.0f, coinY = cy;
+    m_coinIconX = coinX; m_coinIconY = coinY;
+    r.DrawRoundRect(coinX - 13.0f, coinY - 13.0f, 26.0f, 26.0f, 13.0f,
+                    1.00f, 0.86f, 0.36f, 1.0f, 0.96f, 0.64f, 0.12f, 1.0f,
+                    1.6f, 1.0f, 0.95f, 0.62f, 0.90f);
+    r.DrawRoundRect(coinX - 7.0f, coinY - 7.0f, 14.0f, 14.0f, 7.0f,
+                    0.88f, 0.56f, 0.10f, 0.78f, 0.80f, 0.46f, 0.06f, 0.78f);
+    cursor += 26.0f + gapIcon;
+
+    if (m_lblCoin.srv) {
+        r.DrawText(m_lblCoin, cursor, hy + (kHudH - (float)m_lblCoin.h) * 0.5f + 1.0f, 1.0f);
+        cursor += (float)m_lblCoin.w + gapLN;
+    }
+    if (m_numCoin.srv) {
+        r.DrawText(m_numCoin, cursor, hy + (kHudH - (float)m_numCoin.h) * 0.5f + 1.0f, 1.0f);
+        cursor += (float)m_numCoin.w + gapZone;
+    } else {
+        cursor += gapZone;
+    }
+    r.DrawRoundRect(cursor, hy + 13.0f, divW, 20.0f, 0.75f, 0.55f, 0.78f, 0.95f, 0.28f);
+    cursor += divW + gapZone;
+    if (m_lblScore.srv) {
+        r.DrawText(m_lblScore, cursor, hy + (kHudH - (float)m_lblScore.h) * 0.5f + 1.0f, 1.0f);
+        cursor += (float)m_lblScore.w + gapLN;
+    }
+    if (m_numScore.srv) {
+        r.DrawText(m_numScore, cursor, hy + (kHudH - (float)m_numScore.h) * 0.5f + 1.0f, 1.0f);
+    }
+
+    // 连击徽章
+    if (m_combo >= 2 && m_comboTimer > 0.0f) {
+        wchar_t cb[64];
+        swprintf(cb, 64, L"连击×%d", m_combo);
+        if (m_comboKey != cb) {
+            m_comboKey = cb;
+            m_comboLayer.Build(dev, cb, 20, 500, 1, 1.00f, 0.70f, 0.28f, true, false);
+        }
+        const float cw = 132.0f;
+        const float bh = 34.0f;
+        const float bx = hx + (kHudW - cw) * 0.5f;
+        const float by = hy + kHudH + 8.0f;
+        const float pulse = Clampf(m_comboPulse, 0.0f, 1.0f);
+        r.DrawRoundRect(bx, by, cw, bh, bh * 0.5f,
+                        0.20f + 0.12f * pulse, 0.08f, 0.02f, 0.72f + 0.18f * pulse,
+                        0.32f + 0.15f * pulse, 0.12f, 0.03f, 0.70f + 0.18f * pulse,
+                        1.4f + pulse * 1.4f, 1.00f, 0.72f, 0.28f, 0.85f);
+        if (m_comboLayer.srv) {
+            const float ty = by + (bh - (float)m_comboLayer.h) * 0.5f + 1.0f;
+            r.DrawText(m_comboLayer, bx + (cw - (float)m_comboLayer.w) * 0.5f, ty, 1.0f);
+        }
+    }
+
+    // ---- 飘字（+金币 / 大鱼奖励）
+    for (const auto& ft : m_floats) {
+        if (ft.life <= 0.0f) continue;
+        TextLayer* L = GetFloatLayer(r, ft.text, ft.style);
+        if (!L || !L->srv) continue;
+        const float k = Clampf(ft.life / ft.life0, 0.0f, 1.0f);
+        const float alpha = (k < 0.35f) ? (k / 0.35f) : 1.0f;
+        const float x = ft.x - (float)L->w * 0.5f;
+        const float y = ft.y - (float)L->h * 0.5f;
+        r.DrawText(*L, x, y, alpha);
+    }
 }
