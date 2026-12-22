@@ -102,6 +102,9 @@ public:
     int  GridH() const { return m_cellH; }
     float GridSnapX(float x) const;    // 把像素坐标吸附到 explorer 格线
     float GridSnapY(float y) const;
+    // 布局（框/散放图标坐标）变化后置位：native 模式下主循环据此补一次 Tidy，避免模型变了真桌面没跟上
+    bool LayoutDirty() const { return m_layoutDirty; }
+    void ClearLayoutDirty() { m_layoutDirty = false; }
     bool NativeDesktop() const { return m_native; }
     // 给「把真图标摆进栅栏」用：只暴露位置与路径，不动内部结构
     bool  ItemInFence(int idx) const { return idx >= 0 && idx < (int)m_items.size() && m_items[idx].group >= 0; }
@@ -370,6 +373,7 @@ private:
     bool  m_autoLoose = true;     // 桌面散放图标是否自动整齐排列
     bool  m_autoArrange = false;  // Windows「自动排列图标」镜像：每个格子/散放图标都自动排序排齐
     bool  m_appendNewLayout = false;   // 同步刷新时：新图标只追加到末尾，不重排已有布局
+    bool  m_layoutDirty = false;       // 布局变化待同步真桌面（native Tidy）
     bool  m_native = false;       // 桌面分层：图标交还 explorer，本类只画栅栏
     bool  m_iconsHidden = false;  // 隐藏桌面图标：隐藏期间不画栅栏与图标（保留 Dock / 搜索框 / 菜单栏）
     int   m_dropHi = -1;           // 拖动投放高亮：光标下的格子索引（-1 无）

@@ -6220,6 +6220,19 @@ static void Frame(float dt, bool renderFrame)
             const DWORD gnow = GetTickCount();
             if (gnow - lastGuard > 250) { lastGuard = gnow; GuardExplorerAutoArrange(); }
         }
+        // 任何布局重算（格子拖动/缩放、自动排列、格网刷新、整理）改了模型坐标后，都要尽快把真图标摆过去；
+        // 不能等下一次用户操作，否则模型与真实桌面脱节（看起来就是图标排列错乱）
+        if (g.icons.LayoutDirty()) {
+            static DWORD lastLayoutTidy = 0;
+            const DWORD lt = GetTickCount();
+            if (lt - lastLayoutTidy > 60 && g.time > 1.0f &&
+                g.fenceIdx < 0 && !g.mouseDown && !(g_lbDown && g_lbDrag) &&
+                !ExplorerAutoArrangeRecovering()) {
+                lastLayoutTidy = lt;
+                g.icons.ClearLayoutDirty();
+                TidyRealDesktopIcons();
+            }
+        }
         static DWORD lastSync = 0;
         const DWORD nowTick = GetTickCount();
         if (nowTick - lastSync > 900) {
@@ -7674,21 +7687,31 @@ static void ApplyExplorerGridMetrics()
     const int cx = (int)(r & 0xFFFF), cy = (int)((r >> 16) & 0xFFFF);
     if (cx < 48 || cx > 240 || cy < 48 || cy > 260) return;
 
-    // 格网原点 = 所有图标坐标对格距的余数的众数（个别图标被挤歪也不会带偏全盘）
+    // 格网原点 = 散放图标坐标对格距的余数的众数（个别图标被挤歪也不会带偏全盘）。
+    // 注意只统计散放图标：框内图标坐标是我们按模型摆的，不一定是 explorer 格点相位，
+    // 掺进来会让众数被框内坐标带偏（实测出现过 (3,50)/(4,79) 这种假原点）。
     int ox = 0, oy = 0;
     {
         std::vector<std::wstring> names;
         std::vector<POINT> pts;
         if (LvReadItems(names, &pts) && !pts.empty()) {
             std::map<int, int> histX, histY;
-            for (const POINT& p : pts) {
-                ++histX[((p.x % cx) + cx) % cx];
-                ++histY[((p.y % cy) + cy) % cy];
+            int samples = 0;
+            for (size_t k = 0; k < pts.size(); ++k) {
+                int idx = -1;
+                for (int i = 0; i < g.icons.Count(); ++i)
+                    if (g.icons.ItemName(i) == names[k]) { idx = i; break; }
+                if (idx < 0 || g.icons.ItemGroup(idx) >= 0 || g.icons.ItemPortal(idx)) continue;
+                ++histX[((pts[k].x % cx) + cx) % cx];
+                ++histY[((pts[k].y % cy) + cy) % cy];
+                ++samples;
             }
-            int best = 0;
-            for (const auto& kv : histX) if (kv.second > best) { best = kv.second; ox = kv.first; }
-            best = 0;
-            for (const auto& kv : histY) if (kv.second > best) { best = kv.second; oy = kv.first; }
+            if (samples > 0) {
+                int best = 0;
+                for (const auto& kv : histX) if (kv.second > best) { best = kv.second; ox = kv.first; }
+                best = 0;
+                for (const auto& kv : histY) if (kv.second > best) { best = kv.second; oy = kv.first; }
+            }
         }
     }
     g.icons.SetExplorerGrid(ox, oy, cx, cy);   // 内部会按新格网重排模型（框 + 散放图标）

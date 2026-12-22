@@ -1799,17 +1799,15 @@ void DesktopIcons::SetExplorerGrid(int ox, int oy, int gw, int gh)
     if (gw < 48 || gw > 240 || gh < 48 || gh > 260) return;
     const int nox = ((ox % gw) + gw) % gw;
     const int noy = ((oy % gh) + gh) % gh;
-    const bool changed = (!m_gridValid || m_cellW != gw || m_cellH != gh || m_gridOX != nox || m_gridOY != noy);
+    const bool sizeChanged = (!m_gridValid || m_cellW != gw || m_cellH != gh);
     m_cellW = gw;
     m_cellH = gh;
     m_gridOX = nox;
     m_gridOY = noy;
     m_gridValid = true;
-    if (!changed) return;          // 格网没变：模型不用动（Tidy 每次都会调用这里，不能每次都重排）
-
-    // 格网变了（首次实测 / 间距随工作区变化，例如 76x98 → 76x102）：旧坐标全部失效——
-    // 只把旧坐标往新格网上吸会两个图标吸进同一格（实测 786/884 都吸到 842），
-    // 所以散放图标按新格网整体重排（和启动时 ReflowLoose 同一套逻辑），框内坐标由 LayoutFences 重算。
+    // 只有格子尺寸变化（76x98 → 106x160 等）才需要重排；原点只是余数相位，变了不影响布局，
+    // 之前原点变化也会触发 ReflowLoose，导致启动时散放图标按枚举顺序被重新分槽（图标位置互换/乱跳）。
+    if (!sizeChanged) return;
     if (m_style == 0) {
         ReflowLoose();     // 先按新格网重排散放图标（旧坐标这时已不可信，不能再拿来给框避让）
         LayoutFences();    // 再重算框的尺寸、位置和框内图标格点
@@ -2189,9 +2187,10 @@ void DesktopIcons::LayoutFences()
     for (const auto& it : m_items) if (it.dragging) { draggingIcon = true; break; }
     if (draggingIcon || m_dragFence >= 0) return;
     // 桌面文件变化触发的同步刷新：不重排已有散放图标，只把新出现的追加到最后一个位置
-    if (m_appendNewLayout) { AppendNewLoose(); return; }
+    if (m_appendNewLayout) { AppendNewLoose(); if (m_native) m_layoutDirty = true; return; }
     if (m_autoArrange) ReflowLoose();       // 自动排列：散放图标也按排序键紧凑排齐（绕开整理框）
     else if (m_autoLoose) ArrangeLoose();   // 手动模式：只给新出现的散放图标找空位
+    if (m_native) m_layoutDirty = true;     // 框/散放位置重算过：让主循环补一次 Tidy 同步真图标
 }
 
 // 新出现的散放图标：按桌面网格「列优先（同一列自上而下，排满再换下一列）」的既有顺序，
@@ -2433,13 +2432,27 @@ void DesktopIcons::ReflowLoose()
             }
         }
     }
-    // 按模型顺序（名称排序）列优先填空；Windows「自动排列图标」勾着时按排序键（默认名称）排
+    // 按模型顺序（名称排序）列优先填空；Windows「自动排列图标」勾着时按排序键（默认名称）排。
+    // 未开启自动排列时：保持图标的现有视觉顺序（列优先：先比列，再比行）再紧凑填空，
+    // 这样启动/整理/格网刷新只会收掉空洞，不会因为 Shell 枚举顺序变化就把图标互相换位。
     if (m_autoArrange && loose.size() > 1) {
         int key = 0;
         bool desc = false;
         AutoArrangeSortKey(m_sortKey, m_sortDesc, key, desc);
         std::stable_sort(loose.begin(), loose.end(), [&](int a, int b) {
             return DeskIconLess(m_items[a], m_items[b], key, desc);
+        });
+    } else if (loose.size() > 1) {
+        std::stable_sort(loose.begin(), loose.end(), [&](int a, int b) {
+            const DeskIcon& A = m_items[a];
+            const DeskIcon& B = m_items[b];
+            if (A.hasPos != B.hasPos) return A.hasPos;      // 已有坐标的排在前面，新图标按原顺序接在后面
+            if (!A.hasPos) return false;
+            const int ca = (int)floorf((A.x - baseX) / cw + 0.5f);
+            const int cb = (int)floorf((B.x - baseX) / cw + 0.5f);
+            if (ca != cb) return ca < cb;
+            if (std::fabs(A.y - B.y) > 1.0f) return A.y < B.y;
+            return false;
         });
     }
     size_t k = 0;
