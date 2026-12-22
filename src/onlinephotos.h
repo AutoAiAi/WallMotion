@@ -25,7 +25,7 @@ bool IsOnlinePath(const std::wstring& path);
 std::wstring TitleFor(const std::wstring& path);
 
 // ---------------------------------------------------------------- 在线壁纸库（壁纸选择器用）
-// 从必应每日壁纸历史（idx=0..7 去重，最多 15 张）抓取列表并后台下载缩略图到 online_cache\thumbs\
+// 从必应每日壁纸历史（idx=0..7 去重，最多 15 张）抓取列表并后台下载缩略图到 online_cache/thumbs
 // 缩略图 URL 用必应图片服务的 &w=480&h=270 缩放参数，每张约 20~30KB
 struct GalleryItem {
     std::wstring file;       // 缓存文件名（如 bing_OHR.Hamnoy_zh-CN.jpg）

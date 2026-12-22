@@ -417,27 +417,6 @@ void LoadIndexLocked(State& s)
     if (s.entries.empty()) ScanCacheLocked(s);
 }
 
-void CleanupCache(const std::wstring& dir, const std::vector<Entry>& keep)
-{
-    if (dir.empty()) return;
-    WIN32_FIND_DATAW fd = {};
-    const std::wstring pat = JoinW(dir, L"bing_*.jpg");
-    HANDLE h = FindFirstFileW(pat.c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) return;
-    do {
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-        const std::string name = WideToUtf8(fd.cFileName);
-        bool found = false;
-        for (const Entry& e : keep)
-            if (e.file == name) { found = true; break; }
-        if (!found) {
-            const std::wstring full = JoinW(dir, fd.cFileName);
-            DeleteFileW(full.c_str());
-        }
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
-}
-
 void WorkerRun()
 {
     State& s = S();

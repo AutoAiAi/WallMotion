@@ -39,7 +39,7 @@ readme = (
     "1. 双击「3A Wall Motion.exe」即可运行，无需安装。\r\n"
     "2. 程序没有主窗口，入口在右上角白色小鱼图标或右下角托盘图标。\r\n"
     "3. 桌面整理由同目录的 rust-desktop-icons.exe（Rust Desktop Icons，MIT）接管，随主程序自动启动/关闭；\r\n"
-    "   托盘菜单「桌面整理」里可新建整理框、打开引擎设置或切回内置整理。请保持两个 exe 在同一目录。\r\n"
+    "   托盘菜单「桌面整理」里可新建整理框、打开引擎设置；两个 exe 必须保持在同一目录，否则桌面整理不可用。\r\n"
     "4. 配置保存在 %LOCALAPPDATA%\\3A Wall Motion\\config，删除该目录即可恢复默认设置。\r\n"
 )
 

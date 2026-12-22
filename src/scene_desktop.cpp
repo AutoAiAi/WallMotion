@@ -73,9 +73,12 @@ static bool ReadBackgroundColor(float& r, float& g, float& b)
     if (!ReadRegString(HKEY_CURRENT_USER, L"Control Panel\\Colors", L"Background", s)) return false;
     int rr = 0, gg = 0, bb = 0;
     if (swscanf(s.c_str(), L"%d %d %d", &rr, &gg, &bb) != 3) return false;
-    if (rr < 0) rr = 0; if (rr > 255) rr = 255;
-    if (gg < 0) gg = 0; if (gg > 255) gg = 255;
-    if (bb < 0) bb = 0; if (bb > 255) bb = 255;
+    if (rr < 0) rr = 0;
+    if (rr > 255) rr = 255;
+    if (gg < 0) gg = 0;
+    if (gg > 255) gg = 255;
+    if (bb < 0) bb = 0;
+    if (bb > 255) bb = 255;
     r = (float)rr / 255.0f;
     g = (float)gg / 255.0f;
     b = (float)bb / 255.0f;

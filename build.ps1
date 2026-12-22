@@ -99,7 +99,7 @@ try {
     Copy-Item -LiteralPath $rdiSrc -Destination $rdiDst -Force
   }
   if (-not (Test-Path -LiteralPath $rdiDst)) {
-    Write-Host "WARN: build\rust-desktop-icons.exe missing (desktop organizer engine; app falls back to built-in organizer)"
+    Write-Host "WARN: build\rust-desktop-icons.exe missing (desktop organizer engine; desktop organizing will be unavailable)"
   }
 }
 finally { Pop-Location }
