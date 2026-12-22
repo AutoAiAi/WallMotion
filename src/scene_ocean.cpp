@@ -763,10 +763,15 @@ void OceanScene::Update(const SceneInput& in)
                  2.0f, wd.phase, 0.86f, 0.0f);
     }
 
-    // ---- 炮台（底座先画，炮管压在底座上方，指向鼠标）
+    // ---- 炮台（投影 / 能量光晕 → 底座 → 炮管压在底座上方，指向鼠标）
     {
         const float dx = sinf(m_aimRel), dy = -cosf(m_aimRel);
-        PushProp(p, pivotX, baseY, 88.0f, 50.0f, 0.22f, 0.52f, 0.90f, 0.0f,
+        // 落地柔影 + 底座外溢青色光晕（衬在底座后面）
+        PushProp(p, pivotX, baseY + 40.0f, 108.0f, 21.0f, 0.01f, 0.04f, 0.08f, 0.0f,
+                 15.0f, 0.0f, 1.0f, 0.0f);
+        PushProp(p, pivotX, baseY - 8.0f, 140.0f, 94.0f, 0.16f, 0.58f, 0.95f, 0.0f,
+                 16.0f, 0.0f, 1.0f, 0.0f);
+        PushProp(p, pivotX, baseY - 6.0f, 88.0f, 50.0f, 0.22f, 0.52f, 0.90f, 0.0f,
                  10.0f, 0.0f, 1.0f, 0.0f);
         const float bLen = 56.0f;
         const float bx = pivotX + dx * (bLen * 0.42f - m_recoil * 12.0f);

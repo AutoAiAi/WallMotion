@@ -731,58 +731,172 @@ float4 PSMain(PSIn i) : SV_Target
     }
     else if (kind < 9.5)
     {
-        // ---------- 捕鱼炮管：深海蓝金属 + 金色箍环 + 炮口能量光
+        // ---------- 捕鱼炮管：流线型深蓝金属炮身 + 立体金箍 + 能量导槽 + 发光炮口
         float2 q = p;
-        float taper = lerp(0.86, 0.58, saturate(q.x * 0.5 + 0.5));
-        float edge  = smoothstep(taper, taper - 0.16, abs(q.y));
-        float ends  = smoothstep(-1.0, -0.90, q.x) * (1.0 - smoothstep(0.92, 1.0, q.x));
-        float body  = edge * ends;
-        float shade = saturate(0.55 - q.y * 0.78);
-        float3 col  = lerp(rgb * 0.30, rgb * 1.22 + float3(0.18, 0.24, 0.28), shade);
-        col += float3(0.40, 0.50, 0.60) * exp(-pow((q.y + 0.32) / 0.15, 2.0)) * 0.50;
-        // 金色箍环（炮口 / 中部 / 尾部）
+        float u = saturate(q.x * 0.5 + 0.5);                 // 0 尾部 → 1 炮口
+        float taper = lerp(0.80, 0.54, u) + 0.05 * smoothstep(0.70, 0.84, q.x);   // 炮口处略微外扩
+        float side  = smoothstep(taper, taper - 0.10, abs(q.y));
+        float front = 1.0 - smoothstep(0.93, 0.995, q.x);
+        // 尾端整圆收口（半椭圆）
+        float rearRound = 1.0;
+        if (q.x < -0.82) {
+            float2 cq = float2((q.x + 0.82) / 0.18, q.y / max(taper, 0.001));
+            rearRound = 1.0 - smoothstep(0.92, 1.01, length(cq));
+        }
+        float body = side * front * rearRound;
+
+        float n = clamp(q.y / max(taper, 0.001), -1.0, 1.0);  // 横截面坐标：-1 上缘 → +1 下缘
+        float diff = saturate(0.56 - 0.62 * n);
+        float spec = exp(-pow((n + 0.44) / 0.17, 2.0));       // 顶部纵向高光带
+        float3 cDeep = float3(0.020, 0.085, 0.190);
+        float3 cMid  = float3(0.075, 0.330, 0.660);
+        float3 cLit  = float3(0.360, 0.760, 1.000);
+        float3 col = lerp(cDeep, cMid, diff) + cLit * spec * 0.78;
+        // 下缘环境反光 + 上缘暗边（圆柱体积感）
+        col += float3(0.48, 0.34, 0.12) * smoothstep(0.42, 0.95, n) * 0.30;
+        col *= 0.74 + 0.26 * smoothstep(1.0, 0.60, abs(n));
+        // 金属拉丝细纹
+        col *= 0.95 + 0.07 * (0.5 + 0.5 * sin(q.x * 44.0 + n * 10.0));
+
+        // 金色箍环用圆柱明暗
+        float gLit = saturate(0.46 - 0.58 * n);
+        float3 goldCol = lerp(float3(0.34, 0.17, 0.025), float3(0.90, 0.62, 0.15), gLit);
+        goldCol += float3(1.00, 0.94, 0.64) * exp(-pow((n + 0.40) / 0.20, 2.0)) * 0.85;
+        goldCol *= 0.78 + 0.22 * smoothstep(1.0, 0.55, abs(n));
+
+        // 面板接缝（细暗线）
+        float seam = (1.0 - smoothstep(0.006, 0.020, abs(q.x + 0.30)))
+                   + (1.0 - smoothstep(0.006, 0.020, abs(q.x - 0.48)));
+        col *= 1.0 - 0.38 * saturate(seam);
+
+        // 三枚金箍：炮口粗箍 / 中部细环 / 尾部箍
         [unroll] for (int k = 0; k < 3; ++k)
         {
-            float cxr = (k == 0) ? 0.76 : ((k == 1) ? 0.16 : -0.62);
-            float cw  = (k == 0) ? 0.10 : 0.065;
-            float band = 1.0 - smoothstep(cw - 0.025, cw + 0.020, abs(q.x - cxr));
-            col = lerp(col, lerp(float3(0.70, 0.42, 0.07), float3(1.0, 0.90, 0.48), shade), band * 0.95);
+            float cxr = (k == 0) ? 0.78 : ((k == 1) ? 0.14 : -0.72);
+            float cw  = (k == 0) ? 0.105 : ((k == 1) ? 0.040 : 0.062);
+            float d   = abs(q.x - cxr);
+            float band  = 1.0 - smoothstep(cw - 0.012, cw + 0.012, d);
+            float edgeG = 1.0 - smoothstep(0.006, 0.024, abs(d - (cw + 0.020)));
+            col = lerp(col, col * 0.30, edgeG * 0.75);
+            col = lerp(col, goldCol, band);
         }
-        // 炮口发光
-        float2 mq = q - float2(0.94, 0.0);
-        float mr  = length(mq / float2(0.16, 0.64));
-        float mg  = 1.0 - smoothstep(0.20, 1.0, mr);
-        col = lerp(col, float3(0.52, 0.93, 1.0), mg * 0.88);
-        col += float3(0.22, 0.52, 0.72) * exp(-pow(mr * 1.5, 2.0)) * 0.45;
-        col *= 1.0 - 0.34 * smoothstep(taper - 0.16, taper, abs(q.y));
+
+        // 侧面能量导槽：深色凹槽 + 呼吸青光
+        float slitY = q.y - 0.085;
+        float slX = clamp(q.x, -0.58, 0.60);
+        float slD = length(float2(q.x - slX, slitY * 1.55));
+        float slGroove = 1.0 - smoothstep(0.085, 0.135, slD);
+        float slCore   = 1.0 - smoothstep(0.030, 0.065, slD);
+        col = lerp(col, float3(0.010, 0.040, 0.075), slGroove * 0.85);
+        float pulse = 0.80 + 0.20 * sin(t * 4.6 + phase);
+        col = lerp(col, float3(0.55, 0.95, 1.00) * pulse, slCore);
+        col += float3(0.16, 0.58, 0.92) * exp(-slD * slD * 46.0) * 0.50 * body;
+
+        // 炮口端面：金唇 + 深色内腔 + 发光能量核
+        float2 me = float2((q.x - 0.915) / 0.080, q.y / max(taper * 0.90, 0.001));
+        float mr = length(me);
+        float mFace = 1.0 - smoothstep(0.94, 1.05, mr);
+        float mLip  = mFace * smoothstep(0.54, 0.70, mr);
+        float mCav  = 1.0 - smoothstep(0.58, 0.72, mr);
+        float2 mc = float2((q.x - 0.915) / 0.048, q.y / max(taper * 0.58, 0.001));
+        float mCore = 1.0 - smoothstep(0.18, 0.95, length(mc));
+        float mPulse = 0.78 + 0.22 * sin(t * 5.2 + phase);
+        col = lerp(col, goldCol, mLip * 0.96);
+        float3 cavCol = lerp(float3(0.015, 0.070, 0.130), float3(0.42, 0.92, 1.00) * mPulse, saturate(mCore));
+        col = lerp(col, cavCol, mCav);
+
         rgb = col;
-        a = max(body, mg * 0.80 * ends);
+        a = body;
     }
     else if (kind < 10.5)
     {
-        // ---------- 炮台底座：穹顶 + 托盘 + 金色包边 + 能量核心
+        // ---------- 炮台底座：暗钢托盘 + 立体金圈铆钉 + 珐琅蓝穹顶 + 脉动能量核
         float2 q = p;
-        float tray = 1.0 - smoothstep(0.92, 1.0, length(float2(q.x / 1.0, (q.y - 0.60) / 0.36)));
-        float2 dq  = float2(q.x / 0.82, (q.y + 0.30) / 0.94);
-        float dome = (1.0 - smoothstep(0.94, 1.02, length(dq))) * (1.0 - smoothstep(0.48, 0.62, q.y));
-        float mask = saturate(max(tray, dome));
-        float shade = saturate(0.55 - q.y * 0.62 - q.x * 0.12);
-        float3 col = lerp(rgb * 0.26, rgb * 1.08 + float3(0.14, 0.20, 0.26), shade);
-        float ang = atan2(q.y + 0.30, q.x);
-        col += float3(0.14, 0.20, 0.26) * (0.5 + 0.5 * cos(ang * 2.0)) * dome * 0.38;
-        // 金色弧边 + 托盘金线
-        float rimArc  = (1.0 - smoothstep(0.045, 0.11, abs(length(dq) - 0.93))) * (1.0 - smoothstep(0.42, 0.62, q.y));
-        float rimLine = (1.0 - smoothstep(0.035, 0.080, abs(q.y - 0.34))) * (1.0 - smoothstep(0.82, 0.98, abs(q.x)));
-        float goldM = saturate(max(rimArc, rimLine)) * mask;
-        col = lerp(col, lerp(float3(0.66, 0.40, 0.07), float3(1.0, 0.90, 0.50), shade), goldM * 0.95);
-        // 核心宝石
-        float2 gq = q - float2(0.0, 0.08);
-        float gem = 1.0 - smoothstep(0.20, 0.30, length(gq));
-        float gp  = 0.78 + 0.22 * sin(t * 3.0 + phase);
-        col = lerp(col, float3(0.24, 0.84, 1.0) * gp, gem);
-        col += float3(0.18, 0.56, 0.82) * exp(-dot(gq, gq) * 6.0) * 0.45;
+        // 外圈金环
+        float2 e1 = float2(q.x / 0.93, (q.y - 0.17) / 0.79);
+        float r1 = length(e1);
+        float ringOut = 1.0 - smoothstep(0.955, 1.015, r1);
+        // 内层暗钢座
+        float2 e2 = float2(q.x / 0.80, (q.y - 0.13) / 0.66);
+        float r2 = length(e2);
+        float deck = 1.0 - smoothstep(0.955, 1.005, r2);
+        // 中央蓝穹顶
+        float2 e3 = float2(q.x / 0.69, (q.y - 0.08) / 0.535);
+        float r3 = length(e3);
+        float dome = 1.0 - smoothstep(0.955, 1.005, r3);
+
+        // 底座投影
+        float sh = 1.0 - smoothstep(0.45, 1.0, length(float2(q.x / 0.99, (q.y - 0.66) / 0.37)));
+        float3 col = float3(0.004, 0.022, 0.045);
+        a = sh * 0.55;
+
+        // ---- 外圈金环（立体斜边 + 左上高光 + 12 颗铆钉）
+        float litG = saturate(0.55 - 0.62 * e1.y - 0.34 * e1.x);
+        float3 gold = lerp(float3(0.30, 0.15, 0.025), float3(0.90, 0.64, 0.18), litG);
+        gold += float3(1.00, 0.95, 0.68) * pow(saturate(1.0 - abs(e1.y + 0.62) * 1.8), 4.0) * 0.50;
+        gold *= 1.0 - 0.42 * smoothstep(0.935, 1.00, r1);
+        gold += float3(0.55, 0.46, 0.26) * exp(-pow((r1 - 0.86) / 0.055, 2.0)) * 0.45 * smoothstep(0.25, -0.65, e1.y);
+        col = lerp(col, gold, ringOut);
+        a = max(a, ringOut);
+
+        float ang1 = atan2(e1.y, e1.x);
+        float da = abs(frac(ang1 * 12.0 / 6.2831853 + 0.5) - 0.5) * 6.2831853 / 12.0;
+        float rvD = length(float2(da * 0.92, r1 - 0.895));
+        float rv = (1.0 - smoothstep(0.030, 0.052, rvD)) * ringOut;
+        col = lerp(col, float3(0.24, 0.12, 0.02), rv * 0.85);
+        col += float3(1.0, 0.90, 0.58) * (1.0 - smoothstep(0.0, 0.030, length(float2(da * 0.92 + 0.014, r1 - 0.882)))) * 0.55 * ringOut;
+
+        // ---- 暗钢内座（车削细纹 + 内沿高光）
+        float litS = saturate(0.52 - 0.58 * e2.y - 0.30 * e2.x);
+        float3 steel = lerp(float3(0.015, 0.055, 0.105), float3(0.075, 0.215, 0.38), litS);
+        steel *= 0.82 + 0.18 * (0.5 + 0.5 * sin(atan2(e2.y, e2.x) * 24.0));
+        float groove = 1.0 - smoothstep(0.030, 0.085, abs(r2 - 0.905));
+        steel *= 1.0 - 0.55 * groove;
+        steel += float3(0.22, 0.42, 0.62) * exp(-pow((r2 - 0.86) / 0.035, 2.0)) * 0.40 * smoothstep(0.10, -0.55, e2.y);
+        col = lerp(col, steel, deck);
+        a = max(a, deck);
+
+        // ---- 珐琅蓝穹顶：径向明暗 + 玻璃反光弧 + 细金边
+        float litD = saturate(0.58 - 0.52 * e3.y - 0.36 * e3.x);
+        float3 blue = lerp(float3(0.010, 0.055, 0.140), float3(0.060, 0.330, 0.700), litD);
+        blue += float3(0.16, 0.50, 0.86) * pow(saturate(0.55 - e3.y * 0.7 - e3.x * 0.35), 3.0) * 0.55;
+        float glossR = exp(-pow((r3 - 0.66) / 0.075, 2.0));
+        float glossM = smoothstep(0.05, -0.55, e3.y) * smoothstep(0.25, -0.45, e3.x);
+        blue += float3(0.52, 0.80, 1.00) * glossR * glossM * 0.42;
+        float trim = (1.0 - smoothstep(0.955, 1.005, r3)) * smoothstep(0.855, 0.91, r3);
+        blue = lerp(blue, gold, trim * 0.90);
+        blue *= 1.0 - 0.30 * smoothstep(0.80, 1.0, r3);
+        col = lerp(col, blue, dome);
+        a = max(a, dome);
+
+        // ---- 能量核心：金属镶座 + 脉动青蓝宝石 + 旋纹 + 高光
+        float2 gq = float2(q.x / 0.285, (q.y - 0.035) / 0.245);
+        float gr = length(gq);
+        float gBezel = 1.0 - smoothstep(0.98, 1.06, gr);
+        float gGold  = gBezel * smoothstep(0.76, 0.86, gr);
+        float gOrb   = 1.0 - smoothstep(0.74, 0.84, gr);
+        float gGa = atan2(gq.y, gq.x);
+        float gLit = saturate(0.55 - 0.55 * gq.y - 0.30 * gq.x);
+        float3 gbCol = lerp(float3(0.32, 0.16, 0.03), float3(0.98, 0.78, 0.30), gLit);
+        col = lerp(col, float3(0.010, 0.045, 0.080), gBezel * 0.90);
+        col = lerp(col, gbCol, gGold);
+        float pulse = 0.84 + 0.16 * sin(t * 2.8 + phase);
+        float swirl = 0.5 + 0.5 * sin(gGa * 3.0 + gr * 8.0 - t * 3.2);
+        float3 orb = lerp(float3(0.10, 0.62, 0.95), float3(0.72, 0.98, 1.00), saturate(1.15 - gr * 1.05));
+        orb += float3(0.25, 0.55, 0.55) * swirl * 0.30;
+        orb *= pulse;
+        float glint = 1.0 - smoothstep(0.05, 0.22, length(gq - float2(-0.28, -0.30)));
+        orb += float3(0.75, 0.90, 1.00) * glint * 0.65;
+        col = lerp(col, orb, gOrb);
+        // 核心外溢光 + 穹顶扩散能量环
+        col += float3(0.16, 0.62, 0.96) * exp(-gr * gr * 2.6) * 0.42 * dome;
+        float ripT = frac(t * 0.30);
+        float ripR = 0.44 + ripT * 0.56;
+        float rip = (1.0 - smoothstep(0.030, 0.075, abs(r3 - ripR))) * (1.0 - ripT) * dome;
+        col += float3(0.30, 0.82, 1.00) * rip * 0.42;
+
         rgb = col;
-        a = mask;
+        a = saturate(a);
     }
     else if (kind < 11.5)
     {
@@ -853,6 +967,22 @@ float4 PSMain(PSIn i) : SV_Target
         float core = exp(-dot(p, p) * 12.0);
         rgb = lerp(rgb, float3(1.0, 1.0, 1.0), core * 0.85) * 1.12;
         a = saturate(sp * 1.1 + core * 0.9);
+    }
+    else if (kind < 15.5)
+    {
+        // ---------- 柔影：椭圆软阴影（炮台落地投影）
+        float r = length(p);
+        rgb = float3(0.004, 0.020, 0.040);
+        a = (1.0 - smoothstep(0.35, 1.0, r)) * 0.62;
+    }
+    else if (kind < 16.5)
+    {
+        // ---------- 柔光：径向渐变能量光晕（炮台底座外溢辉光）
+        float r = length(p);
+        float g = exp(-r * r * 3.2) * (1.0 - smoothstep(0.90, 1.02, r));
+        float pulse = 0.84 + 0.16 * sin(t * 2.2 + phase);
+        rgb = rgb * (0.85 + 0.35 * exp(-r * r * 9.0));
+        a = g * 0.58 * pulse;
     }
     else
     {
