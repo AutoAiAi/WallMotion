@@ -1,5 +1,5 @@
 ﻿#define MyAppName "3A动态桌面"
-#define MyAppVersion "1.3.0"
+#define MyAppVersion "1.4.0"
 #define MyAppPublisher "AutoAiAi"
 #define MyAppURL "https://autoaiai.com/wallmotion/"
 #define MyAppExeName "3A Wall Motion.exe"
@@ -37,7 +37,6 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 
 [Files]
 Source: "F:\动态壁纸\build\3A Wall Motion.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "F:\动态壁纸\build\rust-desktop-icons.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "F:\动态壁纸\build\shader_cache\*"; DestDir: "{app}\shader_cache"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 [Icons]
@@ -49,4 +48,3 @@ Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: no
 
 [UninstallRun]
 Filename: "taskkill.exe"; Parameters: "/F /IM ""{#MyAppExeName}"""; Flags: runhidden; RunOnceId: "KillApp"
-Filename: "taskkill.exe"; Parameters: "/F /IM ""rust-desktop-icons.exe"""; Flags: runhidden; RunOnceId: "KillRdi"

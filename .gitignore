@@ -8,4 +8,6 @@ build/
 *.tmp
 shader_cache/
 online_cache/
-.workbuddy/
+.workbuddy
+# RDI 源码仅作参考存档，桌面整理已由 C++ 内置实现，忽略其 cargo 编译缓存
+third_party/rust-desktop-icons/target//

@@ -91,16 +91,6 @@ try {
     Write-Host "WARN: shader precompile did not confirm (see wallpaper_log.txt)"
   }
   Remove-Item $log -ErrorAction SilentlyContinue
-  # Desktop organizer engine (Rust Desktop Icons): prebuilt exe shipped next to the app.
-  # Source lives in third_party\rust-desktop-icons (cargo build --release); sync if a newer build exists there.
-  $rdiDst = "$root\build\rust-desktop-icons.exe"
-  $rdiSrc = "$root\third_party\rust-desktop-icons\target\release\rust-desktop-icons.exe"
-  if ((Test-Path -LiteralPath $rdiSrc) -and ((!(Test-Path -LiteralPath $rdiDst)) -or ((Get-Item -LiteralPath $rdiSrc).LastWriteTimeUtc -gt (Get-Item -LiteralPath $rdiDst).LastWriteTimeUtc))) {
-    Copy-Item -LiteralPath $rdiSrc -Destination $rdiDst -Force
-  }
-  if (-not (Test-Path -LiteralPath $rdiDst)) {
-    Write-Host "WARN: build\rust-desktop-icons.exe missing (desktop organizer engine; desktop organizing will be unavailable)"
-  }
 }
 finally { Pop-Location }
 
