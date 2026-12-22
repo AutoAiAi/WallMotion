@@ -2003,7 +2003,7 @@ static HMENU BuildTrayMenu()
                 IDM_WIDGET_NOTE, L"便签");
     AppendMenuW(widgetMenu, MF_STRING, IDM_WIDGET_NEWNOTE, L"新建便签");
     AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)widgetMenu, L"小组件");
-    AppendMenuW(m, MF_STRING, IDM_NAV, L"导航");
+    AppendMenuW(m, MF_STRING, IDM_NAV, L"网址导航");
 
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     // 两个主选项：点一下整套界面（图标布局 / Dock / 菜单栏 / 任务栏 / 默认壁纸）一次到位

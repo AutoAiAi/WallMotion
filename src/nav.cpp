@@ -181,6 +181,7 @@ struct Item {
 };
 struct Cat {
     std::wstring name, glyph;
+    int icon;   // 0主页 1AI 2设计 3影视 4程序 5购物 6音乐 7游戏 8广告 9网络 10星标（自定义）
 };
 
 std::vector<Cat> g_cats;
@@ -210,9 +211,17 @@ const wchar_t* kDlgClass = L"WmDesktopNavAdd";
 HWND g_dlg = nullptr, g_dName = nullptr, g_dUrl = nullptr;
 WNDPROC g_dNameOld = nullptr, g_dUrlOld = nullptr;
 
-// 固定按钮：固定后不随失焦隐藏，且不再置顶（像桌面组件一样贴在桌面层）
-bool g_pinned = false;
+// 分类编辑弹窗（新建/重命名 + 图标选择）
+const wchar_t* kCatDlgClass = L"WmDesktopNavCat";
+HWND g_catDlg = nullptr, g_catName = nullptr;
+WNDPROC g_catNameOld = nullptr;
+int g_catEditIdx = -1;      // -1=新建，否则为被修改分类索引
+int g_catEditIcon = 10;
+
+// 固定按钮：默认像桌面组件一样常驻桌面（非置顶、失焦不隐藏）
+bool g_pinned = true;
 bool g_hotPin = false;
+bool g_hotSideAdd = false;
 
 // 网站图标（favicon）：后台线程下载到 navicons 缓存目录，主线程解码缓存并重绘
 CRITICAL_SECTION g_icCs;
@@ -226,9 +235,9 @@ volatile LONG g_icStop = 0;
 const UINT kMsgIconDone = WM_APP + 7;
 
 // ---------------------------------------------------------------- 布局（桌面组件风格窗口：可拖动、可缩放、记住位置）
-const int kRailX = 10, kRailY = 16, kRailW = 50;
-const int kRowH = 38, kRowPitch = 42, kIconSide = 30;
-const int kGridX0 = 150, kTileW = 104, kTileH = 112, kIcon = 62;
+const int kRailX = 12, kRailY = 16, kRailW = 48;
+const int kRowH = 38, kRowPitch = 42, kIconSide = 32;
+const int kGridX0 = 80, kTileW = 104, kTileH = 112, kIcon = 62;
 const int kSearchH = 44, kSearchY = 22;
 const int kGrip = 18;
 const int kDefW = 800, kDefH = 520;
@@ -245,6 +254,7 @@ void CloseAddDialog();
 void AcceptAddDialog();
 void DoSearch();
 void SaveGeo();
+std::wstring MakeGlyph(const std::wstring& name);
 
 std::vector<int> CatItems(int cat) {
     std::vector<int> v;
@@ -254,10 +264,23 @@ std::vector<int> CatItems(int cat) {
 }
 
 int SearchW() {
-    int w = g_w - 150 - 100;
+    int w = g_w - kGridX0 - 100;
     if (w > 560) w = 560;
     if (w < 220) w = 220;
     return w;
+}
+
+int SearchX() {
+    return kGridX0 + (g_w - 18 - kGridX0 - SearchW()) / 2;
+}
+
+float SidePitch() {
+    int n = (int)g_cats.size();
+    if (n < 1) n = 1;
+    float p = (float)(g_h - 32 - 16) / (float)n;
+    if (p > (float)kRowPitch) p = (float)kRowPitch;
+    if (p < 30.0f) p = 30.0f;
+    return p;
 }
 
 int GridCols() {
@@ -274,10 +297,25 @@ int GridRows() {
 
 int SideStart() {
     int n = (int)g_cats.size();
-    int avail = (g_h - 32) - n * kRowPitch;
-    int s = kRailY + avail / 2;
-    if (s < kRailY + 8) s = kRailY + 8;
+    float avail = (float)(g_h - 32) - n * SidePitch();
+    int s = kRailY + (int)(avail / 2.0f);
+    if (s < kRailY + 6) s = kRailY + 6;
     return s;
+}
+
+// 侧栏底部「+ 新建分类」按钮的中心 y；分类过多时隐藏
+bool SideAddRect(RECT& r) {
+    if ((int)g_cats.size() >= 16) return false;
+    int n = (int)g_cats.size();
+    float pitch = SidePitch();
+    float bottom = (float)SideStart() + n * pitch;
+    float cy = bottom + 19.0f;
+    if (cy + 16.0f > (float)(g_h - kRailY + 8)) return false;
+    r.left = kRailX + (kRailW - kIconSide) / 2;
+    r.right = r.left + kIconSide;
+    r.top = (LONG)(cy - kIconSide / 2.0f);
+    r.bottom = r.top + kIconSide;
+    return true;
 }
 
 int GridY0() {
@@ -290,7 +328,7 @@ int GridY0() {
 
 int MinW() {
     int w = kGridX0 + 34 + 3 * kTileW;
-    if (w < 500) w = 500;
+    if (w < 460) w = 460;
     return w;
 }
 
@@ -302,6 +340,7 @@ int MinH() {
 
 struct Hit {
     int side = -1;
+    bool sideAdd = false;
     int tile = -1;   // 0..n-1 站点，n=添加按钮
     bool close = false;
     bool pin = false;
@@ -320,12 +359,17 @@ Hit HitTest(int x, int y) {
         int dx = x - (g_w - 64), dy = y - 30;
         if (dx * dx + dy * dy <= 20 * 20) { h.pin = true; return h; }
     }
-    int sx = (g_w - SearchW()) / 2;
+    int sx = SearchX();
     if (x >= sx && x < sx + SearchW() && y >= kSearchY && y < kSearchY + kSearchH) { h.search = true; return h; }
     int ss = SideStart();
+    float pitch = SidePitch();
     for (int i = 0; i < (int)g_cats.size(); ++i) {
-        int top = ss + i * kRowPitch;
-        if (x >= 4 && x <= 142 && y >= top && y < top + kRowH) { h.side = i; return h; }
+        int top = ss + (int)(i * pitch);
+        if (x >= kRailX && x <= kRailX + kRailW && y >= top && y < top + kRowH) { h.side = i; return h; }
+    }
+    {
+        RECT ar;
+        if (SideAddRect(ar) && x >= ar.left && x < ar.right && y >= ar.top && y < ar.bottom) { h.sideAdd = true; return h; }
     }
     int cols = GridCols();
     int gy = GridY0();
@@ -489,33 +533,143 @@ void DrawGrip(Graphics& g, bool hot) {
     }
 }
 
+// 侧边栏矢量分类图标（20px 线框风格）
+void DrawCatIcon(Graphics& g, int icon, float cx, float cy, float s, const Color& col) {
+    Pen p(col, 2.0f);
+    p.SetStartCap(LineCapRound);
+    p.SetEndCap(LineCapRound);
+    p.SetLineJoin(LineJoinRound);
+    SolidBrush br(col);
+    float u = s / 20.0f;
+    auto X = [&](float v) { return cx + v * u; };
+    auto Y = [&](float v) { return cy + v * u; };
+    switch (icon) {
+    case 0: // 主页：小房子
+        g.DrawLine(&p, X(-8), Y(-1), X(0), Y(-8));
+        g.DrawLine(&p, X(0), Y(-8), X(8), Y(-1));
+        g.DrawLine(&p, X(-6), Y(-2), X(-6), Y(7));
+        g.DrawLine(&p, X(-6), Y(7), X(6), Y(7));
+        g.DrawLine(&p, X(6), Y(7), X(6), Y(-2));
+        g.DrawLine(&p, X(-1.6f), Y(7), X(-1.6f), Y(2));
+        g.DrawLine(&p, X(-1.6f), Y(2), X(1.6f), Y(2));
+        g.DrawLine(&p, X(1.6f), Y(2), X(1.6f), Y(7));
+        break;
+    case 1: { // AI：大星芒 + 小星
+        float a[8][2] = {{0, -9}, {2, -2}, {9, 0}, {2, 2}, {0, 9}, {-2, 2}, {-9, 0}, {-2, -2}};
+        PointF poly[8];
+        for (int i = 0; i < 8; ++i) poly[i] = PointF(X(a[i][0]), Y(a[i][1]));
+        g.FillPolygon(&br, poly, 8);
+        float b[8][2] = {{5.6f, -6.2f}, {6.5f, -3.8f}, {8.9f, -3}, {6.5f, -2.2f}, {5.6f, 0.2f}, {4.7f, -2.2f}, {2.3f, -3}, {4.7f, -3.8f}};
+        PointF poly2[8];
+        for (int i = 0; i < 8; ++i) poly2[i] = PointF(X(b[i][0]), Y(b[i][1]));
+        g.FillPolygon(&br, poly2, 8);
+        break;
+    }
+    case 2: { // 设计：调色盘
+        g.DrawEllipse(&p, X(-9), Y(-7.5f), 18 * u, 15 * u);
+        FillCircle(g, X(-3.6f), Y(-2.6f), 1.6f * u, col);
+        FillCircle(g, X(2.6f), Y(-4.0f), 1.6f * u, col);
+        FillCircle(g, X(4.2f), Y(2.0f), 1.6f * u, col);
+        FillCircle(g, X(-2.0f), Y(3.6f), 1.6f * u, col);
+        break;
+    }
+    case 3: { // 影视：播放
+        g.DrawEllipse(&p, X(-9), Y(-9), 18 * u, 18 * u);
+        PointF tri[3] = {PointF(X(-3.2f), Y(-5)), PointF(X(6.6f), Y(0)), PointF(X(-3.2f), Y(5))};
+        g.FillPolygon(&br, tri, 3);
+        break;
+    }
+    case 4: // 程序：代码
+        g.DrawLine(&p, X(-4), Y(-5), X(-9), Y(0));
+        g.DrawLine(&p, X(-9), Y(0), X(-4), Y(5));
+        g.DrawLine(&p, X(4), Y(-5), X(9), Y(0));
+        g.DrawLine(&p, X(9), Y(0), X(4), Y(5));
+        g.DrawLine(&p, X(2.2f), Y(-7), X(-2.2f), Y(7));
+        break;
+    case 5: { // 购物：购物车
+        g.DrawLine(&p, X(-9), Y(-7), X(-6), Y(-7));
+        g.DrawLine(&p, X(-6), Y(-7), X(-3.5f), Y(3));
+        g.DrawLine(&p, X(-3.5f), Y(3), X(6), Y(3));
+        g.DrawLine(&p, X(6), Y(3), X(8), Y(-4));
+        g.DrawLine(&p, X(8), Y(-4), X(-4.5f), Y(-4));
+        FillCircle(g, X(-2.0f), Y(7), 1.8f * u, col);
+        FillCircle(g, X(5.0f), Y(7), 1.8f * u, col);
+        break;
+    }
+    case 6: { // 音乐：音符
+        g.DrawLine(&p, X(-2), Y(6), X(-2), Y(-6));
+        g.DrawLine(&p, X(-2), Y(-6), X(7), Y(-8));
+        g.DrawLine(&p, X(7), Y(-8), X(7), Y(4));
+        FillCircle(g, X(-4.5f), Y(6.5f), 2.8f * u, col);
+        FillCircle(g, X(4.5f), Y(4.5f), 2.8f * u, col);
+        break;
+    }
+    case 7: { // 游戏：手柄
+        GraphicsPath gp;
+        RoundPath(gp, X(-9), Y(-5.5f), 18 * u, 11 * u, 5.5f * u);
+        g.DrawPath(&p, &gp);
+        g.DrawLine(&p, X(-6), Y(0), X(-2), Y(0));
+        g.DrawLine(&p, X(-4), Y(-2), X(-4), Y(2));
+        FillCircle(g, X(3.0f), Y(-1.2f), 1.3f * u, col);
+        FillCircle(g, X(5.6f), Y(1.2f), 1.3f * u, col);
+        break;
+    }
+    case 8: { // 广告：喇叭
+        PointF horn[4] = {PointF(X(-6), Y(-2.5f)), PointF(X(6), Y(-7)), PointF(X(6), Y(7)), PointF(X(-6), Y(2.5f))};
+        g.DrawPolygon(&p, horn, 4);
+        g.DrawLine(&p, X(-6), Y(-2.5f), X(-6), Y(2.5f));
+        g.DrawLine(&p, X(-3), Y(3), X(-4.5f), Y(7));
+        g.DrawArc(&p, X(7), Y(-4.5f), 6 * u, 9 * u, -60.0f, 120.0f);
+        break;
+    }
+    case 9: // 网络：地球
+        g.DrawEllipse(&p, X(-9), Y(-9), 18 * u, 18 * u);
+        g.DrawEllipse(&p, X(-4.5f), Y(-9), 9 * u, 18 * u);
+        g.DrawLine(&p, X(-9), Y(0), X(9), Y(0));
+        g.DrawLine(&p, X(-6.5f), Y(-5), X(6.5f), Y(-5));
+        g.DrawLine(&p, X(-6.5f), Y(5), X(6.5f), Y(5));
+        break;
+    default: { // 自定义分类：五角星
+        PointF pts[10];
+        for (int i = 0; i < 10; ++i) {
+            float ang = -3.14159265f / 2.0f + i * 3.14159265f / 5.0f;
+            float r = (i % 2 == 0) ? 9.0f : 4.0f;
+            pts[i] = PointF(X(cosf(ang) * r), Y(sinf(ang) * r));
+        }
+        g.FillPolygon(&br, pts, 10);
+        break;
+    }
+    }
+}
+
 void PaintNav(Graphics& g) {
-    // 1. 白色毛玻璃卡片底（与桌面小组件一致的风格）
+    // 1. 白色毛玻璃卡片底（更通透，透出桌面）
     float rad = 12.0f;
     GraphicsPath card;
     RoundPath(card, 0.5f, 0.5f, (float)g_w - 1.0f, (float)g_h - 1.0f, rad);
     {
         LinearGradientBrush lg(PointF(0, 0), PointF((float)g_w, (float)g_h),
-                               C(212, 250, 252, 255), C(168, 238, 243, 252));
+                               C(108, 250, 252, 255), C(70, 238, 243, 252));
         g.FillPath(&lg, &card);
         LinearGradientBrush sheen(PointF(0, 0), PointF((float)g_w, (float)g_h),
-                                  C(120, 255, 255, 255), C(10, 255, 255, 255));
+                                  C(64, 255, 255, 255), C(4, 255, 255, 255));
         g.FillPath(&sheen, &card);
         g.SetClip(&card);
-        DrawGlow(g, (float)g_w - 40.0f, -20.0f, (float)g_w * 0.62f, C(70, 120, 160, 255));
-        DrawGlow(g, -30.0f, (float)g_h + 20.0f, (float)g_w * 0.55f, C(46, 90, 150, 255));
+        DrawGlow(g, (float)g_w - 40.0f, -20.0f, (float)g_w * 0.62f, C(40, 120, 160, 255));
+        DrawGlow(g, -30.0f, (float)g_h + 20.0f, (float)g_w * 0.55f, C(26, 90, 150, 255));
         g.ResetClip();
     }
-    StrokeRound(g, 0.5f, 0.5f, (float)g_w - 1.0f, (float)g_h - 1.0f, rad, C(96, 48, 62, 96), 1.0f);
-    StrokeRound(g, 1.5f, 1.5f, (float)g_w - 3.0f, (float)g_h - 3.0f, rad - 1.0f, C(190, 255, 255, 255), 1.0f);
+    StrokeRound(g, 0.5f, 0.5f, (float)g_w - 1.0f, (float)g_h - 1.0f, rad, C(72, 48, 62, 96), 1.0f);
+    StrokeRound(g, 1.5f, 1.5f, (float)g_w - 3.0f, (float)g_h - 3.0f, rad - 1.0f, C(160, 255, 255, 255), 1.0f);
 
-    // 2. 左侧分类栏
+    // 2. 左侧图标分类栏（仅图标，无文字）
     float railH = (float)(g_h - 32);
-    FillRound(g, (float)kRailX, (float)kRailY, (float)kRailW, railH, 20, C(58, 118, 142, 214));
-    StrokeRound(g, kRailX + 0.5f, kRailY + 0.5f, kRailW - 1.0f, railH - 1.0f, 20, C(88, 255, 255, 255));
+    FillRound(g, (float)kRailX, (float)kRailY, (float)kRailW, railH, 20, C(50, 118, 142, 214));
+    StrokeRound(g, kRailX + 0.5f, kRailY + 0.5f, kRailW - 1.0f, railH - 1.0f, 20, C(84, 255, 255, 255));
     int ss = SideStart();
+    float pitch = SidePitch();
     for (int i = 0; i < (int)g_cats.size(); ++i) {
-        int top = ss + i * kRowPitch;
+        int top = ss + (int)(i * pitch);
         bool act = (i == g_cat), hov = (i == g_hotSide);
         float bx = kRailX + (kRailW - kIconSide) / 2.0f;
         float by = top + (kRowH - kIconSide) / 2.0f;
@@ -524,17 +678,25 @@ void PaintNav(Graphics& g) {
             FillRoundGrad(g, bx, by, (float)kIconSide, (float)kIconSide, 10, C(255, 255, 255, 255), C(232, 240, 255, 255));
             StrokeRound(g, bx + 0.5f, by + 0.5f, kIconSide - 1.0f, kIconSide - 1.0f, 10, C(150, 255, 255, 255));
         } else if (hov) {
-            FillRound(g, bx, by, (float)kIconSide, (float)kIconSide, 10, C(76, 255, 255, 255));
+            FillRound(g, bx, by, (float)kIconSide, (float)kIconSide, 10, C(84, 255, 255, 255));
         } else {
-            FillRound(g, bx, by, (float)kIconSide, (float)kIconSide, 10, C(54, 255, 255, 255));
+            FillRound(g, bx, by, (float)kIconSide, (float)kIconSide, 10, C(50, 255, 255, 255));
         }
-        float gpx = g_cats[i].glyph.size() >= 2 ? 12.5f : 14.5f;
-        TextIn(g, g_cats[i].glyph, RectF(bx, by, (float)kIconSide, (float)kIconSide), gpx,
-               act ? C(255, 40, 96, 214) : (hov ? C(255, 70, 86, 120) : C(228, 68, 84, 112)),
-               FontStyleBold, 1, 1);
-        TextIn(g, g_cats[i].name, RectF(68, (float)top, 72, (float)kRowH), 14.0f,
-               act ? C(255, 34, 78, 196) : (hov ? C(255, 40, 54, 86) : C(255, 76, 90, 118)),
-               act ? FontStyleBold : FontStyleRegular, 0, 1);
+        Color ic = act ? C(255, 40, 96, 214) : (hov ? C(255, 58, 74, 106) : C(212, 72, 88, 116));
+        DrawCatIcon(g, g_cats[i].icon, bx + kIconSide / 2.0f, by + kIconSide / 2.0f, 19.0f, ic);
+    }
+    // 侧栏底部「+ 新建分类」
+    {
+        RECT ar;
+        if (SideAddRect(ar)) {
+            float cx = (ar.left + ar.right) / 2.0f, cy = (ar.top + ar.bottom) / 2.0f;
+            if (g_hotSideAdd) FillRound(g, (float)ar.left, (float)ar.top, (float)kIconSide, (float)kIconSide, 10, C(84, 255, 255, 255));
+            Pen pp(g_hotSideAdd ? C(235, 56, 100, 190) : C(180, 90, 108, 138), 2.0f);
+            pp.SetStartCap(LineCapRound);
+            pp.SetEndCap(LineCapRound);
+            g.DrawLine(&pp, cx - 6.5f, cy, cx + 6.5f, cy);
+            g.DrawLine(&pp, cx, cy - 6.5f, cx, cy + 6.5f);
+        }
     }
 
     // 3. 固定按钮 + 关闭按钮
@@ -572,7 +734,7 @@ void PaintNav(Graphics& g) {
     // 4. 搜索框（白底圆角，EDIT 宿主窗口覆盖在内）
     {
         int sw = SearchW();
-        float sx = (float)((g_w - sw) / 2), sy = (float)kSearchY;
+        float sx = (float)SearchX(), sy = (float)kSearchY;
         DrawGlow(g, sx + sw / 2.0f, sy + kSearchH / 2.0f + 4.0f, sw * 0.46f, C(44, 80, 110, 170));
         FillRoundGrad(g, sx, sy, (float)sw, (float)kSearchH, kSearchH / 2.0f, C(255, 255, 255, 252), C(244, 247, 252, 252));
         StrokeRound(g, sx + 0.5f, sy + 0.5f, (float)sw - 1.0f, (float)kSearchH - 1.0f, kSearchH / 2.0f,
@@ -708,6 +870,12 @@ void AppendIni(const Item& it) {
 void RewriteIni() {
     if (g_iniPath.empty()) return;
     std::string all;
+    // 分类（名称+图标）持久化，使新增/修改的分类在重启后保留
+    for (int i = 0; i < (int)g_cats.size(); ++i) {
+        std::wstring cl = L"cat|" + std::to_wstring(i) + L"|" + g_cats[i].name + L"|" +
+                          std::to_wstring(g_cats[i].icon) + L"\r\n";
+        all += WideToUtf8(cl);
+    }
     for (const Item& it : g_items) {
         if (!it.custom) continue;
         std::wstring line = std::to_wstring(it.cat) + L"|" + it.name + L"|" + it.url + L"\r\n";
@@ -717,8 +885,8 @@ void RewriteIni() {
         std::wstring geo = L"geo|" + std::to_wstring(g_wx) + L"|" + std::to_wstring(g_wy) + L"|" +
                            std::to_wstring(g_w) + L"|" + std::to_wstring(g_h) + L"\r\n";
         all += WideToUtf8(geo);
-        std::wstring pinl = L"pin|" + std::to_wstring(g_pinned ? 1 : 0) + L"\r\n";
-        all += WideToUtf8(pinl);
+        std::wstring dockl = L"dock|" + std::to_wstring(g_pinned ? 1 : 0) + L"\r\n";
+        all += WideToUtf8(dockl);
     }
     HANDLE f = CreateFileW(g_iniPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -756,8 +924,39 @@ void LoadIni() {
         pos = (nl == std::wstring::npos) ? all.size() + 1 : nl + 1;
         line = Trim(line);
         if (line.empty()) continue;
-        if (line.rfind(L"pin|", 0) == 0) {
-            g_pinned = _wtoi(line.substr(4).c_str()) != 0;
+        if (line.rfind(L"dock|", 0) == 0) {
+            g_pinned = _wtoi(line.substr(5).c_str()) != 0;
+            continue;
+        }
+        if (line.rfind(L"cat|", 0) == 0) {
+            // cat|idx|名称|图标id
+            std::vector<std::wstring> parts;
+            size_t st = 4;
+            while (true) {
+                size_t q = line.find(L'|', st);
+                if (q == std::wstring::npos) { parts.push_back(line.substr(st)); break; }
+                parts.push_back(line.substr(st, q - st));
+                st = q + 1;
+            }
+            if (parts.size() >= 3) {
+                int idx = _wtoi(parts[0].c_str());
+                std::wstring nm = Trim(parts[1]);
+                int ic = _wtoi(parts[2].c_str());
+                if (ic < 0 || ic > 10) ic = 10;
+                if (!nm.empty() && idx >= 0 && idx <= 20) {
+                    if (idx < (int)g_cats.size()) {
+                        g_cats[idx].name = nm;
+                        g_cats[idx].glyph = MakeGlyph(nm);
+                        g_cats[idx].icon = ic;
+                    } else if (idx == (int)g_cats.size() && idx < 16) {
+                        Cat c;
+                        c.name = nm;
+                        c.glyph = MakeGlyph(nm);
+                        c.icon = ic;
+                        g_cats.push_back(c);
+                    }
+                }
+            }
             continue;
         }
         if (line.rfind(L"geo|", 0) == 0) {
@@ -830,8 +1029,8 @@ Color PaletteColor(const std::wstring& name) {
 
 void BuildDefaults() {
     g_cats = {
-        {L"主页", L"主"}, {L"AI工具", L"AI"}, {L"设计", L"设"}, {L"影视", L"影"}, {L"程序", L"码"},
-        {L"购物", L"购"}, {L"音乐", L"乐"}, {L"游戏", L"游"}, {L"广告", L"广"}, {L"网络", L"网"},
+        {L"主页", L"主", 0}, {L"AI工具", L"AI", 1}, {L"设计", L"设", 2}, {L"影视", L"影", 3}, {L"程序", L"码", 4},
+        {L"购物", L"购", 5}, {L"音乐", L"乐", 6}, {L"游戏", L"游", 7}, {L"广告", L"广", 8}, {L"网络", L"网", 9},
     };
     auto add = [](int cat, const wchar_t* name, const wchar_t* url, const wchar_t* glyph, int r, int g, int b) {
         Item it;
@@ -1074,7 +1273,7 @@ void OpenAddDialog() {
     if (x + w > sw - 10) x = sw - 10 - w;
     if (y < 10) y = 10;
     if (y + ht > sh - 10) y = sh - 10 - ht;
-    g_dlg = CreateWindowExW(WS_EX_TOOLWINDOW | (g_pinned ? 0 : WS_EX_TOPMOST), kDlgClass, L"添加导航", WS_POPUP,
+    g_dlg = CreateWindowExW(WS_EX_TOOLWINDOW | (g_pinned ? 0 : WS_EX_TOPMOST), kDlgClass, L"添加网址导航", WS_POPUP,
                             x, y, w, ht, g_hwnd, nullptr, g_inst, nullptr);
     if (!g_dlg) return;
     HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, ht + 1, 32, 32);
@@ -1094,6 +1293,160 @@ void OpenAddDialog() {
     UpdateWindow(g_dlg);
     SetForegroundWindow(g_dlg);
     SetFocus(g_dName);
+}
+
+// ---------------------------------------------------------------- 分类编辑弹窗（新建/修改名称与图标）
+void CloseCatDialog() {
+    if (g_catDlg) { DestroyWindow(g_catDlg); g_catDlg = nullptr; g_catName = nullptr; }
+    if (g_hwnd && IsWindowVisible(g_hwnd)) { SetForegroundWindow(g_hwnd); RefreshNav(); }
+}
+
+void AcceptCatDialog() {
+    if (!g_catDlg || !g_catName) return;
+    wchar_t nb[64] = {0};
+    GetWindowTextW(g_catName, nb, 64);
+    std::wstring name = Trim(nb);
+    if (name.empty()) { SetFocus(g_catName); return; }
+    if (g_catEditIdx < 0) {
+        if ((int)g_cats.size() >= 16) { CloseCatDialog(); return; }
+        Cat c;
+        c.name = name;
+        c.glyph = MakeGlyph(name);
+        c.icon = g_catEditIcon;
+        g_cats.push_back(c);
+        g_cat = (int)g_cats.size() - 1;
+        EnqueueIconsForCat(g_cat);
+    } else if (g_catEditIdx < (int)g_cats.size()) {
+        g_cats[g_catEditIdx].name = name;
+        g_cats[g_catEditIdx].glyph = MakeGlyph(name);
+        g_cats[g_catEditIdx].icon = g_catEditIcon;
+    }
+    RewriteIni();
+    CloseCatDialog();
+}
+
+LRESULT CALLBACK CatEditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_KEYDOWN) {
+        if (wp == VK_RETURN) { AcceptCatDialog(); return 0; }
+        if (wp == VK_ESCAPE) { CloseCatDialog(); return 0; }
+    }
+    return CallWindowProcW(g_catNameOld, h, msg, wp, lp);
+}
+
+LRESULT CALLBACK CatDlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        int w = 420, ht = 248;
+        HDC mem = CreateCompatibleDC(dc);
+        HBITMAP bmp = CreateCompatibleBitmap(dc, w, ht);
+        HBITMAP old = (HBITMAP)SelectObject(mem, bmp);
+        {
+            Graphics g(mem);
+            g.SetSmoothingMode(SmoothingModeAntiAlias);
+            g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+            g.Clear(C(255, 250, 251, 253));
+            StrokeRound(g, 0.5f, 0.5f, w - 1.0f, ht - 1.0f, 16, C(255, 200, 206, 220), 1.2f);
+            std::wstring title = (g_catEditIdx < 0) ? L"新建分类" : L"编辑分类";
+            TextIn(g, title, RectF(28, 20, 364, 26), 16.5f, C(255, 32, 38, 56), FontStyleBold, 0, 0);
+            TextIn(g, L"名称（如：工具）", RectF(28, 60, 260, 20), 12.5f, C(255, 108, 118, 140), FontStyleRegular, 0, 0);
+            TextIn(g, L"图标（点击切换）", RectF(96, 150, 260, 20), 12.5f, C(255, 108, 118, 140), FontStyleRegular, 0, 0);
+            // 图标预览按钮
+            FillRoundGrad(g, 28, 148, 44, 44, 12, C(255, 255, 255, 255), C(232, 240, 255, 255));
+            StrokeRound(g, 28.5f, 148.5f, 43, 43, 12, C(255, 190, 204, 234), 1.2f);
+            DrawCatIcon(g, g_catEditIcon, 50.0f, 170.0f, 22.0f, C(255, 40, 96, 214));
+            TextIn(g, L"自定义分类可添加到侧栏，随时右键修改", RectF(96, 172, 300, 20), 12.0f, C(255, 140, 150, 168), FontStyleRegular, 0, 0);
+            // 取消
+            FillRound(g, 206, 198, 84, 34, 10, C(255, 238, 241, 247));
+            StrokeRound(g, 206.5f, 198.5f, 83, 33, 10, C(255, 214, 220, 232));
+            TextIn(g, L"取消", RectF(206, 198, 84, 34), 13.5f, C(255, 70, 80, 100), FontStyleRegular, 1, 1);
+            // 确定
+            FillRoundGrad(g, 300, 198, 92, 34, 10, C(255, 84, 146, 255), C(255, 46, 104, 240));
+            TextIn(g, (g_catEditIdx < 0) ? L"创建" : L"保存", RectF(300, 198, 92, 34), 13.5f, C(255, 255, 255, 255), FontStyleBold, 1, 1);
+        }
+        BitBlt(dc, 0, 0, w, ht, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_NCHITTEST: {
+        LRESULT r = DefWindowProcW(h, msg, wp, lp);
+        if (r == HTCLIENT) {
+            POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ScreenToClient(h, &pt);
+            if (pt.y < 46) return HTCAPTION;
+        }
+        return r;
+    }
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) {
+            POINT pt;
+            GetCursorPos(&pt);
+            ScreenToClient(h, &pt);
+            if (pt.x >= 24 && pt.x < 78 && pt.y >= 144 && pt.y < 196) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
+        }
+        break;
+    case WM_LBUTTONUP: {
+        int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        if (x >= 24 && x < 78 && y >= 144 && y < 196) {
+            g_catEditIcon = (g_catEditIcon + 1) % 11;
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
+        if (x >= 206 && x < 290 && y >= 198 && y < 232) { CloseCatDialog(); return 0; }
+        if (x >= 300 && x < 392 && y >= 198 && y < 232) { AcceptCatDialog(); return 0; }
+        return 0;
+    }
+    case WM_CLOSE:
+        CloseCatDialog();
+        return 0;
+    case WM_DESTROY:
+        g_catDlg = nullptr;
+        g_catName = nullptr;
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+void OpenCatDialog(int idx) {
+    if (g_catDlg) { return; }
+    if (g_dlg) CloseAddDialog();
+    g_catEditIdx = idx;
+    if (idx >= 0 && idx < (int)g_cats.size()) {
+        g_catEditIcon = g_cats[idx].icon;
+    } else {
+        g_catEditIdx = -1;
+        g_catEditIcon = 10;
+    }
+    int w = 420, ht = 248;
+    int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+    int x = g_wx + (g_w - w) / 2, y = g_wy + (g_h - ht) / 2 - 40;
+    if (x < 10) x = 10;
+    if (x + w > sw - 10) x = sw - 10 - w;
+    if (y < 10) y = 10;
+    if (y + ht > sh - 10) y = sh - 10 - ht;
+    g_catDlg = CreateWindowExW(WS_EX_TOOLWINDOW | (g_pinned ? 0 : WS_EX_TOPMOST), kCatDlgClass,
+                               (idx < 0) ? L"新建分类" : L"编辑分类", WS_POPUP,
+                               x, y, w, ht, g_hwnd, nullptr, g_inst, nullptr);
+    if (!g_catDlg) return;
+    HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, ht + 1, 32, 32);
+    SetWindowRgn(g_catDlg, rgn, TRUE);
+    g_catName = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_LEFT,
+                                28, 82, 364, 34, g_catDlg, (HMENU)(INT_PTR)301, g_inst, nullptr);
+    SendMessageW(g_catName, WM_SETFONT, (WPARAM)g_editFont, TRUE);
+    SendMessageW(g_catName, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(8, 8));
+    if (idx >= 0 && idx < (int)g_cats.size()) SetWindowTextW(g_catName, g_cats[idx].name.c_str());
+    g_catNameOld = (WNDPROC)SetWindowLongPtrW(g_catName, GWLP_WNDPROC, (LONG_PTR)CatEditProc);
+    ShowWindow(g_catDlg, SW_SHOW);
+    UpdateWindow(g_catDlg);
+    SetForegroundWindow(g_catDlg);
+    SetFocus(g_catName);
+    SendMessageW(g_catName, EM_SETSEL, 0, -1);
 }
 
 // ---------------------------------------------------------------- 搜索框 EDIT 宿主（独立非分层弹窗，内含子 EDIT：ULW 父窗口会盖住子控件）
@@ -1161,7 +1514,7 @@ void CreateSearchEdit() {
 void LayoutSearch() {
     if (!g_searchHost || !g_search || !g_hwnd) return;
     int sw = SearchW();
-    int cx = (g_w - sw) / 2 + 52;
+    int cx = SearchX() + 52;
     int cy = kSearchY + 6;
     int w = sw - 68, ht = kSearchH - 12;
     if (w < 80) w = 80;
@@ -1177,14 +1530,15 @@ void LayoutSearch() {
 void UpdateHover(int x, int y) {
     Hit h = HitTest(x, y);
     bool changed = (h.side != g_hotSide) || (h.tile != g_hotTile) || (h.close != g_hotClose) || (h.pin != g_hotPin) ||
-                   (h.search != g_hotSearch) || (h.grip != g_hotGrip);
+                   (h.search != g_hotSearch) || (h.grip != g_hotGrip) || (h.sideAdd != g_hotSideAdd);
     g_hotSide = h.side; g_hotTile = h.tile; g_hotClose = h.close; g_hotPin = h.pin; g_hotSearch = h.search; g_hotGrip = h.grip;
+    g_hotSideAdd = h.sideAdd;
     if (changed) RefreshNav();
 }
 
 void ClearHover() {
-    if (g_hotSide != -1 || g_hotTile != -1 || g_hotClose || g_hotPin || g_hotSearch || g_hotGrip) {
-        g_hotSide = g_hotTile = -1; g_hotClose = g_hotPin = g_hotSearch = g_hotGrip = false;
+    if (g_hotSide != -1 || g_hotTile != -1 || g_hotClose || g_hotPin || g_hotSearch || g_hotGrip || g_hotSideAdd) {
+        g_hotSide = g_hotTile = -1; g_hotClose = g_hotPin = g_hotSearch = g_hotGrip = g_hotSideAdd = false;
         RefreshNav();
     }
 }
@@ -1263,6 +1617,7 @@ void HandleClick(int x, int y) {
     if (h.close) { Close(); return; }
     if (h.pin) { TogglePin(); return; }
     if (h.search) { if (g_search) SetFocus(g_search); return; }
+    if (h.sideAdd) { OpenCatDialog(-1); return; }
     if (h.side >= 0) {
         if (g_cat != h.side) {
             g_cat = h.side;
@@ -1333,7 +1688,7 @@ LRESULT CALLBACK NavWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             RefreshNav();
             return 0;
         }
-        if (ht.side < 0 && ht.tile < 0 && !ht.close && !ht.pin && !ht.search) {
+        if (ht.side < 0 && ht.tile < 0 && !ht.close && !ht.pin && !ht.search && !ht.sideAdd) {
             // 空白处按住拖动窗口
             g_dragging = true;
             g_dragWin.x = g_wx; g_dragWin.y = g_wy;
@@ -1374,7 +1729,8 @@ LRESULT CALLBACK NavWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (!g_hwnd || !IsWindowVisible(g_hwnd) || g_pinned) return 0;
         HWND fg = GetForegroundWindow();
         if (fg == h || (g_searchHost && (fg == g_searchHost || fg == g_search)) ||
-            (g_dlg && (fg == g_dlg || fg == g_dName || fg == g_dUrl))) return 0;
+            (g_dlg && (fg == g_dlg || fg == g_dName || fg == g_dUrl)) ||
+            (g_catDlg && (fg == g_catDlg || fg == g_catName))) return 0;
         Close();
         return 0;
     }
@@ -1403,6 +1759,18 @@ LRESULT CALLBACK NavWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         Hit ht = HitTest(x, y);
         HMENU m = CreatePopupMenu();
+        POINT pt = {x, y};
+        ClientToScreen(h, &pt);
+        if (ht.side >= 0) {
+            // 侧栏分类：编辑 / 新建
+            AppendMenuW(m, MF_STRING, 10, L"编辑分类…");
+            AppendMenuW(m, MF_STRING, 11, L"新建分类…");
+            int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, h, nullptr);
+            DestroyMenu(m);
+            if (cmd == 10) OpenCatDialog(ht.side);
+            else if (cmd == 11) OpenCatDialog(-1);
+            return 0;
+        }
         bool customTile = false;
         if (ht.tile >= 0) {
             std::vector<int> ids = CatItems(g_cat);
@@ -1412,17 +1780,18 @@ LRESULT CALLBACK NavWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             }
         }
         if (customTile) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(m, MF_STRING, 11, L"新建分类…");
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m, MF_STRING | (g_pinned ? MF_CHECKED : 0), 4, L"固定在桌面");
         AppendMenuW(m, MF_STRING, 2, L"重置大小");
-        AppendMenuW(m, MF_STRING, 3, L"隐藏导航");
-        POINT pt = {x, y};
-        ClientToScreen(h, &pt);
+        AppendMenuW(m, MF_STRING, 3, L"隐藏网址导航");
         int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, h, nullptr);
         DestroyMenu(m);
         if (cmd == 1) RemoveCustomAt(ht.tile);
         else if (cmd == 2) ResetSizeAndCenter();
         else if (cmd == 3) Close();
         else if (cmd == 4) TogglePin();
+        else if (cmd == 11) OpenCatDialog(-1);
         return 0;
     }
     case WM_KEYDOWN:
@@ -1480,6 +1849,9 @@ void Init(HINSTANCE inst, const std::wstring& cfgDir) {
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.lpszClassName = kDlgClass;
     RegisterClassExW(&wc);
+    wc.lpfnWndProc = CatDlgProc;
+    wc.lpszClassName = kCatDlgClass;
+    RegisterClassExW(&wc);
     wc.lpfnWndProc = SearchHostProc;
     wc.lpszClassName = kSearchHostClass;
     RegisterClassExW(&wc);
@@ -1488,6 +1860,7 @@ void Init(HINSTANCE inst, const std::wstring& cfgDir) {
 
 void Shutdown() {
     StopIconWorker();
+    if (g_catDlg) { DestroyWindow(g_catDlg); g_catDlg = nullptr; }
     if (g_dlg) { DestroyWindow(g_dlg); g_dlg = nullptr; }
     if (g_searchHost) { DestroyWindow(g_searchHost); g_searchHost = nullptr; g_search = nullptr; }
     if (g_hwnd) { DestroyWindow(g_hwnd); g_hwnd = nullptr; }
@@ -1532,6 +1905,7 @@ void Open() {
 }
 
 void Close() {
+    if (g_catDlg) { DestroyWindow(g_catDlg); g_catDlg = nullptr; g_catName = nullptr; }
     if (g_dlg) { DestroyWindow(g_dlg); g_dlg = nullptr; }
     if (g_searchHost) ShowWindow(g_searchHost, SW_HIDE);
     if (g_hwnd) ShowWindow(g_hwnd, SW_HIDE);
