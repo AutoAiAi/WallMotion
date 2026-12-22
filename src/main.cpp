@@ -4606,6 +4606,7 @@ static bool MoveOneIconForTest();
 static bool ProbeDesktopListView();
 static HWND FindDesktopListView();
 static bool LvReadItems(std::vector<std::wstring>& names, std::vector<POINT>* pts);
+static LRESULT LvSendTimeout(HWND lv, UINT msg, WPARAM wp, LPARAM lp, DWORD ms);
 static bool g_dragTestOnce = wcsstr(GetCommandLineW(), L"--drag-test") != nullptr;
 static bool g_lvProbeOnce = wcsstr(GetCommandLineW(), L"--lv-probe") != nullptr;
 static bool g_dumpItems = wcsstr(GetCommandLineW(), L"--dump-items") != nullptr;   // 调试：定时把自绘图标布局写进日志
@@ -5896,7 +5897,8 @@ static bool PointOnRealDesktopIcon(int sx, int sy)
     std::vector<POINT> pts;
     if (!LvReadItems(names, &pts)) return false;
     HWND lv = FindDesktopListView();
-    const LPARAM sp = lv ? (LPARAM)SendMessageW(lv, LVM_GETITEMSPACING, 0, 0) : 0;
+    const LRESULT sp = lv ? LvSendTimeout(lv, LVM_GETITEMSPACING, 0, 0, 30) : 0;
+    if (sp < 0) return false;
     int gw = (int)(sp & 0xFFFF), gh = (int)((sp >> 16) & 0xFFFF);
     if (gw < 48 || gw > 240) gw = 76;
     if (gh < 48 || gh > 260) gh = 101;
@@ -6241,7 +6243,7 @@ static void Frame(float dt, bool renderFrame)
         {
             static DWORD lastAutoWatch = 0;
             const DWORD wnow = GetTickCount();
-            if (wnow - lastAutoWatch > 500) {
+            if (wnow - lastAutoWatch > 1200) {
                 lastAutoWatch = wnow;
                 if (g.icons.AutoArrange() && g.icons.Style() == 0 && g.time > 2.0f &&
                     !g.icons.LaunchpadOpen() && !g.icons.IconsHidden() &&
@@ -7576,7 +7578,8 @@ static void GuardExplorerAutoArrange()
             lastGridChk = tk;
             HWND lvg = FindDesktopListView();
             if (lvg) {
-                const LPARAM sp = (LPARAM)SendMessageW(lvg, LVM_GETITEMSPACING, 0, 0);
+                const LRESULT sp = LvSendTimeout(lvg, LVM_GETITEMSPACING, 0, 0, 30);
+                if (sp >= 0) {
                 const int gw = (int)(sp & 0xFFFF), gh = (int)((sp >> 16) & 0xFFFF);
                 if (gw >= 48 && gh >= 48 && g.icons.ExplorerGridValid() &&
                     (gw != g.icons.GridW() || gh != g.icons.GridH())) {
@@ -7590,6 +7593,7 @@ static void GuardExplorerAutoArrange()
                     TidyRealDesktopIcons();
                     g_tidySilent = false;
                     return;
+                }
                 }
             }
         }
@@ -7680,6 +7684,17 @@ static void MaintainAutoArrangeLayout()
         }
     }
     if (checked <= 0 || off == 0) return;      // 没有漂移：不动桌面
+    // 连续补摆退避：若 explorer 反复把布局改回去，不要每 1.2s 就抢一次（会让桌面图标一直闪/像卡住）
+    static DWORD s_lastRestore = 0, s_winStart = 0;
+    static int s_restoresInWin = 0;
+    const DWORD tnow = GetTickCount();
+    if (s_restoresInWin >= 4 && (DWORD)(tnow - s_lastRestore) < 1200) {
+        if ((DWORD)(tnow - s_winStart) < 20000) return;   // 20s 内最多补摆 4 次，之后歇 15s
+        s_winStart = tnow; s_restoresInWin = 0;
+    }
+    if (!s_winStart || (DWORD)(tnow - s_winStart) > 20000) { s_winStart = tnow; s_restoresInWin = 0; }
+    s_lastRestore = tnow;
+    ++s_restoresInWin;
     g_tidySilent = true;
     const bool ok = TidyRealDesktopIcons();
     g_tidySilent = false;
@@ -7736,7 +7751,8 @@ static void ApplyExplorerGridMetrics()
             InvalidateRect(lv, nullptr, TRUE);
         }
     }
-    const LPARAM r = (LPARAM)SendMessageW(lv, LVM_GETITEMSPACING, 0, 0);
+    const LRESULT r = LvSendTimeout(lv, LVM_GETITEMSPACING, 0, 0, 100);
+    if (r < 0) return;
     const int cx = (int)(r & 0xFFFF), cy = (int)((r >> 16) & 0xFFFF);
     if (cx < 48 || cx > 240 || cy < 48 || cy > 260) return;
 
@@ -7866,7 +7882,7 @@ static bool TidyRealDesktopIcons()
 
     int moved = 0;
     auto moveItem = [&](int hit, LONG nx, LONG ny) {
-        SendMessageW(lv, LVM_SETITEMPOSITION, (WPARAM)hit, MAKELPARAM((short)nx, (short)ny));
+        LvSendTimeout(lv, LVM_SETITEMPOSITION, (WPARAM)hit, MAKELPARAM((short)nx, (short)ny), 60);
         ++moved;
         auto it = occ.find(cellOf(pts[hit].x, pts[hit].y));
         if (it != occ.end() && it->second == hit) occ.erase(it);
@@ -8107,6 +8123,25 @@ static bool ProbeDesktopListView()
     return true;
 }
 
+// 跨进程发给 explorer 桌面列表视图的消息必须带超时：explorer 正忙（打开文件、刷新缩略图、
+// 刚启动/重启等）时，阻塞式 SendMessage 会把主线程卡住，表现为桌面点击/右键/拖动长时间无响应。
+// 超时就返回 -1 放弃本轮，等下一个轮询周期再读。
+static LRESULT LvSendTimeout(HWND lv, UINT msg, WPARAM wp, LPARAM lp, DWORD ms)
+{
+    if (!lv) return -1;
+    DWORD_PTR res = 0;
+    if (!SendMessageTimeoutW(lv, msg, wp, lp, SMTO_ABORTIFHUNG | SMTO_BLOCK, ms, &res)) {
+        static DWORD lastLog = 0;
+        const DWORD now = GetTickCount();
+        if (now - lastLog > 3000) {
+            lastLog = now;
+            LogA("lv: explorer busy -> message timed out, skipped");
+        }
+        return -1;
+    }
+    return (LRESULT)res;
+}
+
 // 跨进程读桌面 SysListView32：names[i] = 第 i 项显示名；pts[i] = 该项左上角（屏幕坐标）
 static bool LvReadItems(std::vector<std::wstring>& names, std::vector<POINT>* pts)
 {
@@ -8129,22 +8164,32 @@ static bool LvReadItems(std::vector<std::wstring>& names, std::vector<POINT>* pt
     const SIZE_T offPt = offText + kTextBytes;
     POINT origin = { 0, 0 };
     MapWindowPoints(lv, nullptr, &origin, 1);
-    const int count = (int)SendMessageW(lv, LVM_GETITEMCOUNT, 0, 0);
+    const LRESULT cnt = LvSendTimeout(lv, LVM_GETITEMCOUNT, 0, 0, 40);
+    if (cnt <= 0) {
+        VirtualFreeEx(hp, remote, 0, MEM_RELEASE);
+        CloseHandle(hp);
+        return false;
+    }
+    const int count = (int)cnt;
+    const DWORD tStart = GetTickCount();
 
     names.reserve(count);
     if (pts) pts->reserve(count);
+    bool ok = true;
     for (int i = 0; i < count; ++i) {
+        if ((DWORD)(GetTickCount() - tStart) > (DWORD)160) { ok = false; break; }   // 总预算：不拖住主线程
         LVITEMW li; ZeroMemory(&li, sizeof(li));
         li.mask = LVIF_TEXT; li.iItem = i; li.iSubItem = 0;
         li.pszText = (LPWSTR)(remote + offText);
         li.cchTextMax = 260;
         WriteProcessMemory(hp, remote, &li, sizeof(li), nullptr);
         wchar_t name[260] = {};
-        const LRESULT tlen = SendMessageW(lv, LVM_GETITEMTEXTW, (WPARAM)i, (LPARAM)remote);
+        const LRESULT tlen = LvSendTimeout(lv, LVM_GETITEMTEXTW, (WPARAM)i, (LPARAM)remote, 40);
         if (tlen > 0) ReadProcessMemory(hp, remote + offText, name, kTextBytes, nullptr);
         names.push_back(name);
         POINT pt = { -9999, -9999 };
-        SendMessageW(lv, LVM_GETITEMPOSITION, (WPARAM)i, (LPARAM)(remote + offPt));
+        const LRESULT pr = LvSendTimeout(lv, LVM_GETITEMPOSITION, (WPARAM)i, (LPARAM)(remote + offPt), 40);
+        if (pr != TRUE) { ok = false; break; }
         ReadProcessMemory(hp, remote + offPt, &pt, sizeof(pt), nullptr);
         if (pts) {
             POINT sp = { origin.x + pt.x, origin.y + pt.y };
@@ -8153,6 +8198,7 @@ static bool LvReadItems(std::vector<std::wstring>& names, std::vector<POINT>* pt
     }
     VirtualFreeEx(hp, remote, 0, MEM_RELEASE);
     CloseHandle(hp);
+    if (!ok) { names.clear(); if (pts) pts->clear(); return false; }   // 半截数据不可用
     return true;
 }
 
