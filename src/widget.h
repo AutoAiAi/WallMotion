@@ -22,4 +22,7 @@ bool IsEnabled(int id);
 void SetEnabled(int id, bool on);
 inline void Toggle(int id) { SetEnabled(id, !IsEnabled(id)); }
 
+// 新建一个便签（编号顺延，内容存到 note2.txt / note3.txt ...）
+void AddNote();
+
 } // namespace widgets

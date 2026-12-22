@@ -535,7 +535,7 @@ enum {
     IDM_PORTAL = 1040, IDM_RULE = 1041, IDM_HIDE_ICONS = 1042, IDM_RULE_MGR = 1043,
     IDM_WP_GALLERY = 1044, IDM_SEARCHBOX_BIGGER = 1045, IDM_SEARCHBOX_SMALLER = 1046,
     IDM_PET_START = 1047, IDM_PET_EXIT = 1048, IDM_TRANSFER = 1049,
-    IDM_WIDGET_WEATHER = 1050, IDM_WIDGET_CALENDAR = 1051, IDM_WIDGET_CALC = 1052, IDM_WIDGET_NOTE = 1053
+    IDM_WIDGET_WEATHER = 1050, IDM_WIDGET_CALENDAR = 1051, IDM_WIDGET_CALC = 1052, IDM_WIDGET_NOTE = 1053, IDM_WIDGET_NEWNOTE = 1054
 };
 
 static HICON CreateFishIcon(int S)
@@ -1999,6 +1999,7 @@ static HMENU BuildTrayMenu()
                 IDM_WIDGET_CALC, L"计算器");
     AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kNote) ? MF_CHECKED : 0),
                 IDM_WIDGET_NOTE, L"便签");
+    AppendMenuW(widgetMenu, MF_STRING, IDM_WIDGET_NEWNOTE, L"新建便签");
     AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)widgetMenu, L"小组件");
 
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
@@ -5182,6 +5183,7 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_WIDGET_CALENDAR: widgets::Toggle(widgets::kCalendar); break;
         case IDM_WIDGET_CALC:     widgets::Toggle(widgets::kCalculator); break;
         case IDM_WIDGET_NOTE:     widgets::Toggle(widgets::kNote); break;
+        case IDM_WIDGET_NEWNOTE:  widgets::AddNote(); break;
         case IDM_WP_VIDEO:
             if (g_videoScene) {
                 if (g.sceneIndex == 2 && g_videoScene->IsOpen()) break;
