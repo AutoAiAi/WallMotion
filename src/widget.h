@@ -1,0 +1,24 @@
+// widget.h —— 桌面小组件（天气 / 日历 / 计算器）
+// 由主程序托盘菜单「桌面宠物 ▸」下方的「小组件 ▸」分类开关；每个小组件是一个独立的无边框桌面弹窗。
+#pragma once
+
+#include <windows.h>
+#include <string>
+
+namespace widgets {
+
+enum WidgetId {
+    kWeather  = 0,
+    kCalendar = 1,
+    kCalculator = 2,
+};
+
+// 在主线程调用：注册窗口类、初始化 GDI+、读取 widgets.ini 并恢复上次开启的小组件
+void Init(HINSTANCE inst, const std::wstring& cfgDir);
+void Shutdown();
+
+bool IsEnabled(int id);
+void SetEnabled(int id, bool on);
+inline void Toggle(int id) { SetEnabled(id, !IsEnabled(id)); }
+
+} // namespace widgets

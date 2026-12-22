@@ -1,4 +1,4 @@
-﻿# build.ps1 —— 一键编译（需要 MSYS2 MinGW64 的 g++）
+# build.ps1 —— 一键编译（需要 MSYS2 MinGW64 的 g++）
 # 说明：gcc 在 Windows 下对非 ASCII 输出路径支持不佳，先编到临时 ASCII 目录再拷回。
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -28,7 +28,8 @@ $srcs = @(
   "$root\src\update.cpp",
   "$root\src\kantu.cpp",
   "$root\src\pet.cpp",
-  "$root\src\transfer.cpp"
+  "$root\src\transfer.cpp",
+  "$root\src\widget.cpp"
 )
 $libs = @("-ld3d11","-ldxgi","-ldcomp","-ld3dcompiler","-lshell32","-luser32","-lgdi32","-lole32","-luuid","-lshlwapi","-luxtheme","-lcomctl32","-lcomdlg32","-loleaut32","-lwindowscodecs","-lmfplat","-lmfreadwrite","-lmfuuid","-lpropsys","-lwininet","-lmsimg32","-lgdiplus","-lws2_32","-liphlpapi")
 $common = @("-std=c++17","-O2","-municode","-DNOMINMAX","-Wall","-Wno-unused-variable","-I","$root\src")

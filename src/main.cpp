@@ -56,6 +56,7 @@
 #include "kantu.h"
 #include "pet.h"
 #include "transfer.h"
+#include "widget.h"
 
 static const wchar_t* kClassName  = L"DynamicWallpaperWnd";
 static const wchar_t* kTrayClass  = L"DynamicWallpaperTray";
@@ -533,7 +534,8 @@ enum {
     IDM_WP_DESKTOP = 1029, IDM_AUTOSTART = 1037, IDM_TASKBAR_KEEP = 1038, IDM_ABOUT = 1039,
     IDM_PORTAL = 1040, IDM_RULE = 1041, IDM_HIDE_ICONS = 1042, IDM_RULE_MGR = 1043,
     IDM_WP_GALLERY = 1044, IDM_SEARCHBOX_BIGGER = 1045, IDM_SEARCHBOX_SMALLER = 1046,
-    IDM_PET_START = 1047, IDM_PET_EXIT = 1048, IDM_TRANSFER = 1049
+    IDM_PET_START = 1047, IDM_PET_EXIT = 1048, IDM_TRANSFER = 1049,
+    IDM_WIDGET_WEATHER = 1050, IDM_WIDGET_CALENDAR = 1051, IDM_WIDGET_CALC = 1052
 };
 
 static HICON CreateFishIcon(int S)
@@ -1986,6 +1988,16 @@ static HMENU BuildTrayMenu()
                 petRunning ? L"桌面宠物运行中（点击前置）" : L"启动桌面宠物");
     AppendMenuW(petMenu, MF_STRING, IDM_PET_EXIT, L"退出桌面宠物");
     AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)petMenu, L"桌面宠物");
+
+    // 小组件分类（放在「桌面宠物」下面）：天气 / 日历 / 计算器，勾选即开关
+    HMENU widgetMenu = CreatePopupMenu();
+    AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kWeather) ? MF_CHECKED : 0),
+                IDM_WIDGET_WEATHER, L"天气");
+    AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kCalendar) ? MF_CHECKED : 0),
+                IDM_WIDGET_CALENDAR, L"日历");
+    AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kCalculator) ? MF_CHECKED : 0),
+                IDM_WIDGET_CALC, L"计算器");
+    AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)widgetMenu, L"小组件");
 
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     // 两个主选项：点一下整套界面（图标布局 / Dock / 菜单栏 / 任务栏 / 默认壁纸）一次到位
@@ -5164,6 +5176,9 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_SEARCHBOX_SMALLER: g.icons.NudgeSearchBoxSize(-32.0f, -4.0f); break;
         case IDM_PET_START:    StartDesktopPet(); break;
         case IDM_PET_EXIT:     StopDesktopPet(); break;
+        case IDM_WIDGET_WEATHER:  widgets::Toggle(widgets::kWeather); break;
+        case IDM_WIDGET_CALENDAR: widgets::Toggle(widgets::kCalendar); break;
+        case IDM_WIDGET_CALC:     widgets::Toggle(widgets::kCalculator); break;
         case IDM_WP_VIDEO:
             if (g_videoScene) {
                 if (g.sceneIndex == 2 && g_videoScene->IsOpen()) break;
@@ -8660,6 +8675,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     dwsearch::EnsureIndex();                                 // 开机就在后台把索引备好（有缓存则秒开）
     // 内置桌面宠物：随主程序一起启动；在「桌面宠物 ▸ 退出桌面宠物」关掉后，下次启动不再自动带出
     if (pet::Enabled()) LogA(pet::Start() ? "pet ok" : "pet start FAILED");
+    {
+        std::wstring wdir = g.cfgPath;
+        size_t sl = wdir.find_last_of(L"\\/");
+        if (sl != std::wstring::npos) wdir.resize(sl);
+        widgets::Init(inst, wdir);
+        LogA("widgets init ok");
+    }
     LogA("ready");
 
     LARGE_INTEGER freq, prev;
@@ -8897,6 +8919,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     }
 
     SaveConfig(g.cfgPath, g.cfg);
+    widgets::Shutdown();
     pet::Stop();
     ShutdownTray();
     macbar::Shutdown();
