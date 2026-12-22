@@ -30,7 +30,7 @@ const UINT_PTR kTimerClock = 2;
 const UINT_PTR kTimerSpin = 3;
 const UINT_PTR kTimerSave = 4;
 const int kNoteEditId = 101;
-const float kRadius = 18.0f;
+const float kRadius = 8.0f;  // 与 Win11 DWM 圆角一致，避免亚克力底在四角露出方角
 const float kPi = 3.14159265f;
 
 struct WeatherData {
@@ -175,20 +175,60 @@ float MeasureW(Graphics& g, const std::wstring& s, float px, int style) {
     return out.Width;
 }
 
-// 深色玻璃卡片底：对角渐变 + 角落柔光 + 细白描边
+// 白色毛玻璃卡片底：乳白半透明底（透出 DWM 模糊）+ 斜向高光 + 淡彩柔光 + 玻璃描边
 void DrawCardBase(Graphics& g, int w, int h, const Color& top, const Color& bot, const Color& accent) {
-    LinearGradientBrush lg(PointF(0, 0), PointF((float)w, (float)h), top, bot);
+    LinearGradientBrush lg(PointF(0, 0), PointF((float)w, (float)h),
+                           Color(210, top.GetR(), top.GetG(), top.GetB()),
+                           Color(156, bot.GetR(), bot.GetG(), bot.GetB()));
     g.FillRectangle(&lg, 0, 0, w, h);
-    DrawGlow(g, (float)w - 24.0f, -14.0f, (float)w * 0.62f, Color(74, accent.GetR(), accent.GetG(), accent.GetB()));
-    DrawGlow(g, -20.0f, (float)h + 10.0f, (float)w * 0.50f, Color(34, accent.GetR(), accent.GetG(), accent.GetB()));
+    // 玻璃斜向反光（左上更亮）
+    LinearGradientBrush sheen(PointF(0, 0), PointF((float)w, (float)h),
+                              Color(126, 255, 255, 255), Color(8, 255, 255, 255));
+    g.FillRectangle(&sheen, 0, 0, w, h);
+    DrawGlow(g, (float)w - 20.0f, -16.0f, (float)w * 0.66f, Color(70, accent.GetR(), accent.GetG(), accent.GetB()));
+    DrawGlow(g, -16.0f, (float)h + 14.0f, (float)w * 0.55f, Color(48, accent.GetR(), accent.GetG(), accent.GetB()));
+    // 外圈淡灰蓝描边（白卡边缘更立体）+ 内侧白色玻璃高光
     GraphicsPath path;
     RoundPath(path, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, kRadius);
-    Pen pen(Color(56, 255, 255, 255), 1.0f);
+    Pen pen(Color(86, 48, 62, 96), 1.0f);
     g.DrawPath(&pen, &path);
+    GraphicsPath inner;
+    RoundPath(inner, 1.5f, 1.5f, (float)w - 3.0f, (float)h - 3.0f, kRadius - 1.0f);
+    Pen pen2(Color(190, 255, 255, 255), 1.0f);
+    g.DrawPath(&pen2, &inner);
+}
+
+// Win10/11 无边框窗口的亚克力模糊（DWM Acrylic blur behind）
+typedef BOOL (WINAPI *SetWindowCompositionAttributeFn)(HWND, void*);
+struct WmAccentPolicy { DWORD AccentState; DWORD AccentFlags; DWORD GradientColor; DWORD AnimationId; };
+struct WmCompData { DWORD Attrib; PVOID pvData; SIZE_T cbData; };
+
+void ApplyGlass(HWND h) {
+    HMODULE mod = GetModuleHandleW(L"user32.dll");
+    if (!mod) return;
+    auto fn = (SetWindowCompositionAttributeFn)GetProcAddress(mod, "SetWindowCompositionAttribute");
+    if (!fn) return;
+    WmAccentPolicy ap = {};
+    ap.AccentState = 4;              // ACCENT_ENABLE_ACRYLICBLURBEHIND
+    ap.AccentFlags = 2;
+    ap.GradientColor = 0x66FFF8F0;   // ABGR: 乳白浅着色（alpha 0x66），模糊后的壁纸泛白
+    ap.AnimationId = 0;
+    WmCompData data = {19 /* WCA_ACCENT_POLICY */, &ap, sizeof(ap)};
+    fn(h, &data);
+    // Win11：让 DWM 给窗口本身加圆角，亚克力底也随之裁成圆角
+    HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+    if (dwm) {
+        typedef HRESULT (WINAPI *DwmSetWindowAttributeFn)(HWND, DWORD, LPCVOID, DWORD);
+        auto setAttr = (DwmSetWindowAttributeFn)GetProcAddress(dwm, "DwmSetWindowAttribute");
+        if (setAttr) {
+            DWORD pref = 2; // DWMWCP_ROUND
+            setAttr(h, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &pref, sizeof(pref));
+        }
+    }
 }
 
 void Separator(Graphics& g, float x1, float x2, float y) {
-    Pen pen(Color(24, 255, 255, 255), 1.0f);
+    Pen pen(Color(36, 52, 66, 104), 1.0f);
     g.DrawLine(&pen, x1, y, x2, y);
 }
 
@@ -209,6 +249,8 @@ void DrawSun(Graphics& g, float cx, float cy, float r) {
 }
 
 void DrawCloud(Graphics& g, float cx, float cy, float w, float h, const Color& top, const Color& bot) {
+    // 白卡上的云朵：垫一层淡蓝柔光让白边显出来
+    DrawGlow(g, cx, cy, w * 0.82f, Color(82, 86, 126, 206));
     LinearGradientBrush br(PointF(cx, cy - h * 0.55f), PointF(cx, cy + h * 0.55f), top, bot);
     const float bh = h * 0.46f;
     const float baseY = cy + h * 0.04f;
@@ -221,8 +263,8 @@ void DrawCloud(Graphics& g, float cx, float cy, float w, float h, const Color& t
 }
 
 void DrawWeatherIcon(Graphics& g, float cx, float cy, float sz, int code) {
-    const Color cTop(255, 248, 252, 255);
-    const Color cBot(243, 188, 212, 246);
+    const Color cTop(255, 255, 255, 255);
+    const Color cBot(255, 182, 204, 240);
     if (code == 0) {
         DrawSun(g, cx, cy, sz * 0.34f);
         return;
@@ -241,14 +283,14 @@ void DrawWeatherIcon(Graphics& g, float cx, float cy, float sz, int code) {
         DrawCloud(g, cx - sz * 0.08f, ccy - sz * 0.06f, sz * 0.70f, sz * 0.50f, cTop, cBot);
     } else if (overcast) {
         DrawCloud(g, cx + sz * 0.12f, cy - sz * 0.12f, sz * 0.60f, sz * 0.43f,
-                  Color(220, 216, 228, 250), Color(190, 198, 222, 246));
+                  Color(248, 250, 255, 255), Color(172, 196, 236, 250));
         DrawCloud(g, cx - sz * 0.06f, ccy + sz * 0.02f, sz * 0.78f, sz * 0.55f, cTop, cBot);
     } else {
         DrawCloud(g, cx, ccy, sz * 0.82f, sz * 0.56f, cTop, cBot);
     }
 
     if (rain) {
-        Pen rp(Color(235, 122, 200, 255), 2.2f);
+        Pen rp(Color(235, 48, 128, 246), 2.2f);
         rp.SetStartCap(LineCapRound);
         rp.SetEndCap(LineCapRound);
         for (int i = -1; i <= 1; ++i) {
@@ -258,13 +300,13 @@ void DrawWeatherIcon(Graphics& g, float cx, float cy, float sz, int code) {
         }
     }
     if (snow) {
-        SolidBrush sb(Color(240, 224, 242, 255));
+        SolidBrush sb(Color(240, 96, 146, 238));
         for (int i = -1; i <= 1; ++i) {
             g.FillEllipse(&sb, cx + i * sz * 0.20f - 2.8f, cy + sz * 0.30f, 5.6f, 5.6f);
         }
     }
     if (fog) {
-        Pen fp(Color(150, 226, 236, 250), 2.2f);
+        Pen fp(Color(150, 86, 112, 174), 2.2f);
         fp.SetStartCap(LineCapRound);
         fp.SetEndCap(LineCapRound);
         for (int i = 0; i < 4; ++i) {
@@ -278,7 +320,7 @@ void DrawWeatherIcon(Graphics& g, float cx, float cy, float sz, int code) {
         float px[6] = {0.10f, -0.08f, 0.02f, -0.05f, 0.14f, 0.03f};
         float py[6] = {0.16f, 0.38f, 0.38f, 0.58f, 0.30f, 0.30f};
         for (int i = 0; i < 6; ++i) pts[i] = PointF(cx + px[i] * sz, cy + py[i] * sz);
-        SolidBrush bolt(Color(255, 255, 212, 96));
+        SolidBrush bolt(Color(255, 240, 160, 36));
         g.FillPolygon(&bolt, pts, 6);
     }
 }
@@ -490,59 +532,59 @@ void DrawRefreshGlyph(Graphics& g, float cx, float cy, float r, float startDeg, 
 
 void PaintWeather(Graphics& g, St& s) {
     const int w = s.w, h = s.h;
-    const Color acc(130, 190, 255, 255);        // 文字强调
-    const Color accGlow(255, 96, 170, 255);     // 背景柔光
-    DrawCardBase(g, w, h, Color(255, 34, 62, 112), Color(255, 13, 20, 38), accGlow);
+    const Color acc(235, 42, 112, 232);         // 蓝色强调
+    const Color accGlow(255, 92, 160, 250);     // 背景柔光
+    DrawCardBase(g, w, h, Color(255, 255, 255, 255), Color(255, 224, 236, 255), accGlow);
 
     // 标题
     FillCircle(g, 22.0f, 27.0f, 3.0f, acc);
-    TextIn(g, L"天气", RectF(31, 15, 90, 24), 13.0f, Color(220, 190, 222, 252), 0, 0, 0);
+    TextIn(g, L"天气", RectF(31, 15, 90, 24), 13.0f, Color(225, 48, 96, 204), 0, 0, 0);
 
     // 刷新按钮（圆形，抓取中旋转）
     {
         const float cx = (float)w - 30.0f, cy = 27.0f, r = 15.0f;
         bool hot = s.hotKey == 0, pr = s.pressKey == 0;
-        if (s.wFetching) FillCircle(g, cx, cy, r, Color(255, 255, 255, 22));
-        else if (pr) FillCircle(g, cx, cy, r, Color(70, 255, 255, 255));
-        else if (hot) FillCircle(g, cx, cy, r, Color(34, 255, 255, 255));
-        else FillCircle(g, cx, cy, r, Color(16, 255, 255, 255));
-        Pen ring(Color(62, 255, 255, 255), 1.0f);
+        if (s.wFetching) FillCircle(g, cx, cy, r, Color(150, 255, 255, 255));
+        else if (pr) FillCircle(g, cx, cy, r, Color(130, 196, 210, 242));
+        else if (hot) FillCircle(g, cx, cy, r, Color(215, 255, 255, 255));
+        else FillCircle(g, cx, cy, r, Color(120, 255, 255, 255));
+        Pen ring(Color(90, 60, 80, 128), 1.0f);
         g.DrawEllipse(&ring, cx - r + 0.5f, cy - r + 0.5f, r * 2.0f - 1.0f, r * 2.0f - 1.0f);
         float ang = s.wFetching ? (float)((GetTickCount() / 3u) % 360u) : 0.0f;
-        DrawRefreshGlyph(g, cx, cy, 5.6f, ang, Color(235, 236, 244, 255));
+        DrawRefreshGlyph(g, cx, cy, 5.6f, ang, Color(255, 48, 68, 108));
     }
 
     std::wstring city = (s.wHave && !s.wd.city.empty()) ? s.wd.city : L"当前位置";
     if (!s.wHave) {
-        TextIn(g, city, RectF(20, 46, 180, 24), 16.0f, Color(255, 240, 246, 255), 1, 0, 0);
+        TextIn(g, city, RectF(20, 46, 180, 24), 16.0f, Color(255, 26, 34, 54), 1, 0, 0);
         std::wstring msg = s.wFetching ? L"正在获取天气…"
                           : (s.wErr.empty() ? L"点击右上角按钮刷新天气" : s.wErr);
-        TextIn(g, msg, RectF(20, 82, (float)w - 40.0f, 30.0f), 14.0f, Color(205, 200, 222, 240), 0, 0, 1);
+        TextIn(g, msg, RectF(20, 82, (float)w - 40.0f, 30.0f), 14.0f, Color(220, 66, 82, 116), 0, 0, 1);
         TextIn(g, L"自动定位 · 数据来自 Open-Meteo", RectF(20, (float)h - 30.0f, (float)w - 40.0f, 18.0f),
-               11.5f, Color(130, 158, 186, 214), 0, 0, 0);
+               11.5f, Color(190, 96, 110, 140), 0, 0, 0);
         return;
     }
 
     // 城市
-    TextIn(g, city, RectF(20, 39, 180, 22), 15.0f, Color(255, 240, 246, 255), 1, 0, 0);
+    TextIn(g, city, RectF(20, 39, 180, 22), 15.0f, Color(255, 28, 36, 58), 1, 0, 0);
 
     // 大号温度 + 度符号
     wchar_t tb[32];
     swprintf(tb, 32, L"%.0f", s.wd.temp);
     std::wstring tempStr = tb;
-    TextIn(g, tempStr, RectF(20, 54, 180, 62), 54.0f, Color(255, 255, 255, 255), 1, 0, 1);
+    TextIn(g, tempStr, RectF(20, 54, 180, 62), 54.0f, Color(255, 22, 30, 52), 1, 0, 1);
     float tw = MeasureW(g, tempStr, 54.0f, 1);
-    TextIn(g, L"°", RectF(20.0f + tw - 21.0f, 52, 40, 34), 26.0f, Color(215, 224, 242, 255), 0, 0, 0);
+    TextIn(g, L"°", RectF(20.0f + tw - 21.0f, 52, 40, 34), 26.0f, Color(220, 62, 78, 110), 0, 0, 0);
 
     // 天气状况 · 体感
     std::wstring cond = WeatherDesc(s.wd.code);
-    TextIn(g, cond, RectF(20, 118, 100, 22), 14.0f, Color(255, 232, 240, 252), 1, 0, 0);
+    TextIn(g, cond, RectF(20, 118, 100, 22), 14.0f, Color(255, 28, 36, 58), 1, 0, 0);
     float cw = MeasureW(g, cond, 14.0f, 1);
     if (s.wd.hasFeels) {
         wchar_t fb[48];
         swprintf(fb, 48, L"体感 %.0f°", s.wd.feels);
         TextIn(g, L"  ·  " + std::wstring(fb), RectF(20.0f + cw - 6.0f, 118, 160, 22), 13.0f,
-               Color(180, 190, 212, 238), 0, 0, 0);
+               Color(215, 72, 88, 122), 0, 0, 0);
     }
 
     // 天气图标
@@ -553,10 +595,10 @@ void PaintWeather(Graphics& g, St& s) {
         const float margin = 16.0f, gap = 8.0f, ty = (float)h - 37.0f, th = 27.0f;
         const float tw2 = ((float)w - margin * 2.0f - gap) * 0.5f;
         auto tile = [&](float x, const wchar_t* label, const std::wstring& val) {
-            FillRound(g, x, ty, tw2, th, 10.0f, Color(24, 255, 255, 255));
-            StrokeRound(g, x + 0.5f, ty + 0.5f, tw2 - 1.0f, th - 1.0f, 10.0f, Color(26, 255, 255, 255));
-            TextIn(g, label, RectF(x + 11.0f, ty - 1.0f, 40.0f, th), 11.5f, Color(160, 176, 202, 224), 0, 0, 1);
-            TextIn(g, val, RectF(x + tw2 - 86.0f, ty - 1.0f, 75.0f, th), 12.0f, Color(240, 244, 252, 255), 1, 2, 1);
+            FillRound(g, x, ty, tw2, th, 10.0f, Color(120, 255, 255, 255));
+            StrokeRound(g, x + 0.5f, ty + 0.5f, tw2 - 1.0f, th - 1.0f, 10.0f, Color(46, 60, 78, 104));
+            TextIn(g, label, RectF(x + 11.0f, ty - 1.0f, 40.0f, th), 11.5f, Color(200, 86, 100, 128), 0, 0, 1);
+            TextIn(g, val, RectF(x + tw2 - 86.0f, ty - 1.0f, 75.0f, th), 12.0f, Color(255, 30, 38, 62), 1, 2, 1);
         };
         wchar_t hb[32], wb[32];
         swprintf(hb, 32, L"%d%%", s.wd.hum);
@@ -600,32 +642,34 @@ void CalendarInitMonth(St& s) {
 
 void PaintCalendar(Graphics& g, St& s) {
     const int w = s.w, h = s.h;
-    const Color accGlow(255, 172, 132, 255);
-    DrawCardBase(g, w, h, Color(255, 46, 38, 84), Color(255, 16, 14, 32), accGlow);
+    const Color accGlow(255, 150, 112, 250);
+    DrawCardBase(g, w, h, Color(255, 255, 255, 255), Color(255, 236, 228, 255), accGlow);
 
     // 月份 + 年份
     wchar_t mb[32];
     swprintf(mb, 32, L"%d年%d月", s.calY, s.calM);
-    TextIn(g, mb, RectF(20, 9, 140, 32), 19.0f, Color(255, 245, 244, 255), 1, 0, 1);
+    TextIn(g, mb, RectF(20, 9, 140, 32), 19.0f, Color(255, 30, 28, 58), 1, 0, 1);
 
     // 「今天」按钮
     {
         float x = (float)w - 150.0f, y = 13.0f, bw = 48.0f, bh = 26.0f;
         bool hot = s.hotKey == 2, pr = s.pressKey == 2;
-        if (pr) FillRound(g, x, y, bw, bh, 13.0f, Color(105, 255, 255, 255));
-        else if (hot) FillRound(g, x, y, bw, bh, 13.0f, Color(48, 255, 255, 255));
-        StrokeRound(g, x + 0.5f, y + 0.5f, bw - 1.0f, bh - 1.0f, 13.0f, Color(58, 255, 255, 255));
-        TextIn(g, L"今天", RectF(x, y - 1.0f, bw, bh), 12.5f, Color(238, 242, 250, 254), 0, 1, 1);
+        if (pr) FillRound(g, x, y, bw, bh, 13.0f, Color(160, 204, 212, 242));
+        else if (hot) FillRound(g, x, y, bw, bh, 13.0f, Color(215, 255, 255, 255));
+        else FillRound(g, x, y, bw, bh, 13.0f, Color(120, 255, 255, 255));
+        StrokeRound(g, x + 0.5f, y + 0.5f, bw - 1.0f, bh - 1.0f, 13.0f, Color(84, 56, 74, 118));
+        TextIn(g, L"今天", RectF(x, y - 1.0f, bw, bh), 12.5f, Color(255, 34, 40, 66), 0, 1, 1);
     }
 
     auto navBtn = [&](float cx, float cy, int key, bool right) {
         const float r = 13.0f;
         bool hot = s.hotKey == key, pr = s.pressKey == key;
-        if (pr) FillCircle(g, cx, cy, r, Color(105, 255, 255, 255));
-        else if (hot) FillCircle(g, cx, cy, r, Color(46, 255, 255, 255));
-        Pen ring(Color(52, 255, 255, 255), 1.0f);
+        if (pr) FillCircle(g, cx, cy, r, Color(160, 204, 212, 242));
+        else if (hot) FillCircle(g, cx, cy, r, Color(215, 255, 255, 255));
+        else FillCircle(g, cx, cy, r, Color(120, 255, 255, 255));
+        Pen ring(Color(88, 56, 74, 122), 1.0f);
         g.DrawEllipse(&ring, cx - r + 0.5f, cy - r + 0.5f, r * 2.0f - 1.0f, r * 2.0f - 1.0f);
-        Pen pen(Color(238, 242, 250, 254), 1.7f);
+        Pen pen(Color(255, 52, 64, 100), 1.7f);
         pen.SetStartCap(LineCapRound);
         pen.SetEndCap(LineCapRound);
         float dx = right ? 2.6f : -2.6f;
@@ -644,7 +688,7 @@ void PaintCalendar(Graphics& g, St& s) {
     for (int col = 0; col < 7; ++col) {
         float cx = margin + col * cw + cw * 0.5f;
         TextIn(g, kWd[col], RectF(cx - cw * 0.5f, 52.0f, cw, 20.0f), 12.0f,
-               col >= 5 ? Color(205, 242, 168, 188) : Color(160, 166, 194, 212), 0, 1, 1);
+               col >= 5 ? Color(220, 208, 78, 128) : Color(190, 92, 104, 136), 0, 1, 1);
     }
 
     // 日期网格
@@ -663,11 +707,11 @@ void PaintCalendar(Graphics& g, St& s) {
         float cy = gy + row * rh + rh * 0.5f;
         bool today = thisMonth && lt.wDay == d;
         if (today) {
-            FillCircle(g, cx, cy, 19.0f, Color(44, 128, 160, 255));
-            FillCircleGrad(g, cx, cy, 15.0f, Color(255, 132, 160, 255), Color(255, 86, 110, 238));
+            FillCircle(g, cx, cy, 19.0f, Color(58, 112, 138, 255));
+            FillCircleGrad(g, cx, cy, 15.0f, Color(255, 128, 152, 255), Color(255, 84, 108, 246));
         }
         Color tc = today ? Color(255, 255, 255, 255)
-                         : (col >= 5 ? Color(228, 240, 172, 166) : Color(255, 228, 232, 246));
+                         : (col >= 5 ? Color(230, 206, 78, 128) : Color(255, 34, 40, 64));
         wchar_t db[8];
         swprintf(db, 8, L"%d", d);
         TextIn(g, db, RectF(cx - 20.0f, cy - 12.0f, 40.0f, 24.0f), 14.0f, tc, today ? 1 : 0, 1, 1);
@@ -676,9 +720,9 @@ void PaintCalendar(Graphics& g, St& s) {
     // 底部：今天日期
     Separator(g, 18.0f, (float)w - 18.0f, 282.5f);
     static const wchar_t* kWdFull[7] = {L"周一", L"周二", L"周三", L"周四", L"周五", L"周六", L"周日"};
-    wchar_t fb[64];
-    swprintf(fb, 64, L"今天 · %d月%d日 · %s", lt.wMonth, lt.wDay, kWdFull[(lt.wDayOfWeek + 6) % 7]);
-    TextIn(g, fb, RectF(20, 286, (float)w - 40.0f, 20.0f), 12.0f, Color(186, 182, 214, 232), 0, 0, 0);
+    std::wstring fb = L"今天 · " + std::to_wstring(lt.wMonth) + L"月" + std::to_wstring(lt.wDay) +
+                      L"日 · " + kWdFull[(lt.wDayOfWeek + 6) % 7];
+    TextIn(g, fb, RectF(20, 286, (float)w - 40.0f, 20.0f), 12.0f, Color(196, 88, 102, 128), 0, 0, 0);
 }
 
 // ---------------------------------------------------------------- 计算器
@@ -813,25 +857,25 @@ void CalcFeed(St& s, const std::wstring& tok) {
 
 void PaintCalc(Graphics& g, St& s) {
     const int w = s.w, h = s.h;
-    const Color accGlow(255, 104, 156, 255);
-    DrawCardBase(g, w, h, Color(255, 30, 36, 54), Color(255, 11, 13, 20), accGlow);
+    const Color accGlow(255, 140, 170, 250);
+    DrawCardBase(g, w, h, Color(255, 255, 255, 255), Color(255, 236, 242, 255), accGlow);
 
     // 标题
-    TextIn(g, L"计算器", RectF(19, 12, 100, 20), 12.5f, Color(158, 164, 190, 210), 0, 0, 0);
+    TextIn(g, L"计算器", RectF(19, 12, 100, 20), 12.5f, Color(215, 70, 84, 126), 0, 0, 0);
 
-    // 显示屏内嵌面板
+    // 显示屏内嵌面板（浅色玻璃）
     {
         const float px = 13.0f, py = 36.0f, pw = (float)w - 26.0f, ph = 66.0f;
-        FillRoundGrad(g, px, py, pw, ph, 14.0f, Color(88, 2, 4, 12), Color(64, 6, 10, 22));
-        StrokeRound(g, px + 0.5f, py + 0.5f, pw - 1.0f, ph - 1.0f, 14.0f, Color(30, 255, 255, 255));
+        FillRoundGrad(g, px, py, pw, ph, 14.0f, Color(175, 246, 250, 255), Color(125, 228, 236, 250));
+        StrokeRound(g, px + 0.5f, py + 0.5f, pw - 1.0f, ph - 1.0f, 14.0f, Color(80, 64, 82, 120));
 
         // 小号预览 / 错误
         if (s.calcErr) {
             TextIn(g, L"表达式错误", RectF(px + 12.0f, py + 7.0f, pw - 24.0f, 18.0f), 12.0f,
-                   Color(255, 244, 128, 128), 0, 2, 0);
+                   Color(255, 216, 64, 78), 0, 2, 0);
         } else if (!s.result.empty()) {
             TextIn(g, L"= " + s.result, RectF(px + 12.0f, py + 7.0f, pw - 24.0f, 18.0f), 12.5f,
-                   Color(215, 150, 188, 255), 0, 2, 0);
+                   Color(225, 64, 114, 226), 0, 2, 0);
         }
 
         // 大号输入/结果
@@ -843,7 +887,7 @@ void PaintCalc(Graphics& g, St& s) {
             big = L"…" + big;
         }
         TextIn(g, big, RectF(px + 12.0f, py + 24.0f, pw - 24.0f, 38.0f), px2,
-               s.expr.empty() ? Color(150, 210, 216, 244) : Color(255, 255, 255, 255), 1, 2, 1);
+               s.expr.empty() ? Color(190, 96, 110, 142) : Color(255, 22, 28, 52), 1, 2, 1);
     }
 
     // 4 x 5 键盘
@@ -859,39 +903,44 @@ void PaintCalc(Graphics& g, St& s) {
             const bool isEq = (lbl == L"=");
             const bool isOp = (c == 3 && r >= 1);
             const bool isFunc = (r == 0);
-            Color txt(255, 242, 246, 254);
+            Color txt(255, 26, 34, 58);
             Color cTop, cBot;
             if (isEq) {
-                DrawGlow(g, x + kw * 0.5f, y + kh * 0.5f, kw * 1.02f, Color(64, 92, 144, 255));
-                if (pr) { cTop = Color(255, 70, 118, 240); cBot = Color(255, 50, 92, 220); }
-                else if (hot) { cTop = Color(255, 128, 178, 255); cBot = Color(255, 86, 134, 252); }
-                else { cTop = Color(255, 112, 164, 255); cBot = Color(255, 76, 124, 248); }
+                DrawGlow(g, x + kw * 0.5f, y + kh * 0.5f, kw * 1.02f, Color(70, 84, 146, 250));
+                if (pr) { cTop = Color(255, 70, 118, 240); cBot = Color(255, 50, 92, 222); }
+                else if (hot) { cTop = Color(255, 132, 180, 255); cBot = Color(255, 90, 140, 252); }
+                else { cTop = Color(255, 112, 164, 255); cBot = Color(255, 78, 126, 248); }
                 txt = Color(255, 255, 255, 255);
             } else if (isOp) {
-                if (pr) { cTop = Color(255, 54, 84, 186); cBot = Color(255, 42, 70, 164); }
-                else if (hot) { cTop = Color(255, 92, 132, 244); cBot = Color(255, 68, 106, 226); }
-                else { cTop = Color(255, 76, 112, 224); cBot = Color(255, 56, 90, 204); }
-                txt = Color(255, 244, 248, 255);
+                if (pr) { cTop = Color(255, 70, 104, 200); cBot = Color(255, 54, 86, 180); }
+                else if (hot) { cTop = Color(255, 108, 148, 252); cBot = Color(255, 82, 120, 238); }
+                else { cTop = Color(255, 86, 122, 234); cBot = Color(255, 66, 100, 214); }
+                txt = Color(255, 255, 255, 255);
             } else if (isFunc) {
                 if (idx == 0) {
-                    if (pr) { cTop = Color(255, 82, 38, 54); cBot = Color(255, 64, 30, 44); }
-                    else if (hot) { cTop = Color(255, 122, 64, 84); cBot = Color(255, 98, 50, 68); }
-                    else { cTop = Color(255, 92, 52, 70); cBot = Color(255, 76, 42, 58); }
-                    txt = Color(255, 255, 204, 210);
+                    // C：淡珊瑚红
+                    if (pr) { cTop = Color(255, 238, 132, 144); cBot = Color(255, 222, 110, 124); }
+                    else if (hot) { cTop = Color(255, 255, 192, 200); cBot = Color(255, 250, 170, 180); }
+                    else { cTop = Color(255, 255, 218, 224); cBot = Color(255, 250, 196, 205); }
+                    txt = Color(255, 198, 52, 66);
                 } else {
-                    if (pr) { cTop = Color(255, 36, 40, 56); cBot = Color(255, 26, 30, 44); }
-                    else if (hot) { cTop = Color(255, 76, 82, 104); cBot = Color(255, 60, 66, 86); }
-                    else { cTop = Color(255, 58, 64, 86); cBot = Color(255, 46, 52, 70); }
+                    // ← ( )
+                    if (pr) { cTop = Color(255, 190, 206, 234); cBot = Color(255, 172, 190, 222); }
+                    else if (hot) { cTop = Color(255, 255, 255, 255); cBot = Color(255, 236, 242, 252); }
+                    else { cTop = Color(255, 246, 248, 254); cBot = Color(255, 228, 235, 248); }
+                    txt = Color(255, 52, 66, 100);
                 }
             } else {
-                if (pr) { cTop = Color(255, 32, 38, 54); cBot = Color(255, 24, 28, 42); }
-                else if (hot) { cTop = Color(255, 68, 76, 100); cBot = Color(255, 54, 62, 84); }
-                else { cTop = Color(255, 48, 55, 76); cBot = Color(255, 38, 44, 62); }
+                if (pr) { cTop = Color(255, 196, 210, 236); cBot = Color(255, 180, 196, 226); }
+                else if (hot) { cTop = Color(255, 255, 255, 255); cBot = Color(255, 240, 244, 252); }
+                else { cTop = Color(255, 250, 251, 255); cBot = Color(255, 232, 238, 250); }
+                txt = Color(255, 26, 34, 58);
             }
             FillRoundGrad(g, x, y, kw, kh, 13.0f, cTop, cBot);
-            // 顶部高光细线
-            StrokeRound(g, x + 0.5f, y + 0.5f, kw - 1.0f, kh - 1.0f, 13.0f,
-                        hot ? Color(72, 255, 255, 255) : Color(34, 255, 255, 255));
+            // 描边：等号键白高光，其它淡灰蓝边
+            Color bd = isEq ? Color(130, 255, 255, 255) : (isOp ? Color(80, 255, 255, 255) : Color(84, 62, 80, 126));
+            if (hot && !isEq && !isOp) bd = Color(110, 70, 90, 140);
+            StrokeRound(g, x + 0.5f, y + 0.5f, kw - 1.0f, kh - 1.0f, 13.0f, bd);
             float fpx = lbl.size() == 1 ? ((isOp || isEq) ? 24.0f : 20.0f) : 17.0f;
             TextIn(g, lbl, RectF(x, y - 1.0f, kw, kh), fpx, txt, (isOp || isEq) ? 1 : 0, 1, 1);
         }
@@ -901,24 +950,23 @@ void PaintCalc(Graphics& g, St& s) {
 // ---------------------------------------------------------------- 便签
 void PaintNote(Graphics& g, St& s) {
     const int w = s.w, h = s.h;
-    const Color accGlow(255, 255, 196, 96);
-    DrawCardBase(g, w, h, Color(255, 44, 40, 54), Color(255, 16, 16, 24), accGlow);
+    const Color accGlow(255, 255, 198, 118);
+    DrawCardBase(g, w, h, Color(255, 255, 255, 255), Color(255, 250, 240, 224), accGlow);
 
-    FillCircle(g, 22.0f, 27.0f, 3.0f, Color(255, 255, 206, 110));
-    TextIn(g, L"便签", RectF(31, 15, 90, 24), 13.0f, Color(248, 236, 212, 252), 0, 0, 0);
+    FillCircle(g, 22.0f, 27.0f, 3.0f, Color(245, 232, 156, 40));
+    TextIn(g, L"便签", RectF(31, 15, 90, 24), 13.0f, Color(225, 72, 62, 38), 0, 0, 0);
 
     // 清空按钮
     bool hot = s.hotKey == 0, pr = s.pressKey == 0;
     if (hot || pr) FillRound(g, (float)w - 58.0f, 13.0f, 42.0f, 24.0f, 12.0f,
-                             pr ? Color(80, 255, 255, 255) : Color(28, 255, 255, 255));
+                             pr ? Color(150, 220, 226, 244) : Color(205, 255, 255, 255));
     TextIn(g, L"清空", RectF((float)w - 58.0f, 12.0f, 42.0f, 24.0f), 12.0f,
-           hot ? Color(255, 255, 190, 140) : Color(165, 198, 188, 182), 0, 1, 1);
+           hot ? Color(255, 216, 70, 82) : Color(205, 106, 100, 104), 0, 1, 1);
 
-    // 输入区底板（子 EDIT 背景色与它一致）
-    FillRound(g, 12.0f, 40.0f, (float)w - 24.0f, (float)h - 52.0f, 12.0f, Color(255, 28, 34, 50));
-    StrokeRound(g, 12.5f, 40.5f, (float)w - 25.0f, (float)h - 53.0f, 12.0f, Color(34, 255, 255, 255));
+    // 输入区底板（子 EDIT 背景色与它一致 RGB(236,240,248)）
+    FillRound(g, 12.0f, 40.0f, (float)w - 24.0f, (float)h - 52.0f, 12.0f, Color(255, 236, 240, 248));
+    StrokeRound(g, 12.5f, 40.5f, (float)w - 25.0f, (float)h - 53.0f, 12.0f, Color(74, 64, 80, 122));
 }
-
 void PaintWidget(Graphics& g, St& s) {
     if (s.id == kWeather) PaintWeather(g, s);
     else if (s.id == kCalendar) PaintCalendar(g, s);
@@ -1121,11 +1169,9 @@ void ShowWidgetMenu(St& s, POINT pt) {
 }
 
 void PaintToWindow(HWND h, St& s) {
-    PAINTSTRUCT ps;
-    HDC dc = BeginPaint(h, &ps);
-    if (!dc) return;
     const int w = s.w, hh = s.h;
-    HDC mem = CreateCompatibleDC(dc);
+    HDC screen = GetDC(nullptr);
+    HDC mem = CreateCompatibleDC(screen);
     BITMAPINFO bi = {};
     bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bi.bmiHeader.biWidth = w;
@@ -1134,7 +1180,7 @@ void PaintToWindow(HWND h, St& s) {
     bi.bmiHeader.biBitCount = 32;
     bi.bmiHeader.biCompression = BI_RGB;
     void* bits = nullptr;
-    HBITMAP bmp = CreateDIBSection(dc, (BITMAPINFO*)&bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HBITMAP bmp = CreateDIBSection(screen, (BITMAPINFO*)&bi, DIB_RGB_COLORS, &bits, nullptr, 0);
     if (bmp && mem) {
         HBITMAP old = (HBITMAP)SelectObject(mem, bmp);
         {
@@ -1142,15 +1188,18 @@ void PaintToWindow(HWND h, St& s) {
             g.SetSmoothingMode(SmoothingModeAntiAlias);
             g.SetTextRenderingHint(TextRenderingHintAntiAlias);
             g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-            g.Clear(Color(255, 20, 24, 36));
+            g.Clear(Color(0, 0, 0, 0));
             PaintWidget(g, s);
         }
-        BitBlt(dc, 0, 0, w, hh, mem, 0, 0, SRCCOPY);
+        POINT ptSrc = {0, 0};
+        SIZE sz = {w, hh};
+        BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        UpdateLayeredWindow(h, screen, nullptr, &sz, mem, &ptSrc, 0, &bf, ULW_ALPHA);
         SelectObject(mem, old);
     }
     if (bmp) DeleteObject(bmp);
     if (mem) DeleteDC(mem);
-    EndPaint(h, &ps);
+    if (screen) ReleaseDC(nullptr, screen);
 }
 
 LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1245,8 +1294,8 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_CTLCOLOREDIT: {
         HDC hdc = (HDC)wp;
-        SetTextColor(hdc, RGB(232, 236, 246));
-        SetBkColor(hdc, RGB(28, 34, 50));
+        SetTextColor(hdc, RGB(32, 38, 56));
+        SetBkColor(hdc, RGB(236, 240, 248));
         return (LRESULT)g_noteBrush;
     }
     case WM_KEYDOWN:
@@ -1297,9 +1346,13 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_EXITSIZEMOVE:
         SavePos(s);
         break;
-    case WM_PAINT:
-        PaintToWindow(h, s);
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        BeginPaint(h, &ps);
+        if (g_gdi) PaintToWindow(h, s);
+        EndPaint(h, &ps);
         return 0;
+    }
     case WM_ERASEBKGND:
         return 1;
     case WM_CLOSE:
@@ -1335,13 +1388,14 @@ void OpenWidget(int id) {
     else if (id == kNote) lstrcpyW(title, L"桌面小组件 · 便签");
     else lstrcpyW(title, L"桌面小组件 · 计算器");
 
-    HWND h = CreateWindowExW(WS_EX_TOOLWINDOW, kClass, title, WS_POPUP | WS_CLIPCHILDREN,
+    HWND h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, kClass, title, WS_POPUP | WS_CLIPCHILDREN,
                              s.x, s.y, s.w, s.h, nullptr, nullptr, g_inst, &s);
     if (!h) return;
     s.hwnd = h;
     s.open = true;
     HRGN rgn = CreateRoundRectRgn(0, 0, s.w + 1, s.h + 1, (int)(kRadius * 2.0f), (int)(kRadius * 2.0f));
     if (rgn) SetWindowRgn(h, rgn, TRUE);
+    ApplyGlass(h);
 
     if (id == kWeather) {
         s.wFetching = false;
@@ -1395,7 +1449,7 @@ void Init(HINSTANCE inst, const std::wstring& cfgDir) {
     if (!dir.empty() && dir.back() != L'\\' && dir.back() != L'/') dir += L'\\';
     g_ini = dir + L"widgets.ini";
     g_notePath = dir + L"note.txt";
-    if (!g_noteBrush) g_noteBrush = CreateSolidBrush(RGB(28, 34, 50));
+    if (!g_noteBrush) g_noteBrush = CreateSolidBrush(RGB(236, 240, 248));
     if (!g_noteFont) g_noteFont = CreateFontW(-20, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                              OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                                              DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
