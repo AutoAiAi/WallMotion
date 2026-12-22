@@ -1,8 +1,8 @@
 # WallMotion · 3A动态桌面
 
-> **Real-time live wallpapers + a cleaner desktop, in one ~1 MB executable.** Every frame is rendered live by your own GPU — no video loops, no bundled media.
+> **Real-time live wallpapers + a cleaner desktop, in one lightweight app.** Every frame is rendered live by your own GPU — no video loops, no bundled media.
 >
-> 动态壁纸 + 桌面整理，两套桌面，一键切换。约 1.1 MB 的单文件 exe，全部画面由你自己的显卡实时渲染。
+> 动态壁纸 + 桌面整理，两套桌面，一键切换。轻量主程序 + 开源桌面整理引擎，全部画面由你自己的显卡实时渲染。
 
 - **Official Website / 官网**：https://autoaiai.com/wallmotion/
 - **Download / 下载**：https://autoaiai.com/wallmotion/3A-WallMotion.exe （Windows x64 · Portable · No account needed / 免安装 · 不绑账号）
@@ -16,7 +16,7 @@
 
 - **Official Website / 官网**：https://autoaiai.com/wallmotion/
 - **Source & Releases / 源码与发布**：https://github.com/AutoAiAi/WallMotion
-- **Current Version / 当前版本**：v1.2.2
+- **Current Version / 当前版本**：v1.3.0
 
 ## 六款动态壁纸，全是实时画的
 
@@ -54,6 +54,7 @@
 
 - **随主程序启动 / 关闭**：主程序带起引擎，退出时按正常流程关闭引擎并恢复图标；不需要单独启动它，也不会额外注册开机启动项或自行升级替换。
 - **新建整理框**：托盘菜单「桌面整理 ▸ 新建整理框（Rust Desktop Icons）」、桌面空白处右键「创建 RDI 区域」，或直接按引擎自己的快捷键；「新建门户整理框…」把任意文件夹映射成实时栅栏。
+- **新文件不乱动桌面**：桌面上新产生的文件 / 图标（含系统图标与整理框）会追加到桌面图标最后一个位置，不会让已有布局立刻重排；退出程序时恢复真实桌面图标可见与原有位置。
 - **引擎设置**：托盘菜单「桌面整理 ▸ Rust Desktop Icons 设置…」打开引擎的设置面板（外观 / 隐私 / 快捷键 / 备份等）。
 - **切回内置整理**：托盘菜单「桌面整理 ▸ 改用内置桌面整理（重启生效）」；之后桌面回归下方「Windows 桌面 · 图标栅栏」那套内置整理，`icons.ini` 里原来的归属和坐标都还在。想再切回来选「启用 Rust Desktop Icons 桌面整理（重启生效）」。
 - **热键归属**：引擎接管时 `Ctrl+Alt+F`（引擎的桌面搜索）与 `Ctrl+Alt+Space`（引擎的速览）由引擎使用；本程序的本地搜索仍可从托盘菜单「桌面整理 ▸ 本地搜索」打开。切回内置整理后恢复为本程序的本地搜索 / 速览热键。

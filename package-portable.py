@@ -12,7 +12,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "1.2.2"
+VERSION = "1.3.0"
 EXE = ROOT / "build" / "3A Wall Motion.exe"
 RDI = ROOT / "build" / "rust-desktop-icons.exe"
 CACHE = ROOT / "build" / "shader_cache"
