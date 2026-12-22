@@ -756,12 +756,15 @@ void DesktopIcons::LoadMap(ID3D11Device* dev)
         const size_t bar2 = rest.find('|');
         const std::wstring group = Utf8ToWide(rest.c_str(), (int)(bar2 == std::string::npos ? rest.size() : bar2));
 
-        // "图标名|@loose|x|y" —— 散放在桌面上的图标
-        if (group == L"@loose") {
+        // "图标名|@loose|x|y" —— 散放在桌面上的图标（用户手工摆放/被整理过，manual）
+        // "图标名|@new|x|y"   —— 新出现在桌面上的图标：自动追加在最后位置、未手工摆放（manual=false，
+        //                        之后用户加规则 / 点整理时仍可被归类）
+        if (group == L"@loose" || group == L"@new") {
             float lx = 0, ly = 0;
             if (bar2 != std::string::npos && sscanf_s(rest.c_str() + bar2 + 1, "%f|%f", &lx, &ly) == 2) {
+                const bool manual = (group == L"@loose");
                 for (auto& it : m_items) {
-                    if (it.name == name) { it.group = -1; it.manual = true; it.x = lx; it.y = ly; it.hasPos = true; break; }
+                    if (it.name == name) { it.group = -1; it.manual = manual; it.x = lx; it.y = ly; it.hasPos = true; break; }
                 }
             }
             continue;
@@ -831,8 +834,9 @@ void DesktopIcons::SaveMap() const
         char nameU[1024] = {}, grpU[256] = {};
         if (it.group < 0) {
             // 散放在桌面上的图标：记录自由坐标
+            // manual → @loose（用户自己放的）；新出现自动追加到末尾的 → @new（保持非 manual）
             WideCharToMultiByte(CP_UTF8, 0, it.name.c_str(), -1, nameU, sizeof(nameU), nullptr, nullptr);
-            fprintf(f, "%s|@loose|%.0f|%.0f\n", nameU, it.x, it.y);
+            fprintf(f, "%s|%s|%.0f|%.0f\n", nameU, it.manual ? "@loose" : "@new", it.x, it.y);
             continue;
         }
         if (it.group >= (int)m_fences.size()) continue;
@@ -1019,17 +1023,43 @@ bool DesktopIcons::RefreshBegin(ID3D11Device* dev, int screenW, int screenH)
         m_sbHint.Build(dev, L"Ctrl+Alt+F", 12, 120, 0, 0.62f, 0.72f, 0.86f, false, false);
     m_lpTextDirty = true;
 
-    AssignByType();
-    LoadMap(dev);
-    ScanPortals();             // 文件夹门户：按配置读入源目录当前内容（归属已加载后才排进去）
-    // 新文件自动归类：icons.ini 里没有记录（manual 仍是 false）的图标就是刚出现在桌面上的，
-    // AssignByType 已按规则/扩展名/文件夹把它归到对应分类框。记下名字交给主循环：
-    // 真桌面模式下立刻 Tidy 把真图标摆进框里，免得归属同步把它当成"拖出框"变成散放。
     m_newAuto.clear();
-    for (const auto& it : m_items)
-        if (!it.manual && !it.portal && it.group >= 0) m_newAuto.push_back(it.name);
-    LayoutFences();
-    if (m_style == 1) ArrangeMacAll();
+    int freshNew = 0;
+    if (firstRun) {
+        // 第一次运行（还没有 icons.ini）：按类型建立默认分类并整体排一次
+        AssignByType();
+        LoadMap(dev);
+        ScanPortals();
+        for (const auto& it : m_items)
+            if (!it.manual && !it.portal && it.group >= 0) m_newAuto.push_back(it.name);
+        LayoutFences();
+        if (m_style == 1) ArrangeMacAll();
+    } else {
+        LoadMap(dev);
+        ScanPortals();             // 文件夹门户：按配置读入源目录当前内容（归属已加载后才排进去）
+        // 桌面上新出现的文件 / 图标（icons.ini 里没有记录、还没有摆放位置的）：
+        // 不再自动归类进框，也不重排整个桌面 —— 统一散放并追加到「桌面图标最后一个」位置。
+        // 其它已有图标保持 icons.ini 里的归属与坐标一动不动（真正按需整理：Organize / 规则编辑 / 手动）。
+        for (auto& it : m_items) {
+            if (it.portal) continue;
+            if (!it.manual) it.group = -1;     // 未记录归属的新图标：保持散放（不自动进框）
+            if (!it.manual && !it.hasPos) {    // 本次新出现、还没位置的：交给 AppendNewLoose 排到末尾
+                ++freshNew;
+                m_newAuto.push_back(it.name);
+            }
+        }
+        // 增量布局：重建各框内容与框内位置，散放图标保留原坐标；新图标在布局末尾追加
+        m_appendNewLayout = true;
+        LayoutFences();
+        m_appendNewLayout = false;
+        if (m_style == 1) ArrangeMacAll();     // macOS 风格仍按右侧成列重排（该风格没有单独位置存储）
+        if (freshNew > 0) {
+            SaveMap();                         // 记下新图标位置（@new），下次同步/重启不重复挪动
+            char b[96];
+            sprintf(b, "desktop: %d new item(s) appended at end, no relayout", freshNew);
+            Dbg(b);
+        }
+    }
     m_deskSig = CalcDeskSig();
     return !m_items.empty();
 }
@@ -2107,8 +2137,91 @@ void DesktopIcons::LayoutFences()
     bool draggingIcon = false;
     for (const auto& it : m_items) if (it.dragging) { draggingIcon = true; break; }
     if (draggingIcon || m_dragFence >= 0) return;
+    // 桌面文件变化触发的同步刷新：不重排已有散放图标，只把新出现的追加到最后一个位置
+    if (m_appendNewLayout) { AppendNewLoose(); return; }
     if (m_autoArrange) ReflowLoose();       // 自动排列：散放图标也按排序键紧凑排齐（绕开整理框）
     else if (m_autoLoose) ArrangeLoose();   // 手动模式：只给新出现的散放图标找空位
+}
+
+// 新出现的散放图标：按桌面网格「列优先（同一列自上而下，排满再换下一列）」的既有顺序，
+// 直接接在最后一个已有散放图标后面；已有图标坐标一个都不动。不填中间空洞（Windows 手动摆放语义）。
+void DesktopIcons::AppendNewLoose()
+{
+    std::vector<int> fresh;
+    for (int i = 0; i < (int)m_items.size(); ++i) {
+        const DeskIcon& it = m_items[i];
+        if (it.portal || it.group >= 0 || it.hasPos) continue;
+        fresh.push_back(i);
+    }
+    if (fresh.empty()) return;
+
+    float L = 0, T = 0, W = (float)m_screenW, H = (float)m_screenH;
+    GetWorkArea(L, T, W, H);
+    const float cw = (float)m_cellW, ch = (float)m_cellH;
+    float baseX = 0, baseY = 0;
+    int cols = 1, rows = 1;
+    LooseGrid(L, T, W, H, baseX, baseY, cols, rows);
+    if (cols <= 0 || rows <= 0) return;
+
+    std::vector<char> used((size_t)cols * rows, 0);
+    // 整理框占住的格子
+    for (const auto& fn : m_fences) {
+        if (fn.w <= 1.0f || fn.h <= 1.0f) continue;
+        for (int r = 0; r < rows; ++r) {
+            for (int c = 0; c < cols; ++c) {
+                const float x = baseX + c * cw, y = baseY + r * ch;
+                if (x + cw > fn.x - 2.0f && x < fn.x + fn.w + 2.0f &&
+                    y + ch > fn.y - 2.0f && y < fn.y + fn.h + 2.0f)
+                    used[(size_t)r * cols + c] = 1;
+            }
+        }
+    }
+    // 已有散放图标占的格子，同时找出「最后一个」图标（列优先顺序下最靠后：列最大，同列行最大）
+    int lastC = -1, lastR = -1;
+    for (const auto& it : m_items) {
+        if (it.group >= 0 || !it.hasPos) continue;
+        const int c = (int)floorf((it.x - baseX) / cw + 0.5f);
+        const int r = (int)floorf((it.y - baseY) / ch + 0.5f);
+        if (c < 0 || c >= cols || r < 0 || r >= rows) continue;
+        used[(size_t)r * cols + c] = 1;
+        if (c > lastC || (c == lastC && r > lastR)) { lastC = c; lastR = r; }
+    }
+
+    // 从最后一个已有图标的下一个格子开始找空位（列优先）
+    int c = (lastC < 0) ? 0 : lastC;
+    int r = (lastC < 0) ? 0 : lastR + 1;
+    auto nextFree = [&](int& oc, int& orow) -> bool {
+        while (oc < cols) {
+            while (orow < rows) {
+                if (!used[(size_t)orow * cols + oc]) return true;
+                ++orow;
+            }
+            ++oc;
+            orow = 0;
+        }
+        return false;
+    };
+
+    int placed = 0;
+    for (int idx : fresh) {
+        if (!nextFree(c, r)) {
+            // 末尾之后已没有空位：从头找任意空位（桌面真满则叠在右下最后一个格子）
+            c = 0; r = 0;
+            if (!nextFree(c, r)) { c = cols - 1; r = rows - 1; }
+        }
+        const int pc = std::max(0, std::min(c, cols - 1));
+        const int pr = std::max(0, std::min(r, rows - 1));
+        used[(size_t)pr * cols + pc] = 1;
+        m_items[idx].x = baseX + pc * cw;
+        m_items[idx].y = baseY + pr * ch;
+        m_items[idx].hasPos = true;
+        c = pc;
+        r = pr + 1;       // 多个新图标接着往后排
+        ++placed;
+    }
+    char b[96];
+    sprintf(b, "append new loose: %d item(s), last at col=%d row=%d", placed, lastC, lastR);
+    Dbg(b);
 }
 
 // ---------------------------------------------------------------- 桌面散放图标排列

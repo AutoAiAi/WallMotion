@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <string>
 #include <utility>
@@ -5379,6 +5380,25 @@ static void HideRealDesktopIconListNow()
     }
 }
 
+// 退出（正常退出 / atexit / 崩溃过滤）时把 explorer 的真实桌面图标列表恢复显示：
+// 覆盖层模式运行期间是我们把它隐藏的，退出后桌面必须回到系统原来的图标。
+// 以前只在 g_realLvHiddenByUs 为真时才显示——若上一次被强杀/异常退出留在隐藏状态，
+// 这次启动时它本来就不可见 → 标志永远不置位 → 退出也不恢复，桌面就一直「没有图标」。
+// 所以这里无条件还原，不再依赖标志。
+static void RestoreRealDesktopIconList()
+{
+    if (HWND lv = FindDesktopListView()) {
+        if (!IsWindowVisible(lv)) ShowWindow(lv, SW_SHOW);
+    }
+    g_realLvHiddenByUs = false;
+}
+
+static LONG WINAPI CrashRestoreDesktopIconsFilter(EXCEPTION_POINTERS*)
+{
+    RestoreRealDesktopIconList();
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 static void GuardRealDesktopIconList()
 {
     static DWORD last = 0;
@@ -5392,9 +5412,9 @@ static void GuardRealDesktopIconList()
     if (wantHide) {
         if (IsWindowVisible(lv)) {
             ShowWindow(lv, SW_HIDE);
-            g_realLvHiddenByUs = true;
             LogA(overlay ? "desktop: real icon list hidden (overlay mode)" : "desktop: real icon list hidden");
         }
+        g_realLvHiddenByUs = true;     // 不管是不是我们刚藏的都记下：退出时必须还回去
     } else if (!IsWindowVisible(lv) && g_realLvHiddenByUs) {
         ShowWindow(lv, SW_SHOW);
         g_realLvHiddenByUs = false;
@@ -6202,12 +6222,12 @@ static void Frame(float dt, bool renderFrame)
             if (!g.icons.DockDragActive() && !g.icons.MarqueeActive()) g.icons.SyncCheck();
         }
     }
-    // 新文件自动归类（对标 Fences 的"自动归档规则"）：桌面上新出现的文件已按类型归进分类框，
-    // 这里立刻把真图标摆进对应格子并写回 icons.ini，用户看到的就是"新文件自己落进该去的框"。
+    // 新文件同步（真桌面模式）：新出现的文件/图标在模型里已追加到桌面图标最后一个位置，
+    // 这里把真图标摆到该位置并写回 icons.ini（不动其它已有图标）。
     if (g.cfg.nativeDesk && g.icons.Style() == 0 && g.icons.NewAutoCount() > 0 && g.time > 5.0f &&
         !g.icons.LaunchpadOpen() && !g.icons.IconsHidden() && g.fenceIdx < 0 && !g.mouseDown &&
         !(g_lbDown && g_lbDrag)) {
-        // 最多重试 3 次（每次间隔 ≥700ms）：摆不进框（例如框和别的格子/散放图标抢位）就放弃自动归档，
+        // 最多重试 3 次（每次间隔 ≥700ms）：摆不到位就放弃自动落位，
         // 交还给归属同步按单个拖动处理成散放——绝不能每帧重试导致图标无限重排（实测 2026-12-19 卡死循环）。
         static int s_autoTries = 0;
         static DWORD s_autoLast = 0;
@@ -6222,11 +6242,9 @@ static void Frame(float dt, bool renderFrame)
                     int idx = -1;
                     for (int k = 0; k < g.icons.Count(); ++k)
                         if (g.icons.ItemName(k) == nm) { idx = k; break; }
-                    const std::wstring fn = (idx >= 0) ? g.icons.FenceName(g.icons.ItemGroup(idx)) : std::wstring();
-                    char un[512] = {}, fn8[256] = {}, b[1024] = {};
+                    char un[512] = {}, b[768] = {};
                     WideCharToMultiByte(CP_UTF8, 0, nm.c_str(), -1, un, sizeof(un), nullptr, nullptr);
-                    WideCharToMultiByte(CP_UTF8, 0, fn.c_str(), -1, fn8, sizeof(fn8), nullptr, nullptr);
-                    sprintf(b, "native auto-file: '%s' -> '%s' (fence %d)", un, fn8, idx >= 0 ? g.icons.ItemGroup(idx) : -1);
+                    sprintf(b, "native new item: '%s' -> appended at end (group %d)", un, idx >= 0 ? g.icons.ItemGroup(idx) : -1);
                     LogA(b);
                 }
             }
@@ -8276,6 +8294,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     RepairTxtShellNew();
     g.cfgPath = UserCfgFile(L"wallpaper.ini");
     LoadConfig(g.cfgPath, g.cfg);
+    // 退出/异常退出时兜底：把被覆盖层隐藏的 explorer 真实桌面图标列表恢复显示
+    std::atexit(RestoreRealDesktopIconList);
+    SetUnhandledExceptionFilter(CrashRestoreDesktopIconsFilter);
 
     // 开机启动项已开启时顺便刷新为当前 exe 路径；桌面右键菜单同样每次刷新
     if (IsAutoStartEnabled()) SetAutoStart(true);
@@ -8662,10 +8683,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     g.scenes.clear();
     g.renderer.Shutdown();
     if (g.hwnd) DestroyWindow(g.hwnd);
-    if (g_realLvHiddenByUs) {          // 退出时把 explorer 真实桌面图标列表还回去
-        if (HWND lv = FindDesktopListView()) ShowWindow(lv, SW_SHOW);
-        g_realLvHiddenByUs = false;
-    }
+    RestoreRealDesktopIconList();     // 退出时把 explorer 真实桌面图标列表还回去（无条件，避免残留隐藏）
     if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); }
     UnregisterClassW(kClassName, inst);
     return 0;

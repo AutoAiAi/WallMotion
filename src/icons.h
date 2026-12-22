@@ -330,6 +330,7 @@ private:
     // 桌面散放格网：起点与行列数（native 时对齐 explorer 吸附格网）
     void LooseGrid(float L, float T, float W, float H, float& baseX, float& baseY, int& cols, int& rows) const;
     void PlaceLooseAt(int idx, float px, float py);   // 散放图标吸附到最近的空格子
+    void AppendNewLoose();                            // 新出现的散放图标追加到桌面图标最后一个位置（不挪已有图标）
     void DrawMacIcons(Renderer& r);                   // macOS 风格图标（大图标 + 居中名字，无框）
     void DrawMarqueeOverlay(Renderer& r);
     std::vector<int> BuildNavOrder() const;   // 可见图标的视觉顺序（按行 band→x 排序），供键盘导航用
@@ -363,6 +364,7 @@ private:
     float m_grabDX = 0, m_grabDY = 0;
     bool  m_autoLoose = true;     // 桌面散放图标是否自动整齐排列
     bool  m_autoArrange = false;  // Windows「自动排列图标」镜像：每个格子/散放图标都自动排序排齐
+    bool  m_appendNewLayout = false;   // 同步刷新时：新图标只追加到末尾，不重排已有布局
     bool  m_native = false;       // 桌面分层：图标交还 explorer，本类只画栅栏
     bool  m_iconsHidden = false;  // 隐藏桌面图标：隐藏期间不画栅栏与图标（保留 Dock / 搜索框 / 菜单栏）
     int   m_dropHi = -1;           // 拖动投放高亮：光标下的格子索引（-1 无）
