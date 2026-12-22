@@ -11,6 +11,7 @@ enum WidgetId {
     kWeather  = 0,
     kCalendar = 1,
     kCalculator = 2,
+    kNote       = 3,
 };
 
 // 在主线程调用：注册窗口类、初始化 GDI+、读取 widgets.ini 并恢复上次开启的小组件

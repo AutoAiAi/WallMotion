@@ -28,6 +28,8 @@ const UINT kMsgWeatherDone = WM_APP + 58;
 const UINT_PTR kTimerWeather = 1;
 const UINT_PTR kTimerClock = 2;
 const UINT_PTR kTimerSpin = 3;
+const UINT_PTR kTimerSave = 4;
+const int kNoteEditId = 101;
 const float kRadius = 18.0f;
 const float kPi = 3.14159265f;
 
@@ -69,13 +71,21 @@ struct St {
     std::wstring result;
     bool justEval = false;
     bool calcErr = false;
+
+    // 便签
+    HWND edit = nullptr;
+    bool noteDirty = false;
 };
 
-St g_w[3];
+St g_w[4];
 std::wstring g_ini;
+std::wstring g_notePath;
 HINSTANCE g_inst = nullptr;
 ULONG_PTR g_gdiToken = 0;
 bool g_gdi = false;
+HBRUSH g_noteBrush = nullptr;
+HFONT g_noteFont = nullptr;
+bool g_noteLoading = false;
 
 const wchar_t* kCalcKeys[20] = {
     L"C", L"←", L"(", L")",
@@ -257,7 +267,7 @@ void DrawWeatherIcon(Graphics& g, float cx, float cy, float sz, int code) {
         Pen fp(Color(150, 226, 236, 250), 2.2f);
         fp.SetStartCap(LineCapRound);
         fp.SetEndCap(LineCapRound);
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 4; ++i) {
             float y = cy + sz * 0.30f + i * sz * 0.09f;
             float ins = (i == 1) ? sz * 0.10f : 0.0f;
             g.DrawLine(&fp, cx - sz * 0.32f + ins, y, cx + sz * 0.32f - ins, y);
@@ -888,9 +898,31 @@ void PaintCalc(Graphics& g, St& s) {
     }
 }
 
+// ---------------------------------------------------------------- 便签
+void PaintNote(Graphics& g, St& s) {
+    const int w = s.w, h = s.h;
+    const Color accGlow(255, 255, 196, 96);
+    DrawCardBase(g, w, h, Color(255, 44, 40, 54), Color(255, 16, 16, 24), accGlow);
+
+    FillCircle(g, 22.0f, 27.0f, 3.0f, Color(255, 255, 206, 110));
+    TextIn(g, L"便签", RectF(31, 15, 90, 24), 13.0f, Color(248, 236, 212, 252), 0, 0, 0);
+
+    // 清空按钮
+    bool hot = s.hotKey == 0, pr = s.pressKey == 0;
+    if (hot || pr) FillRound(g, (float)w - 58.0f, 13.0f, 42.0f, 24.0f, 12.0f,
+                             pr ? Color(80, 255, 255, 255) : Color(28, 255, 255, 255));
+    TextIn(g, L"清空", RectF((float)w - 58.0f, 12.0f, 42.0f, 24.0f), 12.0f,
+           hot ? Color(255, 255, 190, 140) : Color(165, 198, 188, 182), 0, 1, 1);
+
+    // 输入区底板（子 EDIT 背景色与它一致）
+    FillRound(g, 12.0f, 40.0f, (float)w - 24.0f, (float)h - 52.0f, 12.0f, Color(255, 28, 34, 50));
+    StrokeRound(g, 12.5f, 40.5f, (float)w - 25.0f, (float)h - 53.0f, 12.0f, Color(34, 255, 255, 255));
+}
+
 void PaintWidget(Graphics& g, St& s) {
     if (s.id == kWeather) PaintWeather(g, s);
     else if (s.id == kCalendar) PaintCalendar(g, s);
+    else if (s.id == kNote) PaintNote(g, s);
     else PaintCalc(g, s);
 }
 
@@ -904,6 +936,9 @@ int HitKey(const St& s, int x, int y) {
     const float w = (float)s.w;
     if (s.id == kWeather) {
         return InRect(fx, fy, w - 48.0f, 10.0f, 36.0f, 34.0f) ? 0 : -1;
+    }
+    if (s.id == kNote) {
+        return InRect(fx, fy, w - 58.0f, 10.0f, 42.0f, 30.0f) ? 0 : -1;
     }
     if (s.id == kCalendar) {
         if (InRect(fx, fy, w - 150.0f, 11.0f, 48.0f, 30.0f)) return 2;
@@ -929,6 +964,7 @@ void DefaultPos(int id, int& x, int& y) {
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     if (id == kWeather)       { x = wa.right - 328; y = wa.bottom - 578; }
     else if (id == kCalendar) { x = wa.right - 328; y = wa.bottom - 370; }
+    else if (id == kNote)     { x = wa.right - 976; y = wa.bottom - 480; }
     else                      { x = wa.right - 652; y = wa.bottom - 480; }
 }
 
@@ -947,6 +983,7 @@ void SaveIni() {
     fprintf(f, "weather=%d|%d|%d\n", g_w[kWeather].open ? 1 : 0, g_w[kWeather].x, g_w[kWeather].y);
     fprintf(f, "calendar=%d|%d|%d\n", g_w[kCalendar].open ? 1 : 0, g_w[kCalendar].x, g_w[kCalendar].y);
     fprintf(f, "calculator=%d|%d|%d\n", g_w[kCalculator].open ? 1 : 0, g_w[kCalculator].x, g_w[kCalculator].y);
+    fprintf(f, "note=%d|%d|%d\n", g_w[kNote].open ? 1 : 0, g_w[kNote].x, g_w[kNote].y);
     fclose(f);
 }
 
@@ -962,6 +999,7 @@ void LoadIni() {
         if (!strcmp(line, "weather")) id = kWeather;
         else if (!strcmp(line, "calendar")) id = kCalendar;
         else if (!strcmp(line, "calculator")) id = kCalculator;
+        else if (!strcmp(line, "note")) id = kNote;
         if (id < 0) continue;
         int en = 0, x = 0, y = 0;
         int got = sscanf(eq + 1, "%d|%d|%d", &en, &x, &y);
@@ -971,6 +1009,61 @@ void LoadIni() {
         }
     }
     fclose(f);
+}
+
+// ---------------------------------------------------------------- 便签存取
+std::wstring GetEditText(HWND e) {
+    if (!e) return L"";
+    int len = GetWindowTextLengthW(e);
+    if (len <= 0) return L"";
+    std::wstring t((size_t)len + 1, L'\0');
+    int n = GetWindowTextW(e, &t[0], len + 1);
+    t.resize((size_t)(n > 0 ? n : 0));
+    return t;
+}
+
+void SaveNoteText(const std::wstring& text) {
+    if (g_notePath.empty()) return;
+    int n = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), (int)text.size(), nullptr, 0, nullptr, nullptr);
+    std::string u(n > 0 ? (size_t)n : 0, '\0');
+    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, text.c_str(), (int)text.size(), &u[0], n, nullptr, nullptr);
+    FILE* f = _wfopen(g_notePath.c_str(), L"wb");
+    if (!f) return;
+    if (!u.empty()) fwrite(u.data(), 1, u.size(), f);
+    fclose(f);
+}
+
+std::wstring LoadNoteText() {
+    FILE* f = _wfopen(g_notePath.c_str(), L"rb");
+    if (!f) return L"";
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || sz > 200000) { fclose(f); return L""; }
+    std::string u((size_t)sz, '\0');
+    size_t rd = fread(&u[0], 1, (size_t)sz, f);
+    fclose(f);
+    u.resize(rd);
+    size_t off = 0;
+    if (u.size() >= 3 && (unsigned char)u[0] == 0xEF && (unsigned char)u[1] == 0xBB && (unsigned char)u[2] == 0xBF) off = 3;
+    int n = MultiByteToWideChar(CP_UTF8, 0, u.c_str() + off, (int)(u.size() - off), nullptr, 0);
+    if (n <= 0) return L"";
+    std::wstring w((size_t)n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, u.c_str() + off, (int)(u.size() - off), &w[0], n);
+    return w;
+}
+
+void SaveNoteNow(St& s) {
+    if (!s.edit) return;
+    SaveNoteText(GetEditText(s.edit));
+    s.noteDirty = false;
+}
+
+void ClearNote(St& s) {
+    if (!s.edit) return;
+    SetWindowTextW(s.edit, L"");
+    SaveNoteNow(s);
+    if (s.hwnd) KillTimer(s.hwnd, kTimerSave);
 }
 
 // ---------------------------------------------------------------- 窗口
@@ -996,6 +1089,8 @@ void OnKey(St& s, int key) {
         } else if (key == 2) {
             CalendarInitMonth(s);
         }
+    } else if (s.id == kNote) {
+        if (key == 0) ClearNote(s);
     } else if (s.id == kCalculator) {
         if (key >= 0 && key < 20) CalcFeed(s, kCalcKeys[key]);
     }
@@ -1004,6 +1099,7 @@ void OnKey(St& s, int key) {
 void ShowWidgetMenu(St& s, POINT pt) {
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING, 1, L"移到默认位置");
+    if (s.id == kNote) AppendMenuW(m, MF_STRING, 3, L"清空便签");
     AppendMenuW(m, MF_STRING, 2, L"移除小组件");
     SetForegroundWindow(s.hwnd);
     int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0, s.hwnd, nullptr);
@@ -1016,6 +1112,9 @@ void ShowWidgetMenu(St& s, POINT pt) {
         ClampToWork(s.id);
         SetWindowPos(s.hwnd, nullptr, s.x, s.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         SaveIni();
+    } else if (cmd == 3) {
+        ClearNote(s);
+        InvalidateRect(s.hwnd, nullptr, FALSE);
     } else if (cmd == 2) {
         SetEnabled(s.id, false);
     }
@@ -1127,6 +1226,29 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         ShowWidgetMenu(s, pt);
         break;
     }
+    case WM_COMMAND:
+        if (s.id == kNote && LOWORD(wp) == kNoteEditId) {
+            const int code = HIWORD(wp);
+            if (code == EN_CHANGE) {
+                if (!g_noteLoading) {
+                    s.noteDirty = true;
+                    if (s.hwnd) SetTimer(s.hwnd, kTimerSave, 400, nullptr);
+                }
+                return 0;
+            }
+            if (code == EN_KILLFOCUS) {
+                SaveNoteNow(s);
+                if (s.hwnd) KillTimer(s.hwnd, kTimerSave);
+                return 0;
+            }
+        }
+        break;
+    case WM_CTLCOLOREDIT: {
+        HDC hdc = (HDC)wp;
+        SetTextColor(hdc, RGB(232, 236, 246));
+        SetBkColor(hdc, RGB(28, 34, 50));
+        return (LRESULT)g_noteBrush;
+    }
     case WM_KEYDOWN:
         if (s.id == kCalculator) {
             if (wp == VK_RETURN) { CalcFeed(s, L"="); InvalidateRect(h, nullptr, FALSE); }
@@ -1158,6 +1280,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (s.id == kWeather && wp == kTimerSpin) {
             if (s.wFetching) InvalidateRect(h, nullptr, FALSE);
             else KillTimer(h, kTimerSpin);
+        } else if (s.id == kNote && wp == kTimerSave) {
+            KillTimer(h, kTimerSave);
+            SaveNoteNow(s);
         } else if (s.id == kCalendar && wp == kTimerClock) {
             SYSTEMTIME lt;
             GetLocalTime(&lt);
@@ -1207,9 +1332,10 @@ void OpenWidget(int id) {
     wchar_t title[64] = {};
     if (id == kWeather) lstrcpyW(title, L"桌面小组件 · 天气");
     else if (id == kCalendar) lstrcpyW(title, L"桌面小组件 · 日历");
+    else if (id == kNote) lstrcpyW(title, L"桌面小组件 · 便签");
     else lstrcpyW(title, L"桌面小组件 · 计算器");
 
-    HWND h = CreateWindowExW(WS_EX_TOOLWINDOW, kClass, title, WS_POPUP,
+    HWND h = CreateWindowExW(WS_EX_TOOLWINDOW, kClass, title, WS_POPUP | WS_CLIPCHILDREN,
                              s.x, s.y, s.w, s.h, nullptr, nullptr, g_inst, &s);
     if (!h) return;
     s.hwnd = h;
@@ -1225,6 +1351,19 @@ void OpenWidget(int id) {
     } else if (id == kCalendar) {
         CalendarInitMonth(s);
         SetTimer(h, kTimerClock, 60000, nullptr);
+    } else if (id == kNote) {
+        s.edit = CreateWindowExW(0, L"EDIT", L"",
+                                 WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | ES_NOHIDESEL,
+                                 22, 49, s.w - 44, s.h - 69, h, (HMENU)(INT_PTR)kNoteEditId, g_inst, nullptr);
+        if (s.edit) {
+            SendMessageW(s.edit, WM_SETFONT, (WPARAM)g_noteFont, FALSE);
+            SendMessageW(s.edit, EM_SETLIMITTEXT, 20000, 0);
+            SendMessageW(s.edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(0, 0));
+            g_noteLoading = true;
+            SetWindowTextW(s.edit, LoadNoteText().c_str());
+            g_noteLoading = false;
+            s.noteDirty = false;
+        }
     } else {
         s.expr.clear();
         s.result.clear();
@@ -1240,9 +1379,11 @@ void CloseWidget(int id) {
     St& s = g_w[id];
     s.open = false;
     if (s.hwnd) {
+        if (id == kNote) SaveNoteNow(s);
         HWND h = s.hwnd;
         s.hwnd = nullptr;
         DestroyWindow(h);
+        s.edit = nullptr;
     }
 }
 
@@ -1250,9 +1391,14 @@ void CloseWidget(int id) {
 
 void Init(HINSTANCE inst, const std::wstring& cfgDir) {
     g_inst = inst;
-    g_ini = cfgDir;
-    if (!g_ini.empty() && g_ini.back() != L'\\' && g_ini.back() != L'/') g_ini += L'\\';
-    g_ini += L"widgets.ini";
+    std::wstring dir = cfgDir;
+    if (!dir.empty() && dir.back() != L'\\' && dir.back() != L'/') dir += L'\\';
+    g_ini = dir + L"widgets.ini";
+    g_notePath = dir + L"note.txt";
+    if (!g_noteBrush) g_noteBrush = CreateSolidBrush(RGB(28, 34, 50));
+    if (!g_noteFont) g_noteFont = CreateFontW(-20, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                             DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
 
     GdiplusStartupInput si;
     if (GdiplusStartup(&g_gdiToken, &si, nullptr) == Ok) g_gdi = true;
@@ -1276,13 +1422,16 @@ void Init(HINSTANCE inst, const std::wstring& cfgDir) {
     g_w[kCalculator].id = kCalculator;
     g_w[kCalculator].w = 300;
     g_w[kCalculator].h = 432;
+    g_w[kNote].id = kNote;
+    g_w[kNote].w = 300;
+    g_w[kNote].h = 300;
 
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         DefaultPos(i, g_w[i].x, g_w[i].y);
         g_w[i].open = false;
     }
     LoadIni();
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         if (g_w[i].open) {
             g_w[i].open = false;
             OpenWidget(i);
@@ -1291,13 +1440,17 @@ void Init(HINSTANCE inst, const std::wstring& cfgDir) {
 }
 
 void Shutdown() {
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         if (g_w[i].hwnd) {
+            if (i == kNote) SaveNoteNow(g_w[i]);
             HWND h = g_w[i].hwnd;
             g_w[i].hwnd = nullptr;
             DestroyWindow(h);
+            g_w[i].edit = nullptr;
         }
     }
+    if (g_noteBrush) { DeleteObject(g_noteBrush); g_noteBrush = nullptr; }
+    if (g_noteFont) { DeleteObject(g_noteFont); g_noteFont = nullptr; }
     if (g_gdi) {
         GdiplusShutdown(g_gdiToken);
         g_gdi = false;
@@ -1307,12 +1460,12 @@ void Shutdown() {
 }
 
 bool IsEnabled(int id) {
-    if (id < 0 || id >= 3) return false;
+    if (id < 0 || id >= 4) return false;
     return g_w[id].open;
 }
 
 void SetEnabled(int id, bool on) {
-    if (id < 0 || id >= 3) return;
+    if (id < 0 || id >= 4) return;
     if (on) {
         if (!g_gdi) return;
         OpenWidget(id);
