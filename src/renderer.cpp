@@ -1663,7 +1663,9 @@ bool Renderer::UploadVideoFrame(const void* bgra, int w, int h)
         td.Height             = (UINT)h;
         td.MipLevels          = 1;
         td.ArraySize          = 1;
-        td.Format             = DXGI_FORMAT_B8G8R8A8_UNORM;
+        // B8G8R8X8：采样时 Alpha 恒为 1（Media Foundation RGB32 的第 4 字节未定义，常为 0），
+        // 省掉每帧 200 万次逐字节补 0xFF 的循环
+        td.Format             = DXGI_FORMAT_B8G8R8X8_UNORM;
         td.SampleDesc.Count   = 1;
         td.Usage              = D3D11_USAGE_DYNAMIC;
         td.BindFlags          = D3D11_BIND_SHADER_RESOURCE;
@@ -1690,12 +1692,13 @@ bool Renderer::UploadVideoFrame(const void* bgra, int w, int h)
     if (FAILED(m_ctx->Map(m_videoTex, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) return false;
     const BYTE* src = (const BYTE*)bgra;
     const size_t rowBytes = (size_t)w * 4;
-    for (int y = 0; y < h; ++y) {
-        BYTE* dst = (BYTE*)ms.pData + (size_t)y * ms.RowPitch;
-        memcpy(dst, src + (size_t)y * rowBytes, rowBytes);
-        // Media Foundation 的 RGB32 第 4 字节（Alpha）未定义，常为 0；
-        // HUD 贴图按 Alpha 混合，这里统一补成不透明，否则整帧不可见。
-        for (int x = 0; x < w; ++x) dst[x * 4 + 3] = 0xFF;
+    if (ms.RowPitch == rowBytes) {
+        memcpy(ms.pData, src, rowBytes * (size_t)h);
+    } else {
+        for (int y = 0; y < h; ++y) {
+            BYTE* dst = (BYTE*)ms.pData + (size_t)y * ms.RowPitch;
+            memcpy(dst, src + (size_t)y * rowBytes, rowBytes);
+        }
     }
     m_ctx->Unmap(m_videoTex, 0);
     return true;

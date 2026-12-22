@@ -19,7 +19,9 @@ public:
     const std::wstring& Error() const { return m_player.Error(); }
     int  VideoWidth()  const { return m_player.FrameWidth(); }
     int  VideoHeight() const { return m_player.FrameHeight(); }
+    double SourceFps() const { return m_player.SourceFps(); }
 
 private:
     VideoPlayer m_player;
+    unsigned m_lastSerial = 0;   // 上次上传到显卡的帧序号：没新帧就不重复上传
 };

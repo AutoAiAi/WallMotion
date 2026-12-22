@@ -6119,6 +6119,22 @@ static float  g_sceneDtAccum = 0.0f;        // 两次场景渲染之间累积的
 static int    g_cacheSceneIdx = -1;
 static int    g_cacheW = 0, g_cacheH = 0;
 
+// 场景目标帧率：视频壁纸的源帧率高于配置 fps 时（如 60fps 视频），自动跟上源帧率，
+// 否则 30fps 渲染会把 60fps 视频均匀抽掉一半帧，看起来发顿。
+static int EffectiveSceneFps()
+{
+    int fps = std::min(165, std::max(15, g.cfg.fps));
+    if (g.sceneIndex == 2 && g_videoScene && g_videoScene->IsOpen()) {
+        const double vf = g_videoScene->SourceFps();
+        if (vf > fps + 1.0) {
+            int want = (int)llround(vf);
+            if (want > 120) want = 120;
+            if (want > fps) fps = want;
+        }
+    }
+    return fps;
+}
+
 // 场景此刻是否该重新渲染：静态壁纸（图片 / 本机壁纸）缓存后每 2 秒复查一次（跟随系统壁纸变化）；
 // 动态壁纸按配置 fps 更新；尺寸/场景切换立即失效缓存。
 static bool SceneDueNow(double nowMs, bool& animated)
@@ -6133,7 +6149,7 @@ static bool SceneDueNow(double nowMs, bool& animated)
         g_lastSceneRenderMs = -1.0;
     }
     if (!g.renderer.SceneCacheValid() || g_lastSceneRenderMs <= 0.0) return true;
-    const int fps = std::min(165, std::max(15, g.cfg.fps));
+    const int fps = EffectiveSceneFps();
     const double interval = animated ? (1000.0 / (double)fps) : 2000.0;
     return (nowMs - g_lastSceneRenderMs) >= interval - 0.5;
 }
@@ -8816,7 +8832,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             // 空闲：静态壁纸不重绘、不 Present，靠输入事件唤醒；动态壁纸按场景帧率醒来
             double waitMs = 100.0;
             if (sceneAnimated) {
-                const int sfps = std::min(165, std::max(15, g.cfg.fps));
+                const int sfps = EffectiveSceneFps();
                 const double next = g_lastSceneRenderMs + 1000.0 / (double)sfps - PerfNowMs();
                 if (next < 1.0) waitMs = 0.001;
                 else if (next < waitMs) waitMs = next;
@@ -8838,7 +8854,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
                 g_loopIdle = 0;
             }
         } else {
-            const int baseFps = std::min(165, std::max(15, g.cfg.fps));
+            const int baseFps = EffectiveSceneFps();
             int targetFps;
             if (uiActive) {
                 // 交互反馈对齐显示器刷新率；前台是别的应用且壁纸是动态渲染时，避免抢 GPU 降到场景帧率
