@@ -1116,7 +1116,7 @@ void SyncNoteEdit(St& s) {
     if (!GetWindowRect(s.hwnd, &rc)) return;
     int ex = 22, ey = 49, ew = s.w - 44, eh = s.h - 69;
     if (ew < 40 || eh < 30) return;
-    SetWindowPos(s.editHost, HWND_TOP, rc.left + ex, rc.top + ey, ew, eh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    SetWindowPos(s.editHost, s.hwnd, rc.left + ex, rc.top + ey, ew, eh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     HRGN rgn = CreateRoundRectRgn(0, 0, ew + 1, eh + 1, 16, 16);
     if (rgn) SetWindowRgn(s.editHost, rgn, TRUE);
     if (s.edit) MoveWindow(s.edit, 0, 0, ew, eh, TRUE);
@@ -1341,7 +1341,7 @@ void OpenWidget(St& s) {
         s.calcErr = false;
     }
 
-    SetWindowPos(h, HWND_TOP, s.x, s.y, s.w, s.h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    SetWindowPos(h, HWND_BOTTOM, s.x, s.y, s.w, s.h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     if (s.id == kNote) SyncNoteEdit(s);
     InvalidateRect(h, nullptr, TRUE);
 }
@@ -1427,6 +1427,12 @@ LRESULT CALLBACK EditHostProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (!sp) return DefWindowProcW(h, msg, wp, lp);
     St& s = *sp;
     switch (msg) {
+    case WM_WINDOWPOSCHANGING: {
+        // 便签编辑框始终紧贴其小组件之上，不浮到其它普通窗口上面
+        WINDOWPOS* wpz = (WINDOWPOS*)lp;
+        if (wpz && !(wpz->flags & SWP_NOZORDER) && s.hwnd) wpz->hwndInsertAfter = s.hwnd;
+        break;
+    }
     case WM_CTLCOLOREDIT: {
         HDC hdc = (HDC)wp;
         SetTextColor(hdc, RGB(32, 38, 56));
@@ -1510,6 +1516,12 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     St& s = *sp;
 
     switch (msg) {
+    case WM_WINDOWPOSCHANGING: {
+        // 桌面小组件常驻最底层：被点击/激活时也不浮到已打开的文件窗口上面
+        WINDOWPOS* wpz = (WINDOWPOS*)lp;
+        if (wpz && !(wpz->flags & SWP_NOZORDER)) wpz->hwndInsertAfter = HWND_BOTTOM;
+        break;
+    }
     case WM_NCHITTEST: {
         POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(h, &pt);

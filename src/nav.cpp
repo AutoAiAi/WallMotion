@@ -1141,7 +1141,6 @@ void DoSearch() {
     std::wstring url = q.empty() ? L"https://www.baidu.com" : (L"https://www.baidu.com/s?wd=" + UrlEncodeUtf8(q));
     OpenUrl(url);
     if (g_search) SetWindowTextW(g_search, L"");
-    Close();
 }
 
 // ---------------------------------------------------------------- 添加弹窗
@@ -1455,6 +1454,12 @@ HWND g_searchHost = nullptr;
 
 LRESULT CALLBACK SearchHostProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+    case WM_WINDOWPOSCHANGING: {
+        // 常驻桌面时保持在最底层：点击激活/重绘都不浮到其它窗口上面
+        WINDOWPOS* wpz = (WINDOWPOS*)lp;
+        if (wpz && g_pinned && !(wpz->flags & SWP_NOZORDER)) wpz->hwndInsertAfter = HWND_BOTTOM;
+        break;
+    }
     case WM_ERASEBKGND:
         return 1;
     case WM_PAINT: {
@@ -1498,7 +1503,7 @@ LRESULT CALLBACK SearchProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 
 void CreateSearchEdit() {
     int w = 200, ht = kSearchH - 12;
-    g_searchHost = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kSearchHostClass, L"",
+    g_searchHost = CreateWindowExW(WS_EX_TOOLWINDOW, kSearchHostClass, L"",
                                    WS_POPUP | WS_VISIBLE, 0, 0, w, ht, g_hwnd, nullptr, g_inst, nullptr);
     if (!g_searchHost) return;
     g_search = CreateWindowExW(0, L"EDIT", L"",
@@ -1520,7 +1525,7 @@ void LayoutSearch() {
     if (w < 80) w = 80;
     POINT pt = {cx, cy};
     ClientToScreen(g_hwnd, &pt);
-    SetWindowPos(g_searchHost, g_pinned ? HWND_NOTOPMOST : HWND_TOPMOST, pt.x, pt.y, w, ht, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    SetWindowPos(g_searchHost, g_pinned ? g_hwnd : HWND_TOPMOST, pt.x, pt.y, w, ht, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, ht + 1, 18, 18);
     SetWindowRgn(g_searchHost, rgn, TRUE);
     SetWindowPos(g_search, nullptr, 0, 0, w, ht, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -1545,9 +1550,16 @@ void ClearHover() {
 
 void ApplyZOrder() {
     if (!g_hwnd) return;
-    HWND ins = g_pinned ? HWND_NOTOPMOST : HWND_TOPMOST;
-    SetWindowPos(g_hwnd, ins, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    if (g_searchHost) SetWindowPos(g_searchHost, ins, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (g_pinned) {
+        // 常驻桌面：贴到最底层，位于普通窗口之下
+        LONG_PTR ex = GetWindowLongPtrW(g_hwnd, GWL_EXSTYLE);
+        if (ex & WS_EX_TOPMOST) SetWindowLongPtrW(g_hwnd, GWL_EXSTYLE, ex & ~WS_EX_TOPMOST);
+        SetWindowPos(g_hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if (g_searchHost) SetWindowPos(g_searchHost, g_hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    } else {
+        SetWindowPos(g_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if (g_searchHost) SetWindowPos(g_searchHost, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
 }
 
 void TogglePin() {
@@ -1631,7 +1643,6 @@ void HandleClick(int x, int y) {
         std::vector<int> ids = CatItems(g_cat);
         if (h.tile < (int)ids.size()) {
             OpenUrl(g_items[ids[h.tile]].url);
-            Close();
         } else {
             OpenAddDialog();
         }
@@ -1652,6 +1663,11 @@ void RemoveCustomAt(int tile) {
 
 LRESULT CALLBACK NavWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+    case WM_WINDOWPOSCHANGING: {
+        WINDOWPOS* wpz = (WINDOWPOS*)lp;
+        if (wpz && g_pinned && g_hwnd && !(wpz->flags & SWP_NOZORDER)) wpz->hwndInsertAfter = g_hwnd;
+        break;
+    }
     case WM_ERASEBKGND:
         return 1;
     case WM_PAINT: {
@@ -1823,7 +1839,7 @@ void EnsureWindow() {
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.lpszClassName = L"WmDesktopNav";
     RegisterClassExW(&wc);
-    g_hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"WmDesktopNav", L"",
+    g_hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW, L"WmDesktopNav", L"",
                              WS_POPUP, g_wx, g_wy, g_w, g_h, nullptr, nullptr, g_inst, nullptr);
     if (!g_hwnd) return;
     ApplyLightGlass(g_hwnd);
@@ -1889,8 +1905,14 @@ void Open() {
     if (!g_hwnd) return;
     if (!g_search) CreateSearchEdit();
     ShowWindow(g_hwnd, SW_SHOW);
-    // 固定后不置顶（像桌面组件一样贴在普通窗口层），未固定时置顶显示
-    SetWindowPos(g_hwnd, g_pinned ? HWND_NOTOPMOST : HWND_TOPMOST, g_wx, g_wy, g_w, g_h, SWP_SHOWWINDOW);
+    // 固定后像桌面组件一样贴在窗口最底层（不置顶、不盖住打开的文件），未固定时置顶显示
+    if (g_pinned) {
+        LONG_PTR ex = GetWindowLongPtrW(g_hwnd, GWL_EXSTYLE);
+        if (ex & WS_EX_TOPMOST) SetWindowLongPtrW(g_hwnd, GWL_EXSTYLE, ex & ~WS_EX_TOPMOST);
+        SetWindowPos(g_hwnd, HWND_BOTTOM, g_wx, g_wy, g_w, g_h, SWP_SHOWWINDOW);
+    } else {
+        SetWindowPos(g_hwnd, HWND_TOPMOST, g_wx, g_wy, g_w, g_h, SWP_SHOWWINDOW);
+    }
     LayoutSearch();
     EnqueueIconsForCat(g_cat);
     PaintNavWindow();
