@@ -42,7 +42,6 @@ void ForestScene::Render(Renderer& r, const SceneInput& in)
 
 void SpaceSunriseScene::Render(Renderer& r, const SceneInput& in)
 {
-    float mx, my;
-    MouseUV(in, mx, my);
-    r.BeginProceduralBg(6, in.time, mx, my, in.inside ? 1.0f : 0.0f, m_density);
+    // 星球日出不跟鼠标：固定传屏幕中心、非激活态，画面纯自动播放
+    r.BeginProceduralBg(6, in.time, 0.5f, 0.5f, 0.0f, m_density);
 }

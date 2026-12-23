@@ -2637,7 +2637,7 @@ float4 PSMain(PSIn i) : SV_Target
 //   r 0~7   黎明前：细亮边由灰白转暖金，右端熄灭位置随时间外扩
 //   r 7~11  太阳探头 → 钻石环：亮团 + 扇形光幕 + 星芒，弧线外右侧浮起暖色尘埃高云带
 //   r 11~16 日面脱离升起：金色日晕、内侧奶油金云顶 + 橙金云层，远侧亮边转为冷蓝白
-// 交互：鼠标轻移行星弧线与太阳；density 控制星野疏密（F3/F4）
+// 交互：无（纯自动播放，画面不随鼠标偏移）；density 控制星野疏密（F3/F4）
 static const char* kSpaceSunriseBgPS = R"(cbuffer Ocean : register(b0) { float4 gP; float4 gM; };
 struct FSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 
@@ -2733,17 +2733,15 @@ float4 PSMain(FSOut i) : SV_Target
     float  asp = res.x / res.y;
     float2 q   = float2((uv.x - 0.5) * asp, uv.y);
     float  aa  = 1.3 / res.y;                              // 约 1.3px 抗锯齿宽度（高度归一化坐标）
-    float  mAct = saturate(gM.z);
     float  dens = clamp(gM.w, 0.05, 3.0);
-    float2 mo   = float2((gM.x - 0.5) * mAct, (gM.y - 0.5) * mAct);
 
     // ---- 时间轴：32 秒一循环（前 16 秒日出、后 16 秒日落），r = 参考片时间 0~15.5 秒
     float u = T - 32.0 * floor(T / 32.0);
     float r = 15.5 * (0.5 - 0.5 * cos(6.28318530718 * u / 32.0));
 
-    // ---- 行星圆：圆心与半径随 r 缓慢漂移（轨道视角变化）
-    float  Cx = -1.008 + 0.01073 * r + mo.x * 0.050;
-    float  Cy =  3.161 + 0.01513 * r + mo.y * 0.034;
+    // ---- 行星圆：圆心与半径随 r 缓慢漂移（轨道视角变化，不响应鼠标）
+    float  Cx = -1.008 + 0.01073 * r;
+    float  Cy =  3.161 + 0.01513 * r;
     float  Rd =  2.888 + 0.01053 * r;
     float2 pc = float2(Cx, Cy);
     float2 pd = q - pc;
@@ -2752,12 +2750,11 @@ float4 PSMain(FSOut i) : SV_Target
     float2 lp = pc + pd / max(rd, 1e-4) * Rd;              // 边缘最近点
 
     // ---- 太阳：从弧线后方升起，圆心相对当地弧线的高度随 r 变化
-    float Sx = -0.256 + 0.0075 * (r - 10.0) + mo.x * 0.060;
+    float Sx = -0.256 + 0.0075 * (r - 10.0);
     // 高度：出环前贴着边缘缓慢上浮（r<8 完全藏在地平线下），脱离后越升越快
     float s8 = max(r - 8.0, 0.0);
     float hs = (r < 8.0) ? (-0.030 + 0.018 * smoothstep(6.9, 8.0, r))
                          : (-0.012 + 0.023 * s8 - 0.003875 * s8 * s8 + 0.0004375 * s8 * s8 * s8);
-    hs += mo.y * 0.045;
     float footY = Cy - sqrt(max(Rd * Rd - (Sx - Cx) * (Sx - Cx), 0.0));
     float2 S  = float2(Sx, footY - hs);
 
@@ -2856,7 +2853,7 @@ float4 PSMain(FSOut i) : SV_Target
 
     // ================================================================ 天空（星野 + 星系 + 亮边外侧 + 尘埃带 + 太阳）
     float3 sky = float3(0.0034, 0.0040, 0.0064);
-    float2 qs  = q - float2(0.0101, -0.0089) * T - mo * 0.030;     // 星野随相机向右上缓慢漂移
+    float2 qs  = q - float2(0.0101, -0.0089) * T;                 // 星野随相机向右上缓慢漂移
     sky += StarField(qs, T, dens);
     sky += Galaxy(qs, float2(-0.822, 0.262), -0.26, 0.050, 0.24);   // 左上角主星系（随星野漂移）
     sky += Galaxy(qs, float2(-0.050, 0.620),  0.42, 0.042, 0.15);
