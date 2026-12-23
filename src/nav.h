@@ -15,5 +15,6 @@ void Open();
 void Close();
 bool IsOpen();
 bool IsPinned();        // 是否已固定（固定后常驻桌面且不置顶；启动时据此自动显示）
+void EnsureLayer();     // 桌面刷新/点击后把固定的导航面板拉回桌面层（桌面壳之上、普通窗口之下）
 
 } // namespace nav

@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <wininet.h>
+#include <shlobj.h>
 #include <gdiplus.h>
 #include <algorithm>
 #include <cmath>
@@ -16,6 +17,7 @@
 #include <string>
 #include <vector>
 #include "widget.h"
+#include "deskzorder.h"
 
 using namespace Gdiplus;
 using std::min;
@@ -31,6 +33,8 @@ const UINT_PTR kTimerWeather = 1;
 const UINT_PTR kTimerClock = 2;
 const UINT_PTR kTimerSpin = 3;
 const UINT_PTR kTimerSave = 4;
+const UINT_PTR kTimerSavePos = 5;
+const UINT_PTR kTimerShotMsg = 6;
 const int kNoteEditId = 101;
 const float kRadius = 8.0f;  // 与 Win11 DWM 圆角一致，避免亚克力底在四角露出方角
 const int kBaseW = 300;      // 所有小组件的基准宽度（缩放时按 w/300 等比缩放绘制）
@@ -47,6 +51,8 @@ struct WeatherData {
     double feels = 0.0;
     bool hasRange = false;
     double tmax = 0.0, tmin = 0.0;
+    std::wstring err;   // 手动选城市失败等错误提示
+    int gen = 0;        // 抓取代次：忽略过期线程结果
 };
 
 struct St {
@@ -63,6 +69,11 @@ struct St {
     WeatherData wd;
     DWORD wLastTry = 0;
     std::wstring wErr;
+    // 手动选择城市（默认 false = 自动按 IP 定位）
+    bool wManual = false;
+    std::wstring wCity;
+    double wLat = 0.0, wLon = 0.0;
+    int wGen = 0;
 
     // 日历
     int calY = 0, calM = 0;
@@ -82,6 +93,10 @@ struct St {
     HWND edit = nullptr;
     bool noteDirty = false;
 
+    // 截图
+    std::wstring shotMsg;       // 状态提示（已保存/已复制）
+    DWORD shotMsgUntil = 0;
+
     // 缩放
     bool hotGrip = false;
     bool resizing = false;
@@ -89,7 +104,7 @@ struct St {
     POINT rzStartCursor = {0, 0};
 };
 
-St g_w[4];
+St g_w[5];
 std::vector<St*> g_notes;       // 多个便签，St 指针保持稳定
 int g_nextNoteSeq = 1;          // 下一个便签编号
 std::wstring g_ini;
@@ -434,6 +449,26 @@ std::wstring Utf8ToWide(const std::string& u) {
     return w;
 }
 
+std::string WideToUtf8(const std::wstring& w) {
+    if (w.empty()) return "";
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return "";
+    std::string u((size_t)n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &u[0], n, nullptr, nullptr);
+    return u;
+}
+
+std::string UrlEncodeUtf8(const std::string& u) {
+    static const char* hex = "0123456789ABCDEF";
+    std::string out;
+    for (unsigned char c : u) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~') out.push_back((char)c);
+        else { out.push_back('%'); out.push_back(hex[c >> 4]); out.push_back(hex[c & 15]); }
+    }
+    return out;
+}
+
 bool JsonStr(const std::string& s, size_t from, const char* key, std::wstring& v) {
     size_t p = 0;
     if (!JsonKeyPos(s, from, key, p)) return false;
@@ -445,20 +480,54 @@ bool JsonStr(const std::string& s, size_t from, const char* key, std::wstring& v
     return !v.empty();
 }
 
-struct FetchArg { HWND hwnd; };
+struct FetchArg {
+    HWND hwnd = nullptr;
+    bool manual = false;
+    double lat = 0.0, lon = 0.0;
+    std::wstring city;
+    int gen = 0;
+};
 
 DWORD WINAPI WeatherThread(LPVOID lp) {
-    HWND hwnd = ((FetchArg*)lp)->hwnd;
-    delete (FetchArg*)lp;
+    FetchArg* arg = (FetchArg*)lp;
+    HWND hwnd = arg->hwnd;
+    const bool manual = arg->manual;
+    const double mlat = arg->lat, mlon = arg->lon;
+    const std::wstring mcity = arg->city;
+    const int gen = arg->gen;
+    delete arg;
 
     WeatherData* wd = new WeatherData();
+    wd->gen = gen;
     double lat = 31.8206, lon = 117.229;
     std::wstring city;
     bool gotGeo = false;
 
-    // 1) 定位：ip-api 中文城市优先，失败退回 ipwho.is
+    if (manual && (mlat != 0.0 || mlon != 0.0)) {
+        // 手动选择城市（预设坐标）：直接使用，不再走 IP 定位
+        lat = mlat; lon = mlon; city = mcity; gotGeo = true;
+    } else if (manual && !mcity.empty()) {
+        // 手动输入城市名：Open-Meteo 地理编码解析坐标
+        std::string enc = UrlEncodeUtf8(WideToUtf8(mcity));
+        std::wstring gurl = L"https://geocoding-api.open-meteo.com/v1/search?name=" + Utf8ToWide(enc) +
+                            L"&count=1&language=zh&format=json";
+        std::string gres;
+        size_t rp = 0;
+        if (HttpGet(gurl.c_str(), gres) && JsonKeyPos(gres, 0, "results", rp) &&
+            JsonNum(gres, rp, "latitude", lat) && JsonNum(gres, rp, "longitude", lon)) {
+            city = mcity;
+            gotGeo = true;
+        }
+        if (!gotGeo) {
+            wd->err = L"找不到城市「" + mcity + L"」，点击右上角重试或重新选择";
+            if (!PostMessageW(hwnd, kMsgWeatherDone, 0, (LPARAM)wd)) delete wd;
+            return 0;
+        }
+    }
+
+    // 1) 自动定位：ip-api 中文城市优先，失败退回 ipwho.is
     std::string geo;
-    if (HttpGet(L"http://ip-api.com/json/?lang=zh-CN", geo)) {
+    if (!gotGeo && HttpGet(L"http://ip-api.com/json/?lang=zh-CN", geo)) {
         double la = 0, lo = 0;
         std::wstring c;
         if (JsonNum(geo, 0, "lat", la) && JsonNum(geo, 0, "lon", lo) && JsonStr(geo, 0, "city", c)) {
@@ -514,6 +583,11 @@ void FetchWeather(St& s) {
     SetTimer(s.hwnd, kTimerSpin, 32, nullptr);
     FetchArg* a = new FetchArg();
     a->hwnd = s.hwnd;
+    a->manual = s.wManual;
+    a->lat = s.wLat;
+    a->lon = s.wLon;
+    a->city = s.wCity;
+    a->gen = ++s.wGen;
     HANDLE th = CreateThread(nullptr, 0, WeatherThread, a, 0, nullptr);
     if (th) {
         CloseHandle(th);
@@ -568,19 +642,30 @@ void PaintWeather(Graphics& g, St& s, int w, int h) {
         DrawRefreshGlyph(g, cx, cy, 5.6f, ang, Color(255, 48, 68, 108));
     }
 
-    std::wstring city = (s.wHave && !s.wd.city.empty()) ? s.wd.city : L"当前位置";
+    std::wstring city = (s.wHave && !s.wd.city.empty()) ? s.wd.city : (s.wManual && !s.wCity.empty() ? s.wCity : L"当前位置");
+    // 城市名可点击切换（悬停显示浅色圆角底 + 小三角提示）
+    const bool cityHot = s.hotKey == 1;
     if (!s.wHave) {
         TextIn(g, city, RectF(20, 46, 180, 24), 16.0f, Color(255, 26, 34, 54), 1, 0, 0);
+        float cw0 = MeasureW(g, city, 16.0f, 1);
+        TextIn(g, L"▾", RectF(24.0f + cw0, 45, 18, 24), 13.0f,
+               cityHot ? Color(255, 42, 112, 232) : Color(180, 72, 88, 122), 0, 0, 1);
         std::wstring msg = s.wFetching ? L"正在获取天气…"
                           : (s.wErr.empty() ? L"点击右上角按钮刷新天气" : s.wErr);
         TextIn(g, msg, RectF(20, 82, (float)w - 40.0f, 30.0f), 14.0f, Color(220, 66, 82, 116), 0, 0, 1);
-        TextIn(g, L"自动定位 · 数据来自 Open-Meteo", RectF(20, (float)h - 30.0f, (float)w - 40.0f, 18.0f),
-               11.5f, Color(190, 96, 110, 140), 0, 0, 0);
+        TextIn(g, s.wManual ? L"手动选择城市 · 点击城市名可修改" : L"自动定位 · 点击城市名可手动选择",
+               RectF(20, (float)h - 30.0f, (float)w - 40.0f, 18.0f), 11.5f, Color(190, 96, 110, 140), 0, 0, 0);
         return;
     }
 
-    // 城市
-    TextIn(g, city, RectF(20, 39, 180, 22), 15.0f, Color(255, 28, 36, 58), 1, 0, 0);
+    // 城市（点击弹出城市选择菜单）
+    {
+        float cw0 = MeasureW(g, city, 15.0f, 1);
+        if (cityHot) FillRound(g, 14.0f, 36.0f, cw0 + 42.0f, 28.0f, 8.0f, Color(120, 255, 255, 255));
+        TextIn(g, city, RectF(20, 39, 180, 22), 15.0f, Color(255, 28, 36, 58), 1, 0, 0);
+        TextIn(g, L"▾", RectF(24.0f + cw0, 39, 18, 22), 13.0f,
+               cityHot ? Color(255, 42, 112, 232) : Color(190, 72, 88, 122), 0, 0, 1);
+    }
 
     // 大号温度 + 度符号
     wchar_t tb[32];
@@ -981,10 +1066,73 @@ void PaintNote(Graphics& g, St& s) {
     FillRound(g, 12.0f, 40.0f, (float)w - 24.0f, (float)h - 52.0f, 12.0f, Color(255, 236, 240, 248));
     StrokeRound(g, 12.5f, 40.5f, (float)w - 25.0f, (float)h - 53.0f, 12.0f, Color(74, 64, 80, 122));
 }
+// ---------------------------------------------------------------- 截图小组件
+void PaintShot(Graphics& g, St& s, int w, int h) {
+    const float k = (float)w / (float)kBaseW;
+    const Color acc(235, 48, 112, 232);
+    DrawCardBase(g, w, h, Color(255, 255, 255, 255), Color(255, 228, 237, 255),
+                 Color(255, 126, 176, 250), kRadius / k);
+
+    FillCircle(g, 22.0f, 27.0f, 3.0f, acc);
+    TextIn(g, L"截图", RectF(31, 15, 90, 24), 13.0f, Color(225, 48, 96, 204), 0, 0, 0);
+    // 右上角小相机图标
+    {
+        const float cx = (float)w - 30.0f, cy = 27.0f;
+        FillRound(g, cx - 10.0f, cy - 6.0f, 20.0f, 13.0f, 4.0f, Color(190, 255, 255, 255));
+        StrokeRound(g, cx - 9.5f, cy - 5.5f, 19.0f, 12.0f, 4.0f, Color(140, 60, 84, 128));
+        FillCircle(g, cx, cy + 0.5f, 3.6f, Color(255, 72, 96, 150));
+        FillCircle(g, cx, cy + 0.5f, 1.6f, Color(255, 255, 255, 255));
+    }
+
+    // 主按钮：区域截图
+    {
+        const float bx = 16.0f, by = 52.0f, bw = (float)w - 32.0f, bh = 60.0f;
+        const bool hot = s.hotKey == 0, pr = s.pressKey == 0;
+        FillRoundGrad(g, bx, by, bw, bh, 14.0f,
+                      pr ? Color(255, 58, 120, 224) : (hot ? Color(255, 88, 152, 255) : Color(255, 72, 132, 240)),
+                      pr ? Color(255, 40, 96, 196) : Color(255, 52, 108, 220));
+        StrokeRound(g, bx + 0.5f, by + 0.5f, bw - 1.0f, bh - 1.0f, 14.0f, Color(120, 255, 255, 255));
+        // 裁剪框图标
+        const float ix = bx + 30.0f, iy = by + bh * 0.5f;
+        Pen pen(Color(255, 255, 255, 255), 2.0f);
+        pen.SetStartCap(LineCapRound);
+        pen.SetEndCap(LineCapRound);
+        g.DrawLine(&pen, ix - 9.0f, iy - 7.0f, ix - 2.0f, iy - 7.0f);
+        g.DrawLine(&pen, ix - 9.0f, iy - 7.0f, ix - 9.0f, iy);
+        g.DrawLine(&pen, ix + 9.0f, iy - 3.0f, ix + 9.0f, iy + 7.0f);
+        g.DrawLine(&pen, ix + 2.0f, iy + 7.0f, ix + 9.0f, iy + 7.0f);
+        g.DrawLine(&pen, ix - 7.0f, iy - 4.0f, ix + 8.0f, iy + 4.0f);
+        g.DrawLine(&pen, ix + 7.0f, iy - 4.0f, ix - 8.0f, iy + 4.0f);
+        TextIn(g, L"区域截图", RectF(bx + 58.0f, by + 9.0f, bw - 70.0f, 24.0f), 16.0f,
+               Color(255, 255, 255, 255), 1, 0, 0);
+        TextIn(g, L"拖动框选，Esc 取消", RectF(bx + 58.0f, by + 33.0f, bw - 70.0f, 18.0f), 11.5f,
+               Color(220, 255, 255, 255), 0, 0, 0);
+    }
+
+    // 次按钮：全屏截图
+    {
+        const float bx = 16.0f, by = 122.0f, bw = (float)w - 32.0f, bh = 38.0f;
+        const bool hot = s.hotKey == 1, pr = s.pressKey == 1;
+        FillRound(g, bx, by, bw, bh, 12.0f, pr ? Color(160, 214, 222, 244) : (hot ? Color(225, 255, 255, 255) : Color(125, 255, 255, 255)));
+        StrokeRound(g, bx + 0.5f, by + 0.5f, bw - 1.0f, bh - 1.0f, 12.0f, Color(56, 60, 78, 110));
+        TextIn(g, L"全屏截图", RectF(bx, by - 1.0f, bw, bh), 14.0f,
+               hot ? Color(255, 42, 112, 232) : Color(255, 42, 68, 108), 1, 1, 1);
+    }
+
+    std::wstring msg = (!s.shotMsg.empty() && GetTickCount() < s.shotMsgUntil)
+                           ? s.shotMsg
+                           : L"保存到 图片\\Screenshots 并复制到剪贴板";
+    TextIn(g, msg, RectF(16.0f, 164.0f, (float)w - 32.0f, 16.0f), 11.5f,
+           (!s.shotMsg.empty() && GetTickCount() < s.shotMsgUntil) ? Color(230, 42, 112, 232)
+                                                                   : Color(190, 72, 88, 122),
+           0, 1, 1);
+}
+
 void PaintWidget(Graphics& g, St& s, int lw, int lh) {
     if (s.id == kWeather) PaintWeather(g, s, lw, lh);
     else if (s.id == kCalendar) PaintCalendar(g, s, lw, lh);
     else if (s.id == kNote) PaintNote(g, s);
+    else if (s.id == kShot) PaintShot(g, s, lw, lh);
     else PaintCalc(g, s, lw, lh);
 }
 
@@ -997,6 +1145,7 @@ int BaseH(int id) {
     if (id == kWeather) return 184;
     if (id == kCalendar) return 316;
     if (id == kCalculator) return 432;
+    if (id == kShot) return 184;
     return 300;
 }
 
@@ -1015,10 +1164,17 @@ int HitKey(const St& s, int px, int py) {
         w = (float)kBaseW;
     }
     if (s.id == kWeather) {
-        return InRect(fx, fy, w - 48.0f, 10.0f, 36.0f, 34.0f) ? 0 : -1;
+        if (InRect(fx, fy, w - 48.0f, 10.0f, 36.0f, 34.0f)) return 0;
+        if (InRect(fx, fy, 14.0f, 35.0f, 170.0f, 30.0f)) return 1;   // 城市名：手动选择城市
+        return -1;
     }
     if (s.id == kNote) {
         return InRect(fx, fy, w - 58.0f, 10.0f, 42.0f, 30.0f) ? 0 : -1;
+    }
+    if (s.id == kShot) {
+        if (InRect(fx, fy, 16.0f, 52.0f, w - 32.0f, 60.0f)) return 0;    // 区域截图
+        if (InRect(fx, fy, 16.0f, 122.0f, w - 32.0f, 38.0f)) return 1;   // 全屏截图
+        return -1;
     }
     if (s.id == kCalendar) {
         if (InRect(fx, fy, w - 150.0f, 11.0f, 48.0f, 30.0f)) return 2;
@@ -1168,10 +1324,21 @@ void DefaultPos(int id, int& x, int& y, int noteIdx = 0) {
         int off = ((max(noteIdx, 1) - 1) % 8) * 28;
         x = wa.right - 976 + off;
         y = wa.bottom - 480 + off;
-    } else                    { x = wa.right - 652; y = wa.bottom - 480; }
+    }
+    else if (id == kShot)    { x = wa.right - 328; y = wa.bottom - 820; } else                    { x = wa.right - 652; y = wa.bottom - 480; }
 }
 
 void ClampToWork(St& s) {
+    // 贴边/多屏位置保持原样不重置：只要窗口还有 ≥60x30 在虚拟屏幕内就直接保留；
+    // 只有位置彻底跑丢（换过分辨率/拔掉副屏）才拉回主屏工作区。
+    const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    RECT r = { s.x, s.y, s.x + s.w, s.y + s.h };
+    RECT vr = { vx, vy, vx + vw, vy + vh };
+    RECT inter = {};
+    if (IntersectRect(&inter, &r, &vr) &&
+        (inter.right - inter.left) >= 60 && (inter.bottom - inter.top) >= 30)
+        return;
     RECT wa = {};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     s.x = max((int)wa.left, min(s.x, (int)wa.right - s.w));
@@ -1205,8 +1372,15 @@ void SaveIni() {
         fprintf(f, "%s=%d|%d|%d|%d|%d\n", key, s.open ? 1 : 0, s.x, s.y, s.w, s.h);
     };
     line("weather", g_w[kWeather]);
+    if (g_w[kWeather].wManual) {
+        std::string u8 = WideToUtf8(g_w[kWeather].wCity);
+        fprintf(f, "wcity=1|%.4f|%.4f|%s\n", g_w[kWeather].wLat, g_w[kWeather].wLon, u8.c_str());
+    } else {
+        fprintf(f, "wcity=0\n");
+    }
     line("calendar", g_w[kCalendar]);
     line("calculator", g_w[kCalculator]);
+    line("shot", g_w[kShot]);
     for (size_t i = 0; i < g_notes.size(); ++i) {
         St* n = g_notes[i];
         char key[32];
@@ -1225,10 +1399,40 @@ void LoadIni() {
         char* eq = strchr(line, '=');
         if (!eq) continue;
         *eq = 0;
+        if (!strcmp(line, "wcity")) {
+            // wcity=0（自动定位） 或 wcity=1|lat|lon|城市名(UTF-8)
+            const char* v = eq + 1;
+            g_w[kWeather].wManual = false;
+            g_w[kWeather].wCity.clear();
+            g_w[kWeather].wLat = g_w[kWeather].wLon = 0.0;
+            if (*v == '1') {
+                const char* p = v + 1;
+                if (*p == '|') ++p;
+                char* e1 = nullptr;
+                const double la = strtod(p, &e1);
+                if (e1 && *e1 == '|') {
+                    char* e2 = nullptr;
+                    const double lo = strtod(e1 + 1, &e2);
+                    if (e2 && *e2 == '|') {
+                        std::string name(e2 + 1);
+                        while (!name.empty() && (name.back() == '\r' || name.back() == '\n')) name.pop_back();
+                        std::wstring wn = Utf8ToWide(name);
+                        if (!wn.empty()) {
+                            g_w[kWeather].wManual = true;
+                            g_w[kWeather].wLat = la;
+                            g_w[kWeather].wLon = lo;
+                            g_w[kWeather].wCity = wn;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
         int id = -1, nidx = 0;
         if (!strcmp(line, "weather")) id = kWeather;
         else if (!strcmp(line, "calendar")) id = kCalendar;
         else if (!strcmp(line, "calculator")) id = kCalculator;
+        else if (!strcmp(line, "shot")) id = kShot;
         else if (!strcmp(line, "note")) { id = kNote; nidx = 1; }
         else if (!strncmp(line, "note", 4) && line[4] >= '1' && line[4] <= '9') { id = kNote; nidx = atoi(line + 4); }
         if (id < 0) continue;
@@ -1263,9 +1467,533 @@ void SavePos(St& s) {
     SaveIni();
 }
 
+// ---------------------------------------------------------------- 天气：手动选择城市
+struct CityPreset { const wchar_t* name; double lat, lon; };
+const CityPreset kCityPresets[] = {
+    { L"合肥", 31.8206, 117.2290 }, { L"北京", 39.9042, 116.4074 }, { L"上海", 31.2304, 121.4737 },
+    { L"广州", 23.1291, 113.2644 }, { L"深圳", 22.5431, 114.0579 }, { L"杭州", 30.2741, 120.1551 },
+    { L"南京", 32.0603, 118.7969 }, { L"武汉", 30.5928, 114.3055 }, { L"成都", 30.5728, 104.0668 },
+    { L"重庆", 29.5630, 106.5516 }, { L"天津", 39.0842, 117.2009 }, { L"西安", 34.3416, 108.9398 },
+    { L"苏州", 31.2989, 120.5853 }, { L"郑州", 34.7466, 113.6254 }, { L"长沙", 28.2282, 112.9388 },
+    { L"青岛", 36.0671, 120.3826 }, { L"沈阳", 41.8057, 123.4315 }, { L"大连", 38.9140, 121.6147 },
+    { L"厦门", 24.4798, 118.0894 }, { L"福州", 26.0745, 119.2965 }, { L"济南", 36.6512, 117.1201 },
+    { L"昆明", 25.0389, 102.7183 }, { L"哈尔滨", 45.8038, 126.5349 }, { L"长春", 43.8171, 125.3235 },
+    { L"石家庄", 38.0428, 114.5149 }, { L"太原", 37.8706, 112.5489 }, { L"南昌", 28.6820, 115.8579 },
+    { L"贵阳", 26.6470, 106.6302 }, { L"南宁", 22.8170, 108.3665 }, { L"兰州", 36.0611, 103.8343 },
+    { L"海口", 20.0440, 110.1999 }, { L"乌鲁木齐", 43.8256, 87.6168 }, { L"呼和浩特", 40.8424, 111.7490 },
+    { L"银川", 38.4872, 106.2309 }, { L"西宁", 36.6171, 101.7782 }, { L"拉萨", 29.6500, 91.1000 },
+};
+
+struct CityDlgState {
+    HWND hwnd = nullptr, edit = nullptr;
+    bool done = false, ok = false;
+    std::wstring text;
+};
+CityDlgState* g_cityDlg = nullptr;
+
+LRESULT CALLBACK CityDlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_COMMAND: {
+        const int id = LOWORD(wp);
+        if (id == 1) {
+            if (g_cityDlg && g_cityDlg->edit) {
+                const int len = GetWindowTextLengthW(g_cityDlg->edit);
+                std::wstring t((size_t)len + 1, L'\0');
+                const int n = GetWindowTextW(g_cityDlg->edit, &t[0], len + 1);
+                t.resize((size_t)(n > 0 ? n : 0));
+                g_cityDlg->text = t;
+            }
+            if (g_cityDlg) g_cityDlg->ok = true;
+            DestroyWindow(h);
+            return 0;
+        }
+        if (id == 2 || id == IDCANCEL) { DestroyWindow(h); return 0; }
+        break;
+    }
+    case WM_CLOSE:
+        DestroyWindow(h);
+        return 0;
+    case WM_DESTROY:
+        if (g_cityDlg) g_cityDlg->done = true;
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+std::wstring TrimW(const std::wstring& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && (s[a] == L' ' || s[a] == L'\t' || s[a] == L'\r' || s[a] == L'\n' || s[a] == 0x3000)) ++a;
+    while (b > a && (s[b - 1] == L' ' || s[b - 1] == L'\t' || s[b - 1] == L'\r' || s[b - 1] == L'\n' || s[b - 1] == 0x3000)) --b;
+    return s.substr(a, b - a);
+}
+
+bool PromptCityName(HWND owner, std::wstring& out) {
+    RECT orc = {};
+    if (!GetWindowRect(owner, &orc)) return false;
+    const int x = (orc.left + orc.right) / 2 - 170;
+    const int y = (orc.top + orc.bottom) / 2 - 80;
+    CityDlgState st;
+    g_cityDlg = &st;
+    HWND h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_DLGMODALFRAME, L"WmCityDlg", L"手动选择城市",
+                             WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, x, y, 348, 178,
+                             owner, nullptr, g_inst, nullptr);
+    if (!h) { g_cityDlg = nullptr; return false; }
+    st.hwnd = h;
+    HWND lab = CreateWindowExW(0, L"STATIC", L"输入城市名称（中文，如：合肥、北京、上海）", WS_CHILD | WS_VISIBLE,
+                               16, 14, 310, 20, h, nullptr, g_inst, nullptr);
+    HWND ed = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                              16, 40, 310, 26, h, (HMENU)100, g_inst, nullptr);
+    HWND ok = CreateWindowExW(0, L"BUTTON", L"确定", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+                              162, 82, 80, 28, h, (HMENU)1, g_inst, nullptr);
+    HWND ca = CreateWindowExW(0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                              248, 82, 78, 28, h, (HMENU)2, g_inst, nullptr);
+    if (g_noteFont) {
+        SendMessageW(lab, WM_SETFONT, (WPARAM)g_noteFont, TRUE);
+        SendMessageW(ed, WM_SETFONT, (WPARAM)g_noteFont, TRUE);
+        SendMessageW(ok, WM_SETFONT, (WPARAM)g_noteFont, TRUE);
+        SendMessageW(ca, WM_SETFONT, (WPARAM)g_noteFont, TRUE);
+    }
+    st.edit = ed;
+    ShowWindow(h, SW_SHOW);
+    SetForegroundWindow(h);
+    SetFocus(ed);
+    MSG m;
+    while (!st.done && IsWindow(h)) {
+        const BOOL r = GetMessageW(&m, nullptr, 0, 0);
+        if (r <= 0) {
+            if (r == 0) PostQuitMessage((int)m.wParam);
+            break;
+        }
+        if (!IsDialogMessageW(h, &m)) {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+    g_cityDlg = nullptr;
+    out = TrimW(st.text);
+    return st.ok && !out.empty();
+}
+
+void ApplyWeatherCity(St& s, bool manual, const std::wstring& name, double lat, double lon) {
+    s.wManual = manual;
+    if (manual) { s.wCity = name; s.wLat = lat; s.wLon = lon; }
+    else { s.wCity.clear(); s.wLat = s.wLon = 0.0; }
+    s.wFetching = false;
+    if (s.hwnd) KillTimer(s.hwnd, kTimerSpin);
+    s.wHave = false;
+    s.wd = WeatherData();
+    if (manual) s.wd.city = name;
+    s.wErr.clear();
+    SaveIni();
+    FetchWeather(s);
+    if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+}
+
+void ShowCityMenu(St& s) {
+    HMENU m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING | (s.wManual ? 0 : MF_CHECKED), 1, L"自动定位（按当前网络位置）");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    const int n = (int)(sizeof(kCityPresets) / sizeof(kCityPresets[0]));
+    for (int i = 0; i < n; ++i) {
+        const bool cur = s.wManual && s.wCity == kCityPresets[i].name;
+        AppendMenuW(m, MF_STRING | (cur ? MF_CHECKED : 0), 100 + i, kCityPresets[i].name);
+    }
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, 2, L"自定义城市…");
+    POINT pt = {};
+    GetCursorPos(&pt);
+    SetForegroundWindow(s.hwnd);
+    const int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0, s.hwnd, nullptr);
+    DestroyMenu(m);
+    if (cmd == 1) {
+        ApplyWeatherCity(s, false, L"", 0, 0);
+    } else if (cmd == 2) {
+        std::wstring name;
+        if (PromptCityName(s.hwnd, name)) ApplyWeatherCity(s, true, name, 0, 0);
+    } else if (cmd >= 100 && cmd < 100 + n) {
+        const CityPreset& c = kCityPresets[cmd - 100];
+        ApplyWeatherCity(s, true, c.name, c.lat, c.lon);
+    }
+}
+
+// ---------------------------------------------------------------- 截图引擎（区域 / 全屏 + 保存 PNG + 复制剪贴板）
+HBITMAP g_shotBmp = nullptr;
+void* g_shotBits = nullptr;
+int g_shotW = 0, g_shotH = 0, g_shotVx = 0, g_shotVy = 0;
+struct ShotSelState {
+    HWND hwnd = nullptr;
+    bool dragging = false;
+    POINT p0 = {0, 0}, p1 = {0, 0};
+    bool done = false;
+} g_shotSel;
+
+bool CaptureVirtualScreen() {
+    if (g_shotBmp) { DeleteObject(g_shotBmp); g_shotBmp = nullptr; g_shotBits = nullptr; }
+    g_shotVx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    g_shotVy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    g_shotW = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    g_shotH = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    if (g_shotW <= 0 || g_shotH <= 0) return false;
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = g_shotW;
+    bi.bmiHeader.biHeight = -g_shotH;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    HDC sdc = GetDC(nullptr);
+    if (!sdc) return false;
+    g_shotBmp = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &g_shotBits, nullptr, 0);
+    HDC mdc = CreateCompatibleDC(sdc);
+    bool ok = false;
+    if (g_shotBmp && g_shotBits && mdc) {
+        HGDIOBJ old = SelectObject(mdc, g_shotBmp);
+        ok = BitBlt(mdc, 0, 0, g_shotW, g_shotH, sdc, g_shotVx, g_shotVy, SRCCOPY | CAPTUREBLT) != 0;
+        SelectObject(mdc, old);
+        if (ok) {
+            DWORD* px = (DWORD*)g_shotBits;
+            const size_t n = (size_t)g_shotW * (size_t)g_shotH;
+            for (size_t i = 0; i < n; ++i) px[i] |= 0xFF000000u;   // 存 PNG 需要不透明 alpha
+        }
+    }
+    if (mdc) DeleteDC(mdc);
+    ReleaseDC(nullptr, sdc);
+    if (!ok && g_shotBmp) { DeleteObject(g_shotBmp); g_shotBmp = nullptr; g_shotBits = nullptr; }
+    return ok;
+}
+
+void DimScreenRect(HDC dc, int x, int y, int w, int h) {
+    if (w <= 0 || h <= 0) return;
+    static HDC oneDC = nullptr;
+    static HBITMAP oneBmp = nullptr;
+    if (!oneDC) {
+        oneDC = CreateCompatibleDC(nullptr);
+        BITMAPINFO bi = {};
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = 1;
+        bi.bmiHeader.biHeight = 1;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        oneBmp = CreateDIBSection(oneDC, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (oneBmp && bits) { *(DWORD*)bits = 0xFF000000u; SelectObject(oneDC, oneBmp); }
+    }
+    if (!oneDC || !oneBmp) return;
+    BLENDFUNCTION bf = { AC_SRC_OVER, 0, 118, 0 };
+    AlphaBlend(dc, x, y, w, h, oneDC, 0, 0, 1, 1, bf);
+}
+
+void PaintShotOverlay(HWND h) {
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(h, &ps);
+    if (!dc) return;
+    RECT cr;
+    GetClientRect(h, &cr);
+    const int W = cr.right, H = cr.bottom;
+    HDC sdc = GetDC(nullptr);
+    HDC src = CreateCompatibleDC(sdc);
+    HDC mem = CreateCompatibleDC(sdc);
+    HBITMAP back = CreateCompatibleBitmap(sdc, W, H);
+    HGDIOBJ o1 = SelectObject(src, g_shotBmp);
+    HGDIOBJ o2 = SelectObject(mem, back);
+    BitBlt(mem, 0, 0, W, H, src, 0, 0, SRCCOPY);
+
+    const int x0 = min(g_shotSel.p0.x, g_shotSel.p1.x), x1 = max(g_shotSel.p0.x, g_shotSel.p1.x);
+    const int y0 = min(g_shotSel.p0.y, g_shotSel.p1.y), y1 = max(g_shotSel.p0.y, g_shotSel.p1.y);
+    const bool sel = g_shotSel.dragging && (x1 - x0) >= 1 && (y1 - y0) >= 1;
+    if (sel) {
+        DimScreenRect(mem, 0, 0, W, y0);
+        DimScreenRect(mem, 0, y1, W, H - y1);
+        DimScreenRect(mem, 0, y0, x0, y1 - y0);
+        DimScreenRect(mem, x1, y0, W - x1, y1 - y0);
+        BitBlt(mem, x0, y0, x1 - x0, y1 - y0, src, x0, y0, SRCCOPY);
+        HPEN pen = CreatePen(PS_SOLID, 2, RGB(72, 150, 255));
+        HGDIOBJ op = SelectObject(mem, pen);
+        HGDIOBJ ob = SelectObject(mem, GetStockObject(NULL_BRUSH));
+        Rectangle(mem, x0, y0, x1 + 1, y1 + 1);
+        SelectObject(mem, ob);
+        SelectObject(mem, op);
+        DeleteObject(pen);
+        wchar_t sz[64];
+        swprintf(sz, 64, L"%d × %d", x1 - x0, y1 - y0);
+        RECT lr = { x0, y0 > 28 ? y0 - 26 : y0 + 6, x0 + 96, (y0 > 28 ? y0 - 26 : y0 + 6) + 22 };
+        HBRUSH bb = CreateSolidBrush(RGB(32, 38, 52));
+        FillRect(mem, &lr, bb);
+        DeleteObject(bb);
+        SetBkMode(mem, TRANSPARENT);
+        SetTextColor(mem, RGB(255, 255, 255));
+        DrawTextW(mem, sz, -1, &lr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    } else {
+        DimScreenRect(mem, 0, 0, W, H);
+        SetBkMode(mem, TRANSPARENT);
+        SetTextColor(mem, RGB(255, 255, 255));
+        RECT tr = { 0, 24, W, 58 };
+        DrawTextW(mem, L"拖动鼠标框选截图区域   ·   Esc / 右键取消", -1, &tr,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        POINT cp = {};
+        GetCursorPos(&cp);
+        cp.x -= g_shotVx;
+        cp.y -= g_shotVy;
+        HPEN cp1 = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
+        HGDIOBJ ocp = SelectObject(mem, cp1);
+        MoveToEx(mem, cp.x - 14, cp.y, nullptr);
+        LineTo(mem, cp.x + 14, cp.y);
+        MoveToEx(mem, cp.x, cp.y - 14, nullptr);
+        LineTo(mem, cp.x, cp.y + 14);
+        SelectObject(mem, ocp);
+        DeleteObject(cp1);
+    }
+    BitBlt(dc, 0, 0, W, H, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, o2);
+    SelectObject(src, o1);
+    DeleteObject(back);
+    DeleteDC(mem);
+    DeleteDC(src);
+    ReleaseDC(nullptr, sdc);
+    EndPaint(h, &ps);
+}
+
+LRESULT CALLBACK ShotOverlayProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_SETCURSOR:
+        SetCursor(LoadCursorW(nullptr, IDC_CROSS));
+        return TRUE;
+    case WM_PAINT:
+        PaintShotOverlay(h);
+        return 0;
+    case WM_LBUTTONDOWN:
+        g_shotSel.dragging = true;
+        g_shotSel.p0.x = GET_X_LPARAM(lp);
+        g_shotSel.p0.y = GET_Y_LPARAM(lp);
+        g_shotSel.p1 = g_shotSel.p0;
+        SetCapture(h);
+        InvalidateRect(h, nullptr, FALSE);
+        return 0;
+    case WM_MOUSEMOVE:
+        if (g_shotSel.dragging) {
+            g_shotSel.p1.x = GET_X_LPARAM(lp);
+            g_shotSel.p1.y = GET_Y_LPARAM(lp);
+        }
+        InvalidateRect(h, nullptr, FALSE);
+        return 0;
+    case WM_LBUTTONUP:
+        if (g_shotSel.dragging) {
+            g_shotSel.dragging = false;
+            g_shotSel.p1.x = GET_X_LPARAM(lp);
+            g_shotSel.p1.y = GET_Y_LPARAM(lp);
+            ReleaseCapture();
+            const int sw = abs(g_shotSel.p1.x - g_shotSel.p0.x);
+            const int sh = abs(g_shotSel.p1.y - g_shotSel.p0.y);
+            if (sw >= 3 && sh >= 3) {
+                g_shotSel.done = true;
+                DestroyWindow(h);
+            } else {
+                InvalidateRect(h, nullptr, FALSE);
+            }
+        }
+        return 0;
+    case WM_RBUTTONUP:
+        g_shotSel.done = false;
+        DestroyWindow(h);
+        return 0;
+    case WM_KEYDOWN:
+        if (wp == VK_ESCAPE) {
+            g_shotSel.done = false;
+            DestroyWindow(h);
+            return 0;
+        }
+        break;
+    case WM_DESTROY:
+        g_shotSel.hwnd = nullptr;
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+HBITMAP CropShot(int x, int y, int w, int h) {
+    if (!g_shotBits || w <= 0 || h <= 0) return nullptr;
+    x = max(0, min(x, g_shotW - 1));
+    y = max(0, min(y, g_shotH - 1));
+    w = min(w, g_shotW - x);
+    h = min(h, g_shotH - y);
+    if (w <= 0 || h <= 0) return nullptr;
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    HDC sdc = GetDC(nullptr);
+    void* bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    ReleaseDC(nullptr, sdc);
+    if (bmp && bits) {
+        const BYTE* srcBase = (const BYTE*)g_shotBits;
+        BYTE* dst = (BYTE*)bits;
+        for (int row = 0; row < h; ++row)
+            memcpy(dst + (size_t)row * (size_t)w * 4,
+                   srcBase + (size_t)(y + row) * (size_t)g_shotW * 4 + (size_t)x * 4,
+                   (size_t)w * 4);
+    }
+    return bmp;
+}
+
+bool GetPngEncoderClsid(CLSID* clsid) {
+    UINT num = 0, size = 0;
+    if (GetImageEncodersSize(&num, &size) != Ok || size == 0 || num == 0) return false;
+    std::vector<BYTE> buf(size);
+    ImageCodecInfo* info = (ImageCodecInfo*)buf.data();
+    if (GetImageEncoders(num, size, info) != Ok) return false;
+    for (UINT i = 0; i < num; ++i) {
+        if (!wcscmp(info[i].MimeType, L"image/png")) {
+            *clsid = info[i].Clsid;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool SaveShotPng(HBITMAP hbmp, const std::wstring& path) {
+    CLSID clsid;
+    if (!GetPngEncoderClsid(&clsid)) return false;
+    Bitmap bmp(hbmp, nullptr);
+    if (bmp.GetLastStatus() != Ok) return false;
+    return bmp.Save(path.c_str(), &clsid, nullptr) == Ok;
+}
+
+void CopyShotToClipboard(HBITMAP bmp, int w, int h) {
+    if (!bmp || w <= 0 || h <= 0) return;
+    const size_t imgBytes = (size_t)w * (size_t)h * 4;
+    const size_t total = sizeof(BITMAPINFOHEADER) + imgBytes;
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, total);
+    if (!hMem) return;
+    BYTE* dst = (BYTE*)GlobalLock(hMem);
+    if (!dst) { GlobalFree(hMem); return; }
+    BITMAPINFOHEADER bi = {};
+    bi.biSize = sizeof(BITMAPINFOHEADER);
+    bi.biWidth = w;
+    bi.biHeight = h;          // 剪贴板 CF_DIB 用自下而上
+    bi.biPlanes = 1;
+    bi.biBitCount = 32;
+    bi.biCompression = BI_RGB;
+    bi.biSizeImage = (DWORD)imgBytes;
+    memcpy(dst, &bi, sizeof(bi));
+    HDC sdc = GetDC(nullptr);
+    HDC mdc = CreateCompatibleDC(sdc);
+    HGDIOBJ old = SelectObject(mdc, bmp);
+    BITMAPINFO rb = {};
+    rb.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    rb.bmiHeader.biWidth = w;
+    rb.bmiHeader.biHeight = h;
+    rb.bmiHeader.biPlanes = 1;
+    rb.bmiHeader.biBitCount = 32;
+    rb.bmiHeader.biCompression = BI_RGB;
+    GetDIBits(mdc, bmp, 0, (UINT)h, dst + sizeof(BITMAPINFOHEADER), &rb, DIB_RGB_COLORS);
+    SelectObject(mdc, old);
+    DeleteDC(mdc);
+    ReleaseDC(nullptr, sdc);
+    GlobalUnlock(hMem);
+    if (OpenClipboard(nullptr)) {
+        EmptyClipboard();
+        SetClipboardData(CF_DIB, hMem);
+        CloseClipboard();
+    } else {
+        GlobalFree(hMem);
+    }
+}
+
+void DeliverShot(St* s, HBITMAP bmp, int w, int h) {
+    if (!bmp || w <= 0 || h <= 0) { if (bmp) DeleteObject(bmp); return; }
+    wchar_t dir[MAX_PATH] = {};
+    if (SHGetFolderPathW(nullptr, CSIDL_MYPICTURES, nullptr, 0, dir) != S_OK) {
+        wchar_t up[MAX_PATH] = {};
+        GetEnvironmentVariableW(L"USERPROFILE", up, MAX_PATH);
+        swprintf(dir, MAX_PATH, L"%s\\Pictures", up);
+    }
+    std::wstring outDir = std::wstring(dir) + L"\\Screenshots";
+    CreateDirectoryW(outDir.c_str(), nullptr);
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    wchar_t name[96];
+    swprintf(name, 96, L"Screenshot_%04d%02d%02d_%02d%02d%02d.png",
+             st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    const std::wstring path = outDir + L"\\" + name;
+    const bool saved = SaveShotPng(bmp, path);
+    CopyShotToClipboard(bmp, w, h);
+    if (s) {
+        s->shotMsg = saved ? L"已保存到 图片\\Screenshots 并复制到剪贴板" : L"已复制到剪贴板（保存 PNG 失败）";
+        s->shotMsgUntil = GetTickCount() + 4000;
+        if (s->hwnd) {
+            SetTimer(s->hwnd, kTimerShotMsg, 4200, nullptr);
+            InvalidateRect(s->hwnd, nullptr, FALSE);
+        }
+    }
+    DeleteObject(bmp);
+}
+
+void DoScreenshot(St& s, bool fullScreen) {
+    if (!g_gdi) return;
+    const bool hideSelf = s.hwnd && IsWindowVisible(s.hwnd);
+    if (hideSelf) ShowWindow(s.hwnd, SW_HIDE);
+    Sleep(90);
+    const bool captured = CaptureVirtualScreen();
+    g_shotSel = ShotSelState();
+    if (captured && !fullScreen) {
+        HWND h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"WmShotOverlay", L"", WS_POPUP,
+                                 g_shotVx, g_shotVy, g_shotW, g_shotH, nullptr, nullptr, g_inst, nullptr);
+        if (h) {
+            g_shotSel.hwnd = h;
+            ShowWindow(h, SW_SHOW);
+            SetForegroundWindow(h);
+            SetFocus(h);
+            SetCursor(LoadCursorW(nullptr, IDC_CROSS));
+            MSG m;
+            while (g_shotSel.hwnd && IsWindow(g_shotSel.hwnd)) {
+                const BOOL r = GetMessageW(&m, nullptr, 0, 0);
+                if (r <= 0) {
+                    if (r == 0) PostQuitMessage((int)m.wParam);
+                    break;
+                }
+                TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+        }
+    }
+    HBITMAP crop = nullptr;
+    int cw = 0, ch = 0;
+    if (captured) {
+        if (fullScreen) {
+            cw = g_shotW;
+            ch = g_shotH;
+            crop = CropShot(0, 0, cw, ch);
+        } else if (g_shotSel.done) {
+            const int x0 = min(g_shotSel.p0.x, g_shotSel.p1.x), y0 = min(g_shotSel.p0.y, g_shotSel.p1.y);
+            const int x1 = max(g_shotSel.p0.x, g_shotSel.p1.x), y1 = max(g_shotSel.p0.y, g_shotSel.p1.y);
+            cw = x1 - x0;
+            ch = y1 - y0;
+            if (cw >= 3 && ch >= 3) crop = CropShot(x0, y0, cw, ch);
+        }
+    }
+    if (g_shotBmp) { DeleteObject(g_shotBmp); g_shotBmp = nullptr; g_shotBits = nullptr; }
+    if (hideSelf && s.hwnd) {
+        ShowWindow(s.hwnd, SW_SHOW);
+        PlaceDesktopLayerWindow(s.hwnd);
+    }
+    if (crop) DeliverShot(&s, crop, cw, ch);
+    if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+}
+
 void OnKey(St& s, int key) {
     if (s.id == kWeather) {
         if (key == 0) FetchWeather(s);
+        else if (key == 1) ShowCityMenu(s);
+    } else if (s.id == kShot) {
+        if (key == 0) DoScreenshot(s, false);
+        else if (key == 1) DoScreenshot(s, true);
     } else if (s.id == kCalendar) {
         if (key == 0) {
             if (--s.calM < 1) { s.calM = 12; --s.calY; }
@@ -1314,7 +2042,8 @@ void OpenWidget(St& s) {
     else if (s.id == kNote) {
         if (s.noteIndex > 1) swprintf(title, 64, L"桌面小组件 · 便签 %d", s.noteIndex);
         else lstrcpyW(title, L"桌面小组件 · 便签");
-    } else lstrcpyW(title, L"桌面小组件 · 计算器");
+    } else if (s.id == kShot) lstrcpyW(title, L"桌面小组件 · 截图");
+    else lstrcpyW(title, L"桌面小组件 · 计算器");
 
     HWND h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, kClass, title, WS_POPUP | WS_CLIPCHILDREN,
                              s.x, s.y, s.w, s.h, nullptr, nullptr, g_inst, &s);
@@ -1334,6 +2063,9 @@ void OpenWidget(St& s) {
         SetTimer(h, kTimerClock, 60000, nullptr);
     } else if (s.id == kNote) {
         OpenNoteEditor(s);
+    } else if (s.id == kShot) {
+        s.shotMsg.clear();
+        s.shotMsgUntil = 0;
     } else {
         s.expr.clear();
         s.result.clear();
@@ -1341,7 +2073,11 @@ void OpenWidget(St& s) {
         s.calcErr = false;
     }
 
-    SetWindowPos(h, HWND_BOTTOM, s.x, s.y, s.w, s.h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    {
+        HWND g = DesktopLayerAnchor(h);   // 桌面壳之上、普通应用窗口之下
+        if (g == h) SetWindowPos(h, nullptr, s.x, s.y, s.w, s.h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        else SetWindowPos(h, g, s.x, s.y, s.w, s.h, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
+    }
     if (s.id == kNote) SyncNoteEdit(s);
     InvalidateRect(h, nullptr, TRUE);
 }
@@ -1517,9 +2253,13 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 
     switch (msg) {
     case WM_WINDOWPOSCHANGING: {
-        // 桌面小组件常驻最底层：被点击/激活时也不浮到已打开的文件窗口上面
+        // 桌面小组件常驻桌面层：被点击/激活时也不浮到已打开的文件窗口上面，也不沉到 Win10 桌面壳下面
         WINDOWPOS* wpz = (WINDOWPOS*)lp;
-        if (wpz && !(wpz->flags & SWP_NOZORDER)) wpz->hwndInsertAfter = HWND_BOTTOM;
+        if (wpz && !(wpz->flags & SWP_NOZORDER)) {
+            HWND a = DesktopLayerAnchor(h);
+            if (a == h) wpz->flags |= SWP_NOZORDER;
+            else wpz->hwndInsertAfter = a;
+        }
         break;
     }
     case WM_NCHITTEST: {
@@ -1664,6 +2404,12 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (s.id == kNote && wp == kTimerSave) {
             KillTimer(h, kTimerSave);
             SaveNoteNow(s);
+        } else if (wp == kTimerSavePos) {
+            KillTimer(h, kTimerSavePos);
+            SavePos(s);
+        } else if (wp == kTimerShotMsg) {
+            KillTimer(h, kTimerShotMsg);
+            InvalidateRect(h, nullptr, FALSE);
         } else if (s.id == kCalendar && wp == kTimerClock) {
             SYSTEMTIME lt;
             GetLocalTime(&lt);
@@ -1678,9 +2424,13 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOVE:
     case WM_WINDOWPOSCHANGED:
         if (s.id == kNote) SyncNoteEdit(s);
-        if (msg == WM_MOVE) break;
+        if (msg == WM_MOVE) {
+            if (s.hwnd) SetTimer(h, kTimerSavePos, 450, nullptr);   // 拖动中防抖保存：刷新/重启不丢贴边位置
+            break;
+        }
         return DefWindowProcW(h, msg, wp, lp);
     case WM_EXITSIZEMOVE:
+        KillTimer(h, kTimerSavePos);
         SavePos(s);
         if (s.id == kNote) SyncNoteEdit(s);
         break;
@@ -1698,12 +2448,17 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     default:
         if (msg == kMsgWeatherDone) {
             WeatherData* wd = (WeatherData*)lp;
+            if (!wd || wd->gen != s.wGen) { delete wd; return 0; }   // 选了别的城市后旧结果作废
             s.wFetching = false;
             KillTimer(h, kTimerSpin);
             if (wd && wd->ok) {
                 s.wHave = true;
                 s.wd = *wd;
                 s.wErr.clear();
+            } else if (wd && !wd->err.empty()) {
+                s.wHave = false;
+                s.wd = *wd;
+                s.wErr = wd->err;
             } else if (!s.wHave) {
                 s.wErr = L"天气获取失败，点击刷新重试";
             }
@@ -1751,6 +2506,24 @@ void Init(HINSTANCE inst, const std::wstring& cfgDir) {
     wc2.lpszClassName = kEditHostClass;
     RegisterClassExW(&wc2);
 
+    WNDCLASSEXW wc3 = {};
+    wc3.cbSize = sizeof(wc3);
+    wc3.lpfnWndProc = CityDlgProc;
+    wc3.hInstance = inst;
+    wc3.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc3.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    wc3.lpszClassName = L"WmCityDlg";
+    RegisterClassExW(&wc3);
+
+    WNDCLASSEXW wc4 = {};
+    wc4.cbSize = sizeof(wc4);
+    wc4.lpfnWndProc = ShotOverlayProc;
+    wc4.hInstance = inst;
+    wc4.hCursor = LoadCursorW(nullptr, IDC_CROSS);
+    wc4.hbrBackground = nullptr;
+    wc4.lpszClassName = L"WmShotOverlay";
+    RegisterClassExW(&wc4);
+
     g_w[kWeather].id = kWeather;
     g_w[kWeather].w = kBaseW;
     g_w[kWeather].h = BaseH(kWeather);
@@ -1763,14 +2536,18 @@ void Init(HINSTANCE inst, const std::wstring& cfgDir) {
     g_w[kNote].id = kNote;
     g_w[kNote].w = kBaseW;
     g_w[kNote].h = BaseH(kNote);
+    g_w[kShot].id = kShot;
+    g_w[kShot].w = kBaseW;
+    g_w[kShot].h = BaseH(kShot);
 
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         DefaultPos(i, g_w[i].x, g_w[i].y);
         g_w[i].open = false;
     }
     LoadIni();
     if (!FindNote(1)) MakeNote(1);
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 5; ++i) {
+        if (i == kNote) continue;
         if (g_w[i].open) {
             g_w[i].open = false;
             OpenWidget(g_w[i]);
@@ -1786,7 +2563,8 @@ void Init(HINSTANCE inst, const std::wstring& cfgDir) {
 }
 
 void Shutdown() {
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 5; ++i) {
+        if (i == kNote) continue;
         if (g_w[i].hwnd) CloseWidget(g_w[i]);
     }
     for (size_t i = 0; i < g_notes.size(); ++i) {
@@ -1803,12 +2581,22 @@ void Shutdown() {
     if (g_inst) {
         UnregisterClassW(kClass, g_inst);
         UnregisterClassW(kEditHostClass, g_inst);
+        UnregisterClassW(L"WmCityDlg", g_inst);
+        UnregisterClassW(L"WmShotOverlay", g_inst);
     }
     g_inst = nullptr;
 }
 
+void EnsureLayer() {
+    // 桌面刷新 / Explorer 重建 / 点击激活后，把打开着的小组件拉回「桌面壳之上、普通窗口之下」
+    for (int i = 0; i < 5; ++i)
+        if (g_w[i].open && g_w[i].hwnd && IsWindowVisible(g_w[i].hwnd)) PlaceDesktopLayerWindow(g_w[i].hwnd);
+    for (St* n : g_notes)
+        if (n->open && n->hwnd && IsWindowVisible(n->hwnd)) PlaceDesktopLayerWindow(n->hwnd);
+}
+
 bool IsEnabled(int id) {
-    if (id < 0 || id > kNote) return false;
+    if (id < 0 || id > kShot) return false;
     if (id == kNote) {
         for (St* n : g_notes) if (n->open) return true;
         return false;
@@ -1817,7 +2605,7 @@ bool IsEnabled(int id) {
 }
 
 void SetEnabled(int id, bool on) {
-    if (id < 0 || id > kNote) return;
+    if (id < 0 || id > kShot) return;
     if (id == kNote) {
         if (on) {
             if (!g_gdi) return;

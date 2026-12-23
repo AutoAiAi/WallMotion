@@ -12,6 +12,7 @@ enum WidgetId {
     kCalendar = 1,
     kCalculator = 2,
     kNote       = 3,
+    kShot       = 4,
 };
 
 // 在主线程调用：注册窗口类、初始化 GDI+、读取 widgets.ini 并恢复上次开启的小组件
@@ -24,5 +25,8 @@ inline void Toggle(int id) { SetEnabled(id, !IsEnabled(id)); }
 
 // 新建一个便签（编号顺延，内容存到 note2.txt / note3.txt ...）
 void AddNote();
+
+// 桌面层 z 序守护：把打开着的小组件保持/拉回「桌面壳之上、普通应用窗口之下」
+void EnsureLayer();
 
 } // namespace widgets

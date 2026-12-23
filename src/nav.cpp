@@ -16,6 +16,7 @@
 #include <cwctype>
 #include "nav.h"
 #include "navbrowser.h"
+#include "deskzorder.h"
 #ifndef EM_SETCUEBANNER
 #define EM_SETCUEBANNER 0x1501
 #endif
@@ -1586,10 +1587,10 @@ void ClearHover() {
 void ApplyZOrder() {
     if (!g_hwnd) return;
     if (g_pinned) {
-        // 常驻桌面：贴到最底层，位于普通窗口之下
+        // 常驻桌面：放在桌面壳之上、普通窗口之下（不用 HWND_BOTTOM，避免 Win10 沉到桌面下面）
         LONG_PTR ex = GetWindowLongPtrW(g_hwnd, GWL_EXSTYLE);
         if (ex & WS_EX_TOPMOST) SetWindowLongPtrW(g_hwnd, GWL_EXSTYLE, ex & ~WS_EX_TOPMOST);
-        SetWindowPos(g_hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        PlaceDesktopLayerWindow(g_hwnd);
         if (g_searchHost) SetWindowPos(g_searchHost, g_hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     } else {
         SetWindowPos(g_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -1718,9 +1719,13 @@ void ForceToFront(HWND h) {
 LRESULT CALLBACK NavWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_WINDOWPOSCHANGING: {
-        // 常驻桌面时保持在最底层：点击激活/重绘都不浮到其它窗口上面
+        // 固定常驻桌面时保持在桌面层：点击激活/重绘不浮到其它窗口上面，也不沉到 Win10 桌面壳下面
         WINDOWPOS* wpz = (WINDOWPOS*)lp;
-        if (wpz && g_pinned && !(wpz->flags & SWP_NOZORDER)) wpz->hwndInsertAfter = HWND_BOTTOM;
+        if (wpz && g_pinned && !(wpz->flags & SWP_NOZORDER)) {
+            HWND a = DesktopLayerAnchor(h);
+            if (a == h) wpz->flags |= SWP_NOZORDER;
+            else wpz->hwndInsertAfter = a;
+        }
         break;
     }
     case WM_ERASEBKGND:
@@ -1984,7 +1989,11 @@ void Open() {
     if (g_pinned) {
         LONG_PTR ex = GetWindowLongPtrW(g_hwnd, GWL_EXSTYLE);
         if (ex & WS_EX_TOPMOST) SetWindowLongPtrW(g_hwnd, GWL_EXSTYLE, ex & ~WS_EX_TOPMOST);
-        SetWindowPos(g_hwnd, HWND_BOTTOM, g_wx, g_wy, g_w, g_h, SWP_SHOWWINDOW);
+        HWND a = DesktopLayerAnchor(g_hwnd);
+        if (a == g_hwnd)
+            SetWindowPos(g_hwnd, nullptr, g_wx, g_wy, g_w, g_h, SWP_NOZORDER | SWP_SHOWWINDOW);
+        else
+            SetWindowPos(g_hwnd, a, g_wx, g_wy, g_w, g_h, SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
     } else {
         SetWindowPos(g_hwnd, HWND_TOPMOST, g_wx, g_wy, g_w, g_h, SWP_SHOWWINDOW);
     }
@@ -2020,6 +2029,10 @@ bool IsOpen() {
 
 bool IsPinned() {
     return g_pinned;
+}
+
+void EnsureLayer() {
+    if (g_hwnd && IsWindowVisible(g_hwnd) && g_pinned) PlaceDesktopLayerWindow(g_hwnd);
 }
 
 } // namespace nav

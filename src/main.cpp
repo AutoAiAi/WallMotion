@@ -426,6 +426,67 @@ static bool SinkAboveDesktop()
 }
 
 static bool g_peek;   // Peek 速览态（定义见下方 TogglePeek）
+
+// ---------------------------------------------------------------- 桌面层 z 序（小组件 / 网址导航）
+static bool IsDesktopLayerOwnWindow(HWND w)
+{
+    if (!w) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    if (pid != GetCurrentProcessId()) return false;
+    wchar_t cls[64] = {};
+    GetClassNameW(w, cls, 63);
+    return !wcscmp(cls, L"WmDesktopWidget") || !wcscmp(cls, L"WmDesktopNav") ||
+           !wcscmp(cls, L"WmNoteEditHost") || !wcscmp(cls, L"WallMotionChrome");
+}
+
+// 桌面层锚点基准窗口：覆盖层模式下是壁纸窗口自身；原生桌面模式（壁纸已嵌进 WorkerW/Progman）
+// 取 z 序最靠前的可见桌面壳（Progman，或铺满屏幕/内含 SHELLDLL_DefView 的 WorkerW）。
+static HWND DesktopLayerBase()
+{
+    if (g.hwnd && IsWindow(g.hwnd) && IsWindowVisible(g.hwnd) && !GetParent(g.hwnd)) return g.hwnd;
+    const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+    for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
+        if (!IsWindowVisible(h)) continue;
+        wchar_t cls[32] = {};
+        if (!GetClassNameW(h, cls, 32)) continue;
+        if (wcscmp(cls, L"Progman") && wcscmp(cls, L"WorkerW")) continue;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid);
+        if (pid == GetCurrentProcessId()) continue;
+        RECT r = {};
+        if (!GetWindowRect(h, &r)) continue;
+        const bool full = (r.right - r.left) >= sw && (r.bottom - r.top) >= sh;
+        const bool hasDef = FindWindowExW(h, nullptr, L"SHELLDLL_DefView", nullptr) != nullptr;
+        if (full || hasDef) return h;
+    }
+    return nullptr;
+}
+
+HWND DesktopLayerAnchor(HWND h)
+{
+    HWND base = DesktopLayerBase();
+    // 连桌面壳都找不到时退回旧方案
+    if (!base) return HWND_BOTTOM;
+    // 已经位于桌面层带内（紧贴桌面壳之上，中间只隔着自己的桌面层兄弟窗口）→ 保持不动
+    for (HWND w = GetWindow(base, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDNEXT)) {
+        if (w == h) return h;
+        if (!IsDesktopLayerOwnWindow(w)) break;   // 遇到普通应用窗口：再往上就压到应用上面了
+    }
+    // 重新插到桌面壳正上方：SetWindowPos 的 hwndInsertAfter 是「位于其下方」的参照
+    HWND after = GetWindow(base, GW_HWNDPREV);
+    if (after == h) return h;
+    return after ? after : HWND_TOP;
+}
+
+void PlaceDesktopLayerWindow(HWND h)
+{
+    if (!h || !IsWindow(h) || !IsWindowVisible(h)) return;
+    HWND a = DesktopLayerAnchor(h);
+    if (a == h) return;
+    SetWindowPos(h, a, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
+
 // 覆盖层模式：Win+D / 显示桌面后，系统会把 explorer 的桌面壳（Progman，连同原生图标层）提到最前面盖住我们。
 // 一旦命中测到「壁纸窗口上面是桌面壳」，立刻把覆盖层重新插回桌面壳正上方（仍低于任务栏和普通应用）。
 static bool KeepWallpaperAboveDesktop()
@@ -537,7 +598,7 @@ enum {
     IDM_WP_GALLERY = 1044, IDM_SEARCHBOX_BIGGER = 1045, IDM_SEARCHBOX_SMALLER = 1046,
     IDM_PET_START = 1047, IDM_PET_EXIT = 1048, IDM_TRANSFER = 1049,
     IDM_WIDGET_WEATHER = 1050, IDM_WIDGET_CALENDAR = 1051, IDM_WIDGET_CALC = 1052, IDM_WIDGET_NOTE = 1053, IDM_WIDGET_NEWNOTE = 1054,
-    IDM_NAV = 1055
+    IDM_NAV = 1055, IDM_WIDGET_SHOT = 1056
 };
 
 static HICON CreateFishIcon(int S)
@@ -2002,6 +2063,8 @@ static HMENU BuildTrayMenu()
     AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kNote) ? MF_CHECKED : 0),
                 IDM_WIDGET_NOTE, L"便签");
     AppendMenuW(widgetMenu, MF_STRING, IDM_WIDGET_NEWNOTE, L"新建便签");
+    AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kShot) ? MF_CHECKED : 0),
+                IDM_WIDGET_SHOT, L"截图");
     AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)widgetMenu, L"小组件");
     AppendMenuW(m, MF_STRING, IDM_NAV, L"网址导航");
 
@@ -5187,6 +5250,7 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_WIDGET_CALC:     widgets::Toggle(widgets::kCalculator); break;
         case IDM_WIDGET_NOTE:     widgets::Toggle(widgets::kNote); break;
         case IDM_WIDGET_NEWNOTE:  widgets::AddNote(); break;
+        case IDM_WIDGET_SHOT:     widgets::Toggle(widgets::kShot); break;
         case IDM_NAV:             nav::Toggle(); break;
         case IDM_WP_VIDEO:
             if (g_videoScene) {
@@ -6097,7 +6161,8 @@ static bool DesktopOwnsForeground()
     if (WindowIsDesktopRoot(fg)) return true;
     wchar_t cls[32] = {};
     GetClassNameW(fg, cls, 32);
-    return !wcscmp(cls, L"SysListView32") || !wcscmp(cls, L"SHELLDLL_DefView");
+    return !wcscmp(cls, L"SysListView32") || !wcscmp(cls, L"SHELLDLL_DefView") ||
+           !wcscmp(cls, L"WallMotionChrome") || !wcscmp(cls, L"WmDesktopWidget");
 }
 
 // 桌面右键菜单是否正开着：前台是菜单窗 #32768，且菜单属主和桌面图标列表同属一个顶层窗口
@@ -6113,10 +6178,17 @@ static bool DesktopContextMenuOpen()
     if (!lv) return false;
     const HWND deskRoot = GetAncestor(lv, GA_ROOT);
     GUITHREADINFO gti = { sizeof(gti) };
-    if (!GetGUIThreadInfo(0, &gti) || !gti.hwndMenuOwner) return false;
+    GetGUIThreadInfo(0, &gti);
     HWND owner = gti.hwndMenuOwner;
+    if (!owner) owner = GetWindow(fg, GW_OWNER);        // 个别 Win10 版本拿不到 hwndMenuOwner
+    if (!owner) return false;
     if (GetAncestor(owner, GA_ROOT) == deskRoot) return true;
-    return owner == lv || IsChild(owner, lv) || IsChild(deskRoot, owner) || IsChild(owner, deskRoot);
+    if (owner == lv || IsChild(owner, lv) || IsChild(deskRoot, owner) || IsChild(owner, deskRoot)) return true;
+    // Win10 桌面右键菜单的 owner 有时直接是 Progman / WorkerW 或其子窗
+    wchar_t oc[32] = {};
+    GetClassNameW(owner, oc, 32);
+    if (!wcscmp(oc, L"Progman") || !wcscmp(oc, L"WorkerW") || !wcscmp(oc, L"SysListView32")) return true;
+    return false;
 }
 
 static LRESULT CALLBACK RefreshKeyProc(int code, WPARAM wp, LPARAM lp)
@@ -6138,10 +6210,16 @@ static LRESULT CALLBACK RefreshKeyProc(int code, WPARAM wp, LPARAM lp)
 }
 
 static HHOOK g_refreshHook = nullptr;
+static void EnsureDesktopLayerWindows()
+{
+    widgets::EnsureLayer();
+    nav::EnsureLayer();
+}
+
 static void SyncRefreshHook()
 {
-    const bool want = g.cfg.nativeDesk && g.icons.Style() == 0 && g.icons.Count() > 0 &&
-                      !g.icons.IconsHidden() && !g.icons.LaunchpadOpen();
+    // 只要原生桌面在用就挂钩：图标隐藏/暂未扫到图标时，桌面刷新同样会影响壁纸挂载和小组件层级
+    const bool want = g.cfg.nativeDesk && g.icons.Style() == 0 && !g.icons.LaunchpadOpen();
     if (want && !g_refreshHook)
         g_refreshHook = SetWindowsHookExW(WH_KEYBOARD_LL, RefreshKeyProc, nullptr, 0);
     else if (!want && g_refreshHook) {
@@ -6163,6 +6241,7 @@ static void SoftDesktopRefresh(const char* why)
     // 重扫桌面文件（新增/删除照常反映），坐标与归属仍由模型/ini 决定，不搬任何真图标
     g.icons.Refresh(g.renderer.Device(), g.width, g.height);
     g.icons.SyncCheck();
+    EnsureDesktopLayerWindows();   // 软刷新后把小组件 / 网址导航重新贴回桌面层，不重建、不改位置
 }
 
 // ---------------------------------------------------------------- 刷新率 / 场景缓存 / 输入唤醒等待
@@ -6272,6 +6351,13 @@ static void Frame(float dt, bool renderFrame)
                 keybd_event(VK_ESCAPE, 0, KEYEVENTF_KEYUP, 0);
             }
             SoftDesktopRefresh(req == 1 ? "F5" : "menu E");
+        }
+        // 桌面刷新 / 点击激活 / Explorer 重启后：守住小组件和网址导航的桌面层 z 序（不重建窗口、不动位置）
+        static DWORD lastLayerGuard = 0;
+        const DWORD lgNow = GetTickCount();
+        if (lgNow - lastLayerGuard >= 600) {
+            lastLayerGuard = lgNow;
+            EnsureDesktopLayerWindows();
         }
     }
 
@@ -8503,6 +8589,7 @@ static void RecoverWindow()
     for (Scene* s : g.scenes) s->Resize(g.renderer, g.width, g.height);
     EnterOverlay();          // 内含 PlaceAboveProgman → 重新挂进新的背景 WorkerW（会重发 0x052C 拆层）
     chrome::ReapplyZOrder(); // Chrome 层重新贴到新的图标宿主下面
+    EnsureDesktopLayerWindows(); // 桌面重建后把小组件 / 网址导航重新贴回桌面层（保持原位置）
     SyncTrayIconWithMacBar();// explorer 重启后通知区图标要重新加回
     RegisterHotKey(g.hwnd, 2, MOD_CONTROL | MOD_ALT, 'F');   // 热键绑在窗口上，换窗口要重注册
     RegisterHotKey(g.hwnd, 3, MOD_CONTROL | MOD_ALT, VK_SPACE);   // Ctrl+Alt+Space 速览栅栏
