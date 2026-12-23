@@ -20,7 +20,7 @@
 
 // 默认分类（顺序即栅栏顺序，常用放最后）
 static const wchar_t* kDefaultGroups[] = {
-    L"文件夹", L"快捷方式", L"程序", L"图片", L"文档", L"影音", L"其他", L"常用"
+    L"游戏", L"软件", L"文件夹", L"快捷方式", L"程序", L"图片", L"文档", L"影音", L"其他", L"常用"
 };
 static const int kDefaultGroupCount =
     (int)(sizeof(kDefaultGroups) / sizeof(kDefaultGroups[0]));
@@ -280,6 +280,129 @@ void EnqueueOpenFilesAsync(const std::wstring& app, const std::vector<std::wstri
     EnqueueLaunchLocked(app, args);
 }
 
+// ---------------------------------------------------------------- 游戏 / 软件 自动识别
+
+// 纯 ASCII 短词（如 lol / cs2 / gta）按“词边界”匹配，避免误伤更长的单词；中文/长词直接包含匹配
+static bool HasKeyword(const std::wstring& low, const wchar_t* kw)
+{
+    const size_t kl = wcslen(kw);
+    if (!kl) return false;
+    bool asciiShort = kl <= 6;
+    if (asciiShort) {
+        for (size_t i = 0; i < kl; ++i)
+            if (kw[i] > 127) { asciiShort = false; break; }
+    }
+    size_t pos = 0;
+    while ((pos = low.find(kw, pos)) != std::wstring::npos) {
+        if (!asciiShort) return true;
+        bool lok = (pos == 0) || !(iswalnum(low[pos - 1]) && low[pos - 1] < 128);
+        const size_t e = pos + kl;
+        bool rok = (e >= low.size()) || !(iswalnum(low[e]) && low[e] < 128);
+        if (lok && rok) return true;
+        pos += 1;
+    }
+    return false;
+}
+
+// 根据名称/路径/启动地址判断是不是游戏：安装目录在游戏平台/游戏文件夹下，或名字含游戏关键词
+static bool LooksLikeGame(const std::wstring& text)
+{
+    if (text.empty()) return false;
+    const std::wstring low = LowerStr(text);
+    static const wchar_t* dirs[] = {
+        L"\\steamapps\\", L"\\steam\\", L"\\steamlibrary\\", L"\\epic games\\", L"\\epicgames\\",
+        L"\\wegameapps\\", L"\\wegame\\", L"\\riot games\\", L"\\tencent games\\", L"\\txgame",
+        L"\\battle.net\\", L"\\blizzard", L"\\gog galaxy\\", L"\\gog games\\", L"\\ubisoft\\",
+        L"\\origin games\\", L"\\ea games\\", L"\\xboxgames\\", L"\\microsoft games\\",
+        L"\\mihoyo\\", L"\\hoyoverse\\", L"\\kuro games\\", L"\\gameloop", L"\\youxi\\",
+        L"\\4399", L"\\games\\", L"\\game\\", L"steam://rungameid", L"com.epicgames.launcher://apps",
+        L"uplay://", L"origin2://", L"battlenet://", L"riotclient://", L"wegame://"
+    };
+    for (const wchar_t* d : dirs)
+        if (low.find(d) != std::wstring::npos) return true;
+
+    static const wchar_t* words[] = {
+        L"game", L"游戏", L"steam", L"epic", L"wegame", L"英雄联盟", L"lol", L"穿越火线", L"地下城", L"dnf",
+        L"原神", L"genshin", L"崩坏", L"星穹铁道", L"starrail", L"绝区零", L"zenless", L"鸣潮", L"wuthering",
+        L"永劫无间", L"naraka", L"逆水寒", L"天涯明月刀", L"剑网3", L"剑网三", L"剑侠情缘", L"魔兽", L"warcraft",
+        L"炉石", L"hearthstone", L"守望先锋", L"overwatch", L"dota", L"csgo", L"cs2", L"反恐精英", L"pubg",
+        L"绝地求生", L"吃鸡", L"三角洲", L"deltaforce", L"delta force", L"无畏契约", L"valorant", L"金铲铲",
+        L"云顶之弈", L"teamfight", L"植物大战僵尸", L"plantsvs", L"我的世界", L"minecraft", L"泰拉瑞亚",
+        L"terraria", L"星露谷", L"stardew", L"巫师", L"witcher", L"赛博朋克", L"cyberpunk", L"gta", L"黑神话",
+        L"荒野大镖客", L"red dead",
+        L"blackmyth", L"艾尔登", L"elden", L"只狼", L"sekiro", L"双人成行", L"ittakestwo", L"极限竞速",
+        L"forza", L"和平精英", L"王者荣耀", L"蛋仔派对", L"第五人格", L"阴阳师", L"梦幻西游", L"大话西游",
+        L"qq飞车", L"qq炫舞", L"跑跑卡丁车", L"尘白禁区", L"暗区突围", L"糖豆人", L"人类一败涂地", L"胡闹厨房",
+        L"overcooked", L"饥荒", L"dont starve", L"戴森球", L"dyson sphere", L"群星", L"stellaris", L"文明",
+        L"civilization", L"帝国时代", L"age of empires", L"红警", L"星际争霸", L"starcraft", L"暗黑破坏神",
+        L"diablo", L"使命召唤", L"call of duty", L"战地", L"battlefield", L"命运方舟", L"lost ark", L"剑灵",
+        L"冒险岛", L"极品飞车", L"need for speed", L"神力科莎", L"assetto", L"模拟飞行", L"欧卡", L"euro truck",
+        L"都市天际线", L"cities skylines", L"模拟人生", L"足球经理", L"football manager", L"nba2k", L"fifa",
+        L"efootball", L"实况足球", L"街头霸王", L"street fighter", L"拳皇", L"铁拳", L"tekken", L"怪物猎人",
+        L"monster hunter", L"生化危机", L"resident evil", L"鬼泣", L"devil may cry", L"战神", L"god of war",
+        L"最后生还者", L"last of us", L"塞尔达", L"zelda", L"马里奥", L"mario", L"宝可梦", L"pokemon",
+        L"空洞骑士", L"hollow knight", L"死亡细胞", L"dead cells", L"哈迪斯", L"hades", L"杀戮尖塔",
+        L"slay the spire", L"潜水员戴夫", L"dave the diver", L"猛兽派对", L"party animals", L"鹅鸭杀",
+        L"goose goose duck", L"木筏", L"raft", L"腐蚀", L"rust", L"方舟", L"七日杀", L"绿色地狱",
+        L"求生之路", L"left 4 dead", L"僵尸毁灭工程", L"project zomboid", L"战锤", L"warhammer", L"全面战争",
+        L"total war", L"三国志", L"太吾绘卷", L"鬼谷八荒", L"古剑奇谭", L"仙剑奇侠传", L"轩辕剑", L"大富翁"
+    };
+    for (const wchar_t* w : words)
+        if (HasKeyword(low, w)) return true;
+    return false;
+}
+
+// 解析快捷方式目标与工作目录（拿不到就返回空串）
+static void ShortcutTargetInfo(const std::wstring& lnk, std::wstring& target, std::wstring& workDir)
+{
+    IShellLinkW* sl = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_IShellLinkW, (void**)&sl))) return;
+    IPersistFile* pf = nullptr;
+    if (SUCCEEDED(sl->QueryInterface(IID_IPersistFile, (void**)&pf)) && pf) {
+        if (SUCCEEDED(pf->Load(lnk.c_str(), STGM_READ))) {
+            wchar_t buf[MAX_PATH] = {};
+            if (SUCCEEDED(sl->GetPath(buf, MAX_PATH, nullptr, SLGP_UNCPRIORITY)) && buf[0]) target = buf;
+            wchar_t wd[MAX_PATH] = {};
+            if (SUCCEEDED(sl->GetWorkingDirectory(wd, MAX_PATH)) && wd[0]) workDir = wd;
+        }
+        pf->Release();
+    }
+    sl->Release();
+}
+
+// 应用类快捷方式 / 可执行文件 → 游戏 或 软件（非应用返回空串）
+static std::wstring ClassifyApplication(const std::wstring& path, const std::wstring& name,
+                                        const std::wstring& ext)
+{
+    std::wstring probe = name + L" " + path;
+    if (ext == L"lnk") {
+        std::wstring target, wd;
+        ShortcutTargetInfo(path, target, wd);
+        if (target.empty()) {
+            // 解析不到目标（UWP / 商店应用 / IDList 快捷方式）：按名字判断，默认当作软件
+            return LooksLikeGame(name) ? L"游戏" : L"软件";
+        }
+        std::wstring te;
+        const size_t dot = target.find_last_of(L'.');
+        if (dot != std::wstring::npos) te = LowerStr(target.substr(dot + 1));
+        const bool isAppTarget = (te == L"exe" || te == L"bat" || te == L"cmd" || te == L"com" ||
+                                  te == L"msi" || te == L"scr" || te == L"appref-ms");
+        if (!isAppTarget) return L"";                       // 指向文件夹/文档/网址的快捷方式不算软件
+        probe += L" " + target + L" " + wd;
+        return LooksLikeGame(probe) ? L"游戏" : L"软件";
+    }
+    if (ext == L"url") {
+        wchar_t buf[1024] = {};
+        GetPrivateProfileStringW(L"InternetShortcut", L"URL", L"", buf, 1024, path.c_str());
+        probe += L" "; probe += buf;
+        return LooksLikeGame(probe) ? L"游戏" : L"";
+    }
+    if (ext == L"exe" || ext == L"bat" || ext == L"cmd" || ext == L"msi" || ext == L"com" || ext == L"scr")
+        return LooksLikeGame(probe) ? L"游戏" : L"软件";
+    return L"";
+}
+
 static std::wstring CategoryOf(const std::wstring& path, bool folder)
 {
     if (IsNamespacePath(path)) return L"常用";   // 此电脑 / 回收站这类系统项
@@ -291,8 +414,20 @@ static std::wstring CategoryOf(const std::wstring& path, bool folder)
         ext = path.substr(dot + 1);
         for (auto& c : ext) c = (wchar_t)towlower(c);
     }
-    if (ext == L"lnk" || ext == L"url") return L"快捷方式";
-    if (ext == L"exe" || ext == L"bat" || ext == L"cmd" || ext == L"msi") return L"程序";
+    std::wstring base;
+    {
+        const size_t slash = path.find_last_of(L"\\/");
+        base = (slash == std::wstring::npos) ? path : path.substr(slash + 1);
+        const size_t d2 = base.find_last_of(L'.');
+        if (d2 != std::wstring::npos) base = base.substr(0, d2);
+    }
+    if (ext == L"lnk" || ext == L"url" || ext == L"exe" || ext == L"bat" || ext == L"cmd" ||
+        ext == L"msi" || ext == L"com" || ext == L"scr") {
+        const std::wstring ac = ClassifyApplication(path, base, ext);
+        if (!ac.empty()) return ac;
+        if (ext == L"lnk" || ext == L"url") return L"快捷方式";
+        return L"程序";
+    }
     if (ext == L"png" || ext == L"jpg" || ext == L"jpeg" || ext == L"bmp" || ext == L"gif" ||
         ext == L"webp" || ext == L"psd" || ext == L"tif" || ext == L"svg") return L"图片";
     if (ext == L"doc" || ext == L"docx" || ext == L"xls" || ext == L"xlsx" || ext == L"ppt" ||
@@ -1741,6 +1876,9 @@ void DesktopIcons::Organize()
 {
     PushUndo();
     EnsureGroups();
+    // 「整理桌面图标」= 按当前规则与内置分类（含 游戏 / 软件 自动识别）重新归类全部图标，
+    // 否则上一次保存后所有图标都会被当成手动摆放（manual）而永远不再被整理移动。
+    for (auto& it : m_items) if (!it.portal) it.manual = false;
     AssignByType();
     if (m_style == 1) ArrangeMacAll();
     else              LayoutFences();
