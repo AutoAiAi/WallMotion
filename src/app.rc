@@ -1,3 +1,5 @@
 // app.rc —— 应用图标资源，编译进 exe
 // 1 号图标即 Explorer / 任务栏显示的程序图标
+// 2 号图标为屏幕录像专用图标（红色摄像机，录像窗口/托盘使用）
 1 ICON "app.ico"
+2 ICON "recorder_icon.ico"

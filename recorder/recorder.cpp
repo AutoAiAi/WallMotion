@@ -55,6 +55,13 @@ static NOTIFYICONDATAW g_nid = {};
 static const UINT WM_TRAY = WM_APP + 1;
 static const int kHotkeyStop = 1, kHotkeyPause = 2;
 
+// 录像专用图标（红色摄像机）：集成进主程序时为资源 ID 2，独立版为 ID 1
+#ifdef WM_RECORDER_AS_MODULE
+#define REC_ICON_ID 2
+#else
+#define REC_ICON_ID 1
+#endif
+
 static const int IDC_BTN_FULL = 1001, IDC_BTN_REGION = 1002, IDC_BTN_OPEN = 1003;
 static const int IDC_STATUS = 1005, IDC_BTN_PAUSE = 1004, IDC_BTN_STOP = 1006;
 static const int IDC_CHK_MIC = 1007, IDC_CHK_SYS = 1008;
@@ -376,7 +383,7 @@ static DWORD WINAPI RecThread(LPVOID param) {
         BITMAPINFO bmi = {};
         bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
         bmi.bmiHeader.biWidth = W;
-        bmi.bmiHeader.biHeight = -H;          // 自顶向下
+        bmi.bmiHeader.biHeight = H;           // 自底向上：Media Foundation RGB32 默认正步长按 bottom-up 解释，配合抓屏方向才不会上下翻转
         bmi.bmiHeader.biPlanes = 1;
         bmi.bmiHeader.biBitCount = 32;
         bmi.bmiHeader.biCompression = BI_RGB;
@@ -544,7 +551,7 @@ static void AddTrayIcon() {
     g_nid.uID = 1;
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
-    g_nid.hIcon = (HICON)LoadIconW(g_inst, MAKEINTRESOURCEW(1));
+    g_nid.hIcon = (HICON)LoadIconW(g_inst, MAKEINTRESOURCEW(REC_ICON_ID));
     if (!g_nid.hIcon) g_nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
     lstrcpynW(g_nid.szTip, L"3A 屏幕录像 · 录制中（F7 暂停 / F8 停止 / Ctrl+Shift+F9 停止）", 128);
     g_trayAdded = Shell_NotifyIconW(NIM_ADD, &g_nid) != FALSE;
@@ -1249,8 +1256,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     wc.hInstance = inst;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = nullptr;
-    wc.hIcon = (HICON)LoadIconW(inst, MAKEINTRESOURCEW(1));
+    wc.hIcon = (HICON)LoadIconW(inst, MAKEINTRESOURCEW(REC_ICON_ID));
     if (!wc.hIcon) wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wc.hIconSm = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(REC_ICON_ID), IMAGE_ICON,
+                                   GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+    if (!wc.hIconSm) wc.hIconSm = wc.hIcon;
     wc.lpszClassName = L"WmScreenRecorder";
     RegisterClassExW(&wc);
 
