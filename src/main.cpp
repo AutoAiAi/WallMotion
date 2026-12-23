@@ -445,6 +445,8 @@ static bool IsDesktopLayerOwnWindow(HWND w)
 static HWND DesktopLayerBase()
 {
     if (g.hwnd && IsWindow(g.hwnd) && IsWindowVisible(g.hwnd) && !GetParent(g.hwnd)) return g.hwnd;
+    // 取 z 序最靠前的可见桌面壳：Win10 可能是内含 SHELLDLL_DefView 的 WorkerW，
+    // 也可能是铺满屏幕的 Progman/WorkerW；不取更低的背景层，否则小组件会被桌面盖住。
     const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
     for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
         if (!IsWindowVisible(h)) continue;
@@ -454,11 +456,12 @@ static HWND DesktopLayerBase()
         DWORD pid = 0;
         GetWindowThreadProcessId(h, &pid);
         if (pid == GetCurrentProcessId()) continue;
+        const bool hasDef = FindWindowExW(h, nullptr, L"SHELLDLL_DefView", nullptr) != nullptr;
+        if (hasDef) return h;
         RECT r = {};
         if (!GetWindowRect(h, &r)) continue;
         const bool full = (r.right - r.left) >= sw && (r.bottom - r.top) >= sh;
-        const bool hasDef = FindWindowExW(h, nullptr, L"SHELLDLL_DefView", nullptr) != nullptr;
-        if (full || hasDef) return h;
+        if (full) return h;
     }
     return nullptr;
 }
@@ -466,8 +469,8 @@ static HWND DesktopLayerBase()
 HWND DesktopLayerAnchor(HWND h)
 {
     HWND base = DesktopLayerBase();
-    // 连桌面壳都找不到时退回旧方案
-    if (!base) return HWND_BOTTOM;
+    // 找不到桌面壳时保持原 z 序不动（绝不能返回 HWND_BOTTOM：会把窗口沉到桌面下面，点击后直接看不见）
+    if (!base) return h;
     // 已经位于桌面层带内（紧贴桌面壳之上，中间只隔着自己的桌面层兄弟窗口）→ 保持不动
     for (HWND w = GetWindow(base, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDNEXT)) {
         if (w == h) return h;
@@ -6061,6 +6064,11 @@ static HANDLE g_uiWakeEv = nullptr;
 static volatile LONG g_loopIdle = 0;      // 主循环处于空闲等待（此时鼠标移动也唤醒它切到交互帧率）
 static inline void WakeUi() { if (g_uiWakeEv) SetEvent(g_uiWakeEv); }
 static volatile LONG g_layerFixReq = 0;
+static volatile LONG g_clickLiftLeft = 0;   // 点击后连续校正桌面层 z 序的剩余次数（每 25ms 一次，共约 200ms）
+static void ScheduleClickLayerLift() {
+    InterlockedExchange(&g_clickLiftLeft, 8);
+    SetTimer(nullptr, 0x51, 25, nullptr);
+}
 
 // Win10：点击桌面 / 桌面图标时 explorer 桌面壳会被激活并抬到最前，把小组件和网址导航盖住（看起来“点一下就隐藏一下”）。
 // 在焦点事件回调里立刻把所有桌面层窗口异步插回桌面壳正上方（只挪 z 序，不动位置、不抢普通应用前台）。
@@ -6126,9 +6134,22 @@ static DWORD WINAPI MouseHookThread(LPVOID)
                                                 WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (msg.hwnd == nullptr && msg.message == WM_TIMER && msg.wParam == 0x51) {
+            // 点击后约 200ms 内每 25ms 校正一次：无论 explorer 是在按下还是松手后抬起桌面壳，
+            // 都会立刻把小组件 / 固定网址导航放回桌面壳正上方（消除“点一下就隐藏一下”）
+            FastLiftDesktopLayer();
+            InterlockedExchange(&g_layerFixReq, 1);
+            WakeUi();
+            if (InterlockedDecrement(&g_clickLiftLeft) <= 0) {
+                InterlockedExchange(&g_clickLiftLeft, 0);
+                KillTimer(nullptr, 0x51);
+            }
+            continue;
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    KillTimer(nullptr, 0x51);
     if (layerEvHook) UnhookWinEvent(layerEvHook);
     if (wakeKeyHook) UnhookWindowsHookEx(wakeKeyHook);
     if (g_wheelHook) { UnhookWindowsHookEx(g_wheelHook); g_wheelHook = nullptr; }
@@ -6144,6 +6165,10 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
             InterlockedIncrement(&g_wkOther);
             WakeUi();
         } else if (wp == WM_LBUTTONDOWN || wp == WM_LBUTTONDBLCLK) {
+            // Win10 点击桌面/图标会先把桌面壳激活抬起：点击当下立即把小组件/导航重新压回桌面壳之上
+            FastLiftDesktopLayer();
+            ScheduleClickLayerLift();
+            InterlockedExchange(&g_layerFixReq, 1);
             // 低帧率下轮询可能漏掉快速点击：用低级钩子记下点击坐标
             InterlockedExchange(&g_hookClickX, ms->pt.x);
             InterlockedExchange(&g_hookClickY, ms->pt.y);
@@ -6171,6 +6196,7 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
                 WakeUi();                     // 空闲时鼠标一动力刻切到交互帧率
             }
         } else if (wp == WM_RBUTTONDOWN || wp == WM_RBUTTONUP || wp == WM_MBUTTONDOWN) {
+            if (wp == WM_RBUTTONUP) { FastLiftDesktopLayer(); ScheduleClickLayerLift(); }
             InterlockedIncrement(&g_wkOther);
             WakeUi();
             // 光标在整理框内空白（非真图标）时吞掉右键：explorer 因此不弹系统桌面菜单，
@@ -6184,6 +6210,9 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
                 return 1;
             }
         } else if (wp == WM_LBUTTONUP) {
+            FastLiftDesktopLayer();         // 松手时桌面壳已激活完毕，立刻再校正一次层级
+            ScheduleClickLayerLift();
+            InterlockedExchange(&g_layerFixReq, 1);
             InterlockedExchange(&g_lbCurX, ms->pt.x);
             InterlockedExchange(&g_lbCurY, ms->pt.y);
             // 松手瞬间的修饰键：主循环晚几帧处理松手也能拿到「按住 Ctrl 复制 / Shift 移动」
