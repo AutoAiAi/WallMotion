@@ -48,6 +48,7 @@
 #include "scene_ocean.h"
 #include "scene_nebula.h"
 #include "scene_styles.h"
+#include "walllogo.h"
 #include "scene_video.h"
 #include "scene_image.h"
 #include "scene_desktop.h"
@@ -735,6 +736,7 @@ static void ShowHelpBox()
         L"  · 赛博霓虹：雨夜霓虹都市、飞车光轨、湿街倒影（鼠标点亮霓虹光晕）\n"
         L"  · 萤火森林：夜林月光、光柱雾气 + 萤火虫（鼠标吸引萤火虫）\n"
         L"  · 星球日出：漆黑行星剪影与一线亮边，太阳从弧线后探出成金色钻石环，云顶与大气随之点亮（纯自动循环，不随鼠标偏移）\n"
+        L"  · 壁纸 Logo：壁纸选择器「壁纸 LOGO」页可设置文字和图片作为 Logo，显示在壁纸上（九宫格位置、大小可调，支持透明底 PNG）\n"
         L"  · 自动壁纸：每 30 秒自动切换一张联网精选美图（必应每日壁纸，后台下载缓存；离线时轮换缓存或内置动态壁纸）\n\n"
         L"桌面整理\n"
         L"  · 格子标题栏：− 缩小/展开、锁形按钮 锁定位置（锁定后不能拖动/缩放）\n"
@@ -2574,7 +2576,7 @@ static LRESULT CALLBACK RenameWndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 }
 
 static bool PromptText(HWND owner, const wchar_t* title, const wchar_t* label,
-                       const std::wstring& initial, std::wstring& out)
+                       const std::wstring& initial, std::wstring& out, bool allowEmpty = false)
 {
     static bool clsReg = false;
     if (!clsReg) {
@@ -2607,7 +2609,8 @@ static bool PromptText(HWND owner, const wchar_t* title, const wchar_t* label,
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    if (!g_rnAccept || g_rnResult.empty()) return false;
+    if (!g_rnAccept) return false;
+    if (!allowEmpty && g_rnResult.empty()) return false;
     out = g_rnResult;
     return true;
 }
@@ -3591,6 +3594,7 @@ static void ChooseImageAndApply()
 //               鼠标在卡片上停留约 0.4 秒 → 面板收起、整屏实时预览动画；点击卡片 = 设为壁纸
 //   · 在线壁纸：从必应每日壁纸历史下载缩略图列表（最多 15 张），点击卡片 = 后台下载原图并设为壁纸
 //   · 本地壁纸：本机壁纸 / 图片壁纸 / 视频壁纸 / 选择本地文件 / 自动壁纸开关
+//   · 壁纸 LOGO：设置文字 / 图片 Logo，九宫格位置与大小；画在壁纸之上、图标之下
 namespace wpgal {
 
 struct DynDef { int scene; const wchar_t* name; };
@@ -3628,6 +3632,12 @@ static std::map<std::wstring, TextLayer> s_texts;
 static std::map<std::wstring, ID3D11ShaderResourceView*> s_texs;
 static std::map<int, ID3D11ShaderResourceView*> s_dynThumb;
 static bool   s_dynThumbTried = false;
+
+// Logo 设置页弹出的输入框 / 文件选择框关闭后，拦截弹窗里的那次点击与 Esc，避免误触选择器
+static DWORD  s_modalGuardClicks = 0;
+static DWORD  s_modalGuardEsc = 0;
+static bool ModalGuardClicks() { return (LONG)(GetTickCount() - s_modalGuardClicks) < 0; }
+static bool ModalGuardEsc()    { return (LONG)(GetTickCount() - s_modalGuardEsc) < 0; }
 
 static void Finish(bool applied);
 
@@ -3685,7 +3695,8 @@ static int HitCard(const GLayout& L, float mx, float my)
     return -1;
 }
 
-static const wchar_t* kTabNames[3] = { L"动态壁纸", L"在线壁纸", L"本地壁纸" };
+static const wchar_t* kTabNames[4] = { L"动态壁纸", L"在线壁纸", L"本地壁纸", L"壁纸 LOGO" };
+static const int kTabCount = 4;
 static const float kTabW = 112.0f, kTabH = 34.0f;
 
 static void TabRect(const GLayout& L, int i, float& x, float& y)
@@ -3741,7 +3752,7 @@ static void AutoBtnRect(const GLayout& L, float& x, float& y)
 static bool AutoBtnFits(const GLayout& L)
 {
     // 窄窗口时别压住标签页
-    return L.px + L.pw - 94.0f - 12.0f - kAutoBtnW >= L.px + 132.0f + 3.0f * (kTabW + 8.0f) + 10.0f;
+    return L.px + L.pw - 94.0f - 12.0f - kAutoBtnW >= L.px + 132.0f + (float)kTabCount * (kTabW + 8.0f) + 10.0f;
 }
 
 // 动态壁纸页底部的「壁纸密度」调节条（− / 数值 / + / 复位）
@@ -3750,6 +3761,70 @@ static float DensityBarY(const GLayout& L) { return L.py + L.ph - 60.0f; }
 static void DensityMinusRect(const GLayout& L, float& x, float& y) { x = L.cx + 112.0f; y = DensityBarY(L); }
 static void DensityPlusRect(const GLayout& L, float& x, float& y)  { x = L.cx + 188.0f; y = DensityBarY(L); }
 static void DensityResetRect(const GLayout& L, float& x, float& y) { x = L.cx + 232.0f; y = DensityBarY(L); }
+
+// ---- 壁纸 Logo 设置页（第 4 个标签）
+static const wchar_t* kLogoPosNames[9] = {
+    L"左上角", L"顶部居中", L"右上角",
+    L"左侧居中", L"屏幕居中", L"右侧居中",
+    L"左下角", L"底部居中", L"右下角"
+};
+static const float kLogoClearW = 74.0f;
+static const float kLogoPosBtnW = 46.0f, kLogoPosBtnH = 32.0f, kLogoPosGapX = 6.0f, kLogoPosGapY = 6.0f;
+static const float kLogoBtnW = 32.0f, kLogoBtnH = 26.0f, kLogoResetW = 56.0f;
+
+static float LogoFormW(const GLayout& L)
+{
+    float w = L.cw * 0.58f;
+    if (w > 660.0f) w = 660.0f;
+    if (w < 320.0f) w = L.cw;
+    return w;
+}
+static void LogoTextInputRect(const GLayout& L, float& x, float& y, float& w, float& h)
+{
+    x = L.cx + 96.0f;
+    y = L.cy + 8.0f;
+    w = LogoFormW(L) - 96.0f - kLogoClearW - 10.0f;
+    if (w < 100.0f) w = 100.0f;
+    h = 42.0f;
+}
+static void LogoTextClearRect(const GLayout& L, float& x, float& y, float& w, float& h)
+{
+    float ix = 0, iy = 0, iw = 0, ih = 0;
+    LogoTextInputRect(L, ix, iy, iw, ih);
+    x = ix + iw + 10.0f; y = iy; w = kLogoClearW; h = ih;
+}
+static void LogoImgThumbRect(const GLayout& L, float& x, float& y, float& w, float& h)
+{
+    x = L.cx + 96.0f; y = L.cy + 74.0f; w = 148.0f; h = 84.0f;
+}
+static void LogoImgPickRect(const GLayout& L, float& x, float& y, float& w, float& h)
+{
+    x = L.cx + 96.0f + 148.0f + 14.0f; y = L.cy + 82.0f; w = 128.0f; h = 36.0f;
+}
+static void LogoImgClearRect(const GLayout& L, float& x, float& y, float& w, float& h)
+{
+    float px = 0, py = 0, pw = 0, ph = 0;
+    LogoImgPickRect(L, px, py, pw, ph);
+    x = px + pw + 10.0f; y = py; w = 96.0f; h = ph;
+}
+static void LogoPosBtnRect(const GLayout& L, int i, float& x, float& y)
+{
+    x = L.cx + 96.0f + (float)(i % 3) * (kLogoPosBtnW + kLogoPosGapX);
+    y = L.cy + 190.0f + (float)(i / 3) * (kLogoPosBtnH + kLogoPosGapY);
+}
+static float LogoSizeBarY(const GLayout& L) { return L.cy + 336.0f; }
+static void LogoSizeMinusRect(const GLayout& L, float& x, float& y) { x = L.cx + 96.0f; y = LogoSizeBarY(L); }
+static void LogoSizePlusRect(const GLayout& L, float& x, float& y)  { x = L.cx + 96.0f + 88.0f; y = LogoSizeBarY(L); }
+static void LogoSizeResetRect(const GLayout& L, float& x, float& y) { x = L.cx + 96.0f + 128.0f; y = LogoSizeBarY(L); }
+static void LogoPreviewRect(const GLayout& L, float& x, float& y, float& w, float& h)
+{
+    x = L.cx + LogoFormW(L) + 28.0f;
+    w = (L.cx + L.cw) - x;
+    if (w > 420.0f) w = 420.0f;
+    if (w < 160.0f) w = 160.0f;
+    y = L.cy + 14.0f;
+    h = w * 9.0f / 16.0f;
+}
 
 // 动态壁纸卡片悬停时左上角的「预览」按钮
 static void PreviewBtnRect(const GLayout& L, int slot, float& x, float& y, float& w, float& h)
@@ -4042,6 +4117,156 @@ static void LocalClick(int kind)
     }
 }
 
+// ---------------------------------------------------------------- 壁纸 Logo 设置页逻辑
+static void LogoCommit()
+{
+    // 同步「预览取消」用的快照，避免退出实时预览时把 Logo 设置一并回滚
+    s_savedCfg.logoText = g.cfg.logoText;
+    s_savedCfg.logoImage = g.cfg.logoImage;
+    s_savedCfg.logoPos = g.cfg.logoPos;
+    s_savedCfg.logoSize = g.cfg.logoSize;
+    SaveConfig(g.cfgPath, g.cfg);
+    LogA("logo: config updated");
+}
+
+static void LogoEditText()
+{
+    std::wstring out;
+    const std::wstring cur = Utf8ToWide(g.cfg.logoText);
+    const bool ok = PromptText(g.trayHost ? g.trayHost : g.hwnd, L"壁纸 Logo 文字",
+                               L"输入显示在壁纸上的 Logo 文字（支持中文；留空确定 = 不显示文字）",
+                               cur, out, true);
+    s_modalGuardClicks = GetTickCount() + 450;   // 弹窗里的点击别当成选择器点击
+    s_modalGuardEsc = GetTickCount() + 450;      // 弹窗里按 Esc 关掉弹窗，不应连带关掉选择器
+    if (!ok) return;
+    std::wstring t;
+    for (wchar_t c : out) { if (c != L'\r' && c != L'\n' && c != L'\t') t.push_back(c); }
+    size_t a = 0, b = t.size();
+    while (a < b && t[a] == L' ') ++a;
+    while (b > a && t[b - 1] == L' ') --b;
+    t = t.substr(a, b - a);
+    if (t.size() > 60) t.resize(60);
+    g.cfg.logoText = WideToUtf8(t);
+    LogoCommit();
+    SetMsg(t.empty() ? L"已清空 Logo 文字" : L"Logo 文字已保存，已显示在壁纸上");
+}
+
+static void LogoChooseImage()
+{
+    wchar_t file[MAX_PATH] = {};
+    OPENFILENAMEW of = {};
+    of.lStructSize = sizeof(of);
+    of.hwndOwner = g.trayHost ? g.trayHost : g.hwnd;
+    of.lpstrFilter = L"图片文件\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.ico\0所有文件\0*.*\0";
+    of.lpstrTitle = L"选择壁纸 Logo 图片（推荐透明底 PNG）";
+    of.lpstrFile = file;
+    of.nMaxFile = MAX_PATH;
+    of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    const BOOL picked = GetOpenFileNameW(&of);
+    s_modalGuardClicks = GetTickCount() + 450;
+    s_modalGuardEsc = GetTickCount() + 450;
+    if (!picked) return;
+    const std::wstring path(file);
+    if (!walllogo::LoadImage(g.renderer, path)) {
+        SetMsg(L"无法读取这张图片，请换 PNG / JPG / BMP 试试");
+        return;
+    }
+    g.cfg.logoImage = WideToUtf8(path);
+    LogoCommit();
+    SetMsg(L"Logo 图片已保存，已显示在壁纸上");
+}
+
+static void LogoTabClick(const GLayout& L, float mx, float my)
+{
+    // 文字输入 / 清空
+    {
+        float x = 0, y = 0, w = 0, h = 0;
+        LogoTextInputRect(L, x, y, w, h);
+        if (InRect(mx, my, x, y, w, h)) { LogoEditText(); return; }
+        LogoTextClearRect(L, x, y, w, h);
+        if (InRect(mx, my, x, y, w, h)) {
+            if (!g.cfg.logoText.empty()) { g.cfg.logoText.clear(); LogoCommit(); SetMsg(L"已清空 Logo 文字"); }
+            return;
+        }
+    }
+    // 图片：点缩略图或「选择图片…」都能选，「清除」清掉
+    {
+        float x = 0, y = 0, w = 0, h = 0;
+        LogoImgThumbRect(L, x, y, w, h);
+        if (InRect(mx, my, x, y, w, h)) { LogoChooseImage(); return; }
+        LogoImgPickRect(L, x, y, w, h);
+        if (InRect(mx, my, x, y, w, h)) { LogoChooseImage(); return; }
+        LogoImgClearRect(L, x, y, w, h);
+        if (InRect(mx, my, x, y, w, h)) {
+            if (!g.cfg.logoImage.empty()) { g.cfg.logoImage.clear(); LogoCommit(); SetMsg(L"已清除 Logo 图片"); }
+            return;
+        }
+    }
+    // 九宫格位置
+    for (int i = 0; i < 9; ++i) {
+        float x = 0, y = 0;
+        LogoPosBtnRect(L, i, x, y);
+        if (InRect(mx, my, x, y, kLogoPosBtnW, kLogoPosBtnH)) {
+            if (g.cfg.logoPos != i) {
+                g.cfg.logoPos = i;
+                LogoCommit();
+                SetMsg(std::wstring(L"Logo 位置：") + kLogoPosNames[i]);
+            }
+            return;
+        }
+    }
+    // 大小 − / + / 复位
+    {
+        float x1 = 0, y1 = 0, x2 = 0, y2 = 0, rx = 0, ry = 0;
+        LogoSizeMinusRect(L, x1, y1);
+        LogoSizePlusRect(L, x2, y2);
+        LogoSizeResetRect(L, rx, ry);
+        if (InRect(mx, my, x1, y1, kLogoBtnW, kLogoBtnH)) {
+            if (g.cfg.logoSize > 50) {
+                g.cfg.logoSize -= 10; if (g.cfg.logoSize < 50) g.cfg.logoSize = 50;
+                LogoCommit(); SetMsg(L"Logo 大小 " + std::to_wstring(g.cfg.logoSize) + L"%");
+            }
+            return;
+        }
+        if (InRect(mx, my, x2, y2, kLogoBtnW, kLogoBtnH)) {
+            if (g.cfg.logoSize < 200) {
+                g.cfg.logoSize += 10; if (g.cfg.logoSize > 200) g.cfg.logoSize = 200;
+                LogoCommit(); SetMsg(L"Logo 大小 " + std::to_wstring(g.cfg.logoSize) + L"%");
+            }
+            return;
+        }
+        if (InRect(mx, my, rx, ry, kLogoResetW, kLogoBtnH)) {
+            g.cfg.logoSize = 100;
+            LogoCommit();
+            SetMsg(L"Logo 大小已复位 100%");
+            return;
+        }
+    }
+}
+
+static bool LogoHandAt(const GLayout& L, float mx, float my)
+{
+    float x = 0, y = 0, w = 0, h = 0;
+    LogoTextInputRect(L, x, y, w, h);
+    if (InRect(mx, my, x, y, w, h)) return true;
+    LogoTextClearRect(L, x, y, w, h);
+    if (InRect(mx, my, x, y, w, h)) return true;
+    LogoImgThumbRect(L, x, y, w, h);
+    if (InRect(mx, my, x, y, w, h)) return true;
+    LogoImgPickRect(L, x, y, w, h);
+    if (InRect(mx, my, x, y, w, h)) return true;
+    LogoImgClearRect(L, x, y, w, h);
+    if (InRect(mx, my, x, y, w, h)) return true;
+    for (int i = 0; i < 9; ++i) {
+        LogoPosBtnRect(L, i, x, y);
+        if (InRect(mx, my, x, y, kLogoPosBtnW, kLogoPosBtnH)) return true;
+    }
+    LogoSizeMinusRect(L, x, y); if (InRect(mx, my, x, y, kLogoBtnW, kLogoBtnH)) return true;
+    LogoSizePlusRect(L, x, y);  if (InRect(mx, my, x, y, kLogoBtnW, kLogoBtnH)) return true;
+    LogoSizeResetRect(L, x, y); if (InRect(mx, my, x, y, kLogoResetW, kLogoBtnH)) return true;
+    return false;
+}
+
 // ---------------------------------------------------------------- 绘制
 static void DrawPillBtn(Renderer& r, float x, float y, float w, float h,
                         const std::wstring& label, int px, bool hover, bool enabled)
@@ -4128,6 +4353,7 @@ void Open()
 void Esc()
 {
     if (!s_open) return;
+    if (ModalGuardEsc()) return;          // 刚关掉 Logo 输入弹窗 / 文件框的那下 Esc 不关选择器
     if (s_preview) { CancelPreview(); return; }
     Finish(false);
 }
@@ -4171,6 +4397,7 @@ void UpdateFrame(float dt)
 void Click(float mx, float my)
 {
     if (!s_open) return;
+    if (ModalGuardClicks()) return;        // 刚关掉 Logo 输入弹窗 / 文件框：弹窗里那次点击不落到选择器上
 
     if (s_preview) {
         float bx = 0, by = 0, bw = 0, bh = 0;
@@ -4236,7 +4463,7 @@ void Click(float mx, float my)
         }
     }
 
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < kTabCount; ++i) {
         float tx = 0, ty = 0;
         TabRect(L, i, tx, ty);
         if (InRect(mx, my, tx, ty, kTabW, kTabH)) {
@@ -4251,6 +4478,8 @@ void Click(float mx, float my)
 
     // 点面板外（桌面空白处）不隐藏选择器：保持面板展开，也不把这次点击传给下面的图标/桌面
     if (mx < L.px || mx > L.px + L.pw || my < L.py || my > L.py + L.ph) return;
+
+    if (s_tab == 3) { LogoTabClick(L, mx, my); return; }
 
     const int hover = HitCard(L, mx, my);
     if (s_tab == 0) {
@@ -4348,7 +4577,7 @@ bool HandAt(float mx, float my)
     const GLayout L = CalcLayout(g.width, g.height);
     if (mx < L.px || mx > L.px + L.pw || my < L.py || my > L.py + L.ph) return false;
     if (HitCard(L, mx, my) >= 0) return true;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < kTabCount; ++i) {
         float tx = 0, ty = 0;
         TabRect(L, i, tx, ty);
         if (InRect(mx, my, tx, ty, kTabW, kTabH)) return true;
@@ -4372,6 +4601,7 @@ bool HandAt(float mx, float my)
              InRect(mx, my, L.cx + 166.0f, btnY, 118.0f, 30.0f)))
             return true;
     }
+    if (s_tab == 3) return LogoHandAt(L, mx, my);
     return false;
 }
 
@@ -4447,6 +4677,135 @@ static void DrawPreview(Renderer& r, int W, int H)
     }
 }
 
+// 壁纸 Logo 设置页：文字 / 图片 / 位置 / 大小 + 右侧壁纸效果预览
+static void DrawLogoTab(Renderer& r, const GLayout& L, float mx, float my)
+{
+    // ---- 文字 Logo
+    TextAt(r, L"文字 LOGO", 14, L.cx, L.cy + 20.0f, 0.82f, true);
+    {
+        float x = 0, y = 0, w = 0, h = 0;
+        LogoTextInputRect(L, x, y, w, h);
+        const bool hot = InRect(mx, my, x, y, w, h);
+        r.DrawRoundRect(x, y, w, h, 9.0f,
+                        0.0f, 0.0f, 0.0f, 0.30f,
+                        0.0f, 0.0f, 0.0f, 0.30f,
+                        1.0f, 1, 1, 1, hot ? 0.46f : 0.20f);
+        const std::wstring txt = Utf8ToWide(g.cfg.logoText);
+        if (txt.empty()) {
+            TextAt(r, L"点击输入 Logo 文字（支持中文）…", 15, x + 14.0f, y + 11.0f, 0.44f);
+        } else if (TextLayer* t = GetText(r, Cut(txt, 26), 16, true)) {
+            r.DrawText(*t, x + 14.0f, y + (h - (float)t->h) * 0.5f, 0.96f);
+        }
+        LogoTextClearRect(L, x, y, w, h);
+        DrawPillBtn(r, x, y, w, h, L"清空", 14, InRect(mx, my, x, y, w, h), !txt.empty());
+    }
+
+    // ---- 图片 Logo
+    TextAt(r, L"图片 LOGO", 14, L.cx, L.cy + 95.0f, 0.82f, true);
+    {
+        float x = 0, y = 0, w = 0, h = 0;
+        const std::wstring imgPath = Utf8ToWide(g.cfg.logoImage);
+        LogoImgThumbRect(L, x, y, w, h);
+        const bool thHot = InRect(mx, my, x, y, w, h);
+        r.DrawRoundRect(x, y, w, h, 9.0f,
+                        0.0f, 0.0f, 0.0f, 0.30f,
+                        0.0f, 0.0f, 0.0f, 0.30f,
+                        1.0f, 1, 1, 1, thHot ? 0.55f : 0.20f);
+        int iw = 0, ih = 0;
+        ID3D11ShaderResourceView* srv = imgPath.empty() ? nullptr
+                                       : walllogo::CachedImage(g.renderer, imgPath, &iw, &ih);
+        if (srv && iw > 0 && ih > 0) {
+            const float pad = 6.0f;
+            const float sc = std::min((w - pad * 2.0f) / (float)iw, (h - pad * 2.0f) / (float)ih);
+            const float dw = (float)iw * sc, dh = (float)ih * sc;
+            r.DrawTexture(srv, x + (w - dw) * 0.5f, y + (h - dh) * 0.5f, dw, dh, 1.0f);
+        } else {
+            TextCenterAt(r, imgPath.empty() ? L"未选择图片" : L"图片无法显示", 14,
+                         x + w * 0.5f, y + h * 0.5f, 0.44f);
+        }
+        float bx = 0, by = 0, bw = 0, bh = 0;
+        LogoImgPickRect(L, bx, by, bw, bh);
+        DrawPillBtn(r, bx, by, bw, bh, L"选择图片…", 14, InRect(mx, my, bx, by, bw, bh), true);
+        const float pickRight = bx + bw;
+        LogoImgClearRect(L, bx, by, bw, bh);
+        DrawPillBtn(r, bx, by, bw, bh, L"清除", 14, InRect(mx, my, bx, by, bw, bh), !imgPath.empty());
+        std::wstring name;
+        if (imgPath.empty()) {
+            name = L"未设置图片（推荐透明底 PNG）";
+        } else {
+            const size_t sl = imgPath.find_last_of(L"\\/");
+            name = (sl == std::wstring::npos) ? imgPath : imgPath.substr(sl + 1);
+        }
+        (void)pickRight;
+        TextAt(r, Cut(name, 24), 12, bx, by + bh + 8.0f, 0.56f);
+    }
+
+    // ---- 九宫格位置
+    TextAt(r, L"显示位置", 14, L.cx, L.cy + 199.0f, 0.82f, true);
+    const int curPos = (g.cfg.logoPos >= 0 && g.cfg.logoPos <= 8) ? g.cfg.logoPos : 8;
+    for (int i = 0; i < 9; ++i) {
+        float x = 0, y = 0;
+        LogoPosBtnRect(L, i, x, y);
+        const bool sel = (i == curPos);
+        const bool hot = InRect(mx, my, x, y, kLogoPosBtnW, kLogoPosBtnH);
+        if (sel)
+            r.DrawRoundRect(x, y, kLogoPosBtnW, kLogoPosBtnH, 8.0f,
+                            0.22f, 0.46f, 0.88f, 0.85f,
+                            0.14f, 0.32f, 0.74f, 0.90f,
+                            1.0f, 0.60f, 0.82f, 1.0f, 0.85f);
+        else
+            r.DrawRoundRect(x, y, kLogoPosBtnW, kLogoPosBtnH, 8.0f,
+                            1, 1, 1, hot ? 0.16f : 0.06f,
+                            1, 1, 1, hot ? 0.16f : 0.06f,
+                            1.0f, 1, 1, 1, hot ? 0.34f : 0.12f);
+        // 迷你屏幕示意：小框里在对应锚点放一个亮点
+        const float sx = x + (kLogoPosBtnW - 26.0f) * 0.5f, sy = y + (kLogoPosBtnH - 16.0f) * 0.5f;
+        r.DrawRoundRect(sx, sy, 26.0f, 16.0f, 3.0f,
+                        0, 0, 0, 0.0f, 0, 0, 0, 0.0f,
+                        1.0f, 1, 1, 1, sel ? 0.55f : 0.32f);
+        const int col = i % 3, row = i / 3;
+        const float dotW = 6.0f, dotH = 4.0f;
+        const float dx = sx + (col == 0 ? 3.0f : (col == 1 ? (26.0f - dotW) * 0.5f : 26.0f - 3.0f - dotW));
+        const float dy = sy + (row == 0 ? 2.5f : (row == 1 ? (16.0f - dotH) * 0.5f : 16.0f - 2.5f - dotH));
+        if (sel) r.DrawRoundRect(dx, dy, dotW, dotH, 2.0f, 0.94f, 0.98f, 1.0f, 1.0f, 0.94f, 0.98f, 1.0f, 1.0f);
+        else     r.DrawRoundRect(dx, dy, dotW, dotH, 2.0f, 1, 1, 1, hot ? 0.85f : 0.50f, 1, 1, 1, hot ? 0.85f : 0.50f);
+    }
+    TextAt(r, std::wstring(L"当前位置：") + kLogoPosNames[curPos], 13,
+           L.cx + 96.0f + 3.0f * (kLogoPosBtnW + kLogoPosGapX) + 12.0f, L.cy + 236.0f, 0.68f);
+
+    // ---- 大小
+    TextAt(r, L"LOGO 大小", 14, L.cx, LogoSizeBarY(L) + 6.0f, 0.82f, true);
+    {
+        float x1 = 0, y1 = 0, x2 = 0, y2 = 0, rx = 0, ry = 0;
+        LogoSizeMinusRect(L, x1, y1);
+        LogoSizePlusRect(L, x2, y2);
+        LogoSizeResetRect(L, rx, ry);
+        const int curSz = std::max(50, std::min(200, g.cfg.logoSize));
+        DrawPillBtn(r, x1, y1, kLogoBtnW, kLogoBtnH, L"−", 18, InRect(mx, my, x1, y1, kLogoBtnW, kLogoBtnH), curSz > 50);
+        TextCenterAt(r, std::to_wstring(curSz) + L"%", 13, x1 + kLogoBtnW + 28.0f, y1 + kLogoBtnH * 0.5f, 0.86f, true);
+        DrawPillBtn(r, x2, y2, kLogoBtnW, kLogoBtnH, L"+", 18, InRect(mx, my, x2, y2, kLogoBtnW, kLogoBtnH), curSz < 200);
+        DrawPillBtn(r, rx, ry, kLogoResetW, kLogoBtnH, L"复位", 13, InRect(mx, my, rx, ry, kLogoResetW, kLogoBtnH), true);
+    }
+
+    // ---- 右侧壁纸效果预览（按当前屏幕比例缩小，所见即所得）
+    {
+        float x = 0, y = 0, w = 0, h = 0;
+        LogoPreviewRect(L, x, y, w, h);
+        r.DrawShadow(x, y + 4.0f, w, h, 14.0f, 18.0f, 0.32f);
+        r.DrawRoundRect(x, y, w, h, 14.0f,
+                        0.06f, 0.09f, 0.20f, 0.96f,
+                        0.14f, 0.09f, 0.26f, 0.96f,
+                        1.0f, 1, 1, 1, 0.24f);
+        if (walllogo::HasLogo(g.cfg)) {
+            walllogo::DrawPreview(g.renderer, x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f,
+                                  g.width, g.height, g.cfg);
+        } else {
+            TextCenterAt(r, L"设置文字或图片后，这里会预览效果", 14, x + w * 0.5f, y + h * 0.5f, 0.52f);
+        }
+        TextAt(r, L"壁纸效果预览（按当前屏幕比例缩小）", 12, x, y + h + 10.0f, 0.52f);
+    }
+}
+
 void Draw(Renderer& r, int W, int H)
 {
     if (!s_open || !r.Ready()) return;
@@ -4480,7 +4839,7 @@ void Draw(Renderer& r, int W, int H)
     TextAt(r, L"壁纸", 22, L.px + 28.0f, L.py + 17.0f, 0.98f, true);
 
     // 标签页
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < kTabCount; ++i) {
         float tx = 0, ty = 0;
         TabRect(L, i, tx, ty);
         const bool cur = (s_tab == i);
@@ -4636,7 +4995,7 @@ void Draw(Renderer& r, int W, int H)
             status = L"必应每日壁纸 · 共 " + std::to_wstring(s_online.size()) + L" 张 · 点击卡片下载并设为壁纸";
         }
         TextAt(r, status, 13, L.cx + 296.0f, btnY + 7.0f, 0.62f);
-    } else {
+    } else if (s_tab == 2) {
         // 本地壁纸 / 图片 / 视频 / 自动壁纸
         const bool imgOpen = g_imageScene && g_imageScene->IsOpen();
         const bool onlineCur = imgOpen && onlinephotos::IsOnlinePath(g_imageScene->File());
@@ -4683,6 +5042,8 @@ void Draw(Renderer& r, int W, int H)
             }
             DrawCard(r, L, x, y, srv, title, ph, badge, hover == i, cur);
         }
+    } else {
+        DrawLogoTab(r, L, mx, my);
     }
 
     // 底部提示 / 状态消息
@@ -4696,6 +5057,8 @@ void Draw(Renderer& r, int W, int H)
             TextAt(r, L"点击卡片设为壁纸 · 悬停卡片可点「▶ 预览」实时看动画 · 点右上角「—」最小化", 13, L.cx, hintY, 0.55f);
     } else if (s_tab == 2) {
         TextAt(r, L"点击卡片直接切换 · 右上角可开关自动壁纸（每 30 秒换一张联网美图） · 选择本地文件会弹出系统文件选择框", 13, L.cx, hintY, 0.55f);
+    } else {
+        TextAt(r, L"文字和图片可单独或同时使用，将组合显示在壁纸上 · 修改立即保存生效 · 全部留空则不显示 LOGO", 13, L.cx, hintY, 0.55f);
     }
 }
 
@@ -7348,6 +7711,8 @@ static void Frame(float dt, bool renderFrame)
         double tRender1 = PerfNowMs();
         g_perfSceneMs = tRender1 - tRender0;
 
+        // 壁纸 Logo（文字 / 图片）：画在壁纸之上、桌面图标与界面之下，随配置实时生效
+        walllogo::Draw(g.renderer, g.width, g.height, g.cfg);
         g.icons.Draw(g.renderer, g.width, g.height);
         if (g.icons.SearchBoxOn() && !g.icons.LaunchpadOpen())
             g.icons.DrawSearchBox(g.renderer, g.width, g.height);
@@ -7401,6 +7766,7 @@ static void PresentFirstWallpaperFrame()
     in.height = g.height;
     if (Scene* sc = CurrentScene()) sc->Render(g.renderer, in);
     g.renderer.CaptureSceneCache();
+    walllogo::Draw(g.renderer, g.width, g.height, g.cfg);   // 首帧也要带 Logo；缓存里不烘 Logo，避免叠画两次
     g_lastSceneRenderMs = PerfNowMs();
     g_sceneDtAccum = 0.0f;
     g.renderer.Present();

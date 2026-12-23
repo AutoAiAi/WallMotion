@@ -70,6 +70,9 @@ public:
     // ---- 壁纸选择器缩略图（纹理由调用方 Release）
     // 解码图片文件为 GPU 纹理（WIC，超大图自动缩小，最长边上限约 480×270）
     ID3D11ShaderResourceView* LoadFileTexture(const wchar_t* path, int* outW = nullptr, int* outH = nullptr);
+    // 同上，但可指定解码后的最大宽高（壁纸 Logo 用，避免被缩略图上限制约）
+    ID3D11ShaderResourceView* LoadFileTextureLimited(const wchar_t* path, int maxW, int maxH,
+                                                     int* outW = nullptr, int* outH = nullptr);
     // 把当前后缓冲（刚渲染完的壁纸画面）读回并缩成 dstW×dstH 的居中裁切缩略图纹理
     ID3D11ShaderResourceView* CaptureCurrentThumb(int dstW, int dstH);
     // 由 BGRA 像素创建 immutable 纹理

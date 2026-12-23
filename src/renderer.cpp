@@ -1420,9 +1420,17 @@ ID3D11ShaderResourceView* Renderer::CreateTextureFromBGRA(const void* bgra, int 
 
 ID3D11ShaderResourceView* Renderer::LoadFileTexture(const wchar_t* path, int* outW, int* outH)
 {
+    return LoadFileTextureLimited(path, 480, 270, outW, outH);
+}
+
+ID3D11ShaderResourceView* Renderer::LoadFileTextureLimited(const wchar_t* path, int maxW, int maxH,
+                                                           int* outW, int* outH)
+{
     if (outW) *outW = 0;
     if (outH) *outH = 0;
     if (!m_device || !path) return nullptr;
+    if (maxW < 1) maxW = 1;
+    if (maxH < 1) maxH = 1;
 
     IWICImagingFactory* fac = nullptr;
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
@@ -1442,7 +1450,7 @@ ID3D11ShaderResourceView* Renderer::LoadFileTexture(const wchar_t* path, int* ou
                                    WICBitmapPaletteTypeCustom))) {
         UINT w = 0, h = 0;
         if (SUCCEEDED(conv->GetSize(&w, &h)) && w && h) {
-            const UINT kMaxW = 480, kMaxH = 270;
+            const UINT kMaxW = (UINT)maxW, kMaxH = (UINT)maxH;
             IWICBitmapSource* src = conv;
             if (w > kMaxW || h > kMaxH) {
                 UINT tw = w, th = h;

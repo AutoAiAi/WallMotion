@@ -16,6 +16,7 @@ $srcs = @(
   "$root\src\scene_ocean.cpp",
     "$root\src\scene_nebula.cpp",
   "$root\src\scene_styles.cpp",
+  "$root\src\walllogo.cpp",
   "$root\src\scene_video.cpp",
   "$root\src\scene_image.cpp",
   "$root\src\scene_desktop.cpp",

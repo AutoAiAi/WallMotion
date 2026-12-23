@@ -19,6 +19,11 @@ struct Config {
     int   fps         = 30;      // 壁纸目标帧率（24/30/60），只在桌面可见时才按这个跑
     int   bgScale     = 2;       // 程序化背景按 1/N 分辨率渲染再放大（1=全分辨率最高画质，2=默认半分辨率）
     bool  nativeDesk  = true;    // 桌面分层（默认，对齐 RDI 架构）：壁纸压到真图标之下，图标交还 explorer，自己只画栅栏/装饰
+    // 壁纸 Logo（显示在壁纸上的文字 / 图片标记；文字和图片可单独或同时设置，全空 = 不显示）
+    std::string logoText;        // Logo 文字（UTF-8）
+    std::string logoImage;       // Logo 图片路径（UTF-8，建议 PNG 透明底）
+    int   logoPos     = 8;       // 九宫格位置：0 左上 1 上中 2 右上 3 左中 4 居中 5 右中 6 左下 7 下中 8 右下
+    int   logoSize    = 100;     // Logo 大小百分比 50 ~ 200
 };
 
 std::wstring ExeDir();

@@ -75,7 +75,7 @@ bool LoadConfig(const std::wstring& path, Config& c)
     FILE* f = _wfopen(path.c_str(), L"rb");
     if (!f) return false;
 
-    char line[512];
+    char line[2048];
     while (fgets(line, sizeof(line), f)) {
         char* p = line;
         while (*p == ' ' || *p == '\t') ++p;
@@ -108,6 +108,10 @@ bool LoadConfig(const std::wstring& path, Config& c)
         else if (!strcmp(key, "fps"))         { int v = atoi(val); c.fps = (v >= 15 && v <= 165) ? v : 30; }
         else if (!strcmp(key, "bg_scale"))    { int v = atoi(val); c.bgScale = (v >= 1 && v <= 4) ? v : 2; }
         else if (!strcmp(key, "native_desktop")) c.nativeDesk = atoi(val) != 0;
+        else if (!strcmp(key, "logo_text"))   c.logoText  = val;
+        else if (!strcmp(key, "logo_image"))  c.logoImage = val;
+        else if (!strcmp(key, "logo_pos"))    { int v = atoi(val); c.logoPos = (v >= 0 && v <= 8) ? v : 8; }
+        else if (!strcmp(key, "logo_size"))   { int v = atoi(val); c.logoSize = (v >= 50 && v <= 200) ? v : 100; }
     }
     fclose(f);
     return true;
@@ -133,5 +137,9 @@ void SaveConfig(const std::wstring& path, const Config& c)
     fprintf(f, "fps=%d\n", c.fps);
     fprintf(f, "bg_scale=%d\n", c.bgScale);
     fprintf(f, "native_desktop=%d\n", c.nativeDesk ? 1 : 0);
+    if (!c.logoText.empty()) fprintf(f, "logo_text=%s\n", c.logoText.c_str());
+    if (!c.logoImage.empty()) fprintf(f, "logo_image=%s\n", c.logoImage.c_str());
+    fprintf(f, "logo_pos=%d\n", c.logoPos);
+    fprintf(f, "logo_size=%d\n", c.logoSize);
     fclose(f);
 }
