@@ -31,4 +31,7 @@ DW_STYLE_SCENE_CLASS(CyberScene, L"赛博霓虹", L"移动鼠标：霓虹光晕�
 // 萤火森林：墨绿夜林、月光光柱、雾气 + 三层萤火虫
 DW_STYLE_SCENE_CLASS(ForestScene, L"萤火森林", L"移动鼠标：萤火虫会被你吸引过来")
 
+// 星球日出：轨道视角深空星野、行星弧线地平线、太阳升起 + 云海与蓝色大气
+DW_STYLE_SCENE_CLASS(SpaceSunriseScene, L"星球日出", L"移动鼠标：阳光与行星弧线轻轻偏移")
+
 #undef DW_STYLE_SCENE_CLASS

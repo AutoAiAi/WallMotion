@@ -39,3 +39,10 @@ void ForestScene::Render(Renderer& r, const SceneInput& in)
     MouseUV(in, mx, my);
     r.BeginProceduralBg(5, in.time, mx, my, in.inside ? 1.0f : 0.0f, m_density);
 }
+
+void SpaceSunriseScene::Render(Renderer& r, const SceneInput& in)
+{
+    float mx, my;
+    MouseUV(in, mx, my);
+    r.BeginProceduralBg(6, in.time, mx, my, in.inside ? 1.0f : 0.0f, m_density);
+}

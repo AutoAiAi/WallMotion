@@ -616,7 +616,7 @@ enum {
     IDM_WP_GALLERY = 1044, IDM_SEARCHBOX_BIGGER = 1045, IDM_SEARCHBOX_SMALLER = 1046,
     IDM_PET_START = 1047, IDM_PET_EXIT = 1048, IDM_TRANSFER = 1049,
     IDM_WIDGET_WEATHER = 1050, IDM_WIDGET_CALENDAR = 1051, IDM_WIDGET_CALC = 1052, IDM_WIDGET_NOTE = 1053, IDM_WIDGET_NEWNOTE = 1054,
-    IDM_NAV = 1055, IDM_WIDGET_SHOT = 1056
+    IDM_NAV = 1055, IDM_WIDGET_SHOT = 1056, IDM_WP_SPACE = 1057
 };
 
 static HICON CreateFishIcon(int S)
@@ -734,6 +734,7 @@ static void ShowHelpBox()
         L"  · 樱色黄昏：落日、鸟居剪影、水面倒影 + 飘落樱花瓣（鼠标拨开花瓣）\n"
         L"  · 赛博霓虹：雨夜霓虹都市、飞车光轨、湿街倒影（鼠标点亮霓虹光晕）\n"
         L"  · 萤火森林：夜林月光、光柱雾气 + 萤火虫（鼠标吸引萤火虫）\n"
+        L"  · 星球日出：轨道视角深空星野、行星弧线地平线、太阳升起 + 云海与蓝色大气（鼠标轻移阳光与行星）\n"
         L"  · 自动壁纸：每 30 秒自动切换一张联网精选美图（必应每日壁纸，后台下载缓存；离线时轮换缓存或内置动态壁纸）\n\n"
         L"桌面整理\n"
         L"  · 格子标题栏：− 缩小/展开、锁形按钮 锁定位置（锁定后不能拖动/缩放）\n"
@@ -1891,7 +1892,7 @@ static bool TrySwitchToOnlinePhoto()
 
 static void AutoNextProcedural()
 {
-    static const int kOrder[] = { 0, 1, 4, 5, 6, 7 };
+    static const int kOrder[] = { 0, 1, 4, 5, 6, 7, 9 };
     const int n = (int)(sizeof(kOrder) / sizeof(kOrder[0]));
     int cur = -1;
     for (int i = 0; i < n; ++i)
@@ -1992,7 +1993,7 @@ namespace wpgal { void Open(); }
 // 从任务栏/桌面右键「打开 3A 桌面整理」再次唤起时整个界面看着就像假死。
 // 现在把菜单放到一个短命的工作线程里弹：主渲染循环照常跑，选中的菜单项再投递回主线程执行。
 enum WallpaperMenuCmd {
-    WP_OCEAN = 3001, WP_NEBULA, WP_AURORA, WP_SAKURA, WP_CYBER, WP_FOREST,
+    WP_OCEAN = 3001, WP_NEBULA, WP_AURORA, WP_SAKURA, WP_CYBER, WP_FOREST, WP_SPACE,
     WP_DESKTOP, WP_IMAGE, WP_VIDEO, WP_PICK_IMAGE, WP_PICK_VIDEO, WP_AUTO
 };
 
@@ -2111,6 +2112,7 @@ static void FillWallpaperMenu(HMENU m)
     AppendMenuW(m, MF_STRING | (g.sceneIndex == 5 ? MF_CHECKED : 0), WP_SAKURA, L"樱色黄昏");
     AppendMenuW(m, MF_STRING | (g.sceneIndex == 6 ? MF_CHECKED : 0), WP_CYBER,  L"赛博霓虹");
     AppendMenuW(m, MF_STRING | (g.sceneIndex == 7 ? MF_CHECKED : 0), WP_FOREST, L"萤火森林");
+    AppendMenuW(m, MF_STRING | (g.sceneIndex == 9 ? MF_CHECKED : 0), WP_SPACE,  L"星球日出");
     AppendMenuW(m, MF_STRING | (g.sceneIndex == 8 ? MF_CHECKED : 0), WP_DESKTOP, L"本机壁纸");
     std::wstring il = g.cfg.image.empty() ? L"图片壁纸（点击选择图片…）" : L"图片壁纸（本地图片）";
     if (g_imageScene && g_imageScene->IsOpen() && onlinephotos::IsOnlinePath(g_imageScene->File()))
@@ -2146,12 +2148,12 @@ static void HandleWallpaperMenuCommand(int cmd)
     if (cmd == IDM_DENS_DOWN)  { SetDensity(g.cfg.density - 0.15f); return; }
     if (cmd == IDM_DENS_RESET) { SetDensity(1.0f); return; }
     if (cmd == WP_OCEAN || cmd == WP_NEBULA || cmd == WP_AURORA || cmd == WP_SAKURA ||
-        cmd == WP_CYBER || cmd == WP_FOREST) {
+        cmd == WP_CYBER || cmd == WP_FOREST || cmd == WP_SPACE) {
         static const int kMap[][2] = {
             { WP_OCEAN, 0 }, { WP_NEBULA, 1 }, { WP_AURORA, 4 },
-            { WP_SAKURA, 5 }, { WP_CYBER, 6 }, { WP_FOREST, 7 },
+            { WP_SAKURA, 5 }, { WP_CYBER, 6 }, { WP_FOREST, 7 }, { WP_SPACE, 9 },
         };
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < 7; ++i) {
             if (cmd == kMap[i][0]) { ApplyScene(kMap[i][1]); break; }
         }
         SaveConfig(g.cfgPath, g.cfg);
@@ -3595,6 +3597,7 @@ struct DynDef { int scene; const wchar_t* name; };
 static const DynDef kDyn[] = {
     { 0, L"捕鱼达人" }, { 1, L"星云磁场" }, { 4, L"极光雪原" },
     { 5, L"樱色黄昏" }, { 6, L"赛博霓虹" }, { 7, L"萤火森林" },
+    { 9, L"星球日出" },
 };
 static const int kDynCount = (int)(sizeof(kDyn) / sizeof(kDyn[0]));
 
@@ -3870,7 +3873,7 @@ static int OnlinePages(const GLayout& L)
     return (n + L.per - 1) / L.per;
 }
 
-// 6 款内置动态壁纸的静态封面：把每个场景渲染一帧到后缓冲后读回缩小成 384x216 纹理（只做一次）
+// 内置动态壁纸的静态封面：把每个场景渲染一帧到后缓冲后读回缩小成 384x216 纹理（只做一次）
 static void EnsureDynamicThumbs()
 {
     if (s_dynThumbTried) return;
@@ -3883,7 +3886,7 @@ static void EnsureDynamicThumbs()
         g.sceneIndex = sceneIdx;
         SceneInput in;
         in.dt = 0.016f;
-        in.time = 8.0f;
+        in.time = (sceneIdx == 9) ? 27.0f : 8.0f;   // 星球日出取太阳爬出地平线后的画面做封面
         in.mx = (float)g.width * 0.55f;
         in.my = (float)g.height * 0.45f;
         in.inside = false;
@@ -5223,6 +5226,7 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_WP_SAKURA:    ApplyScene(5); SaveConfig(g.cfgPath, g.cfg); UpdateTrayTip(); break;
         case IDM_WP_CYBER:     ApplyScene(6); SaveConfig(g.cfgPath, g.cfg); UpdateTrayTip(); break;
         case IDM_WP_FOREST:    ApplyScene(7); SaveConfig(g.cfgPath, g.cfg); UpdateTrayTip(); break;
+        case IDM_WP_SPACE:     ApplyScene(9); SaveConfig(g.cfgPath, g.cfg); UpdateTrayTip(); break;
         case IDM_WP_DESKTOP:   ApplyScene(8); SaveConfig(g.cfgPath, g.cfg); UpdateTrayTip(); break;
         case IDM_WP_AUTO:      ToggleAutoWallpaper(); break;
         case IDM_WP_GALLERY:   wpgal::Open(); break;
@@ -8837,6 +8841,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     g.scenes.push_back(new ForestScene());
     g_desktopScene = new DesktopWallpaperScene();
     g.scenes.push_back(g_desktopScene);
+    g.scenes.push_back(new SpaceSunriseScene());
 
     for (Scene* s : g.scenes) {
         s->SetDensity(g.cfg.density);

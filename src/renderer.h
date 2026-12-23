@@ -149,6 +149,7 @@ private:
     ID3D11PixelShader*       m_sakuraBgPS = nullptr;
     ID3D11PixelShader*       m_cyberBgPS = nullptr;
     ID3D11PixelShader*       m_forestBgPS = nullptr;
+    ID3D11PixelShader*       m_spaceBgPS = nullptr;
     ID3D11PixelShader*       m_bgImagePS = nullptr;
     ID3D11VertexShader*      m_propVS = nullptr;
     ID3D11PixelShader*       m_propPS = nullptr;

@@ -521,11 +521,11 @@ bool Renderer::CreatePipelines()
         m_device->CreatePixelShader(nps->GetBufferPointer(), nps->GetBufferSize(), nullptr, &m_nebulaBgPS);
         nps->Release();
 
-        // 风格壁纸：极光雪原 / 樱色黄昏 / 赛博霓虹 / 萤火森林
+        // 风格壁纸：极光雪原 / 樱色黄昏 / 赛博霓虹 / 萤火森林 / 星球日出
         {
-            const char* srcs[4] = { kAuroraBgPS, kSakuraBgPS, kCyberBgPS, kForestBgPS };
-            ID3D11PixelShader** outs[4] = { &m_auroraBgPS, &m_sakuraBgPS, &m_cyberBgPS, &m_forestBgPS };
-            for (int i = 0; i < 4; ++i) {
+            const char* srcs[5] = { kAuroraBgPS, kSakuraBgPS, kCyberBgPS, kForestBgPS, kSpaceSunriseBgPS };
+            ID3D11PixelShader** outs[5] = { &m_auroraBgPS, &m_sakuraBgPS, &m_cyberBgPS, &m_forestBgPS, &m_spaceBgPS };
+            for (int i = 0; i < 5; ++i) {
                 ID3DBlob* xps = Compile(srcs[i], "PSMain", "ps_5_0");
                 if (!xps) return false;
                 m_device->CreatePixelShader(xps->GetBufferPointer(), xps->GetBufferSize(), nullptr, outs[i]);
@@ -893,6 +893,7 @@ void Renderer::BeginProceduralBg(int which, float time, float mx, float my, floa
     case 3: ps = m_sakuraBgPS; break;
     case 4: ps = m_cyberBgPS;  break;
     case 5: ps = m_forestBgPS; break;
+    case 6: ps = m_spaceBgPS;  break;
     default: return;
     }
     if (!ps) return;
@@ -1736,7 +1737,7 @@ void Renderer::Shutdown()
     rel(m_uiVS); rel(m_uiPS); rel(m_uiCB);
     rel(m_blurPS); rel(m_blurCB);
     rel(m_oceanBgPS); rel(m_nebulaBgPS);
-    rel(m_auroraBgPS); rel(m_sakuraBgPS); rel(m_cyberBgPS); rel(m_forestBgPS);
+    rel(m_auroraBgPS); rel(m_sakuraBgPS); rel(m_cyberBgPS); rel(m_forestBgPS); rel(m_spaceBgPS);
     rel(m_propVS); rel(m_propPS);
     rel(m_propLayout); rel(m_propVB); rel(m_propCB); rel(m_oceanCB);
     rel(m_swap);

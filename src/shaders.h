@@ -2631,6 +2631,272 @@ float4 PSMain(PSIn i) : SV_Target
 }
 )";
 
+// ---------------------------------------------------------------- 星球日出（轨道视角 · 程序化太空壁纸）
+// 参考实拍轨道日出：深空星野 + 巨大行星弧线 + 太阳从地平线后升起（金色星芒/光晕/镜头光斑）
+// + 云层与蓝色大气逐渐被照亮，行星缓慢自转。
+static const char* kSpaceSunriseBgPS = R"(
+cbuffer Ocean : register(b0) { float4 gP; float4 gM; };
+struct FSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+
+float hash21(float2 p)
+{
+    float3 p3 = frac(float3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.x + p3.y) * p3.z);
+}
+float2 hash22(float2 p)
+{
+    float3 p3 = frac(float3(p.xyx) * float3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.xx + p3.yz) * p3.zy);
+}
+float vnoise(float2 p)
+{
+    float2 i = floor(p), f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + float2(1.0, 0.0));
+    float c = hash21(i + float2(0.0, 1.0));
+    float d = hash21(i + float2(1.0, 1.0));
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+float fbm2(float2 p)
+{
+    float v = 0.0, a = 0.5;
+    for (int i = 0; i < 2; ++i) { v += a * vnoise(p); p = p * 2.03 + float2(17.1, 3.7); a *= 0.5; }
+    return v;
+}
+float fbm3(float2 p)
+{
+    float v = 0.0, a = 0.5;
+    for (int i = 0; i < 3; ++i) { v += a * vnoise(p); p = p * 2.03 + float2(17.1, 3.7); a *= 0.5; }
+    return v;
+}
+float fbm4(float2 p)
+{
+    float v = 0.0, a = 0.5;
+    for (int i = 0; i < 4; ++i) { v += a * vnoise(p); p = p * 2.03 + float2(17.1, 3.7); a *= 0.5; }
+    return v;
+}
+
+float3 StarField(float2 q, float T, float dens)
+{
+    float3 acc = 0.0;
+    float dk = clamp(dens, 0.4, 2.2);
+    for (int L = 0; L < 3; ++L)
+    {
+        float fl = (float)L;
+        float sc = 44.0 + fl * 34.0;
+        float2 g = q * sc + fl * 13.7;
+        float2 id = floor(g);
+        float2 f = frac(g) - 0.5;
+        float h = hash21(id + fl * 7.31);
+        float2 off = (hash22(id + 3.1) - 0.5) * 0.72;
+        float d = length(f - off);
+        float thr = 0.945 - fl * 0.022 - (dk - 1.0) * 0.02;
+        float on = step(thr, h);
+        float tw = 0.62 + 0.38 * sin(T * (0.7 + h * 2.3) + h * 41.0);
+        float size = 0.055 + 0.065 * hash21(id + 11.0);
+        float s = smoothstep(size, 0.0, d) * on * tw;
+        float temp = hash21(id + 23.0);
+        float3 tint = lerp(float3(0.72, 0.82, 1.0), float3(1.0, 0.90, 0.74), temp);
+        float bright = 0.50 + 1.35 * pow(saturate(h), 7.0);
+        acc += tint * s * bright * (0.65 + 0.35 * dk);
+    }
+    // 极淡的银河尘带
+    float mw = fbm4(float2(q.x * 1.5 + q.y * 0.8 + 2.0, q.y * 2.4 - q.x * 0.55 + 4.0));
+    float band = exp(-pow((q.x * 0.55 + q.y - 0.14) * 3.4, 2.0));
+    acc += float3(0.16, 0.20, 0.34) * smoothstep(0.42, 0.85, mw) * band * 0.16;
+    return acc;
+}
+
+float3 SunLayer(float2 q, float2 sun, float T, float vis)
+{
+    float2 d = q - sun;
+    float r = length(d);
+    float ang = atan2(d.y, d.x);
+    float core = smoothstep(0.024, 0.009, r);
+    float bloom = exp(-r * 66.0) * 1.15 + exp(-r * 19.0) * 0.34 + exp(-r * 6.5) * 0.09;
+    float raysA = pow(abs(sin(ang * 5.0 + sin(ang * 2.0 + T * 0.04) * 1.4)), 8.0);
+    float raysB = pow(abs(sin(ang * 11.0 - T * 0.05)), 18.0);
+    float rays = (raysA * 0.62 + raysB * 0.38) * exp(-r * 18.0) * 0.78;
+    float streakH = exp(-abs(d.y) * 210.0) * exp(-abs(d.x) * 8.0) * 0.62;
+    float streakV = exp(-abs(d.x) * 260.0) * exp(-abs(d.y) * 22.0) * 0.16;
+    float3 warm = float3(1.0, 0.82, 0.56);
+    float3 white = float3(1.0, 0.97, 0.90);
+    float3 col = white * core * 3.5
+               + warm * (bloom + rays + streakH + streakV)
+               + float3(1.0, 0.94, 0.84) * exp(-r * 8.0) * 0.09;
+    return col * vis;
+}
+
+float3 LensFlare(float2 q, float2 sun, float vis)
+{
+    float3 acc = 0.0;
+    float2 axis = float2(0.0, 0.52) - sun;
+    for (int k = 0; k < 5; ++k)
+    {
+        float fk = (float)k;
+        float f = 0.36 + fk * 0.27;
+        float2 gp = sun + axis * f;
+        float rad = 0.022 + 0.028 * hash21(float2(fk, 3.7));
+        float dd = length(q - gp);
+        float fill = smoothstep(rad, rad * 0.35, dd) * 0.035;
+        float ring = smoothstep(rad * 1.18, rad, dd) * smoothstep(rad * 0.42, rad * 0.9, dd) * 0.085;
+        float3 tint = lerp(float3(1.0, 0.58, 0.32), float3(0.45, 0.72, 1.0), frac(fk * 0.37 + 0.2));
+        acc += tint * (fill + ring) * (1.0 - 0.14 * fk);
+    }
+    float2 c = q - float2(sun.x + 0.10, sun.y);
+    float arcR = length(c);
+    float arc = smoothstep(0.012, 0.0, abs(arcR - 0.30)) * smoothstep(0.25, 0.9, sin(atan2(c.y, c.x) + 1.2));
+    float3 rainbow = 0.5 + 0.5 * cos(6.2831 * (arcR * 10.0 + float3(0.0, 0.33, 0.67)));
+    acc += rainbow * arc * 0.06;
+    return acc * vis;
+}
+
+float4 PSMain(FSOut i) : SV_Target
+{
+    float2 res = gP.xy;
+    float  T   = gP.z;
+    float2 uv  = float2(i.uv.x, 1.0 - i.uv.y);
+    float  asp = res.x / res.y;
+    float2 q   = float2((uv.x - 0.5) * asp, uv.y);
+    float  mAct = gM.z;
+    float  dens = clamp(gM.w, 0.05, 3.0);
+    float2 mo   = float2((gM.x - 0.5) * mAct, (gM.y - 0.5) * mAct);
+
+    // ---- 行星球体：圆心在屏幕下方，露出巨大的弧线地平线
+    float2 C = float2(-0.15 + mo.x * 0.03, 2.62 + mo.y * 0.02);
+    const float R = 2.20;
+    float2 pd = q - C;
+    float  rd = length(pd);
+    float2 puv = pd / R;
+    float  inside = step(rd, R);
+    float  outD = max(rd - R, 0.0);
+
+    // ---- 太阳升落循环（约 100 秒一轮：先暗夜、再日出、最后日落回到暗夜）
+    float cyc = frac(T / 100.0);
+    float rise = smoothstep(0.0, 0.38, cyc);
+    float fall = smoothstep(0.72, 1.0, cyc);
+    float alt = lerp(-0.09, 0.205, rise) - 0.295 * fall;
+    float sunX = -0.34 + 0.15 * rise - 0.10 * fall + mo.x * 0.08;
+    float limbAtSun = C.y - sqrt(max(R * R - (sunX - C.x) * (sunX - C.x), 0.0));
+    float2 sunPos = float2(sunX, limbAtSun - alt);
+    float dawn = smoothstep(-0.09, 0.01, alt);
+    float dayK = smoothstep(-0.045, 0.055, alt);
+    float sunVis = smoothstep(-0.085, 0.015, alt);
+    float sunWarm = exp(-max(alt, 0.0) * 8.0);
+
+    // ---- 深空背景
+    float3 col = float3(0.003, 0.004, 0.010);
+    col += StarField(q, T, dens);
+    col += SunLayer(q, sunPos, T, sunVis);
+
+    // ---- 行星表面
+    if (inside > 0.5)
+    {
+        float z = sqrt(max(1.0 - dot(puv, puv), 0.0));
+        float3 N = normalize(float3(puv.x, puv.y, z));
+        float3 L = normalize(float3((sunPos.x - C.x) / R, (sunPos.y - C.y) / R, 0.42));
+        float ndl = saturate(dot(N, L));
+        float diff = saturate((dot(N, L) + 0.16) / 1.16);
+
+        // 球面切平面坐标：靠近地平线时产生透视压缩
+        float2 sp = puv / max(z, 0.36);
+        float rot = T * 0.010 + 0.5;
+        float cr = cos(rot), sr = sin(rot);
+        float2 r = float2(sp.x * cr - sp.y * sr, sp.x * sr + sp.y * cr);
+        float2 dsp = r + float2(T * 0.0025, 0.0);
+
+        // 大陆 / 海洋（高频细节 + 域扭曲，避免大块模糊色斑）
+        float w1 = fbm3(dsp * 3.4 + float2(1.7, 0.3));
+        float w2 = fbm3(dsp * 3.4 + float2(6.1, 4.2));
+        float landN = fbm4(dsp * 4.6 + float2(w1, w2) * 1.8 + float2(2.2, 7.7));
+        float land = smoothstep(0.58, 0.66, landN);
+        float coast = smoothstep(0.55, 0.59, landN) * (1.0 - smoothstep(0.65, 0.70, landN));
+        float depthN = fbm3(dsp * 6.0 + 11.0);
+        float3 ocean = lerp(float3(0.010, 0.035, 0.095), float3(0.035, 0.160, 0.365), depthN);
+        ocean = lerp(ocean, float3(0.05, 0.24, 0.40), smoothstep(0.50, 0.57, landN) * 0.30);
+        float3 landCol = lerp(float3(0.075, 0.070, 0.050), float3(0.19, 0.16, 0.10), fbm3(dsp * 11.0 + 3.0));
+        landCol = lerp(landCol, float3(0.115, 0.185, 0.10), smoothstep(0.42, 0.70, fbm3(dsp * 8.0 + 9.0)) * 0.50);
+        float3 surf = lerp(ocean, landCol, land);
+        surf = lerp(surf, float3(0.34, 0.31, 0.23), coast * 0.22);
+
+        // 云层：多尺度扭曲噪声，细碎云团 + 条带卷云，随行星缓慢漂移
+        float2 cuv = dsp * 5.0 + float2(T * 0.012, T * 0.004);
+        float2 cw = float2(fbm3(cuv + float2(0.0, 1.7)), fbm3(cuv + float2(5.2, 2.9)));
+        float c1 = fbm4(cuv * 1.25 + cw * 1.8 + float2(1.1, 8.4));
+        float c2 = fbm3(dsp * 16.0 - float2(T * 0.018, 0.0) + cw * 2.6 + float2(3.7, 0.4));
+        float clouds = smoothstep(0.47, 0.61, c1) * 0.90 + smoothstep(0.52, 0.72, c2) * 0.52;
+        clouds += smoothstep(0.55, 0.82, fbm3(cuv * 2.6 + cw * 2.2 + 21.0)) * 0.38;
+        clouds = saturate(clouds);
+
+        // 光照：太阳升高后转为中性白光，只有贴近地平线时保持暖金色
+        float3 sunTint = lerp(float3(1.0, 0.74, 0.50), float3(1.0, 0.97, 0.93), smoothstep(-0.01, 0.16, alt));
+        float ambK = 0.08 + 0.92 * dayK;
+        float3 amb = float3(0.012, 0.024, 0.050) * ambK;
+        float3 surfLit = surf * (amb + sunTint * diff * dayK * 1.55);
+        float3 cloudBase = lerp(float3(0.48, 0.56, 0.68), float3(0.97, 0.98, 1.0), saturate(0.35 + 0.65 * (1.0 - clouds)));
+        float3 cloudLit = cloudBase * (amb * 1.3 + sunTint * diff * dayK * 1.48);
+        float3 pcol = lerp(surfLit, cloudLit, clouds);
+
+        // 海面耀斑
+        float3 V = float3(0.0, 0.0, 1.0);
+        float3 H = normalize(L + V);
+        float ndh = saturate(dot(N, H));
+        float glint = pow(ndh, 22.0) * 0.60 + pow(ndh, 90.0) * 2.3;
+        glint *= (1.0 - land) * (1.0 - clouds * 0.72) * dayK;
+        pcol += sunTint * float3(1.0, 0.95, 0.84) * glint;
+
+        // 大气边缘（贴地薄亮带：冷蓝为主，迎太阳一侧偏暖金）
+        float hIn = R - rd;
+        float rimThin = exp(-hIn * 130.0);
+        float rimSoft = exp(-hIn * 28.0);
+        float sunProx = exp(-length(q - sunPos) * 3.4);
+        float2 limbDir = puv;
+        float2 sunDir2 = normalize(sunPos - C);
+        float toward = saturate(dot(limbDir, sunDir2));
+        pcol += float3(0.30, 0.60, 1.0) * rimThin * (0.22 + 0.72 * dayK) * (0.32 + 0.72 * toward) * 0.80;
+        pcol += float3(1.0, 0.72, 0.42) * rimThin * sunProx * (0.30 + 0.80 * dayK) * 0.85;
+        pcol += float3(0.10, 0.26, 0.55) * rimSoft * (0.04 + 0.28 * dayK);
+        col = pcol;
+    }
+    else
+    {
+        // ---- 地平线外的大气辉光（太阳在地平线后时先透出暖金光）
+        float limbY = C.y - sqrt(max(R * R - (q.x - C.x) * (q.x - C.x), 0.0));
+        float nearLimb = exp(-abs(q.y - limbY) * 42.0);
+        float glowTight = exp(-outD * 140.0);
+        float glowSoft = exp(-outD * 30.0);
+        float sunProx = exp(-length(q - sunPos) * 3.4);
+        float2 limbDir = normalize(q - C);
+        float2 sunDir2 = normalize(sunPos - C);
+        float toward = saturate(dot(limbDir, sunDir2));
+        float3 outer = float3(0.30, 0.60, 1.0) *
+            (glowTight * (0.20 + 0.70 * toward) * (0.25 + 0.65 * dayK)
+             + glowSoft * 0.075 * (0.35 + 0.65 * dayK));
+        outer += float3(1.0, 0.66, 0.36) * (glowTight * 0.95 + glowSoft * 0.32)
+               * sunProx * (0.12 + 0.88 * dawn) * (0.45 + 0.55 * sunVis);
+        outer += float3(1.0, 0.72, 0.42) * nearLimb * exp(-abs(q.x - sunX) * 2.4) * 0.08 * dawn;
+        col += outer;
+    }
+
+    // ---- 镜头光斑（太阳冒出地平线后出现）
+    col += LensFlare(q, sunPos, sunVis * smoothstep(0.0, 0.12, alt));
+
+    // ---- 输出：柔和色调映射 + 暗角 + 轻微胶片颗粒
+    col = max(col, 0.0);
+    col = col / (1.0 + col * 0.16);
+    col = pow(saturate(col), float3(0.94, 0.94, 0.94));
+    float gray = dot(col, float3(0.2126, 0.7152, 0.0722));
+    col = lerp(float3(gray, gray, gray), col, 1.12);
+    float vig = smoothstep(1.30, 0.32, length(float2((uv.x - 0.5) * 1.18, uv.y - 0.5)));
+    col *= 0.74 + 0.26 * vig;
+    col += (hash21(q * 137.0 + T * 7.0) - 0.5) * 0.008;
+    return float4(saturate(col), 1.0);
+}
+)";
+
 // ---------------------------------------------------------------- 背景模糊（毛玻璃卡片用）
 // 两遍可分离高斯：全分辨率画面拷贝 → 半分辨率 A（水平 + 缩小）→ 半分辨率 B（垂直）
 static const char* kBlurPS = R"(
