@@ -2700,6 +2700,14 @@ float3 rotAxis(float3 v, float3 a, float ang)
     float c = cos(ang), s = sin(ang);
     return v * c + cross(a, v) * s + a * (dot(a, v) * (1.0 - c));
 }
+// 绕中心做随距离衰减的旋转，让等值线卷成螺旋云带
+float2 swirl(float2 p, float2 ctr, float amt, float rad)
+{
+    float2 d = p - ctr;
+    float a = amt * exp(-dot(d, d) * rad);
+    float ca = cos(a), sa = sin(a);
+    return ctr + float2(d.x * ca - d.y * sa, d.x * sa + d.y * ca);
+}
 
 // ---------------------------------------------------------------- 深空星野
 float3 StarField(float2 q, float T, float dens, float band)
@@ -2716,7 +2724,7 @@ float3 StarField(float2 q, float T, float dens, float band)
         float h = hash21(id + fl * 7.31);
         float2 off = (hash22(id + 3.1) - 0.5) * 0.72;
         float d = length(f - off);
-        float thr = 0.925 - fl * 0.010 - (dk - 1.0) * 0.022 - band * 0.06;
+        float thr = 0.935 - fl * 0.010 - (dk - 1.0) * 0.022 - band * 0.07;
         float on = step(thr, h);
         float tw = 0.72 + 0.28 * sin(T * (0.6 + h * 2.6) + h * 41.0);
         float size = 0.050 + 0.070 * hash21(id + 11.0);
@@ -2725,14 +2733,23 @@ float3 StarField(float2 q, float T, float dens, float band)
         float3 tint = lerp(float3(0.66, 0.78, 1.0), float3(1.0, 0.86, 0.66), temp);
         float bright = 0.42 + 1.5 * pow(saturate(h), 8.0);
         acc += tint * s * bright * (0.60 + 0.30 * dk);
+        // 最亮的少量恒星带细小十字星芒
+        float hot = step(0.988, h) * on;
+        float2 q2 = f - off;
+        float cx = exp(-abs(q2.y) * 150.0) * smoothstep(0.075, 0.0, abs(q2.x));
+        float cy = exp(-abs(q2.x) * 150.0) * smoothstep(0.075, 0.0, abs(q2.y));
+        acc += tint * (cx + cy) * hot * (0.55 + 0.45 * tw) * 0.55;
     }
     // 极淡的银河尘带
     float2 mu = float2(q.x * 0.80 + q.y * 0.60, q.y * 0.80 - q.x * 0.60);
     float mw = fbm5(mu * float2(4.2, 6.8) + float2(2.0, 4.0));
     float dust = fbm4(mu * float2(10.0, 16.0) + float2(7.0, 1.0));
-    float glow = band * smoothstep(0.42, 0.80, mw) * (0.45 + 0.55 * dust) * (0.6 + 0.4 * band);
-    float3 mwCol = lerp(float3(0.22, 0.27, 0.52), float3(0.52, 0.45, 0.38), smoothstep(0.46, 0.80, mw));
-    acc += mwCol * glow * 0.12;
+    float rift = smoothstep(0.52, 0.80, dust);              // 暗尘带
+    float glow = band * smoothstep(0.40, 0.80, mw) * (0.45 + 0.55 * dust) * (0.6 + 0.4 * band);
+    glow *= 1.0 - 0.55 * rift;
+    float3 mwCol = lerp(float3(0.20, 0.26, 0.54), float3(0.56, 0.47, 0.40), smoothstep(0.46, 0.82, mw));
+    mwCol += float3(0.30, 0.10, 0.22) * smoothstep(0.55, 0.85, fbm3(mu * float2(3.1, 4.7) + 13.0)) * 0.35;
+    acc += mwCol * glow * 0.155;
     return acc;
 }
 
@@ -2743,7 +2760,7 @@ float3 CityLights(float2 t, float land, float pop, float nightK, float clouds)
     float cover = saturate(1.0 - clouds * 0.86);
     // 大都市带：低频暖雾
     float metro = smoothstep(0.58, 0.80, fbm4(t * 5.2 + float2(2.0, 8.0))) * pop;
-    acc += float3(1.0, 0.58, 0.26) * metro * 0.030;
+    acc += float3(1.0, 0.58, 0.26) * metro * 0.045;
     for (int L = 0; L < 3; ++L)
     {
         float fl = (float)L;
@@ -2772,19 +2789,23 @@ float3 SunLayer(float2 q, float2 sunPos, float T, float vis, float warmK)
     float2 d = q - sunPos;
     float r = length(d);
     float ang = atan2(d.y, d.x);
-    float disk = smoothstep(0.0225, 0.0170, r);
-    float core = smoothstep(0.0165, 0.0060, r);
-    float bloom = exp(-r * 70.0) * 1.25 + exp(-r * 24.0) * 0.40 + exp(-r * 8.5) * 0.125 + exp(-r * 3.2) * 0.040;
-    float r1 = pow(abs(cos(ang * 3.0 + 0.35 * sin(ang * 2.0 - T * 0.05))), 26.0);
-    float r2 = pow(abs(cos(ang * 3.0)), 150.0);
-    float r3 = pow(abs(sin(ang * 8.0 + 0.6 * sin(T * 0.04 + ang * 3.0))), 22.0);
-    float rays = (r1 * 0.70 + r2 * 1.15 + r3 * 0.24) * exp(-r * 10.0);
-    float streakH = exp(-abs(d.y) * 250.0) * exp(-abs(d.x) * 5.5) * 0.55;
-    float streakV = exp(-abs(d.x) * 220.0) * exp(-abs(d.y) * 6.5) * 0.16;
-    float3 white = float3(1.0, 0.98, 0.93);
-    float3 warm = float3(1.0, 0.78, 0.48);
-    float3 col = white * (disk * 3.0 + core * 2.6)
-               + warm * (bloom + rays * 0.85 + streakH + streakV);
+    float disk = smoothstep(0.0215, 0.0170, r) * (0.86 + 0.30 * smoothstep(0.021, 0.0, r));
+    float core = smoothstep(0.0150, 0.0045, r);
+    float bloom = exp(-r * 110.0) * 1.45 + exp(-r * 40.0) * 0.50 + exp(-r * 15.0) * 0.17
+                + exp(-r * 5.2) * 0.055 + exp(-r * 2.0) * 0.018;
+    float a1 = ang + 0.05 * sin(T * 0.11);
+    float sp1 = pow(abs(cos(a1 * 3.0 + 0.32 * sin(a1 * 2.0 - T * 0.05))), 52.0);
+    float sp2 = pow(abs(cos(a1 * 3.0 + 1.05)), 200.0) * 0.72;
+    float sp3 = pow(abs(sin(ang * 10.0 + 0.55 * sin(ang * 3.0 + T * 0.07))), 64.0) * 0.22;
+    float sp4 = pow(abs(cos(ang * 17.0 - T * 0.03)), 130.0) * 0.10;
+    float rays = (sp1 * 1.15 + sp2 + sp3 + sp4) * exp(-r * 8.2);
+    float streakH = exp(-abs(d.y) * 330.0) * exp(-abs(d.x) * 6.2) * 0.40;
+    float streakV = exp(-abs(d.x) * 320.0) * exp(-abs(d.y) * 7.5) * 0.09;
+    float3 white = float3(1.0, 0.985, 0.94);
+    float3 warm = float3(1.0, 0.80, 0.52);
+    float3 col = white * (disk * 3.0 + core * 2.4)
+               + warm * (bloom + rays * 0.95 + streakH + streakV);
+    col += float3(0.62, 0.78, 1.0) * exp(-r * 26.0) * 0.10;     // 极淡的冷色日冕
     col = lerp(col, col * float3(1.04, 0.86, 0.68), warmK * 0.55);
     return col * vis;
 }
@@ -2798,12 +2819,12 @@ float3 LensFlare(float2 q, float2 sunPos, float vis)
         float fk = (float)k;
         float f = 0.46 + fk * 0.34;
         float2 gp = sunPos + axis * f;
-        float rad = 0.030 + 0.030 * hash21(float2(fk, 3.7));
+        float rad = 0.032 + 0.032 * hash21(float2(fk, 3.7));
         float dd = length(q - gp);
-        float disc = smoothstep(rad, rad * 0.55, dd);
-        float ring = smoothstep(rad * 1.10, rad * 0.96, dd) * smoothstep(rad * 0.74, rad * 0.94, dd);
+        float disc = smoothstep(rad, rad * 0.35, dd);
+        float ring = smoothstep(rad * 1.12, rad * 0.92, dd) * smoothstep(rad * 0.66, rad * 0.92, dd);
         float3 tint = lerp(float3(1.0, 0.60, 0.34), float3(0.45, 0.70, 1.0), frac(fk * 0.37 + 0.2));
-        acc += tint * (disc * 0.030 + ring * 0.045) * (1.0 - 0.12 * fk);
+        acc += tint * (disc * 0.042 + ring * 0.060) * (1.0 - 0.12 * fk);
     }
     return acc * vis;
 }
@@ -2843,7 +2864,8 @@ float4 PSMain(FSOut i) : SV_Target
     float sunLight = smoothstep(-0.42, 0.18, s);
     float dayK     = smoothstep(-0.45, 0.30, s);
     float warmK    = exp(-max(s, 0.0) * 2.2);
-    float3 sunCol  = lerp(float3(1.0, 0.72, 0.48), float3(1.0, 0.96, 0.88), smoothstep(0.08, 0.62, s));
+    float3 sunCol  = lerp(float3(1.0, 0.78, 0.55), float3(1.0, 0.96, 0.88), smoothstep(0.08, 0.62, s));
+    float  sunInt  = 1.28 + 0.45 * smoothstep(0.08, 0.60, s);
 
     // ---- 深空底
     float2 mu = float2(q.x * 0.80 + q.y * 0.60, q.y * 0.80 - q.x * 0.60);
@@ -2864,6 +2886,7 @@ float4 PSMain(FSOut i) : SV_Target
         float diff = saturate((ndl + 0.08) / 1.08);
         float term = smoothstep(-0.16, 0.12, ndl);
         float lod = smoothstep(0.015, 0.24, z);
+        float2 ld = normalize(sunPos - q + float2(1e-4, 0.0));   // 屏幕空间「朝向太阳」方向
 
         float3 A = normalize(float3(0.0, 0.55, 0.83));
         float3 M = normalize(float3(0.0, -0.80, 0.60));
@@ -2880,7 +2903,7 @@ float4 PSMain(FSOut i) : SV_Target
         float2 w2 = float2(fbm4(g * 2.4 + w1 * 1.5 + float2(3.1, 9.2)), fbm4(g * 2.4 + w1 * 1.5 + float2(9.4, 1.7)));
         float base = fbm5(g + w1 * 0.70 + w2 * 0.16);
         float landN = fbm5(g * 5.6 + w2 * 2.4 + float2(4.0, 2.0));
-        float landF = base + (landN - 0.5) * 0.080 * lod + (fbm3(g * 19.0 + 3.0) - 0.5) * 0.020 * lod;
+        float landF = base + (landN - 0.5) * 0.080 * lod + (fbm3(g * 19.0 + 3.0) - 0.5) * 0.020 * lod + (fbm2(g * 46.0 + 7.0) - 0.5) * 0.009 * lod;
         float land = smoothstep(0.562, 0.574, landF);
         float coast = smoothstep(0.556, 0.570, landF) * (1.0 - smoothstep(0.596, 0.700, landF));
 
@@ -2889,15 +2912,15 @@ float4 PSMain(FSOut i) : SV_Target
         float mtn = ridge3(g * 6.0 + w1 * 1.1 + float2(5.0, 1.0));
         float moist = fbm4(g * 2.1 + float2(12.0, 5.0)) * 0.74 + fbm4(g * 4.6 + float2(2.0, 6.0)) * 0.26 + (terr - 0.5) * 0.20;
         float grain = fbm4(g * 21.0 + w2 * 3.0 + float2(6.0, 2.0));
-        float3 cForest = float3(0.030, 0.078, 0.034);
-        float3 cGrass  = float3(0.070, 0.118, 0.046);
+        float3 cForest = float3(0.026, 0.074, 0.032);
+        float3 cGrass  = float3(0.062, 0.112, 0.044);
         float3 cSavanna= float3(0.130, 0.120, 0.070);
-        float3 cDesert = float3(0.215, 0.180, 0.130);
+        float3 cDesert = float3(0.195, 0.165, 0.122);
         float3 cRock   = float3(0.150, 0.138, 0.122);
         float3 cSnow   = float3(0.60, 0.65, 0.74);
         // 连续渐变配色：宽过渡带避免「豹纹」色块
-        float m1 = smoothstep(0.285, 0.405, moist);
-        float m2 = smoothstep(0.420, 0.580, moist);
+        float m1 = smoothstep(0.255, 0.365, moist);
+        float m2 = smoothstep(0.395, 0.560, moist);
         float3 landCol = lerp(cDesert, lerp(cGrass, cSavanna, 0.25), m1);
         landCol = lerp(landCol, cForest, m2);
         float mountain = smoothstep(0.46, 0.72, mtn) * smoothstep(0.36, 0.62, terr);
@@ -2907,6 +2930,12 @@ float4 PSMain(FSOut i) : SV_Target
         float snow = smoothstep(0.56, 0.74, mtnHi) * smoothstep(0.60, 0.78, terr) * smoothstep(0.46, 0.64, mtn) * lod;
         landCol = lerp(landCol, float3(0.50, 0.55, 0.64), snow * 0.55);
         landCol *= 0.78 + 0.36 * terr + 0.46 * (grain - 0.5) * lod + 0.22 * saturate((mtn - 0.42) * 2.4);
+        // 地形浮雕：沿太阳方向多采一次高度，迎光坡提亮、背光坡压暗
+        float terrL = fbm4((g + ld * 0.035) * 4.2 + w2 * 1.4 + float2(3.0, 7.0));
+        float relief = clamp((terr - terrL) * 12.0, -0.5, 0.5) * mountain;
+        landCol *= 1.0 + relief * 0.42;
+        // 低地细碎纹理（农田/林地斑驳感）
+        landCol *= 0.92 + 0.16 * smoothstep(0.35, 0.65, grain);
 
         // ---- 海洋
         float depth = saturate((0.562 - landF) * 4.6);
@@ -2925,7 +2954,7 @@ float4 PSMain(FSOut i) : SV_Target
 
         // ---- 地表光照
         float3 amb = float3(0.016, 0.027, 0.052);
-        float3 surfLit = albedo * (amb * (0.35 + 0.65 * term) + sunCol * diff * 1.70 * sunLight);
+        float3 surfLit = albedo * (amb * (0.55 + 0.45 * term) + sunCol * diff * sunInt * sunLight);
         // 晨昏线暖带
         float tband = exp(-abs(ndl) * 12.0);
         surfLit += float3(0.95, 0.40, 0.16) * tband * 0.030 * sunLight * saturate(albedo * 4.0);
@@ -2935,41 +2964,48 @@ float4 PSMain(FSOut i) : SV_Target
         float3 Hv = normalize(L + V3);
         float ndh = saturate(dot(N, Hv));
         float2 sg = q - sunPos;
-        float sheen = exp(-pow(sg.x * 2.9, 2.0)) * exp(-max(sg.y - 0.04, 0.0) * 1.7);
-        float wa = vnoise(t * 620.0 + float2(T * 1.6, 0.0));
-        float wb = vnoise(t * 340.0 - float2(0.0, T * 1.1) + 5.0);
-        float sparkle = smoothstep(0.80, 1.06, wa * wb * 1.8) * (0.03 + sheen * 1.05);
-        float glint = pow(ndh, 10.0) * 0.08 + pow(ndh, 40.0) * 0.18 + sparkle * pow(ndh, 14.0) * 0.55;
+        float sheen = exp(-pow(sg.x * 3.6, 2.0)) * exp(-max(sg.y - 0.02, 0.0) * 1.35);
+        float wa = vnoise(t * 780.0 + float2(T * 1.8, 0.0));
+        float wb = vnoise(t * 430.0 - float2(0.0, T * 1.2) + 5.0);
+        float wc = vnoise(t * 190.0 + float2(T * 0.5, 3.1));
+        float sparkle = smoothstep(0.72, 1.02, wa * wb * 1.9) * smoothstep(0.34, 0.74, wc);
+        float sheenK = sheen * sheen * sheen;
+        float glint = pow(ndh, 9.0) * 0.05 + pow(ndh, 36.0) * 0.14 + sparkle * sheenK * pow(ndh, 8.0) * 1.25;
         glint *= 0.65 + 0.55 * fbm3(t * 45.0 + float2(T * 0.5, 0.0));
         glint *= (1.0 - land) * sunLight;
-        float goldPath = sheen * (sparkle * 0.80 + 0.22) * (1.0 - land) * sunLight;
+        float goldPath = (sheen * (0.20 + 0.24 * pow(ndh, 6.0)) + sheenK * sparkle * 0.60) * (1.0 - land) * sunLight;
 
         // ---- 云层（略高球面，轻微视差；大云系 + 团絮纹理 + 卷云丝缕）
         float3 Nr2 = rotAxis(N, A, T * 0.0115 + 0.22);
         float2 t2 = float2(dot(Nr2, U), dot(Nr2, V)) / (1.0 + dot(Nr2, M)) * 2.1;
         float2 c = t2 * 1.60 + float2(2.3, 6.1);
-        float2 cw1 = float2(fbm4(c * 1.05 + float2(0.5, 1.3)), fbm4(c * 1.05 + float2(3.7, 8.2)));
-        float2 cw2 = float2(fbm4(c * 3.1 + cw1 * 2.0 + float2(1.9, 4.4)), fbm4(c * 3.1 + cw1 * 2.0 + float2(8.2, 2.6)));
-        float sysN = fbm5(c + cw1 * 0.95 + cw2 * 0.20);
-        float texN = fbm5(c * 4.6 + cw2 * 1.7 + float2(4.4, 1.2));
-        float bilN = ridge3(c * 6.8 + cw2 * 1.3 + float2(2.0, 5.0));
-        float dtext = fbm4(c * 10.0 + cw2 * 1.6 + float2(2.0, 7.0));
-        float cov = sysN + (texN - 0.5) * 0.26 * lod + (bilN - 0.29) * 0.12 * lod;
+        // 两个缓慢漂移的气旋中心，把云系卷成螺旋条带
+        float2 cs = swirl(c, float2(2.0, 6.30) + 0.10 * float2(sin(T * 0.021), cos(T * 0.017)), 1.15, 2.3);
+        cs = swirl(cs, float2(2.9, 5.55) + 0.08 * float2(cos(T * 0.015), sin(T * 0.019)), -0.75, 2.9);
+        float2 cw1 = float2(fbm4(cs * 1.05 + float2(0.5, 1.3)), fbm4(cs * 1.05 + float2(3.7, 8.2)));
+        float2 cw2 = float2(fbm4(cs * 3.1 + cw1 * 2.0 + float2(1.9, 4.4)), fbm4(cs * 3.1 + cw1 * 2.0 + float2(8.2, 2.6)));
+        float sysN = fbm5(cs + cw1 * 0.95 + cw2 * 0.20);
+        float texN = fbm5(cs * 4.6 + cw2 * 1.7 + float2(4.4, 1.2));
+        float bilN = ridge3(cs * 6.8 + cw2 * 1.3 + float2(2.0, 5.0));
+        float dtext = fbm4(cs * 10.0 + cw2 * 1.6 + float2(2.0, 7.0));
+        float eDet = fbm3(cs * 22.0 + cw2 * 2.2 + float2(9.0, 3.0));
+        float cov = sysN + (texN - 0.5) * 0.26 * lod + (bilN - 0.29) * 0.12 * lod + (eDet - 0.5) * 0.07 * lod;
         float clouds = smoothstep(0.575, 0.665, cov);
 
         // 向日侧与本地各采一次同尺度云密度，密度沿太阳方向升高 = 自身处于背光面
         float2 shDir = normalize(sunPos - q + float2(0.0, 1e-4));
-        float2 cbase = c + cw1 * 0.95 + cw2 * 0.20;
+        float2 cbase = cs + cw1 * 0.95 + cw2 * 0.20;
         float sysA = fbm4(cbase);
         float sysB = fbm4(cbase + float2(shDir.x, -shDir.y) * 0.22);
         float cast = saturate((sysB - sysA) * 16.0);
         float cdiff = saturate((ndl + 0.14) / 1.14);
-        float tt = saturate((cov - 0.575) / 0.15);
-        float3 cloudBase = lerp(float3(0.92, 0.94, 0.98), float3(0.54, 0.62, 0.76), tt * 0.75);
-        cloudBase *= 0.52 + 0.62 * bilN;
-        cloudBase *= 0.66 + 0.70 * dtext * lod;
-        cloudBase = lerp(cloudBase, float3(0.20, 0.28, 0.46), cast * 0.92);
-        float3 cloudLit = cloudBase * (amb * 2.0 * (0.35 + 0.65 * term) + sunCol * cdiff * 1.55 * sunLight);
+        float tt = saturate((cov - 0.575) / 0.13);
+        // 云体明暗：受光云顶近白，厚云底部/背光面转冷蓝灰
+        float shade = saturate(cast * 1.25 + (tt - 0.46) * 0.90 + (0.50 - dtext) * 1.70 - 0.04);
+        float3 cloudBase = lerp(float3(0.98, 0.98, 0.995), float3(0.64, 0.70, 0.82), smoothstep(0.04, 0.40, shade));
+        cloudBase = lerp(cloudBase, float3(0.14, 0.20, 0.35), smoothstep(0.40, 0.90, shade));
+        cloudBase *= 0.86 + 0.34 * dtext * lod;
+        float3 cloudLit = cloudBase * (amb * 2.0 * (0.85 + 0.75 * term) + sunCol * cdiff * sunInt * 0.94 * sunLight);
         float cedge = smoothstep(0.575, 0.665, cov) * (1.0 - smoothstep(0.665, 0.92, cov));
         cloudLit += sunCol * float3(1.0, 0.84, 0.66) * cedge * (1.0 - cdiff) * (0.20 + 0.80 * warmK) * 0.55 * sunLight;
 
@@ -2985,8 +3021,8 @@ float4 PSMain(FSOut i) : SV_Target
         float nightK = smoothstep(-0.05, -0.22, ndl);
         if (nightK > 0.001)
         {
-            float pop = saturate(coast * 1.25 + smoothstep(0.55, 0.78, fbm4(g * 5.5 + float2(3.0, 9.0))) * 0.9 - 0.15);
-            pcol += CityLights(t, land, pop, nightK, clouds) * 1.10;
+            float pop = saturate(coast * 1.35 + smoothstep(0.52, 0.76, fbm4(g * 5.5 + float2(3.0, 9.0))) * 0.95 - 0.12);
+            pcol += CityLights(t, land, pop, nightK, clouds) * 1.45;
         }
 
         // ---- 贴地大气（视角光程越贴边越厚）
@@ -3000,6 +3036,7 @@ float4 PSMain(FSOut i) : SV_Target
         float3 airCol = lerp(airBlue, airWarm, saturate(warmK * sunNear * 1.25));
         pcol += airCol * (airLimb * (0.10 + 0.55 * litAir) + airMid * 0.07 * term);
         pcol += airWarm * airLimb * sunNear * (0.30 + 0.70 * warmK) * 0.55 * sunLight;
+        pcol += float3(0.62, 0.84, 1.0) * airLimb * sunNear * dayK * 0.35;   // 迎光地平线的青白前向散射
 
         col = pcol;
     }
@@ -3022,6 +3059,9 @@ float4 PSMain(FSOut i) : SV_Target
         col += blue * gWide * (0.4 + 0.6 * dayK) * 0.10;
         col += warm * gTight * sunNear * (0.35 + 0.95 * warmK) * 0.85;
         col += warm * gSoft * sunNear * (0.08 + 0.32 * warmK) * 0.35;
+        col += float3(0.68, 0.88, 1.0) * gTight * sunNear * dayK * 0.55;
+        float airglow = exp(-pow((outD - 0.022) * 85.0, 2.0));
+        col += float3(0.05, 0.13, 0.12) * airglow * (1.0 - 0.75 * dayK) * 0.22;
 
         col += SunLayer(q, sunPos, T, sunUp, warmK);
         col += LensFlare(q, sunPos, sunUp * (0.35 + 0.65 * saturate(1.0 - e)));
@@ -3029,14 +3069,18 @@ float4 PSMain(FSOut i) : SV_Target
 
     // ---- 输出：胶片感色调映射 + 色彩 + 暗角 + 胶片颗粒
     col = max(col, 0.0);
-    float3 x = col * 1.05;
+    float3 x = col * 1.06;
     col = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
     col = saturate(col);
-    float gray = dot(col, float3(0.2126, 0.7152, 0.0722));
-    col = lerp(float3(gray, gray, gray), col, 1.08);
-    float vig = smoothstep(1.30, 0.32, length(float2((uv.x - 0.5) * 1.18, uv.y - 0.5)));
-    col *= 0.76 + 0.24 * vig;
-    col += (hash21(q * 137.0 + T * 7.0) - 0.5) * 0.008;
+    // 轻微 S 曲线 + 分离色调（暗部偏冷蓝、亮部偏暖金）
+    float3 sc = col * col * (3.0 - 2.0 * col);
+    col = lerp(col, sc, 0.16);
+    float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+    col *= lerp(float3(0.955, 1.0, 1.065), float3(1.035, 1.005, 0.955), smoothstep(0.04, 0.72, lum));
+    col = lerp(float3(lum, lum, lum), col, 1.10);
+    float vig = smoothstep(1.34, 0.30, length(float2((uv.x - 0.5) * 1.16, uv.y - 0.5)));
+    col *= 0.78 + 0.22 * vig;
+    col += (hash21(q * 137.0 + T * 7.0) - 0.5) * 0.007;
     return float4(saturate(col), 1.0);
 }
 )";
