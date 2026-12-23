@@ -12,6 +12,7 @@
 #include <objbase.h>
 #include <shlobj.h>
 #include <shellapi.h>
+#include <gdiplus.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
@@ -29,11 +30,9 @@ using std::max;
 
 static HINSTANCE g_inst = nullptr;
 static HWND g_hwnd = nullptr;
-static HWND g_btnFull = nullptr, g_btnRegion = nullptr, g_btnPause = nullptr, g_btnStop = nullptr, g_btnOpen = nullptr;
-static HWND g_chkMic = nullptr, g_chkSys = nullptr, g_status = nullptr;
-static HFONT g_font = nullptr;
 
 static std::wstring g_outDir;
+static std::wstring g_statusText;   // 状态卡片文案（可含 \n 两行）
 static std::wstring g_lastFile;
 static volatile LONG g_stopFlag = 0;
 static volatile LONG g_recording = 0;
@@ -74,7 +73,8 @@ static const GUID  kSubPcm                  = { 0x00000001, 0x0000, 0x0010, { 0x
 static int g_vx = 0, g_vy = 0, g_vw = 0, g_vh = 0;
 
 static void SetStatus(const std::wstring& s) {
-    if (g_status) SetWindowTextW(g_status, s.c_str());
+    g_statusText = s;
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
 static void CreateDirRecursive(const std::wstring& dir) {
@@ -574,6 +574,7 @@ static void TogglePause() {
         InterlockedExchange(&g_paused, 0);
     }
     LeaveCriticalSection(&g_timeCs);
+    SetStatus(g_paused ? L"已暂停（F7 继续 · F8 停止）" : L"正在录制…（单击托盘图标或任务栏中的窗口可恢复显示）");
 }
 
 static bool StartRecording(RECT rc, const std::wstring& explicitPath, bool useMic, bool useSys) {
@@ -617,7 +618,8 @@ static bool StartRecording(RECT rc, const std::wstring& explicitPath, bool useMi
         return false;
     }
     if (g_hwnd) {
-        ShowWindow(g_hwnd, SW_HIDE);
+        SetStatus(L"正在录制…（单击托盘图标或任务栏中的窗口可恢复显示）");
+        ShowWindow(g_hwnd, SW_MINIMIZE);   // 录制时最小化（不再完全隐藏），点托盘图标 / 任务栏按钮即可恢复显示
         AddTrayIcon();
         RegisterHotKey(g_hwnd, kHotkeyPause, 0, VK_F7);
         RegisterHotKey(g_hwnd, kHotkeyStop, 0, VK_F8);
@@ -642,7 +644,7 @@ static void StopRecordingAndWait() {
     }
     RemoveTrayIcon();
     if (g_hwnd) {
-        ShowWindow(g_hwnd, SW_SHOW);
+        ShowWindow(g_hwnd, SW_RESTORE);
         SetForegroundWindow(g_hwnd);
         UpdateButtons();
         if (g_recErrorFlag) {
@@ -754,7 +756,7 @@ static LRESULT CALLBACK RegionProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_DESTROY:
         g_selHwnd = nullptr;
-        ShowWindow(g_hwnd, SW_SHOW);
+        ShowWindow(g_hwnd, SW_RESTORE);
         if (!g_recording) SetForegroundWindow(g_hwnd);
         return 0;
     }
@@ -790,17 +792,254 @@ static void PickRegionAndRecord() {
     SetCursor(LoadCursorW(nullptr, IDC_CROSS));
 }
 
-static void UpdateButtons() {
-    const bool rec = g_recording != 0;
-    if (g_btnFull) EnableWindow(g_btnFull, !rec);
-    if (g_btnRegion) EnableWindow(g_btnRegion, !rec);
-    if (g_btnPause) {
-        EnableWindow(g_btnPause, rec);
-        SetWindowTextW(g_btnPause, g_paused ? L"▶\n继续(F7)" : L"⏸\n暂停(F7)");
+struct UiRect { int x, y, w, h; };
+
+static const int kClientW = 470, kClientH = 216;
+static int g_hoverId = 0, g_pressId = 0;
+static bool g_mouseTracking = false;
+static bool g_gdiplusOk = false;
+static ULONG_PTR g_gdiplusToken = 0;
+
+static UiRect BtnRect(int id) {
+    switch (id) {
+    case IDC_BTN_FULL:   return { 21, 16, 101, 74 };
+    case IDC_BTN_REGION: return { 130, 16, 101, 74 };
+    case IDC_BTN_PAUSE:  return { 239, 16, 101, 74 };
+    case IDC_BTN_STOP:   return { 348, 16, 101, 74 };
+    case IDC_BTN_OPEN:   return { 18, 172, 120, 30 };
+    case IDC_CHK_MIC:    return { 244, 170, 98, 32 };
+    case IDC_CHK_SYS:    return { 348, 170, 116, 32 };
     }
-    if (g_btnStop) EnableWindow(g_btnStop, rec);
-    if (g_chkMic) EnableWindow(g_chkMic, !rec);
-    if (g_chkSys) EnableWindow(g_chkSys, !rec);
+    return { 0, 0, 0, 0 };
+}
+
+static bool UiEnabled(int id) {
+    const bool rec = g_recording != 0;
+    switch (id) {
+    case IDC_BTN_FULL:
+    case IDC_BTN_REGION:
+    case IDC_CHK_MIC:
+    case IDC_CHK_SYS: return !rec;
+    case IDC_BTN_PAUSE:
+    case IDC_BTN_STOP: return rec;
+    case IDC_BTN_OPEN: return true;
+    }
+    return false;
+}
+
+static bool PtInRectUi(const UiRect& r, POINT pt) {
+    return pt.x >= r.x && pt.x < r.x + r.w && pt.y >= r.y && pt.y < r.y + r.h;
+}
+
+static int HitTestUi(POINT pt) {
+    const int ids[] = { IDC_BTN_FULL, IDC_BTN_REGION, IDC_BTN_PAUSE, IDC_BTN_STOP, IDC_BTN_OPEN, IDC_CHK_MIC, IDC_CHK_SYS };
+    for (int id : ids) {
+        if (PtInRectUi(BtnRect(id), pt)) return id;
+    }
+    return 0;
+}
+
+static void UpdateButtons() {
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+static void OpenOutFolder(HWND h) {
+    CreateDirRecursive(g_outDir);
+    ShellExecuteW(h, L"open", g_outDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+// ---------------------------------------------------------------- 自绘界面（GDI+，圆角卡片 + 矢量图标）
+static void AddRoundPath(Gdiplus::GraphicsPath& p, float x, float y, float w, float h, float r) {
+    if (r > w * 0.5f) r = w * 0.5f;
+    if (r > h * 0.5f) r = h * 0.5f;
+    const float d = r * 2.0f;
+    p.AddArc(x, y, d, d, 180, 90);
+    p.AddArc(x + w - d, y, d, d, 270, 90);
+    p.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+    p.AddArc(x, y + h - d, d, d, 90, 90);
+    p.CloseFigure();
+}
+static void FillRound(Gdiplus::Graphics& g, float x, float y, float w, float h, float r, Gdiplus::Color c) {
+    Gdiplus::GraphicsPath p;
+    AddRoundPath(p, x, y, w, h, r);
+    Gdiplus::SolidBrush b(c);
+    g.FillPath(&b, &p);
+}
+static void StrokeRound(Gdiplus::Graphics& g, float x, float y, float w, float h, float r, Gdiplus::Color c, float width) {
+    Gdiplus::GraphicsPath p;
+    AddRoundPath(p, x, y, w, h, r);
+    Gdiplus::Pen pen(c, width);
+    g.DrawPath(&pen, &p);
+}
+
+static void PaintUi(HDC hdc, int W, int H) {
+    Gdiplus::Graphics g(hdc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+    g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+    g.Clear(Gdiplus::Color(246, 248, 251));
+
+    const Gdiplus::Color cText(32, 38, 48);
+    const Gdiplus::Color cSub(122, 132, 148);
+    const Gdiplus::Color cAccent(43, 127, 255);
+    const Gdiplus::Color cBorder(226, 232, 241);
+    const Gdiplus::Color cCard(255, 255, 255);
+    const Gdiplus::Color cDisBg(243, 245, 249);
+    const Gdiplus::Color cDisBorder(231, 235, 242);
+    const Gdiplus::Color cDisFg(178, 185, 196);
+
+    const bool paused = g_paused != 0;
+
+    // ---- 四个主按钮（圆角卡片 + 矢量图标）
+    struct MB { int id; const wchar_t* label; int kind; };
+    const MB mbs[4] = {
+        { IDC_BTN_FULL,   L"录制全屏(F6)", 0 },
+        { IDC_BTN_REGION, L"录制区域(F9)", 1 },
+        { IDC_BTN_PAUSE,  paused ? L"继续(F7)" : L"暂停(F7)", 2 },
+        { IDC_BTN_STOP,   L"停止(F8)", 3 },
+    };
+    for (const MB& b : mbs) {
+        const UiRect r = BtnRect(b.id);
+        const bool en = UiEnabled(b.id);
+        const bool hov = en && g_hoverId == b.id;
+        const bool prs = en && g_pressId == b.id;
+        Gdiplus::Color bg = en ? cCard : cDisBg;
+        Gdiplus::Color bd = en ? cBorder : cDisBorder;
+        if (hov) { bg = Gdiplus::Color(235, 244, 255); bd = Gdiplus::Color(150, 196, 255); }
+        if (prs) { bg = Gdiplus::Color(218, 234, 255); bd = Gdiplus::Color(120, 178, 255); }
+        FillRound(g, (float)r.x, (float)r.y, (float)r.w, (float)r.h, 14.0f, bg);
+        StrokeRound(g, (float)r.x + 0.5f, (float)r.y + 0.5f, (float)r.w - 1.0f, (float)r.h - 1.0f, 14.0f, bd, 1.0f);
+
+        const float cx = r.x + r.w * 0.5f;
+        const float cy = r.y + 28.0f + (prs ? 1.0f : 0.0f);
+        const Gdiplus::Color ic = en ? cText : cDisFg;
+
+        if (b.kind == 0) {          // 显示器 + 红点
+            Gdiplus::Pen pen(ic, 2.0f);
+            Gdiplus::GraphicsPath mp;
+            AddRoundPath(mp, cx - 16.0f, cy - 12.0f, 32.0f, 21.0f, 3.5f);
+            g.DrawPath(&pen, &mp);
+            g.DrawLine(&pen, cx - 7.0f, cy + 12.0f, cx + 7.0f, cy + 12.0f);
+            g.DrawLine(&pen, cx, cy + 9.0f, cx, cy + 12.0f);
+            if (en) {
+                Gdiplus::SolidBrush rb(Gdiplus::Color(240, 68, 56));
+                g.FillEllipse(&rb, cx + 7.0f, cy - 13.0f, 10.0f, 10.0f);
+            }
+        } else if (b.kind == 1) {   // 虚线选区
+            Gdiplus::Pen pen(ic, 2.0f);
+            const Gdiplus::REAL dash[2] = { 3.0f, 2.0f };
+            pen.SetDashPattern(dash, 2);
+            Gdiplus::GraphicsPath rp;
+            AddRoundPath(rp, cx - 12.0f, cy - 11.0f, 24.0f, 22.0f, 3.0f);
+            g.DrawPath(&pen, &rp);
+            if (en) {
+                Gdiplus::Pen cp(cAccent, 2.0f);
+                g.DrawLine(&cp, cx - 12.0f, cy - 3.0f, cx - 12.0f, cy - 11.0f);
+                g.DrawLine(&cp, cx + 12.0f, cy + 3.0f, cx + 12.0f, cy + 11.0f);
+            }
+        } else if (b.kind == 2) {   // 暂停 / 继续
+            if (paused) {
+                const Gdiplus::Color pc = en ? Gdiplus::Color(245, 158, 11) : cDisFg;
+                Gdiplus::SolidBrush br(pc);
+                Gdiplus::PointF pts[3] = { { cx - 6.0f, cy - 11.0f }, { cx - 6.0f, cy + 11.0f }, { cx + 11.0f, cy } };
+                g.FillPolygon(&br, pts, 3);
+            } else {
+                const Gdiplus::Color pc = en ? Gdiplus::Color(245, 158, 11) : cDisFg;
+                FillRound(g, cx - 9.0f, cy - 11.0f, 6.0f, 22.0f, 2.5f, pc);
+                FillRound(g, cx + 3.0f, cy - 11.0f, 6.0f, 22.0f, 2.5f, pc);
+            }
+        } else {                    // 停止方块
+            const Gdiplus::Color pc = en ? Gdiplus::Color(235, 87, 87) : cDisFg;
+            FillRound(g, cx - 9.0f, cy - 9.0f, 18.0f, 18.0f, 4.5f, pc);
+        }
+
+        Gdiplus::Font fl(L"Microsoft YaHei UI", 13.0f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+        Gdiplus::SolidBrush tb(en ? cText : cDisFg);
+        Gdiplus::StringFormat sf;
+        sf.SetAlignment(Gdiplus::StringAlignmentCenter);
+        sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        sf.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+        Gdiplus::RectF lr((float)r.x + 1.0f, (float)(r.y + 45) + (prs ? 1.0f : 0.0f), (float)r.w - 2.0f, 22.0f);
+        g.DrawString(b.label, -1, &fl, lr, &sf, &tb);
+    }
+
+    // ---- 状态卡片（两行：主文案 + 快捷键提示）
+    FillRound(g, 18.0f, 102.0f, 434.0f, 58.0f, 12.0f, cCard);
+    StrokeRound(g, 18.5f, 102.5f, 433.0f, 57.0f, 12.0f, cBorder, 1.0f);
+    {
+        std::wstring line1 = g_statusText, line2;
+        const size_t nl = g_statusText.find(L'\n');
+        if (nl != std::wstring::npos) {
+            line1 = g_statusText.substr(0, nl);
+            line2 = g_statusText.substr(nl + 1);
+        } else {
+            line2 = L"F6 录制全屏 · F9 框选区域 · F7 暂停 · F8 停止";
+        }
+        Gdiplus::Font f1(L"Microsoft YaHei UI", 12.5f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+        Gdiplus::Font f2(L"Microsoft YaHei UI", 11.0f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+        Gdiplus::SolidBrush br1(cText), br2(cSub);
+        Gdiplus::StringFormat sf;
+        sf.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+        sf.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+        sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        Gdiplus::RectF r1(32.0f, 108.0f, 406.0f, 21.0f);
+        Gdiplus::RectF r2(32.0f, 132.0f, 406.0f, 19.0f);
+        g.DrawString(line1.c_str(), (int)line1.size(), &f1, r1, &sf, &br1);
+        g.DrawString(line2.c_str(), (int)line2.size(), &f2, r2, &sf, &br2);
+    }
+
+    // ---- 输出文件夹按钮
+    {
+        const UiRect r = BtnRect(IDC_BTN_OPEN);
+        const bool hov = g_hoverId == IDC_BTN_OPEN;
+        const bool prs = g_pressId == IDC_BTN_OPEN;
+        Gdiplus::Color bg(236, 241, 248);
+        if (hov) bg = Gdiplus::Color(226, 238, 255);
+        if (prs) bg = Gdiplus::Color(214, 230, 255);
+        FillRound(g, (float)r.x, (float)r.y, (float)r.w, (float)r.h, 15.0f, bg);
+        const float fx = (float)r.x + 14.0f, fy = (float)r.y + 7.0f;
+        Gdiplus::SolidBrush fb(cAccent);
+        Gdiplus::PointF pf[6] = {
+            { fx, fy + 4.0f }, { fx + 7.0f, fy + 4.0f }, { fx + 9.0f, fy + 2.0f },
+            { fx + 19.0f, fy + 2.0f }, { fx + 19.0f, fy + 16.0f }, { fx, fy + 16.0f }
+        };
+        g.FillPolygon(&fb, pf, 6);
+        Gdiplus::Font fl(L"Microsoft YaHei UI", 12.0f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+        Gdiplus::SolidBrush tb(cText);
+        Gdiplus::StringFormat sf;
+        sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        sf.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+        Gdiplus::RectF tr((float)r.x + 40.0f, (float)r.y, (float)r.w - 42.0f, (float)r.h);
+        g.DrawString(L"输出文件夹", -1, &fl, tr, &sf, &tb);
+    }
+
+    // ---- 音频复选框
+    auto drawChk = [&](int id, const wchar_t* label, bool on) {
+        const UiRect r = BtnRect(id);
+        const bool en = UiEnabled(id);
+        const bool hov = en && g_hoverId == id;
+        const float bx = (float)r.x + 2.0f;
+        const float by = r.y + (r.h - 18) / 2.0f;
+        if (on) {
+            FillRound(g, bx, by, 18.0f, 18.0f, 5.0f, en ? cAccent : Gdiplus::Color(186, 193, 204));
+            Gdiplus::Pen wp(Gdiplus::Color(255, 255, 255), 2.2f);
+            wp.SetLineJoin(Gdiplus::LineJoinRound);
+            Gdiplus::PointF cp[3] = { { bx + 4.5f, by + 9.0f }, { bx + 8.0f, by + 12.5f }, { bx + 13.5f, by + 5.5f } };
+            g.DrawLines(&wp, cp, 3);
+        } else {
+            FillRound(g, bx, by, 18.0f, 18.0f, 5.0f, hov ? Gdiplus::Color(235, 244, 255) : Gdiplus::Color(255, 255, 255));
+            StrokeRound(g, bx + 0.5f, by + 0.5f, 17.0f, 17.0f, 5.0f, en ? Gdiplus::Color(190, 198, 210) : cDisBorder, 1.5f);
+        }
+        Gdiplus::Font fl(L"Microsoft YaHei UI", 12.0f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+        Gdiplus::SolidBrush tb(en ? cText : cDisFg);
+        Gdiplus::StringFormat sf;
+        sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        sf.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+        Gdiplus::RectF tr((float)r.x + 24.0f, (float)r.y, (float)r.w - 24.0f, (float)r.h);
+        g.DrawString(label, -1, &fl, tr, &sf, &tb);
+    };
+    drawChk(IDC_CHK_MIC, L"使用麦克风", g_optMic);
+    drawChk(IDC_CHK_SYS, L"使用抓取的声音", g_optSys);
 }
 
 // ---------------------------------------------------------------- 主窗口
@@ -824,56 +1063,93 @@ static void ShowTrayMenu() {
     DestroyMenu(m);
 }
 
+static void DoUiAction(HWND h, int id) {
+    if (id == IDC_BTN_FULL) RecordFullScreen();
+    else if (id == IDC_BTN_REGION) PickRegionAndRecord();
+    else if (id == IDC_BTN_PAUSE) { TogglePause(); UpdateButtons(); }
+    else if (id == IDC_BTN_STOP) StopRecordingAndWait();
+    else if (id == IDC_CHK_MIC) { g_optMic = !g_optMic; UpdateButtons(); }
+    else if (id == IDC_CHK_SYS) { g_optSys = !g_optSys; UpdateButtons(); }
+    else if (id == IDC_BTN_OPEN) OpenOutFolder(h);
+    else if (id == IDM_TRAY_STOP) StopRecordingAndWait();
+    else if (id == IDM_TRAY_PAUSE) { TogglePause(); UpdateButtons(); }
+    else if (id == IDM_TRAY_OPEN) OpenOutFolder(h);
+    else if (id == IDM_TRAY_EXIT) {
+        if (g_recording || g_recThread) StopRecordingAndWait();
+        DestroyWindow(h);
+    }
+}
+
 static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
-    case WM_CREATE: {
-        g_font = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
-        // 参考「屏幕录像」工具布局：一排大按钮（录制全屏/区域/暂停/停止），底部输出文件夹 + 音频选项
-        g_btnFull = CreateWindowExW(0, L"BUTTON", L"●\n录制全屏(F6)", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | BS_MULTILINE,
-                                    14, 12, 104, 50, h, (HMENU)(INT_PTR)IDC_BTN_FULL, g_inst, nullptr);
-        g_btnRegion = CreateWindowExW(0, L"BUTTON", L"⬚\n录制区域(F9)", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | BS_MULTILINE,
-                                      124, 12, 100, 50, h, (HMENU)(INT_PTR)IDC_BTN_REGION, g_inst, nullptr);
-        g_btnPause = CreateWindowExW(0, L"BUTTON", L"⏸\n暂停(F7)", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | BS_MULTILINE,
-                                     230, 12, 88, 50, h, (HMENU)(INT_PTR)IDC_BTN_PAUSE, g_inst, nullptr);
-        g_btnStop = CreateWindowExW(0, L"BUTTON", L"■\n停止(F8)", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | BS_MULTILINE,
-                                    324, 12, 88, 50, h, (HMENU)(INT_PTR)IDC_BTN_STOP, g_inst, nullptr);
-        g_status = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
-                                   16, 70, 448, 44, h, (HMENU)(INT_PTR)IDC_STATUS, g_inst, nullptr);
-        g_btnOpen = CreateWindowExW(0, L"BUTTON", L"📁 输出文件夹", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                    14, 126, 112, 30, h, (HMENU)(INT_PTR)IDC_BTN_OPEN, g_inst, nullptr);
-        g_chkMic = CreateWindowExW(0, L"BUTTON", L"使用麦克风", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-                                   236, 130, 92, 24, h, (HMENU)(INT_PTR)IDC_CHK_MIC, g_inst, nullptr);
-        g_chkSys = CreateWindowExW(0, L"BUTTON", L"使用抓取的声音", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-                                   330, 130, 122, 24, h, (HMENU)(INT_PTR)IDC_CHK_SYS, g_inst, nullptr);
-        HWND kids[] = { g_btnFull, g_btnRegion, g_btnPause, g_btnStop, g_btnOpen, g_chkMic, g_chkSys, g_status };
-        for (HWND k : kids) if (k && g_font) SendMessageW(k, WM_SETFONT, (WPARAM)g_font, TRUE);
-        SendMessageW(g_chkMic, BM_SETCHECK, g_optMic ? BST_CHECKED : BST_UNCHECKED, 0);
-        SendMessageW(g_chkSys, BM_SETCHECK, g_optSys ? BST_CHECKED : BST_UNCHECKED, 0);
+    case WM_CREATE:
         SetStatus(L"保存到：" + g_outDir + L"\nF6 录制全屏 · F9 框选区域 · F7 暂停 · F8 停止");
-        UpdateButtons();
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        RECT rc;
+        GetClientRect(h, &rc);
+        const int W = rc.right, H = rc.bottom;
+        if (W > 0 && H > 0) {
+            HDC mem = CreateCompatibleDC(dc);
+            HBITMAP bmp = CreateCompatibleBitmap(dc, W, H);
+            if (mem && bmp) {
+                HGDIOBJ old = SelectObject(mem, bmp);
+                PaintUi(mem, W, H);
+                BitBlt(dc, 0, 0, W, H, mem, 0, 0, SRCCOPY);
+                SelectObject(mem, old);
+            }
+            if (bmp) DeleteObject(bmp);
+            if (mem) DeleteDC(mem);
+        }
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_MOUSEMOVE: {
+        POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        const int id = HitTestUi(pt);
+        const int hov = (id && UiEnabled(id)) ? id : 0;
+        if (hov != g_hoverId) {
+            g_hoverId = hov;
+            InvalidateRect(h, nullptr, FALSE);
+        }
+        SetCursor(LoadCursorW(nullptr, hov ? IDC_HAND : IDC_ARROW));
+        if (!g_mouseTracking) {
+            TRACKMOUSEEVENT tme = {};
+            tme.cbSize = sizeof(tme);
+            tme.dwFlags = TME_LEAVE;
+            tme.hwndTrack = h;
+            TrackMouseEvent(&tme);
+            g_mouseTracking = true;
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        g_mouseTracking = false;
+        if (g_hoverId) { g_hoverId = 0; InvalidateRect(h, nullptr, FALSE); }
+        return 0;
+    case WM_LBUTTONDOWN: {
+        SetFocus(h);
+        POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        const int id = HitTestUi(pt);
+        g_pressId = (id && UiEnabled(id)) ? id : 0;
+        InvalidateRect(h, nullptr, FALSE);
+        return 0;
+    }
+    case WM_LBUTTONUP: {
+        POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        const int id = HitTestUi(pt);
+        const int press = g_pressId;
+        g_pressId = 0;
+        InvalidateRect(h, nullptr, FALSE);
+        if (press && press == id && UiEnabled(press)) DoUiAction(h, press);
         return 0;
     }
     case WM_COMMAND: {
-        const int id = LOWORD(wp);
-        if (id == IDC_BTN_FULL) RecordFullScreen();
-        else if (id == IDC_BTN_REGION) PickRegionAndRecord();
-        else if (id == IDC_BTN_PAUSE) { TogglePause(); UpdateButtons(); }
-        else if (id == IDC_BTN_STOP) StopRecordingAndWait();
-        else if (id == IDC_CHK_MIC) g_optMic = SendMessageW(g_chkMic, BM_GETCHECK, 0, 0) == BST_CHECKED;
-        else if (id == IDC_CHK_SYS) g_optSys = SendMessageW(g_chkSys, BM_GETCHECK, 0, 0) == BST_CHECKED;
-        else if (id == IDC_BTN_OPEN) {
-            CreateDirRecursive(g_outDir);
-            ShellExecuteW(h, L"open", g_outDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        } else if (id == IDM_TRAY_STOP) StopRecordingAndWait();
-        else if (id == IDM_TRAY_PAUSE) { TogglePause(); UpdateButtons(); }
-        else if (id == IDM_TRAY_OPEN) {
-            CreateDirRecursive(g_outDir);
-            ShellExecuteW(h, L"open", g_outDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        } else if (id == IDM_TRAY_EXIT) {
-            if (g_recording || g_recThread) StopRecordingAndWait();
-            DestroyWindow(h);
-        }
+        DoUiAction(h, LOWORD(wp));
         return 0;
     }
     case WM_HOTKEY:
@@ -891,8 +1167,11 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         else if (wp == VK_F9) PickRegionAndRecord();
         return 0;
     case WM_TRAY:
-        if (lp == WM_LBUTTONDBLCLK) {
-            if (!g_recording) { ShowWindow(h, SW_SHOW); SetForegroundWindow(h); }
+        if (lp == WM_LBUTTONUP || lp == WM_LBUTTONDBLCLK) {
+            // 不管是否正在录制：单击托盘图标恢复显示窗口
+            ShowWindow(h, SW_RESTORE);
+            ShowWindow(h, SW_SHOW);
+            SetForegroundWindow(h);
         } else if (lp == WM_RBUTTONUP || lp == WM_CONTEXTMENU) {
             ShowTrayMenu();
         }
@@ -969,17 +1248,22 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     wc.lpfnWndProc = WndProc;
     wc.hInstance = inst;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    wc.hbrBackground = nullptr;
     wc.hIcon = (HICON)LoadIconW(inst, MAKEINTRESOURCEW(1));
     if (!wc.hIcon) wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
     wc.lpszClassName = L"WmScreenRecorder";
     RegisterClassExW(&wc);
 
-    const int cw = 482, ch = 208;
+    Gdiplus::GdiplusStartupInput gi;
+    if (Gdiplus::GdiplusStartup(&g_gdiplusToken, &gi, nullptr) == Gdiplus::Ok) g_gdiplusOk = true;
+
+    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    RECT wr = { 0, 0, kClientW, kClientH };
+    AdjustWindowRectEx(&wr, style, FALSE, 0);
+    const int ww = wr.right - wr.left, wh = wr.bottom - wr.top;
     const int sx = GetSystemMetrics(SM_CXSCREEN), sy = GetSystemMetrics(SM_CYSCREEN);
-    g_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, L"WmScreenRecorder", L"3A 屏幕录像",
-                             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                             (sx - cw) / 2, (sy - ch) / 2 - 60, cw, ch,
+    g_hwnd = CreateWindowExW(0, L"WmScreenRecorder", L"3A 屏幕录像",
+                             style, (sx - ww) / 2, (sy - wh) / 2 - 60, ww, wh,
                              nullptr, nullptr, inst, nullptr);
     if (!g_hwnd) return 1;
     ShowWindow(g_hwnd, SW_SHOW);
@@ -990,5 +1274,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    if (g_gdiplusOk) Gdiplus::GdiplusShutdown(g_gdiplusToken);
     return 0;
 }

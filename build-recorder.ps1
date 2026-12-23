@@ -14,7 +14,7 @@ Push-Location "$root\recorder"
 try {
   & windres -i recorder.rc -o "$tmp\recorder_icon.o" -O coff
   if ($LASTEXITCODE -ne 0) { Write-Host "recorder icon build FAILED"; exit 1 }
-  $libs = @("-lmfplat","-lmfreadwrite","-lmfuuid","-lole32","-loleaut32","-luuid","-lgdi32","-luser32","-lshell32","-lshlwapi")
+  $libs = @("-lmfplat","-lmfreadwrite","-lmfuuid","-lole32","-loleaut32","-luuid","-lgdi32","-luser32","-lshell32","-lshlwapi","-lgdiplus")
   & g++ -std=c++17 -O2 -municode -mwindows -DNOMINMAX -Wall -Wno-unused-variable `
         "$root\recorder\recorder.cpp" "$tmp\recorder_icon.o" `
         -o "$tmp\3AWallMotion-ScreenRecorder-x64.exe" @libs -static -s
