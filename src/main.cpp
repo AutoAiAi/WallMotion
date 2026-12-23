@@ -471,12 +471,27 @@ HWND DesktopLayerAnchor(HWND h)
     // 已经位于桌面层带内（紧贴桌面壳之上，中间只隔着自己的桌面层兄弟窗口）→ 保持不动
     for (HWND w = GetWindow(base, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDNEXT)) {
         if (w == h) return h;
-        if (!IsDesktopLayerOwnWindow(w)) break;   // 遇到普通应用窗口：再往上就压到应用上面了
+        if (!IsWindowVisible(w)) continue;         // Win10 桌面层里常夹隐藏的壳窗口，忽略
+        if (!IsDesktopLayerOwnWindow(w)) {
+            // 已经紧贴在该窗口正下方（仍高于桌面壳）→ 无需再 SetWindowPos，避免每次都重排导致闪一下
+            if (GetWindow(w, GW_HWNDNEXT) == h) return h;
+            break;
+        }
     }
     // 重新插到桌面壳正上方：SetWindowPos 的 hwndInsertAfter 是「位于其下方」的参照
     HWND after = GetWindow(base, GW_HWNDPREV);
     if (after == h) return h;
-    return after ? after : HWND_TOP;
+    if (!after) {
+        // 桌面壳已在最高处：h 已经是最高非置顶可见窗口就不用动（Win10 点击桌面后常见）
+        for (HWND w = GetTopWindow(nullptr); w; w = GetWindow(w, GW_HWNDNEXT)) {
+            if (!IsWindowVisible(w)) continue;
+            if (GetWindowLongPtrW(w, GWL_EXSTYLE) & WS_EX_TOPMOST) continue;
+            if (w == h) return h;
+            break;
+        }
+        return HWND_TOP;
+    }
+    return after;
 }
 
 void PlaceDesktopLayerWindow(HWND h)
@@ -6045,6 +6060,44 @@ static bool PointOnRealDesktopIcon(int sx, int sy)
 static HANDLE g_uiWakeEv = nullptr;
 static volatile LONG g_loopIdle = 0;      // 主循环处于空闲等待（此时鼠标移动也唤醒它切到交互帧率）
 static inline void WakeUi() { if (g_uiWakeEv) SetEvent(g_uiWakeEv); }
+static volatile LONG g_layerFixReq = 0;
+
+// Win10：点击桌面 / 桌面图标时 explorer 桌面壳会被激活并抬到最前，把小组件和网址导航盖住（看起来“点一下就隐藏一下”）。
+// 在焦点事件回调里立刻把所有桌面层窗口异步插回桌面壳正上方（只挪 z 序，不动位置、不抢普通应用前台）。
+static BOOL CALLBACK LiftDesktopLayerEnumProc(HWND w, LPARAM) {
+    if (!w || !IsWindowVisible(w)) return TRUE;
+    wchar_t cls[64] = {};
+    if (!GetClassNameW(w, cls, 63)) return TRUE;
+    if (wcscmp(cls, L"WmDesktopWidget") && wcscmp(cls, L"WmDesktopNav") && wcscmp(cls, L"WmNoteEditHost"))
+        return TRUE;
+    LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+    if (ex & WS_EX_TOPMOST) return TRUE;      // 未固定的置顶导航保持置顶
+    HWND a = DesktopLayerAnchor(w);
+    if (a == w) return TRUE;
+    // 从钩子线程调用：SWP_ASYNCWINDOWPOS 投递到窗口线程，不阻塞、不跨线程 SendMessage
+    SetWindowPos(w, a, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
+    return TRUE;
+}
+
+static void FastLiftDesktopLayer() {
+    EnumWindows(LiftDesktopLayerEnumProc, 0);
+}
+
+static void CALLBACK DesktopLayerEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd,
+                                           LONG, LONG, DWORD, DWORD) {
+    if (event != EVENT_SYSTEM_FOREGROUND || !hwnd) return;
+    wchar_t cls[64] = {};
+    if (!GetClassNameW(hwnd, cls, 63)) return;
+    const bool desk = !wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") ||
+                      !wcscmp(cls, L"SysListView32") || !wcscmp(cls, L"SHELLDLL_DefView");
+    const bool own = !wcscmp(cls, L"WmDesktopWidget") || !wcscmp(cls, L"WmDesktopNav") ||
+                     !wcscmp(cls, L"WallMotionChrome") || !wcscmp(cls, L"WmNoteEditHost");
+    if (!desk && !own) return;
+    FastLiftDesktopLayer();
+    InterlockedExchange(&g_layerFixReq, 1);
+    WakeUi();
+}
 
 static LRESULT CALLBACK WakeKeyProc(int code, WPARAM wp, LPARAM lp)
 {
@@ -6067,11 +6120,16 @@ static DWORD WINAPI MouseHookThread(LPVOID)
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     g_wheelHook = SetWindowsHookExW(WH_MOUSE_LL, WheelHookProc, nullptr, 0);
     HHOOK wakeKeyHook = SetWindowsHookExW(WH_KEYBOARD_LL, WakeKeyProc, nullptr, 0);
+    // 桌面壳被点击激活时（Win10）立即把小组件/网址导航重新放回桌面层，避免闪隐藏
+    HWINEVENTHOOK layerEvHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
+                                                nullptr, DesktopLayerEventProc, 0, 0,
+                                                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    if (layerEvHook) UnhookWinEvent(layerEvHook);
     if (wakeKeyHook) UnhookWindowsHookEx(wakeKeyHook);
     if (g_wheelHook) { UnhookWindowsHookEx(g_wheelHook); g_wheelHook = nullptr; }
     return 0;
@@ -6353,6 +6411,7 @@ static void Frame(float dt, bool renderFrame)
             SoftDesktopRefresh(req == 1 ? "F5" : "menu E");
         }
         // 桌面刷新 / 点击激活 / Explorer 重启后：守住小组件和网址导航的桌面层 z 序（不重建窗口、不动位置）
+        if (InterlockedExchange(&g_layerFixReq, 0)) EnsureDesktopLayerWindows();
         static DWORD lastLayerGuard = 0;
         const DWORD lgNow = GetTickCount();
         if (lgNow - lastLayerGuard >= 600) {
