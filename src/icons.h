@@ -117,6 +117,7 @@ public:
     void Draw(Renderer& r, int screenW, int screenH);
 
     int  Count() const { return (int)m_items.size(); }
+    int  RealCount() const { int n = 0; for (const auto& it : m_items) if (!it.portal) ++n; return n; }
     int  HitTest(float px, float py, bool skipDragging = false) const;   // skipDragging：找投放目标时排除正在拖的图标
     int  HitVisualAt(float px, float py) const;   // 右键命中：只认图标本体+名称，不含格子空白留白
     int  FenceAt(float px, float py) const;        // 点在本框内（含标题、空白处）
@@ -394,6 +395,8 @@ private:
     int   m_keyFocus = -1;         // 键盘导航焦点项
     int   m_navAnchor = -1;        // Shift 连选锚点（上一次点击/导航的起点）
     unsigned long long m_deskSig = 0;   // 桌面目录签名（检测桌面文件变化）
+    unsigned long long m_pendingSig = 0;   // 稳定签名防抖：复制大文件时签名连续变化不刷新
+    DWORD m_pendingSigTick = 0;            // 待确认签名首次出现时刻
     std::vector<std::wstring> m_newAuto;   // 新文件自动归类：待摆进框的新图标名
     std::set<std::wstring> m_ghostNames;   // 真桌面模式下已确认 explorer 不显示的 Shell 项（如网络/用户文件夹），刷新时跳过，避免反复补回占位
     std::vector<AutoRule> m_rules;         // 用户自动归类规则（icons.ini @rule）

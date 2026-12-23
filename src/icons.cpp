@@ -16,6 +16,7 @@
 #include <functional>
 #include <vector>
 #include <set>
+#include <map>
 #include <mutex>
 
 // 默认分类（顺序即栅栏顺序，常用放最后）
@@ -533,7 +534,7 @@ static HICON RecycleBinDynamicIcon(const std::wstring& path, bool* handled)
 
 static bool IconToTexture(ID3D11Device* dev, const std::wstring& path,
                           ID3D11Texture2D** outTex, ID3D11ShaderResourceView** outSrv,
-                          int* outW, int* outH)
+                          int* outW, int* outH, bool allowThumb = true)
 {
     if (!dev || path.empty()) return false;
 
@@ -580,9 +581,19 @@ static bool IconToTexture(ID3D11Device* dev, const std::wstring& path,
             for (wchar_t& c : low) c = (wchar_t)towlower(c);
             const size_t dot = low.find_last_of(L'.');
             const std::wstring ext = (dot == std::wstring::npos) ? L"" : low.substr(dot);
-            bool tryThumb = (ext == L".png" || ext == L".jpg" || ext == L".jpeg" || ext == L".jfif" ||
+            bool tryThumb = allowThumb &&
+                            (ext == L".png" || ext == L".jpg" || ext == L".jpeg" || ext == L".jfif" ||
                              ext == L".bmp" || ext == L".gif" || ext == L".webp" ||
                              ext == L".tif" || ext == L".tiff");
+            if (tryThumb) {
+                // 大图片不做同步缩略图：GetImage 可能耗时数秒阻塞主线程（桌面来大文件就卡死）
+                WIN32_FILE_ATTRIBUTE_DATA fad = {};
+                if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) {
+                    const unsigned long long bytes =
+                        ((unsigned long long)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+                    if (bytes > 16ULL * 1024 * 1024) tryThumb = false;
+                }
+            }
             if (tryThumb) {
                 SIZE sz = { 128, 128 };
                 if (FAILED(factory->GetImage(sz, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK, &hbm)))
@@ -999,6 +1010,33 @@ void DesktopIcons::SaveMap() const
 
 bool DesktopIcons::RefreshBegin(ID3D11Device* dev, int screenW, int screenH)
 {
+    // 刷新桌面（新建/删除文件等）时复用已有图标纹理：否则每来一个文件就要把全部桌面图标和开始菜单
+    // 重新走一遍 Shell 图标提取，既拖慢刷新又容易在大文件/缩略图上卡主线程
+    struct CachedTex { ID3D11ShaderResourceView* srv; ID3D11Texture2D* tex; int w, h; };
+    std::map<std::wstring, CachedTex> texCache;
+    auto texKey = [](const std::wstring& p) {
+        std::wstring k = p;
+        for (wchar_t& c : k) c = (wchar_t)towlower(c);
+        return k;
+    };
+    if (dev && m_dev == dev) {
+        for (auto& it : m_items) {
+            if (!it.srv) continue;
+            texCache[texKey(it.path)] = { it.srv, it.tex, it.imgW, it.imgH };
+            it.srv = nullptr; it.tex = nullptr; it.imgW = it.imgH = 0;
+        }
+        for (auto& ap : m_apps) {
+            if (!ap.srv) continue;
+            const std::wstring k = L"@app:" + texKey(ap.path);
+            if (texCache.find(k) == texCache.end()) {
+                texCache[k] = { ap.srv, ap.tex, ap.imgW, ap.imgH };
+            } else {
+                ap.srv->Release();
+                if (ap.tex) ap.tex->Release();
+            }
+            ap.srv = nullptr; ap.tex = nullptr; ap.imgW = ap.imgH = 0;
+        }
+    }
     Release();
     m_dev = dev;
     m_screenW = screenW;
@@ -1246,6 +1284,24 @@ bool DesktopIcons::RefreshBegin(ID3D11Device* dev, int screenW, int screenH)
         }
         SaveMap();   // 新图标 / 被删除或改名的图标都同步写回 icons.ini，避免配置里残留过期项
     }
+    // 同理：把刷新前缓存下来的图标纹理按路径接回去
+    auto restoreTex = [&](DeskIcon& d, const std::wstring& key) -> bool {
+        if (d.srv) return false;
+        auto f = texCache.find(key);
+        if (f == texCache.end()) return false;
+        d.srv = f->second.srv;
+        d.tex = f->second.tex;
+        d.imgW = f->second.w;
+        d.imgH = f->second.h;
+        texCache.erase(f);
+        return true;
+    };
+    for (auto& it : m_items) restoreTex(it, texKey(it.path));
+    for (auto& ap : m_apps) restoreTex(ap, L"@app:" + texKey(ap.path));
+    for (auto& kv : texCache) {
+        if (kv.second.srv) kv.second.srv->Release();
+        if (kv.second.tex) kv.second.tex->Release();
+    }
     m_deskSig = CalcDeskSig();
     return !m_items.empty();
 }
@@ -1339,21 +1395,29 @@ void DesktopIcons::TextureStep(ID3D11Device* dev, int budgetMs)
     do {
         if (m_texCursor < (int)m_items.size()) {
             DeskIcon& item = m_items[m_texCursor];
-            if (IconToTexture(dev, item.path, &item.tex, &item.srv, &item.imgW, &item.imgH)) {
-                ++m_textured;
-                const std::wstring cap = Ellipsize(item.name, 12, m_cellW - 12);
-                item.label.Build(dev, cap.c_str(), 12, m_cellW - 12, 0,
-                                 1.0f, 1.0f, 1.0f, false, true);
-                item.labelShadow.Build(dev, cap.c_str(), 12, m_cellW - 12, 0,
-                                       0.0f, 0.0f, 0.0f, false, true);
+            const bool hadTex = (item.srv != nullptr);
+            // 真桌面模式普通图标由 explorer 绘制：只为搜索框保留普通图标，不再同步解大图缩略图
+            const bool allowThumb = (!m_native || item.portal);
+            if (hadTex || IconToTexture(dev, item.path, &item.tex, &item.srv, &item.imgW, &item.imgH, allowThumb)) {
+                if (!hadTex) ++m_textured;
+                if (!item.label.srv) {
+                    const std::wstring cap = Ellipsize(item.name, 12, m_cellW - 12);
+                    item.label.Build(dev, cap.c_str(), 12, m_cellW - 12, 0,
+                                     1.0f, 1.0f, 1.0f, false, true);
+                    item.labelShadow.Build(dev, cap.c_str(), 12, m_cellW - 12, 0,
+                                           0.0f, 0.0f, 0.0f, false, true);
+                }
             }
         } else {
             const int a = m_texCursor - (int)m_items.size();      // 本机软件图标 + 名字
             DeskIcon& app = m_apps[(size_t)a];
-            if (IconToTexture(dev, app.path, &app.tex, &app.srv, &app.imgW, &app.imgH)) {
-                const std::wstring cap = Ellipsize(app.name, 14, 128);
-                app.label.Build(dev, cap.c_str(), 13, 128, 0, 1.0f, 1.0f, 1.0f, false, true);
-                app.labelShadow.Build(dev, cap.c_str(), 13, 128, 0, 0.0f, 0.0f, 0.0f, false, true);
+            const bool hadTex = (app.srv != nullptr);
+            if (hadTex || IconToTexture(dev, app.path, &app.tex, &app.srv, &app.imgW, &app.imgH)) {
+                if (!app.label.srv) {
+                    const std::wstring cap = Ellipsize(app.name, 14, 128);
+                    app.label.Build(dev, cap.c_str(), 13, 128, 0, 1.0f, 1.0f, 1.0f, false, true);
+                    app.labelShadow.Build(dev, cap.c_str(), 13, 128, 0, 0.0f, 0.0f, 0.0f, false, true);
+                }
             }
         }
         ++m_texCursor;
@@ -5031,7 +5095,7 @@ unsigned long long DesktopIcons::CalcDeskSig()
 {
     unsigned long long h = 1469598103934665603ULL;
     auto mix = [&](unsigned long long v) { h ^= v; h *= 1099511628211ULL; };
-    auto scan = [&](const std::wstring& dir) -> int {
+    auto scan = [&](const std::wstring& dir, bool liveMeta) -> int {
         if (dir.empty()) return 0;
         WIN32_FIND_DATAW fd = {};
         HANDLE f = FindFirstFileW((dir + L"\\*").c_str(), &fd);
@@ -5041,9 +5105,19 @@ unsigned long long DesktopIcons::CalcDeskSig()
             if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
             ++c;
             for (const wchar_t* p = fd.cFileName; *p; ++p) mix((unsigned long long)*p);
-            mix(((unsigned long long)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime);
-            mix(((unsigned long long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow);
-            mix((unsigned long long)fd.dwFileAttributes);
+            // 目录枚举缓存对正在写入的大文件可能返回旧大小/时间；直接查一次属性才能感知内容仍在变化，
+            // 配合稳定签名等待，复制过程中就不会反复重建桌面
+            WIN32_FILE_ATTRIBUTE_DATA fa = {};
+            if (liveMeta &&
+                GetFileAttributesExW((dir + L"\\" + fd.cFileName).c_str(), GetFileExInfoStandard, &fa)) {
+                mix(((unsigned long long)fa.ftLastWriteTime.dwHighDateTime << 32) | fa.ftLastWriteTime.dwLowDateTime);
+                mix(((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow);
+                mix((unsigned long long)fa.dwFileAttributes);
+            } else {
+                mix(((unsigned long long)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime);
+                mix(((unsigned long long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow);
+                mix((unsigned long long)fd.dwFileAttributes);
+            }
         } while (FindNextFileW(f, &fd));
         FindClose(f);
         return c;
@@ -5053,21 +5127,28 @@ unsigned long long DesktopIcons::CalcDeskSig()
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &p)) && p) { user = p; CoTaskMemFree(p); }
     p = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_PublicDesktop, 0, nullptr, &p)) && p) { pub = p; CoTaskMemFree(p); }
-    mix((unsigned long long)scan(user));
-    mix((unsigned long long)scan(pub));
+    mix((unsigned long long)scan(user, true));
+    mix((unsigned long long)scan(pub, true));
     // 回收站空/满变化：清空回收站或往里删东西后，桌面回收站图标要从「满」切到「空」（对齐原生）。
     // 回收站内容不在桌面目录里，签名必须显式混入它的状态，否则 SyncCheck 不会触发重建图标。
     {
-        SHQUERYRBINFO rbi = {};
-        rbi.cbSize = sizeof(rbi);
-        if (SUCCEEDED(SHQueryRecycleBinW(nullptr, &rbi)))
-            mix((unsigned long long)(rbi.i64NumItems > 0));
+        // 回收站查询是 Shell 调用，低频缓存即可，避免每次轮询都拖慢桌面交互
+        static DWORD s_rbTick = 0;
+        static bool s_rbFull = false;
+        const DWORD now = GetTickCount();
+        if (now - s_rbTick > 1500) {
+            s_rbTick = now;
+            SHQUERYRBINFO rbi = {};
+            rbi.cbSize = sizeof(rbi);
+            s_rbFull = SUCCEEDED(SHQueryRecycleBinW(nullptr, &rbi)) && rbi.i64NumItems > 0;
+        }
+        mix((unsigned long long)s_rbFull);
     }
     // 文件夹门户：源目录内容变化也要触发重新同步（新增/删除/改名实时反映到桌面格子里）
     for (const auto& fn : m_fences) {
         if (fn.portalPath.empty()) continue;
         std::wstring dir = fn.portalView.empty() ? fn.portalPath : fn.portalView;
-        mix((unsigned long long)scan(dir));
+        mix((unsigned long long)scan(dir, false));
     }
     return h;
 }
@@ -5078,8 +5159,23 @@ void DesktopIcons::SyncCheck()
         for (const auto& it : m_items) if (it.dragging) return;
     }
     if (m_mqActive) return;
+    // 鼠标按住（选择 / 框选 / 拖动 / 右键菜单）期间不做桌面重建，优先保证 Explorer 选择流畅
+    if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) || (GetAsyncKeyState(VK_RBUTTON) & 0x8000)) return;
     const unsigned long long sig = CalcDeskSig();
-    if (sig == m_deskSig) return;
+    if (sig == m_deskSig) {
+        m_pendingSig = 0;
+        return;
+    }
+    const DWORD now = GetTickCount();
+    // 稳定签名确认：复制大文件期间大小/修改时间会持续变化，只有签名连续稳定 500ms 才真正刷新，
+    // 避免每次写入都触发 RefreshBegin 刷新风暴把桌面卡死
+    if (sig != m_pendingSig) {
+        m_pendingSig = sig;
+        m_pendingSigTick = now;
+        return;
+    }
+    if (now - m_pendingSigTick < 500) return;
+    m_pendingSig = 0;
     m_deskSig = sig;
     // 轻量增量重建：枚举+布局同步完成，图标纹理交给主循环逐帧补，避免按 Delete/新建时卡一拍
     if (m_dev) RefreshBegin(m_dev, m_screenW, m_screenH);

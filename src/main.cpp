@@ -6024,6 +6024,11 @@ static volatile LONG g_lbDrag = 0;             // 按下后移动超过阈值 �
 static volatile LONG g_lbDownX = 0, g_lbDownY = 0;   // 按下点（屏幕坐标）
 static volatile LONG g_lbCurX = 0, g_lbCurY = 0;     // 当前光标（屏幕坐标）
 static volatile LONG g_dropCtrl = 0, g_dropShift = 0;   // 松手瞬间是否按着 Ctrl / Shift（决定复制还是移动）
+// 真实桌面上的左/右键按住（Explorer 自己处理选择/框选/右键菜单，本程序不一定收到鼠标消息）
+static bool AnyMouseButtonHeld()
+{
+    return ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) | GetAsyncKeyState(VK_MBUTTON)) & 0x8000) != 0;
+}
 static HHOOK g_wheelHook = nullptr;
 static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp);
 
@@ -6516,23 +6521,24 @@ static void Frame(float dt, bool renderFrame)
         g.icons.SetDropHighlight(hi);
     }
 
-    // 真桌面归属同步：每 900ms 看一眼图标位置，拖进/拖出框后自动认领（Fences 语义）
+    // 真桌面归属同步：每 2s 看一眼图标位置，拖进/拖出框后自动认领（Fences 语义）
     // 2026-12-19 改用跨进程 LVM_GETITEMPOSITION 读真图标位置（和 Tidy 同一套，已验证可靠）。
-    // 保护条件：拖动栅栏期间（框动了但图标还没跟上）、按住鼠标期间（用户正拖着图标/拉框）不采样。
+    // 保护条件：拖动栅栏期间、按住鼠标期间（用户正选择/拉框/右键）不采样、不跨进程读 ListView。
     if (g.cfg.nativeDesk) {
-        // 真桌面守护：250ms 盯一次 explorer 的「自动排列图标」，用户一点就关掉并把图标摆回框里
+        // 真桌面守护：700ms 盯一次 explorer 的「自动排列图标」，用户一点就关掉并把图标摆回框里
         {
             static DWORD lastGuard = 0;
             const DWORD gnow = GetTickCount();
-            if (gnow - lastGuard > 250) { lastGuard = gnow; GuardExplorerAutoArrange(); }
+            if (gnow - lastGuard > 700 && !AnyMouseButtonHeld()) { lastGuard = gnow; GuardExplorerAutoArrange(); }
         }
         // 任何布局重算（格子拖动/缩放、自动排列、格网刷新、整理）改了模型坐标后，都要尽快把真图标摆过去；
         // 不能等下一次用户操作，否则模型与真实桌面脱节（看起来就是图标排列错乱）
         if (g.icons.LayoutDirty()) {
             static DWORD lastLayoutTidy = 0;
             const DWORD lt = GetTickCount();
-            if (lt - lastLayoutTidy > 60 && g.time > 1.0f &&
-                g.fenceIdx < 0 && !g.mouseDown && !(g_lbDown && g_lbDrag) &&
+            if (lt - lastLayoutTidy > 120 && g.time > 1.0f &&
+                g.fenceIdx < 0 && !g.mouseDown && !AnyMouseButtonHeld() &&
+                g.icons.NewAutoCount() == 0 &&
                 !ExplorerAutoArrangeRecovering()) {
                 lastLayoutTidy = lt;
                 g.icons.ClearLayoutDirty();
@@ -6542,25 +6548,25 @@ static void Frame(float dt, bool renderFrame)
         // 自动排列守护：用户点了「自动排列图标」后（AutoArrange()==true），explorer 在视图刷新 /
         // SetCurrentFolderFlags 异步生效时，会从注册表 Bag\IconLayouts 里把旧布局恢复回来，
         // 把真图标悄悄挪回旧位置——表现就是第一列顶部空出一截（实测 2026-12-22）。
-        // 定期核对真图标位置与模型目标，发现漂移就静默补摆一次（用户正在拖动时不抢）。
+        // 定期核对真图标位置与模型目标，发现漂移就静默补摆一次（用户正在拖动/选择时不抢）。
         {
             static DWORD lastAutoWatch = 0;
             const DWORD wnow = GetTickCount();
-            if (wnow - lastAutoWatch > 1200) {
+            if (wnow - lastAutoWatch > 2500) {
                 lastAutoWatch = wnow;
                 if (g.icons.AutoArrange() && g.icons.Style() == 0 && g.time > 2.0f &&
                     !g.icons.LaunchpadOpen() && !g.icons.IconsHidden() &&
-                    g.fenceIdx < 0 && !g.mouseDown && !(g_lbDown && g_lbDrag) &&
+                    g.fenceIdx < 0 && !g.mouseDown && !AnyMouseButtonHeld() &&
                     g.icons.NewAutoCount() == 0 && !ExplorerAutoArrangeRecovering())
                     MaintainAutoArrangeLayout();
             }
         }
         static DWORD lastSync = 0;
         const DWORD nowTick = GetTickCount();
-        if (nowTick - lastSync > 900) {
+        if (nowTick - lastSync > 2000) {
             lastSync = nowTick;
             if (g.time > 5.0f && !g.icons.LaunchpadOpen() && g.fenceIdx < 0 && !g.mouseDown &&
-                !(g_lbDown && g_lbDrag) &&   // 钩子看到左键在拖动（真图标/框选/拖窗）期间不采样
+                !AnyMouseButtonHeld() &&
                 g.icons.NewAutoCount() == 0 && // 有刚出现的新文件还没摆进框：先别采样，否则会被误判成散放
                 !ExplorerAutoArrangeRecovering()) // 系统自动排列被打开/还没摆回原样：这不是用户拖的，不采样
                 SyncFenceMembershipFromDesktop();
@@ -6595,14 +6601,19 @@ static void Frame(float dt, bool renderFrame)
             g.icons.WheelAt((float)g.mousePos.x, (float)g.mousePos.y, (int)wd);
         }
     }
-    // 桌面文件变化同步：目录变化事件即时触发（约 70ms 防抖），另以 400ms 周期兜底轮询门户目录等
+    // 桌面文件变化同步：目录变化事件触发（约 150ms 静默防抖），另以 350ms/900ms 周期兜底轮询
+    // 鼠标按住/拖动期间完全暂停同步，避免在用户选择图标时重建桌面或跨进程打扰 Explorer
     {
         static DWORD s_lastDeskSync = 0, s_deskDirtyAt = 0;
         const DWORD nowD = GetTickCount();
         if (InterlockedExchange(&g_deskWatchDirty, 0)) s_deskDirtyAt = nowD;
-        const bool dirtyReady = s_deskDirtyAt && (nowD - s_deskDirtyAt >= 70);
-        const bool pollDue = (nowD - s_lastDeskSync >= 400);
-        if ((dirtyReady || pollDue) && !g.icons.DockDragActive() && !g.icons.MarqueeActive()) {
+        const bool idleInput = !g.mouseDown && g_lbDown == 0 && g.fenceIdx < 0 &&
+                               !g.icons.DockDragActive() && !g.icons.MarqueeActive() &&
+                               !AnyMouseButtonHeld();
+        const bool dirtyReady = s_deskDirtyAt && (nowD - s_deskDirtyAt >= 400);
+        const bool pollDue = (nowD - s_lastDeskSync >= (idleInput ? 500 : 900));
+        // 正在持续写入（大文件复制）时不走周期轮询，等目录事件安静下来再由稳定签名确认刷新
+        if (idleInput && (dirtyReady || (!s_deskDirtyAt && pollDue))) {
             s_lastDeskSync = nowD;
             s_deskDirtyAt = 0;
             g.icons.SyncCheck();
@@ -6612,28 +6623,19 @@ static void Frame(float dt, bool renderFrame)
     // 这里等 Explorer 列表视图里也出现该图标后立刻把它摆到目标位置并写回 icons.ini（不动其它已有图标）。
     if (g.cfg.nativeDesk && g.icons.Style() == 0 && g.icons.NewAutoCount() > 0 && g.time > 5.0f &&
         !g.icons.LaunchpadOpen() && !g.icons.IconsHidden() && g.fenceIdx < 0 && !g.mouseDown &&
-        !(g_lbDown && g_lbDrag)) {
+        g_lbDown == 0 && !AnyMouseButtonHeld()) {
         static DWORD s_waitStart = 0, s_lastTry = 0;
         const DWORD nowA = GetTickCount();
         if (!s_waitStart) s_waitStart = nowA;
-        if (nowA - s_waitStart > 8000) {
+        if (nowA - s_waitStart > 15000) {
             LogA("native auto-file: waiting listview timeout, continue with desktop sync");
             g.icons.ClearNewAuto();
             s_waitStart = 0; s_lastTry = 0;
-        } else if (nowA - s_lastTry >= 90) {
-            // 先确认真桌面列表视图已经出现全部新图标，避免在 Explorer 还没画出来时空跑并误判
-            std::vector<std::wstring> lvNames; std::vector<POINT> lvPts;
-            const bool lvOk = LvReadItems(lvNames, &lvPts) && !lvNames.empty();
-            bool allThere = lvOk;
-            if (lvOk) {
-                for (int i = 0; i < g.icons.NewAutoCount() && allThere; ++i) {
-                    const std::wstring nm = g.icons.NewAutoName(i);
-                    bool found = false;
-                    for (const auto& n : lvNames) if (n == nm) { found = true; break; }
-                    if (!found) allThere = false;
-                }
-            }
-            if (allThere) {
+        } else if (nowA - s_lastTry >= 250) {
+            // 轻量检查：只发一条 LVM_GETITEMCOUNT，不再每 90ms 全量跨进程读取所有图标名称
+            HWND lv = FindDesktopListView();
+            const LRESULT cnt = lv ? LvSendTimeout(lv, LVM_GETITEMCOUNT, 0, 0, 25) : -1;
+            if (cnt >= g.icons.RealCount()) {
                 s_lastTry = nowA;
                 if (TidyRealDesktopIcons()) {
                     g.icons.SaveMap();
@@ -6705,10 +6707,12 @@ static void Frame(float dt, bool renderFrame)
         LogA(b);
     }
 
-    // 增量补图标位图：每帧最多 ~8ms，桌面图标在启动后 1 秒内逐步浮现，
-    // 期间壁纸动画 / 菜单栏 / Dock 都不卡。
-    if (g.icons.Pending()) g.icons.TextureStep(g.renderer.Device(), 8);
-    else {
+    // 增量补图标位图：每帧最多 ~6ms，桌面图标在启动后 1 秒内逐步浮现，
+    // 期间壁纸动画 / 菜单栏 / Dock 都不卡。鼠标按住选择/拖动期间暂停提取，优先保证桌面交互流畅。
+    if (g.icons.Pending()) {
+        if (g_lbDown == 0 && !g.mouseDown && !AnyMouseButtonHeld())
+            g.icons.TextureStep(g.renderer.Device(), 6);
+    } else {
         static bool done = false;
         if (!done && g.icons.Count() > 0) {
             done = true;
@@ -8420,6 +8424,8 @@ static int SyncFenceMembershipFromDesktop()
 // 之前 IFolderView2::GetItemPosition 读回来的坐标与屏幕不符，先用这条路只读验证。
 static HWND FindDesktopListView()
 {
+    static HWND s_cached = nullptr;
+    if (s_cached && IsWindow(s_cached)) return s_cached;
     HWND defview = FindWindowExW(FindWindowW(L"Progman", nullptr), nullptr, L"SHELLDLL_DefView", nullptr);
     if (!defview) {
         struct Ctx { HWND found; } ctx = { nullptr };
@@ -8430,8 +8436,9 @@ static HWND FindDesktopListView()
         }, (LPARAM)&ctx);
         defview = ctx.found;
     }
-    if (!defview) return nullptr;
-    return FindWindowExW(defview, nullptr, L"SysListView32", nullptr);
+    if (!defview) { s_cached = nullptr; return nullptr; }
+    s_cached = FindWindowExW(defview, nullptr, L"SysListView32", nullptr);
+    return s_cached;
 }
 
 static bool ProbeDesktopListView()
