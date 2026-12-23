@@ -731,7 +731,7 @@ static void ShowHelpBox()
 {
     const std::wstring msg =
         L"3A动态桌面（WALLMOTION）\n\n"
-        L"多款动态壁纸（托盘「壁纸选择」或 macOS 菜单栏「壁纸」打开壁纸选择器）\n"
+        L"多款动态壁纸（托盘「动态壁纸」或 macOS 菜单栏「壁纸」打开壁纸选择器）\n"
         L"  · 捕鱼达人：点击桌面朝目标发射渔网，网住鱼得金币；连续捕获触发连击加成（鲨鱼 100、金龙鱼 60）\n"
         L"  · 星云磁场：紫色星云团与暗尘带、柔和核心辉光、稀疏星点与漂浮星尘（鼠标点亮紫粉光晕）\n"
         L"  · 本机壁纸：直接使用当前 Windows 桌面壁纸（系统更换壁纸后自动更新）\n"
@@ -762,7 +762,7 @@ static void ShowHelpBox()
         L"  · 手机和电脑连同一个 Wi-Fi，扫码后在手机页面选文件上传到电脑（保存在「下载\\3A互传」），或下载电脑发到发送区的文件\n"
         L"  · 只在局域网内直连，不经过外网；首次使用若 Windows 防火墙弹窗请点「允许访问」\n\n"
         L"托盘菜单分类\n"
-        L"  · 右侧「壁纸选择」直接打开壁纸选择器；壁纸密度在「动态壁纸」页底部调节\n"
+        L"  · 右侧「动态壁纸」直接打开壁纸选择器；壁纸密度在「动态壁纸」页底部调节\n"
         L"  · 最上方「文件互传」打开手机扫码互传页面\n"
         L"  · 「桌面整理 ▸」桌面格子、自动归类规则、文件夹门户、图标整理与搜索框设置\n"
         L"  · 「桌面宠物 ▸」内置橘猫桌面宠物：你打字它也敲键盘、你动鼠标它也推鼠标、你看视频它也吃爆米花看电视\n\n"
@@ -2048,38 +2048,36 @@ static void OpenTransferPanel()
     }
 }
 
-static HMENU BuildTrayMenu()
+// ---- 功能开关行（自绘菜单项：胶囊开关 + 标签；开关区点击 = 启用/停用，文字区点击 = 打开对应面板/子菜单）
+struct FeatRowDef { int id; const wchar_t* label; bool hasSub; };
+static const FeatRowDef kFeatRows[] = {
+    { IDM_FEAT_WALLPAPER, L"动态壁纸",  false },
+    { IDM_FEAT_TRANSFER,  L"文件互传…", false },
+    { IDM_FEAT_TIDY,      L"桌面整理",  true  },
+    { IDM_FEAT_PET,       L"桌面宠物",  true  },
+    { IDM_FEAT_WIDGETS,   L"小组件",    true  },
+    { IDM_FEAT_NAV,       L"网址导航",  false },
+};
+static const FeatRowDef* FindFeatRow(UINT id)
 {
-    const bool macMode = macbar::Visible() && g.icons.Style() == 1 && g.icons.DockOn();
-
-    HMENU m = CreatePopupMenu();
-
-    // 功能开关：六个功能各自独立开关，勾选即启用，取消即停用并隐藏对应入口
-    {
-        HMENU featMenu = CreatePopupMenu();
-        AppendMenuW(featMenu, MF_STRING | (g.cfg.featWallpaper ? MF_CHECKED : 0), IDM_FEAT_WALLPAPER, L"壁纸");
-        AppendMenuW(featMenu, MF_STRING | (g.cfg.featTransfer  ? MF_CHECKED : 0), IDM_FEAT_TRANSFER,  L"文件互传");
-        AppendMenuW(featMenu, MF_STRING | (g.cfg.featTidy      ? MF_CHECKED : 0), IDM_FEAT_TIDY,      L"桌面整理");
-        AppendMenuW(featMenu, MF_STRING | (g.cfg.featPet       ? MF_CHECKED : 0), IDM_FEAT_PET,       L"桌面宠物");
-        AppendMenuW(featMenu, MF_STRING | (g.cfg.featWidgets   ? MF_CHECKED : 0), IDM_FEAT_WIDGETS,   L"小组件");
-        AppendMenuW(featMenu, MF_STRING | (g.cfg.featNav       ? MF_CHECKED : 0), IDM_FEAT_NAV,       L"网址导航");
-        AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)featMenu, L"功能开关");
-        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    for (const FeatRowDef& r : kFeatRows) if ((UINT)r.id == id) return &r;
+    return nullptr;
+}
+static bool FeatRowOn(UINT id)
+{
+    switch (id) {
+    case IDM_FEAT_WALLPAPER: return g.cfg.featWallpaper;
+    case IDM_FEAT_TRANSFER:  return g.cfg.featTransfer;
+    case IDM_FEAT_TIDY:      return g.cfg.featTidy;
+    case IDM_FEAT_PET:       return g.cfg.featPet;
+    case IDM_FEAT_WIDGETS:   return g.cfg.featWidgets;
+    case IDM_FEAT_NAV:       return g.cfg.featNav;
+    default: return false;
     }
+}
 
-    const bool wpOn = g.cfg.featWallpaper;
-    const bool tidyOn = g.cfg.featTidy && wpOn;
-    const UINT noWp = wpOn ? 0 : MF_GRAYED;
-    const UINT noTidy = tidyOn ? 0 : MF_GRAYED;
-
-    // 壁纸选择：点击直接打开壁纸选择器；密度调节在选择器「动态壁纸」页底部
-    AppendMenuW(m, MF_STRING | noWp, IDM_WP_GALLERY, L"壁纸选择…");
-
-    AppendMenuW(m, MF_STRING | (g.cfg.featTransfer ? 0 : MF_GRAYED), IDM_TRANSFER, L"文件互传…");
-    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-
-    // 两个独立分类：桌面整理 / 桌面宠物
-
+static HMENU BuildTidySubMenu()
+{
     HMENU tidyMenu = CreatePopupMenu();
     AppendMenuW(tidyMenu, MF_STRING, IDM_NEW_FENCE, L"新建桌面格子");
     AppendMenuW(tidyMenu, MF_STRING, IDM_PORTAL, L"新建文件夹抽屉（映射已有文件夹）…");
@@ -2097,16 +2095,33 @@ static HMENU BuildTrayMenu()
     AppendMenuW(tidyMenu, MF_STRING, IDM_SEARCHBOX_RESET, L"搜索框位置复位");
     AppendMenuW(tidyMenu, MF_STRING, IDM_SEARCHBOX_BIGGER, L"搜索框放大");
     AppendMenuW(tidyMenu, MF_STRING, IDM_SEARCHBOX_SMALLER, L"搜索框缩小");
-    AppendMenuW(m, MF_POPUP | MF_STRING | noTidy, (UINT_PTR)tidyMenu, L"桌面整理");
+    if (!g.cfg.featTidy || !g.cfg.featWallpaper) {
+        for (int i = 0; i < GetMenuItemCount(tidyMenu); ++i) {
+            UINT id = GetMenuItemID(tidyMenu, i);
+            if (id) EnableMenuItem(tidyMenu, id, MF_BYCOMMAND | MF_GRAYED);
+        }
+    }
+    return tidyMenu;
+}
 
+static HMENU BuildPetSubMenu()
+{
     HMENU petMenu = CreatePopupMenu();
     const bool petRunning = pet::IsRunning();
     AppendMenuW(petMenu, MF_STRING | (petRunning ? MF_CHECKED : 0), IDM_PET_START,
                 petRunning ? L"桌面宠物运行中（点击前置）" : L"启动桌面宠物");
     AppendMenuW(petMenu, MF_STRING, IDM_PET_EXIT, L"退出桌面宠物");
-    AppendMenuW(m, MF_POPUP | MF_STRING | (g.cfg.featPet ? 0 : MF_GRAYED), (UINT_PTR)petMenu, L"桌面宠物");
+    if (!g.cfg.featPet) {
+        for (int i = 0; i < GetMenuItemCount(petMenu); ++i) {
+            UINT id = GetMenuItemID(petMenu, i);
+            if (id) EnableMenuItem(petMenu, id, MF_BYCOMMAND | MF_GRAYED);
+        }
+    }
+    return petMenu;
+}
 
-    // 小组件分类（放在「桌面宠物」下面）：天气 / 日历 / 计算器，勾选即开关
+static HMENU BuildWidgetSubMenu()
+{
     HMENU widgetMenu = CreatePopupMenu();
     AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kWeather) ? MF_CHECKED : 0),
                 IDM_WIDGET_WEATHER, L"天气");
@@ -2123,12 +2138,33 @@ static HMENU BuildTrayMenu()
         AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kShot) ? MF_CHECKED : 0),
                     IDM_WIDGET_SHOT, shotItem.c_str());
     }
-        {
-        // 屏幕录像：可选组件，首次使用时按需单独下载（不进安装包）；截图保存位置在每次截图时于「另存为」里选
-        AppendMenuW(widgetMenu, MF_STRING, IDM_RECORDER, L"屏幕录像");
+    // 屏幕录像：可选组件，首次使用时按需单独下载（不进安装包）；截图保存位置在每次截图时于「另存为」里选
+    AppendMenuW(widgetMenu, MF_STRING, IDM_RECORDER, L"屏幕录像");
+    if (!g.cfg.featWidgets) {
+        for (int i = 0; i < GetMenuItemCount(widgetMenu); ++i) {
+            UINT id = GetMenuItemID(widgetMenu, i);
+            if (id) EnableMenuItem(widgetMenu, id, MF_BYCOMMAND | MF_GRAYED);
+        }
     }
-    AppendMenuW(m, MF_POPUP | MF_STRING | (g.cfg.featWidgets ? 0 : MF_GRAYED), (UINT_PTR)widgetMenu, L"小组件");
-    AppendMenuW(m, MF_STRING | (g.cfg.featNav ? 0 : MF_GRAYED), IDM_NAV, L"网址导航");
+    return widgetMenu;
+}
+
+static HMENU BuildTrayMenu()
+{
+    const bool macMode = macbar::Visible() && g.icons.Style() == 1 && g.icons.DockOn();
+    const UINT noWp = g.cfg.featWallpaper ? 0 : MF_GRAYED;
+    const UINT noTidy = (g.cfg.featTidy && g.cfg.featWallpaper) ? 0 : MF_GRAYED;
+
+    HMENU m = CreatePopupMenu();
+
+    // 六个功能开关直接嵌在各自功能行左侧（自绘胶囊开关）：开关区点击 = 启用/停用，文字区点击 = 原功能入口
+    AppendMenuW(m, MF_OWNERDRAW, IDM_FEAT_WALLPAPER, nullptr);
+    AppendMenuW(m, MF_OWNERDRAW, IDM_FEAT_TRANSFER,  nullptr);
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_OWNERDRAW, IDM_FEAT_TIDY,      nullptr);
+    AppendMenuW(m, MF_OWNERDRAW, IDM_FEAT_PET,       nullptr);
+    AppendMenuW(m, MF_OWNERDRAW, IDM_FEAT_WIDGETS,   nullptr);
+    AppendMenuW(m, MF_OWNERDRAW, IDM_FEAT_NAV,       nullptr);
 
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     // 两个主选项：点一下整套界面（图标布局 / Dock / 菜单栏 / 任务栏 / 默认壁纸）一次到位
@@ -2144,7 +2180,6 @@ static HMENU BuildTrayMenu()
     AppendMenuW(m, MF_STRING, IDM_EXIT, L"退出");
     return m;
 }
-
 // 壁纸分类里的具体项（场景 / 本地壁纸 / 自动壁纸 / 密度）。
 // 抽出来供托盘「壁纸选择」分类复用；顶部菜单栏的「壁纸」按钮仍用 BuildWallpaperMenu 单独成菜单。
 static void FillWallpaperMenu(HMENU m)
@@ -2247,9 +2282,142 @@ static BOOL CALLBACK MenuHitProc(HWND w, LPARAM lp)
     return TRUE;
 }
 
+// 自绘功能开关行：左侧胶囊开关（ON 绿 / OFF 灰）+ 标签 + 子菜单箭头
+static HFONT g_featRowFont = nullptr;
+static HFONT g_featPillFont = nullptr;
+static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
+{
+    HDC dc = di->hDC;
+    RECT r = di->rcItem;
+    const bool sel = (di->itemState & ODS_SELECTED) != 0;
+    const bool on  = FeatRowOn((UINT)di->itemID);
+
+    HBRUSH bb = CreateSolidBrush(sel ? RGB(232, 238, 248) : RGB(250, 250, 251));
+    FillRect(dc, &r, bb);
+    DeleteObject(bb);
+
+    if (!g_featRowFont)
+        g_featRowFont = CreateFontW(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+    if (!g_featPillFont)
+        g_featPillFont = CreateFontW(-10, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+
+    SetBkMode(dc, TRANSPARENT);
+    const int pw = 46, ph = 22;
+    const int px = r.left + 14;
+    const int py = r.top + (r.bottom - r.top - ph) / 2;
+
+    // 胶囊底
+    HBRUSH tb = CreateSolidBrush(on ? RGB(158, 204, 42) : RGB(104, 108, 108));
+    HPEN   tp = CreatePen(PS_SOLID, 1, on ? RGB(124, 170, 24) : RGB(78, 82, 82));
+    HGDIOBJ ob = SelectObject(dc, tb), op = SelectObject(dc, tp);
+    RoundRect(dc, px, py, px + pw, py + ph, ph, ph);
+    SelectObject(dc, ob); SelectObject(dc, op);
+    DeleteObject(tb); DeleteObject(tp);
+
+    // ON / OFF 字样
+    HGDIOBJ of = SelectObject(dc, g_featPillFont);
+    RECT tr = { px, py, px + pw, py + ph };
+    if (on) {
+        SetTextColor(dc, RGB(250, 255, 226));
+        tr.left += 7; tr.right -= 18;
+        DrawTextW(dc, L"ON", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    } else {
+        SetTextColor(dc, RGB(206, 209, 209));
+        tr.left += 18; tr.right -= 6;
+        DrawTextW(dc, L"OFF", -1, &tr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    // 圆形滑块
+    const int kr = 8;
+    const int kx = on ? (px + pw - kr - 3) : (px + kr + 3);
+    const int ky = py + ph / 2;
+    HBRUSH kb = CreateSolidBrush(RGB(238, 240, 234));
+    HPEN   kp = CreatePen(PS_SOLID, 2, on ? RGB(86, 120, 16) : RGB(54, 58, 58));
+    HGDIOBJ ob2 = SelectObject(dc, kb), op2 = SelectObject(dc, kp);
+    Ellipse(dc, kx - kr, ky - kr, kx + kr, ky + kr);
+    SelectObject(dc, ob2); SelectObject(dc, op2);
+    DeleteObject(kb); DeleteObject(kp);
+
+    // 标签
+    SelectObject(dc, g_featRowFont);
+    SetTextColor(dc, sel ? RGB(16, 20, 28) : RGB(32, 36, 46));
+    RECT lr = { px + pw + 12, r.top, r.right - (fr.hasSub ? 28 : 8), r.bottom };
+    DrawTextW(dc, fr.label, -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    // 子菜单箭头
+    if (fr.hasSub) {
+        SetTextColor(dc, sel ? RGB(70, 90, 120) : RGB(110, 116, 128));
+        RECT ar = { r.right - 28, r.top, r.right - 10, r.bottom };
+        DrawTextW(dc, L"›", -1, &ar, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    }
+    SelectObject(dc, of);
+}
+
+// 菜单打开期间（WM_TIMER 运行时）缓存的每个功能行屏幕矩形：供关闭后判断点击是否落在左侧开关区
+static HMENU g_menuRectSrc = nullptr;
+static RECT  g_featRowRect[6] = {};
+static bool  g_featRowRectOk[6] = {};
+static RECT  g_trayMenuRect = {};
+static bool  g_trayMenuRectOk = false;
+
+static BOOL CALLBACK FindOwnPopupProc(HWND w, LPARAM lp)
+{
+    wchar_t cls[32] = {};
+    GetClassNameW(w, cls, 32);
+    if (wcscmp(cls, L"#32768") != 0 || !IsWindowVisible(w)) return TRUE;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    if (pid != GetCurrentProcessId()) return TRUE;
+    *(HWND*)lp = w;
+    return FALSE;
+}
+
+static void CaptureTrayMenuRects()
+{
+    HWND pop = nullptr;
+    EnumWindows(FindOwnPopupProc, (LPARAM)&pop);
+    if (!pop) return;
+    RECT mr = {};
+    if (GetWindowRect(pop, &mr)) { g_trayMenuRect = mr; g_trayMenuRectOk = true; }
+    if (!g_menuRectSrc) return;
+    for (int i = 0; i < 6; ++i) {
+        RECT r = {};
+        if (GetMenuItemRect(pop, g_menuRectSrc, (UINT)kFeatRows[i].id, &r) && r.right > r.left) {
+            g_featRowRect[i] = r;
+            g_featRowRectOk[i] = true;
+        }
+    }
+}
+
+static int FeatRowIndex(UINT id)
+{
+    for (int i = 0; i < 6; ++i) if ((UINT)kFeatRows[i].id == id) return i;
+    return -1;
+}
+
 static LRESULT CALLBACK MenuHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    if (msg == WM_MEASUREITEM) {
+        MEASUREITEMSTRUCT* mi = (MEASUREITEMSTRUCT*)lp;
+        if (mi && FindFeatRow((UINT)mi->itemID)) {
+            mi->itemWidth = 248;
+            mi->itemHeight = 38;
+            return TRUE;
+        }
+        return FALSE;
+    }
+    if (msg == WM_DRAWITEM) {
+        DRAWITEMSTRUCT* di = (DRAWITEMSTRUCT*)lp;
+        if (di) {
+            const FeatRowDef* fr = FindFeatRow((UINT)di->itemID);
+            if (fr) { DrawFeatMenuRow(di, *fr); return TRUE; }
+        }
+        return FALSE;
+    }
     if (msg == WM_TIMER) {
+        CaptureTrayMenuRects();
         MenuHostState* st = (MenuHostState*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
         if (st) {
             const bool down = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) ||
@@ -2306,11 +2474,51 @@ static DWORD WINAPI MenuThreadProc(LPVOID param)
         MenuHostState st = { false, GetTickCount() };
         SetWindowLongPtrW(host, GWLP_USERDATA, (LONG_PTR)&st);
         SetForegroundWindow(host);
+        for (int i = 0; i < 6; ++i) { g_featRowRectOk[i] = false; g_featRowRect[i] = {}; }
+        g_trayMenuRectOk = false;
+        g_menuRectSrc = menu;
         SetTimer(host, 1, 40, nullptr);
         const UINT flags = TPM_RETURNCMD | TPM_RIGHTBUTTON | (upward ? TPM_BOTTOMALIGN : TPM_TOPALIGN);
         cmd = (int)TrackPopupMenu(menu, flags, pt.x, pt.y, 0, host, nullptr);
         KillTimer(host, 1);
         PostMessageW(host, WM_NULL, 0, 0);
+        g_menuRectSrc = nullptr;
+        // 功能开关行：点在左侧开关区 = 启用/停用；点在文字区 = 打开原面板或展开子菜单
+        if (cmd > 0 && job->kind == 0 && FindFeatRow((UINT)cmd)) {
+            POINT cp = {};
+            GetCursorPos(&cp);
+            const int fi = FeatRowIndex((UINT)cmd);
+            RECT ir = {};
+            bool haveRect = false;
+            if (fi >= 0 && g_featRowRectOk[fi]) { ir = g_featRowRect[fi]; haveRect = true; }
+            else if (GetMenuItemRect(nullptr, menu, (UINT)cmd, &ir) && ir.right > ir.left) haveRect = true;
+            bool onSwitch;
+            if (haveRect && g_trayMenuRectOk) {
+                // 胶囊开关位于行左侧：菜单左边界 + 6 .. + 74 像素为开关区，其余为文字区
+                onSwitch = cp.x >= g_trayMenuRect.left + 6 && cp.x < g_trayMenuRect.left + 74;
+            } else if (haveRect) {
+                onSwitch = cp.x >= ir.left && cp.x < ir.left + 68;
+            } else {
+                onSwitch = cp.x < pt.x + 68;
+            }
+            if (!onSwitch) {
+                if (cmd == IDM_FEAT_WALLPAPER)      cmd = IDM_WP_GALLERY;
+                else if (cmd == IDM_FEAT_TRANSFER)  cmd = IDM_TRANSFER;
+                else if (cmd == IDM_FEAT_NAV)       cmd = IDM_NAV;
+                else {
+                    HMENU sub = (cmd == IDM_FEAT_TIDY) ? BuildTidySubMenu()
+                              : (cmd == IDM_FEAT_PET) ? BuildPetSubMenu() : BuildWidgetSubMenu();
+                    cmd = 0;
+                    if (sub) {
+                        const int sx = haveRect ? ir.right - 6 : (g_trayMenuRectOk ? g_trayMenuRect.right - 4 : pt.x + 200);
+                        const int sy = haveRect ? ir.top : (g_trayMenuRectOk ? g_trayMenuRect.top + 80 : pt.y);
+                        cmd = (int)TrackPopupMenu(sub, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN,
+                                                  sx, sy, 0, host, nullptr);
+                        DestroyMenu(sub);
+                    }
+                }
+            }
+        }
         DestroyMenu(menu);
         DestroyWindow(host);
     }
@@ -5641,7 +5849,7 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_FEAT_WIDGETS:   FeatureWidgetsSet(!g.cfg.featWidgets); break;
         case IDM_FEAT_NAV:       FeatureNavSet(!g.cfg.featNav); break;
         case IDM_WP_GALLERY:   if (!g.cfg.featWallpaper) FeatureWallpaperSet(true); wpgal::Open(); break;
-        case IDM_TRANSFER:     OpenTransferPanel(); break;
+        case IDM_TRANSFER:     if (!g.cfg.featTransfer) FeatureTransferSet(true); OpenTransferPanel(); break;
         case IDM_DENS_UP:      SetDensity(g.cfg.density + 0.15f); break;
         case IDM_DENS_DOWN:    SetDensity(g.cfg.density - 0.15f); break;
         case IDM_DENS_RESET:   SetDensity(1.0f); break;
@@ -5689,7 +5897,7 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
             if (g.cfg.featWidgets)
                 components::OpenScreenRecorder(g.trayHost, Utf8ToWide(g.cfg.shotDir));
             break;
-        case IDM_NAV:             if (g.cfg.featNav) nav::Toggle(); break;
+        case IDM_NAV:             if (!g.cfg.featNav) FeatureNavSet(true); nav::Toggle(); break;
         case IDM_WP_VIDEO:
             if (!g.cfg.featWallpaper) FeatureWallpaperSet(true);
             if (g_videoScene) {
