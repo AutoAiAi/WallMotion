@@ -86,6 +86,9 @@ public:
     // 这里只负责隐藏期间不再画框（真图标由 main 里 ShowWindow(lv, SW_HIDE) 负责）
     void SetIconsHidden(bool on) { m_iconsHidden = on; m_hidden = on; }
     bool IconsHidden() const { return m_iconsHidden; }
+    // 「桌面整理」功能开关：关闭后不画整理框/Dock/搜索框，也不响应任何鼠标命中（恢复原生 Windows 桌面）
+    void SetTidyOn(bool on) { m_tidyOn = on; }
+    bool TidyOn() const { return m_tidyOn; }
     // 真图标拖动中，光标悬停在某个格子上：画高亮描边提示“松手归入此格”
     void SetDropHighlight(int idx) { m_dropHi = idx; }
     int  DropHighlight() const { return m_dropHi; }
@@ -386,6 +389,7 @@ private:
     bool  m_iconsHidden = false;  // 隐藏桌面图标：隐藏期间不画栅栏与图标（保留 Dock / 搜索框 / 菜单栏）
     int   m_dropHi = -1;           // 拖动投放高亮：光标下的格子索引（-1 无）
     bool  m_hidden = false;       // Draw() 用的简化标志（与 m_iconsHidden 同步）
+    bool  m_tidyOn = true;        // 桌面整理功能开关（false = 本类不绘制、不命中）
     int   m_sortKey = -1;         // 跟随系统桌面的排序字段（-1=默认按名称）
     bool  m_sortDesc = false;
     float m_hoverX = 0, m_hoverY = 0;   // 最近一次鼠标位置（新建格子定位用）

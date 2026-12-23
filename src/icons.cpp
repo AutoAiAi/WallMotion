@@ -3583,6 +3583,7 @@ int DesktopIcons::DockSlotHit(float px, float py)
 
 bool DesktopIcons::DockArea(float px, float py)
 {
+    if (!m_tidyOn) return false;
     std::vector<DockCell> cells;
     LayoutDock(m_screenW, m_screenH, cells);
     if (cells.empty()) return false;
@@ -3929,7 +3930,7 @@ int DesktopIcons::LaunchpadHitTest(float px, float py)
 
 int DesktopIcons::FenceAt(float px, float py) const
 {
-    if (m_style == 1 || m_hidden) return -1;
+    if (m_style == 1 || m_hidden || !m_tidyOn) return -1;
     for (int i = (int)m_fences.size() - 1; i >= 0; --i) {
         const IconFence& fn = m_fences[i];
         if ((fn.items.empty() && !fn.custom) || fn.w <= 0.0f) continue;
@@ -3954,7 +3955,7 @@ void DesktopIcons::TidyFence(int idx)
 
 int DesktopIcons::FenceTitleAt(float px, float py) const
 {
-    if (m_style == 1 || m_hidden) return -1;
+    if (m_style == 1 || m_hidden || !m_tidyOn) return -1;
     for (int i = 0; i < (int)m_fences.size(); ++i) {
         const IconFence& fn = m_fences[i];
         if ((fn.items.empty() && !fn.custom) || fn.w <= 0.0f) continue;
@@ -3965,7 +3966,7 @@ int DesktopIcons::FenceTitleAt(float px, float py) const
 
 int DesktopIcons::FenceCornerAt(float px, float py) const
 {
-    if (m_style == 1 || m_hidden) return -1;
+    if (m_style == 1 || m_hidden || !m_tidyOn) return -1;
     const float k = 20.0f;
     for (int i = 0; i < (int)m_fences.size(); ++i) {
         const IconFence& fn = m_fences[i];
@@ -3980,7 +3981,7 @@ int DesktopIcons::FenceCornerAt(float px, float py) const
 // 标题条上的小按钮：1 = 缩小/展开（左侧箭头），2 = 锁定/解锁
 int DesktopIcons::FenceButtonAt(float px, float py) const
 {
-    if (m_style == 1 || m_hidden) return -1;
+    if (m_style == 1 || m_hidden || !m_tidyOn) return -1;
     for (int i = (int)m_fences.size() - 1; i >= 0; --i) {
         const IconFence& fn = m_fences[i];
         if ((fn.items.empty() && !fn.custom) || fn.w <= 0.0f) continue;
@@ -4284,7 +4285,7 @@ int DesktopIcons::HitTest(float px, float py, bool skipDragging) const
 {
     // 桌面分层：真实桌面图标归 explorer；但文件夹抽屉里映射的文件不在桌面上，
     // 由本程序自绘，所以只命中门户项（portal），其余项目交给 explorer。
-    if (m_hidden) return -1;
+    if (m_hidden || !m_tidyOn) return -1;
     for (int i = 0; i < (int)m_items.size(); ++i) {
         const DeskIcon& it = m_items[i];
         if (m_native && !it.portal) continue;
@@ -4311,7 +4312,7 @@ int DesktopIcons::HitTest(float px, float py, bool skipDragging) const
 
 int DesktopIcons::HitVisualAt(float px, float py) const
 {
-    if (m_hidden) return -1;
+    if (m_hidden || !m_tidyOn) return -1;
     for (int i = 0; i < (int)m_items.size(); ++i) {
         const DeskIcon& it = m_items[i];
         if (m_native && !it.portal) continue;   // 桌面分层：真图标归 explorer，仅抽屉映射项由本程序命中
@@ -5500,6 +5501,7 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
     OnResize(screenW, screenH);
 
     if (m_hidden) { m_roll = -1; return; }   // 隐藏桌面图标：框和自绘图标全部不画（真图标由 main 隐藏 explorer 列表）
+    if (!m_tidyOn) { m_roll = -1; return; }  // 桌面整理功能已关闭：不画任何整理框 / Dock / 搜索框
     if (m_style == 1) { DrawMacIcons(r); DrawMarqueeOverlay(r); return; }
 
     POINT mp = {};

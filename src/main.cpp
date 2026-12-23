@@ -619,7 +619,9 @@ enum {
     IDM_PET_START = 1047, IDM_PET_EXIT = 1048, IDM_TRANSFER = 1049,
     IDM_WIDGET_WEATHER = 1050, IDM_WIDGET_CALENDAR = 1051, IDM_WIDGET_CALC = 1052, IDM_WIDGET_NOTE = 1053, IDM_WIDGET_NEWNOTE = 1054,
     IDM_NAV = 1055, IDM_WIDGET_SHOT = 1056, IDM_WP_SPACE = 1057,
-    IDM_RECORDER = 1060
+    IDM_RECORDER = 1060,
+    IDM_FEAT_WALLPAPER = 1070, IDM_FEAT_TRANSFER = 1071, IDM_FEAT_TIDY = 1072,
+    IDM_FEAT_PET = 1073, IDM_FEAT_WIDGETS = 1074, IDM_FEAT_NAV = 1075
 };
 
 static HICON CreateFishIcon(int S)
@@ -2006,9 +2008,18 @@ static LONG g_menuBusy = 0;   // 同一时间只允许弹一个菜单
 static HMENU BuildWallpaperMenu();
 static void FillWallpaperMenu(HMENU m);
 
+// ---- 功能开关（每个功能独立启用 / 停用）
+static void FeatureWallpaperSet(bool on);
+static void FeatureTransferSet(bool on);
+static void FeatureTidySet(bool on);
+static void FeaturePetSet(bool on);
+static void FeatureWidgetsSet(bool on);
+static void FeatureNavSet(bool on);
+
 // ---- 桌面宠物（内置在主程序进程内，不再依赖单独的 DesktopPet.exe）
 static void StartDesktopPet()
 {
+    if (!g.cfg.featPet) return;
     if (pet::IsRunning()) {
         pet::Show();
         return;
@@ -2021,6 +2032,7 @@ static void StartDesktopPet()
 
 static void StopDesktopPet()
 {
+    if (!g.cfg.featPet) return;
     pet::Stop();
     pet::SetEnabled(false);      // 下次启动主程序不再自动带出宠物
 }
@@ -2028,6 +2040,7 @@ static void StopDesktopPet()
 // 打开「文件互传」面板：启动本地服务并用默认浏览器打开展示二维码的页面
 static void OpenTransferPanel()
 {
+    if (!g.cfg.featTransfer) return;
     std::wstring terr;
     if (!transfer::OpenPanel(&terr)) {
         ShowMessageAsync(L"文件互传启动失败：" + (terr.empty() ? std::wstring(L"未知错误") : terr),
@@ -2041,10 +2054,28 @@ static HMENU BuildTrayMenu()
 
     HMENU m = CreatePopupMenu();
 
-    // 壁纸选择：点击直接打开壁纸选择器；密度调节在选择器「动态壁纸」页底部
-    AppendMenuW(m, MF_STRING, IDM_WP_GALLERY, L"壁纸选择…");
+    // 功能开关：六个功能各自独立开关，勾选即启用，取消即停用并隐藏对应入口
+    {
+        HMENU featMenu = CreatePopupMenu();
+        AppendMenuW(featMenu, MF_STRING | (g.cfg.featWallpaper ? MF_CHECKED : 0), IDM_FEAT_WALLPAPER, L"壁纸");
+        AppendMenuW(featMenu, MF_STRING | (g.cfg.featTransfer  ? MF_CHECKED : 0), IDM_FEAT_TRANSFER,  L"文件互传");
+        AppendMenuW(featMenu, MF_STRING | (g.cfg.featTidy      ? MF_CHECKED : 0), IDM_FEAT_TIDY,      L"桌面整理");
+        AppendMenuW(featMenu, MF_STRING | (g.cfg.featPet       ? MF_CHECKED : 0), IDM_FEAT_PET,       L"桌面宠物");
+        AppendMenuW(featMenu, MF_STRING | (g.cfg.featWidgets   ? MF_CHECKED : 0), IDM_FEAT_WIDGETS,   L"小组件");
+        AppendMenuW(featMenu, MF_STRING | (g.cfg.featNav       ? MF_CHECKED : 0), IDM_FEAT_NAV,       L"网址导航");
+        AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)featMenu, L"功能开关");
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    }
 
-    AppendMenuW(m, MF_STRING, IDM_TRANSFER, L"文件互传…");
+    const bool wpOn = g.cfg.featWallpaper;
+    const bool tidyOn = g.cfg.featTidy && wpOn;
+    const UINT noWp = wpOn ? 0 : MF_GRAYED;
+    const UINT noTidy = tidyOn ? 0 : MF_GRAYED;
+
+    // 壁纸选择：点击直接打开壁纸选择器；密度调节在选择器「动态壁纸」页底部
+    AppendMenuW(m, MF_STRING | noWp, IDM_WP_GALLERY, L"壁纸选择…");
+
+    AppendMenuW(m, MF_STRING | (g.cfg.featTransfer ? 0 : MF_GRAYED), IDM_TRANSFER, L"文件互传…");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
 
     // 两个独立分类：桌面整理 / 桌面宠物
@@ -2066,14 +2097,14 @@ static HMENU BuildTrayMenu()
     AppendMenuW(tidyMenu, MF_STRING, IDM_SEARCHBOX_RESET, L"搜索框位置复位");
     AppendMenuW(tidyMenu, MF_STRING, IDM_SEARCHBOX_BIGGER, L"搜索框放大");
     AppendMenuW(tidyMenu, MF_STRING, IDM_SEARCHBOX_SMALLER, L"搜索框缩小");
-    AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)tidyMenu, L"桌面整理");
+    AppendMenuW(m, MF_POPUP | MF_STRING | noTidy, (UINT_PTR)tidyMenu, L"桌面整理");
 
     HMENU petMenu = CreatePopupMenu();
     const bool petRunning = pet::IsRunning();
     AppendMenuW(petMenu, MF_STRING | (petRunning ? MF_CHECKED : 0), IDM_PET_START,
                 petRunning ? L"桌面宠物运行中（点击前置）" : L"启动桌面宠物");
     AppendMenuW(petMenu, MF_STRING, IDM_PET_EXIT, L"退出桌面宠物");
-    AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)petMenu, L"桌面宠物");
+    AppendMenuW(m, MF_POPUP | MF_STRING | (g.cfg.featPet ? 0 : MF_GRAYED), (UINT_PTR)petMenu, L"桌面宠物");
 
     // 小组件分类（放在「桌面宠物」下面）：天气 / 日历 / 计算器，勾选即开关
     HMENU widgetMenu = CreatePopupMenu();
@@ -2096,16 +2127,16 @@ static HMENU BuildTrayMenu()
         // 屏幕录像：可选组件，首次使用时按需单独下载（不进安装包）；截图保存位置在每次截图时于「另存为」里选
         AppendMenuW(widgetMenu, MF_STRING, IDM_RECORDER, L"屏幕录像");
     }
-    AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)widgetMenu, L"小组件");
-    AppendMenuW(m, MF_STRING, IDM_NAV, L"网址导航");
+    AppendMenuW(m, MF_POPUP | MF_STRING | (g.cfg.featWidgets ? 0 : MF_GRAYED), (UINT_PTR)widgetMenu, L"小组件");
+    AppendMenuW(m, MF_STRING | (g.cfg.featNav ? 0 : MF_GRAYED), IDM_NAV, L"网址导航");
 
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     // 两个主选项：点一下整套界面（图标布局 / Dock / 菜单栏 / 任务栏 / 默认壁纸）一次到位
     AppendMenuW(m, MF_STRING | (!macMode ? MF_CHECKED : 0), IDM_MODE_WIN, L"Windows 桌面");
     AppendMenuW(m, MF_STRING | (macMode ? MF_CHECKED : 0),  IDM_MODE_MAC, L"macOS 桌面");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING | (g.paused ? MF_CHECKED : 0), IDM_PAUSE, L"暂停壁纸动画");
-    AppendMenuW(m, MF_STRING, IDM_LAUNCHPAD, L"Launchpad 全屏面板");
+    AppendMenuW(m, MF_STRING | (g.paused ? MF_CHECKED : 0) | noWp, IDM_PAUSE, L"暂停壁纸动画");
+    AppendMenuW(m, MF_STRING | noTidy, IDM_LAUNCHPAD, L"Launchpad 全屏面板");
     AppendMenuW(m, MF_STRING | (IsAutoStartEnabled() ? MF_CHECKED : 0), IDM_AUTOSTART, L"开机启动");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, IDM_ABOUT, L"关于 3A动态桌面");
@@ -2156,6 +2187,7 @@ static HMENU BuildWallpaperMenu()
 static void HandleWallpaperMenuCommand(int cmd)
 {
     if (!cmd) return;
+    if (!g.cfg.featWallpaper) FeatureWallpaperSet(true);   // 选壁纸时自动重新开启「壁纸」功能
     if (cmd == IDM_DENS_UP)    { SetDensity(g.cfg.density + 0.15f); return; }
     if (cmd == IDM_DENS_DOWN)  { SetDensity(g.cfg.density - 0.15f); return; }
     if (cmd == IDM_DENS_RESET) { SetDensity(1.0f); return; }
@@ -5593,7 +5625,7 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
     case WM_COMMAND:
         switch (LOWORD(wp)) {
         case IDM_OCEAN:        ApplyScene(0); UpdateTrayTip(); break;
-        case IDM_WP_OCEAN:     ApplyScene(0); SaveConfig(g.cfgPath, g.cfg); UpdateTrayTip(); break;
+        case IDM_WP_OCEAN:     if (!g.cfg.featWallpaper) FeatureWallpaperSet(true); ApplyScene(0); SaveConfig(g.cfgPath, g.cfg); UpdateTrayTip(); break;
         case IDM_WP_NEBULA:    ApplyScene(1); SaveConfig(g.cfgPath, g.cfg); UpdateTrayTip(); break;
         case IDM_WP_AURORA:    ApplyScene(4); SaveConfig(g.cfgPath, g.cfg); UpdateTrayTip(); break;
         case IDM_WP_SAKURA:    ApplyScene(5); SaveConfig(g.cfgPath, g.cfg); UpdateTrayTip(); break;
@@ -5601,13 +5633,19 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_WP_FOREST:    ApplyScene(7); SaveConfig(g.cfgPath, g.cfg); UpdateTrayTip(); break;
         case IDM_WP_SPACE:     ApplyScene(9); SaveConfig(g.cfgPath, g.cfg); UpdateTrayTip(); break;
         case IDM_WP_DESKTOP:   ApplyScene(8); SaveConfig(g.cfgPath, g.cfg); UpdateTrayTip(); break;
-        case IDM_WP_AUTO:      ToggleAutoWallpaper(); break;
-        case IDM_WP_GALLERY:   wpgal::Open(); break;
+        case IDM_WP_AUTO:      if (!g.cfg.featWallpaper) FeatureWallpaperSet(true); ToggleAutoWallpaper(); break;
+        case IDM_FEAT_WALLPAPER: FeatureWallpaperSet(!g.cfg.featWallpaper); break;
+        case IDM_FEAT_TRANSFER:  FeatureTransferSet(!g.cfg.featTransfer); break;
+        case IDM_FEAT_TIDY:      FeatureTidySet(!g.cfg.featTidy); break;
+        case IDM_FEAT_PET:       FeaturePetSet(!g.cfg.featPet); break;
+        case IDM_FEAT_WIDGETS:   FeatureWidgetsSet(!g.cfg.featWidgets); break;
+        case IDM_FEAT_NAV:       FeatureNavSet(!g.cfg.featNav); break;
+        case IDM_WP_GALLERY:   if (!g.cfg.featWallpaper) FeatureWallpaperSet(true); wpgal::Open(); break;
         case IDM_TRANSFER:     OpenTransferPanel(); break;
         case IDM_DENS_UP:      SetDensity(g.cfg.density + 0.15f); break;
         case IDM_DENS_DOWN:    SetDensity(g.cfg.density - 0.15f); break;
         case IDM_DENS_RESET:   SetDensity(1.0f); break;
-        case IDM_PAUSE:        g.paused = !g.paused; break;
+        case IDM_PAUSE:        if (!g.cfg.featWallpaper) FeatureWallpaperSet(true); g.paused = !g.paused; break;
         case IDM_TIDY:         g.icons.Organize(); g.icons.ReflowLoose(); g.icons.SaveMap(); TidyRealDesktopIcons(); break;
         case IDM_NEW_FENCE:    g.icons.AddFenceAt((float)(g.mousePos.x + 40), (float)(g.mousePos.y + 40)); break;
         case IDM_PORTAL:       AddPortalByPicker((float)(g.mousePos.x + 60), (float)(g.mousePos.y + 60), -1); break;
@@ -5640,18 +5678,20 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_SEARCHBOX_SMALLER: g.icons.NudgeSearchBoxSize(-32.0f, -4.0f); break;
         case IDM_PET_START:    StartDesktopPet(); break;
         case IDM_PET_EXIT:     StopDesktopPet(); break;
-        case IDM_WIDGET_WEATHER:  widgets::Toggle(widgets::kWeather); break;
-        case IDM_WIDGET_CALENDAR: widgets::Toggle(widgets::kCalendar); break;
-        case IDM_WIDGET_CALC:     widgets::Toggle(widgets::kCalculator); break;
-        case IDM_WIDGET_NOTE:     widgets::Toggle(widgets::kNote); break;
-        case IDM_WIDGET_NEWNOTE:  widgets::AddNote(); break;
-        case IDM_WIDGET_SHOT:     widgets::Toggle(widgets::kShot); break;
+        case IDM_WIDGET_WEATHER:  if (g.cfg.featWidgets) widgets::Toggle(widgets::kWeather); break;
+        case IDM_WIDGET_CALENDAR: if (g.cfg.featWidgets) widgets::Toggle(widgets::kCalendar); break;
+        case IDM_WIDGET_CALC:     if (g.cfg.featWidgets) widgets::Toggle(widgets::kCalculator); break;
+        case IDM_WIDGET_NOTE:     if (g.cfg.featWidgets) widgets::Toggle(widgets::kNote); break;
+        case IDM_WIDGET_NEWNOTE:  if (g.cfg.featWidgets) widgets::AddNote(); break;
+        case IDM_WIDGET_SHOT:     if (g.cfg.featWidgets) widgets::Toggle(widgets::kShot); break;
         case IDM_RECORDER:
             // 屏幕录像（可选组件）：已下载直接启动；首次使用弹确认后下载进度窗，下载完自动打开
-            components::OpenScreenRecorder(g.trayHost, Utf8ToWide(g.cfg.shotDir));
+            if (g.cfg.featWidgets)
+                components::OpenScreenRecorder(g.trayHost, Utf8ToWide(g.cfg.shotDir));
             break;
-        case IDM_NAV:             nav::Toggle(); break;
+        case IDM_NAV:             if (g.cfg.featNav) nav::Toggle(); break;
         case IDM_WP_VIDEO:
+            if (!g.cfg.featWallpaper) FeatureWallpaperSet(true);
             if (g_videoScene) {
                 if (g.sceneIndex == 2 && g_videoScene->IsOpen()) break;
                 if (g.cfg.video.empty()) { ChooseVideoAndApply(); break; }
@@ -5662,8 +5702,9 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
                 ApplyVideoScene();
             }
             break;
-        case IDM_PICK_VIDEO:   ChooseVideoAndApply(); break;
+        case IDM_PICK_VIDEO:   if (!g.cfg.featWallpaper) FeatureWallpaperSet(true); ChooseVideoAndApply(); break;
         case IDM_WP_IMAGE:
+            if (!g.cfg.featWallpaper) FeatureWallpaperSet(true);
             if (g_imageScene) {
                 if (g.sceneIndex == 3 && g_imageScene->IsOpen()) break;
                 if (g_imageScene->IsOpen() && onlinephotos::IsOnlinePath(g_imageScene->File())) {
@@ -5678,7 +5719,7 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
                 ApplyImageScene();
             }
             break;
-        case IDM_PICK_IMAGE:   ChooseImageAndApply(); break;
+        case IDM_PICK_IMAGE:   if (!g.cfg.featWallpaper) FeatureWallpaperSet(true); ChooseImageAndApply(); break;
         case IDM_AUTOSTART:    SetAutoStart(!IsAutoStartEnabled()); break;
         case IDM_HELP:         ShowHelpBox(); break;
         case IDM_ABOUT:        ShowAboutWindow(); break;
@@ -5768,7 +5809,7 @@ static bool CursorOverWallpaper(App& a)
 static void SyncChromeLayer()
 {
     if (!chrome::Hwnd()) return;
-    const bool want = g.icons.NativeDesktop() || chrome::TestBadge();
+    const bool want = (g.icons.NativeDesktop() && g.cfg.featTidy && g.cfg.featWallpaper) || chrome::TestBadge();
     if (chrome::Visible() == want) return;
     chrome::SetVisible(want);
     if (want) MarkNotFullscreenApp(chrome::Hwnd());
@@ -5791,6 +5832,8 @@ static void UpdateChromeHotRects()
 {
     if (!chrome::Hwnd()) return;
     chrome::ClearHotRects();
+    // 桌面整理已关闭（或壁纸已关闭）：不拦截任何桌面点击，全部交给 explorer 原生桌面
+    if (!g.cfg.featTidy || !g.cfg.featWallpaper) { chrome::CommitHotRects(); InterlockedExchange(&g_rmbEatByFence, 0); return; }
     if (g.cfg.nativeDesk && g.icons.Style() == 0) {
     // 图标隐藏期间框也不可见：别再把框标题/缩放角设成热区，否则恢复显示时会被误拦
     if (!g.icons.IconsHidden()) {
@@ -5934,7 +5977,7 @@ static void GuardRealDesktopIconList()
     HWND lv = FindDesktopListView();
     if (!lv) return;
     const bool overlay = !g.icons.NativeDesktop();   // 自绘覆盖层（Windows 自绘 / macOS 风格）
-    const bool wantHide = overlay || g.icons.IconsHidden();
+    const bool wantHide = (overlay && g.icons.TidyOn() && g.cfg.featWallpaper) || g.icons.IconsHidden();
     if (wantHide) {
         if (IsWindowVisible(lv)) {
             ShowWindow(lv, SW_HIDE);
@@ -6450,6 +6493,103 @@ static bool PointOnRealDesktopIcon(int sx, int sy)
 static HANDLE g_uiWakeEv = nullptr;
 static volatile LONG g_loopIdle = 0;      // 主循环处于空闲等待（此时鼠标移动也唤醒它切到交互帧率）
 static inline void WakeUi() { if (g_uiWakeEv) SetEvent(g_uiWakeEv); }
+
+// ---------------------------------------------------------------- 功能开关（六个功能各自独立启用 / 停用）
+static void FeatureWallpaperSet(bool on)
+{
+    if (g.cfg.featWallpaper == on) return;
+    g.cfg.featWallpaper = on;
+    SaveConfig(g.cfgPath, g.cfg);
+    if (on) {
+        if (g.hwnd) EnterOverlay();
+        if (g.icons.NativeDesktop() && g.cfg.featTidy) TidyRealDesktopIcons();
+    } else {
+        if (g_peek) TogglePeek(false);
+        if (g.hwnd) ShowWindow(g.hwnd, SW_HIDE);
+        RestoreRealDesktopIconList();
+    }
+    LogA(on ? "feature: wallpaper ON" : "feature: wallpaper OFF");
+    WakeUi();
+}
+
+static void FeatureTransferSet(bool on)
+{
+    if (g.cfg.featTransfer == on) return;
+    g.cfg.featTransfer = on;
+    SaveConfig(g.cfgPath, g.cfg);
+    if (!on) transfer::Shutdown();
+    LogA(on ? "feature: transfer ON" : "feature: transfer OFF");
+    WakeUi();
+}
+
+static void FeatureTidySet(bool on)
+{
+    if (g.cfg.featTidy == on) return;
+    g.cfg.featTidy = on;
+    SaveConfig(g.cfgPath, g.cfg);
+    g.icons.SetTidyOn(on);
+    if (on) {
+        g.icons.SetNativeDesktop(g.cfg.nativeDesk && g.icons.Style() == 0);
+        if (g.cfg.featWallpaper) {
+            g.icons.Relayout();
+            if (g.icons.NativeDesktop()) TidyRealDesktopIcons();
+        }
+    } else {
+        if (g_peek) TogglePeek(false);
+        g.icons.CloseLaunchpad();
+        if (g.icons.IconsHidden()) ApplyDesktopIconsHidden(false);
+        g.icons.SetIconsHidden(false);
+        if (!g.icons.NativeDesktop()) RestoreRealDesktopIconList();
+    }
+    LogA(on ? "feature: tidy ON" : "feature: tidy OFF");
+    WakeUi();
+}
+
+static void FeaturePetSet(bool on)
+{
+    if (g.cfg.featPet == on) return;
+    g.cfg.featPet = on;
+    SaveConfig(g.cfgPath, g.cfg);
+    if (on) {
+        pet::SetEnabled(true);
+        if (g.cfg.featWallpaper) pet::Start();
+    } else {
+        pet::Stop();
+        pet::SetEnabled(false);
+    }
+    LogA(on ? "feature: pet ON" : "feature: pet OFF");
+    WakeUi();
+}
+
+static void FeatureWidgetsSet(bool on)
+{
+    if (g.cfg.featWidgets == on) return;
+    g.cfg.featWidgets = on;
+    if (on) {
+        SaveConfig(g.cfgPath, g.cfg);
+        for (int i = 0; i < 5; ++i)
+            if (g.cfg.widgetsMask & (1 << i)) widgets::SetEnabled(i, true);
+    } else {
+        int mask = 0;
+        for (int i = 0; i < 5; ++i) if (widgets::IsEnabled(i)) mask |= (1 << i);
+        g.cfg.widgetsMask = mask;
+        SaveConfig(g.cfgPath, g.cfg);
+        for (int i = 0; i < 5; ++i) widgets::SetEnabled(i, false);
+    }
+    LogA(on ? "feature: widgets ON" : "feature: widgets OFF");
+    WakeUi();
+}
+
+static void FeatureNavSet(bool on)
+{
+    if (g.cfg.featNav == on) return;
+    g.cfg.featNav = on;
+    SaveConfig(g.cfgPath, g.cfg);
+    if (!on) nav::Close();
+    else if (nav::IsPinned()) nav::Open();
+    LogA(on ? "feature: nav ON" : "feature: nav OFF");
+    WakeUi();
+}
 static volatile LONG g_layerFixReq = 0;
 static volatile LONG g_clickLiftLeft = 0;   // 点击后连续校正桌面层 z 序的剩余次数（每 25ms 一次，共约 200ms）
 static volatile LONG g_swallowLbUpAt = 0;   // 吃掉「桌面右键菜单·刷新」这次按下的配套松开事件
@@ -6901,7 +7041,7 @@ static void Frame(float dt, bool renderFrame)
     // 真桌面归属同步：每 2s 看一眼图标位置，拖进/拖出框后自动认领（Fences 语义）
     // 2026-12-19 改用跨进程 LVM_GETITEMPOSITION 读真图标位置（和 Tidy 同一套，已验证可靠）。
     // 保护条件：拖动栅栏期间、按住鼠标期间（用户正选择/拉框/右键）不采样、不跨进程读 ListView。
-    if (g.cfg.nativeDesk) {
+    if (g.cfg.nativeDesk && g.cfg.featTidy && g.cfg.featWallpaper) {
         // 真桌面守护：700ms 盯一次 explorer 的「自动排列图标」，用户一点就关掉并把图标摆回框里
         {
             static DWORD lastGuard = 0;
@@ -6948,7 +7088,7 @@ static void Frame(float dt, bool renderFrame)
                 !ExplorerAutoArrangeRecovering()) // 系统自动排列被打开/还没摆回原样：这不是用户拖的，不采样
                 SyncFenceMembershipFromDesktop();
         }
-    } else {
+    } else if (g.cfg.featTidy && g.cfg.featWallpaper) {
         // 自绘桌面（覆盖层）：350ms 对一次 Windows 菜单「自动排列图标」勾选状态，
         // 勾上就把每个整理格子 + 桌面散放图标自动排齐（并持续保持）
         static DWORD lastAutoChk = 0;
@@ -7727,14 +7867,16 @@ static void Frame(float dt, bool renderFrame)
 
         // 壁纸 Logo（文字 / 图片）：画在壁纸之上、桌面图标与界面之下，随配置实时生效
         walllogo::Draw(g.renderer, g.width, g.height, g.cfg);
-        g.icons.Draw(g.renderer, g.width, g.height);
-        if (g.icons.SearchBoxOn() && !g.icons.LaunchpadOpen())
-            g.icons.DrawSearchBox(g.renderer, g.width, g.height);
-        if (!nativeShell) {
-            g.icons.RefreshRunningApps(g.renderer.Device());   // 每 2 秒枚举一次运行中的软件（内部节流）
-            g.icons.DrawDock(g.renderer, g.width, g.height);
-            if (g.icons.LaunchpadOpen())
-                g.icons.DrawLaunchpad(g.renderer, g.width, g.height);
+        if (g.cfg.featTidy) {
+            g.icons.Draw(g.renderer, g.width, g.height);
+            if (g.icons.SearchBoxOn() && !g.icons.LaunchpadOpen())
+                g.icons.DrawSearchBox(g.renderer, g.width, g.height);
+            if (!nativeShell) {
+                g.icons.RefreshRunningApps(g.renderer.Device());   // 每 2 秒枚举一次运行中的软件（内部节流）
+                g.icons.DrawDock(g.renderer, g.width, g.height);
+                if (g.icons.LaunchpadOpen())
+                    g.icons.DrawLaunchpad(g.renderer, g.width, g.height);
+            }
         }
         if (wpgal::IsOpen() && !nativeShell) wpgal::Draw(g.renderer, g.width, g.height);
         double tRender2 = PerfNowMs();
@@ -7809,7 +7951,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_HOTKEY:
         if (wp == 2) dwsearch::OpenWindow(g.inst, nullptr);
         else if (wp == 3) TogglePeek(!g_peek);
-        else if (wp == 4) widgets::TriggerScreenshot();
+        else if (wp == 4) { if (g.cfg.featWidgets) widgets::TriggerScreenshot(); }
         return 0;
     case WM_DROPFILES: {
         // 文件拖到桌面：拖到图标上 = 用该图标程序打开（原版 Win 行为）；拖到整理框里 = 归进这个框；
@@ -8270,6 +8412,7 @@ static bool ExplorerAutoArrangeRecovering()
 
 static void GuardExplorerAutoArrange()
 {
+    if (!g.cfg.featTidy || !g.cfg.featWallpaper) return;
     if (!g.cfg.nativeDesk || g.icons.Style() != 0 || g.icons.LaunchpadOpen() || g.icons.IconsHidden()) return;
     if (g.icons.Count() <= 0) return;
     // 外部程序（如腾讯桌面整理）会把真图标的 SysListView32 藏起来、换成它自己的自绘虚拟图标层；
@@ -8376,6 +8519,7 @@ static void GuardExplorerAutoArrange()
 // 把散放图标挪回旧位置（第一列顶部空出一截）；发现漂移就静默重摆一次，直到真图标与模型一致。
 static void MaintainAutoArrangeLayout()
 {
+    if (!g.cfg.featTidy || !g.cfg.featWallpaper) return;
     if (!g.cfg.nativeDesk || g.icons.Count() <= 0) return;
     std::vector<std::wstring> names;
     std::vector<POINT> pts;
@@ -8424,6 +8568,7 @@ static void MaintainAutoArrangeLayout()
 //   取消 → 交还手动摆放（拖动后留空位）
 static void SyncWindowsAutoArrange()
 {
+    if (!g.cfg.featTidy || !g.cfg.featWallpaper) return;
     if (g.icons.Style() != 0 || g.icons.LaunchpadOpen() || g.icons.IconsHidden()) return;
     const bool on = ExplorerAutoArrangeBit();
     static int lastOn = -1;
@@ -8510,6 +8655,7 @@ static void ApplyExplorerGridMetrics()
 //   LVM_SETITEMPOSITION  把图标摆到模型坐标（SelectAndPositionItems 在本机不生效，这个是实测有效的）
 static bool TidyRealDesktopIcons()
 {
+    if (!g.cfg.featTidy || !g.cfg.featWallpaper) return true;
     if (!g.cfg.nativeDesk || g.icons.Count() <= 0) return true;
 
     // 先关系统「自动排列图标」，否则摆完立刻被 explorer 冲回密集网格
@@ -9369,6 +9515,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     // 这里只枚举 + 布局（毫秒级），图标位图交给主循环每帧增量提取，
     // 否则启动时 Shell 提取 40+ 个图标的位图会一次卡住半秒。
     // 桌面分层：只在 Windows 桌面（栅栏收纳）模式下生效；macOS 桌面是整套自绘壳，仍走原路径
+    g.icons.SetTidyOn(g.cfg.featTidy);
     g.icons.SetNativeDesktop(g.cfg.nativeDesk && g.icons.Style() == 0);
     if (g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height)) {
         char buf[128];
@@ -9413,12 +9560,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     }
     dwsearch::EnsureIndex();                                 // 开机就在后台把索引备好（有缓存则秒开）
     // 内置桌面宠物：随主程序一起启动；在「桌面宠物 ▸ 退出桌面宠物」关掉后，下次启动不再自动带出
-    if (pet::Enabled()) LogA(pet::Start() ? "pet ok" : "pet start FAILED");
+    if (g.cfg.featPet && pet::Enabled()) LogA(pet::Start() ? "pet ok" : "pet start FAILED");
     {
         std::wstring wdir = g.cfgPath;
         size_t sl = wdir.find_last_of(L"\\/");
         if (sl != std::wstring::npos) wdir.resize(sl);
         widgets::Init(inst, wdir);
+        if (!g.cfg.featWidgets) {
+            // 小组件功能已关闭：不显示任何小组件（上次开启组合已记在 cfg.widgetsMask，重新开启时恢复）
+            for (int i = 0; i < 5; ++i) if (widgets::IsEnabled(i)) widgets::SetEnabled(i, false);
+        }
         widgets::SetShotSaveDir(Utf8ToWide(g.cfg.shotDir));   // 上次另存为的目录（空 = 默认 图片\Screenshots）
         // 截图「另存为」里换了目录时记住它：写入配置并传给录像保存目录等复用
         widgets::SetShotDirSaver([](const std::wstring& d) {
@@ -9430,8 +9581,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             LogA("shot: save dir remembered");
         });
         nav::Init(inst, wdir);
-        if (nav::IsPinned()) { nav::Open(); LogA("nav auto open (pinned)"); }
+        if (g.cfg.featNav && nav::IsPinned()) { nav::Open(); LogA("nav auto open (pinned)"); }
         LogA("widgets init ok");
+    }
+    if (!g.cfg.featWallpaper) {
+        if (g.hwnd) ShowWindow(g.hwnd, SW_HIDE);
+        RestoreRealDesktopIconList();
+        LogA("feature: wallpaper OFF at startup (native desktop)");
     }
     LogA("ready");
 
@@ -9463,6 +9619,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         }
         if (!g.running) break;
         if (g_uiWakeEv && WaitForSingleObject(g_uiWakeEv, 0) == WAIT_OBJECT_0) wokeInput = true;
+        if (!g.cfg.featWallpaper) { WaitLoop(0.05); continue; }   // 壁纸功能已关闭：只处理消息，后台原生桌面
         g_perfLoops++;
 
         // 自愈：explorer 重启/桌面重建时，旧 WorkerW 连同挂在它下面的壁纸窗口一起被销毁，

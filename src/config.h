@@ -26,6 +26,14 @@ struct Config {
     int   logoSize    = 100;     // Logo 大小百分比 50 ~ 200
     // 截图保存位置（空 = 默认 图片\Screenshots）
     std::string shotDir;
+    // 功能开关：每个功能独立，开启才激活，关闭即停用（托盘「功能开关」）
+    bool  featWallpaper = true;   // 壁纸
+    bool  featTransfer  = true;   // 文件互传
+    bool  featTidy      = true;   // 桌面整理
+    bool  featPet       = true;   // 桌面宠物
+    bool  featWidgets   = true;   // 小组件
+    bool  featNav       = true;   // 网址导航
+    int   widgetsMask   = 0x1F;   // 小组件功能关闭前各小组件的开启状态（位图）
 };
 
 std::wstring ExeDir();

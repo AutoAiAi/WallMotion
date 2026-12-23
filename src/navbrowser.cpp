@@ -26,6 +26,7 @@ bool g_tracking = false;
 HFONT g_uiFont = nullptr;
 HFONT g_iconFont = nullptr;
 HMODULE g_loader = nullptr;
+void (*g_maxCb)(bool) = nullptr;   // 最大化状态变化回调（交给网址导航写配置）
 
 const wchar_t* kClass = L"WmNavBrowser";
 const int kBar = 46;
@@ -60,6 +61,7 @@ void ResizeWebView() {
 
 void ApplyMaximized(bool max) {
     if (!g_h) return;
+    const bool changed = (g_maximized != max);
     g_maximized = max;
     RECT r;
     if (max) {
@@ -69,6 +71,7 @@ void ApplyMaximized(bool max) {
     }
     SetWindowPos(g_h, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
     InvalidateRect(g_h, nullptr, FALSE);
+    if (changed && g_maxCb) g_maxCb(max);
 }
 
 void FailOpen() {
@@ -464,7 +467,8 @@ void EnsureClass() {
 
 } // namespace
 
-bool Open(HWND owner, bool docked, int x, int y, int w, int h, const std::wstring& url, const std::wstring& userDataDir) {
+bool Open(HWND owner, bool docked, int x, int y, int w, int h, const std::wstring& url, const std::wstring& userDataDir,
+          bool startMaximized) {
     if (g_h) Close();
     CreateEnvFn createEnv = LoadCreateEnv();
     if (!createEnv || !RuntimeInstalled()) return false;
@@ -482,6 +486,7 @@ bool Open(HWND owner, bool docked, int x, int y, int w, int h, const std::wstrin
     if (!g_h) return false;
     ShowWindow(g_h, SW_SHOW);
     UpdateWindow(g_h);
+    if (startMaximized) ApplyMaximized(true);   // 上次是最大化：这次点开直接最大化
     if (docked) PlaceRelative();
     CreateDirectoryW(userDataDir.c_str(), nullptr);
     HRESULT hr = createEnv(nullptr, userDataDir.c_str(), nullptr, new EnvHandler());
@@ -518,6 +523,10 @@ void SetRect(int x, int y, int w, int h) {
 void SetDocked(bool docked) {
     g_docked = docked;
     PlaceRelative();
+}
+
+void SetMaximizeCallback(void (*cb)(bool)) {
+    g_maxCb = cb;
 }
 
 void Shutdown() {

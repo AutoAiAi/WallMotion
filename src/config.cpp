@@ -113,6 +113,13 @@ bool LoadConfig(const std::wstring& path, Config& c)
         else if (!strcmp(key, "logo_pos"))    { int v = atoi(val); c.logoPos = (v >= 0 && v <= 8) ? v : 8; }
         else if (!strcmp(key, "logo_size"))   { int v = atoi(val); c.logoSize = (v >= 50 && v <= 200) ? v : 100; }
         else if (!strcmp(key, "shot_dir"))    c.shotDir = val;
+        else if (!strcmp(key, "feat_wallpaper")) c.featWallpaper = atoi(val) != 0;
+        else if (!strcmp(key, "feat_transfer"))  c.featTransfer  = atoi(val) != 0;
+        else if (!strcmp(key, "feat_tidy"))      c.featTidy      = atoi(val) != 0;
+        else if (!strcmp(key, "feat_pet"))       c.featPet       = atoi(val) != 0;
+        else if (!strcmp(key, "feat_widgets"))   c.featWidgets   = atoi(val) != 0;
+        else if (!strcmp(key, "feat_nav"))       c.featNav       = atoi(val) != 0;
+        else if (!strcmp(key, "widgets_mask"))   c.widgetsMask   = atoi(val) & 0x1F;
     }
     fclose(f);
     return true;
@@ -143,5 +150,12 @@ void SaveConfig(const std::wstring& path, const Config& c)
     fprintf(f, "logo_pos=%d\n", c.logoPos);
     fprintf(f, "logo_size=%d\n", c.logoSize);
     if (!c.shotDir.empty()) fprintf(f, "shot_dir=%s\n", c.shotDir.c_str());
+    fprintf(f, "feat_wallpaper=%d\n", c.featWallpaper ? 1 : 0);
+    fprintf(f, "feat_transfer=%d\n",  c.featTransfer ? 1 : 0);
+    fprintf(f, "feat_tidy=%d\n",      c.featTidy ? 1 : 0);
+    fprintf(f, "feat_pet=%d\n",       c.featPet ? 1 : 0);
+    fprintf(f, "feat_widgets=%d\n",   c.featWidgets ? 1 : 0);
+    fprintf(f, "feat_nav=%d\n",       c.featNav ? 1 : 0);
+    fprintf(f, "widgets_mask=%d\n",   c.widgetsMask);
     fclose(f);
 }

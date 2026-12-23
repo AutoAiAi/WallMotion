@@ -222,6 +222,7 @@ int g_catEditIcon = 10;
 
 // 固定按钮：默认像桌面组件一样常驻桌面（非置顶、失焦不隐藏）
 bool g_pinned = true;
+bool g_browserMax = false;   // 内嵌浏览器上次是否最大化（记住选择，下次点开沿用）
 bool g_hotPin = false;
 bool g_hotSideAdd = false;
 
@@ -891,6 +892,8 @@ void RewriteIni() {
         all += WideToUtf8(geo);
         std::wstring dockl = L"dock|" + std::to_wstring(g_pinned ? 1 : 0) + L"\r\n";
         all += WideToUtf8(dockl);
+        std::wstring maxl = L"max|" + std::to_wstring(g_browserMax ? 1 : 0) + L"\r\n";
+        all += WideToUtf8(maxl);
     }
     HANDLE f = CreateFileW(g_iniPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -930,6 +933,10 @@ void LoadIni() {
         if (line.empty()) continue;
         if (line.rfind(L"dock|", 0) == 0) {
             g_pinned = _wtoi(line.substr(5).c_str()) != 0;
+            continue;
+        }
+        if (line.rfind(L"max|", 0) == 0) {
+            g_browserMax = _wtoi(line.substr(4).c_str()) != 0;
             continue;
         }
         if (line.rfind(L"cat|", 0) == 0) {
@@ -1150,7 +1157,7 @@ void OpenUrlOrEmbedded(const std::wstring& url) {
     if (!g_hwnd || !GetWindowRect(g_hwnd, &rc)) { OpenUrl(url); return; }
     if (g_searchHost) ShowWindow(g_searchHost, SW_HIDE);
     std::wstring dataDir = g_cfgDir + L"\\webview2";
-    if (!navbrowser::Open(g_hwnd, g_pinned, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, url, dataDir)) {
+    if (!navbrowser::Open(g_hwnd, g_pinned, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, url, dataDir, g_browserMax)) {
         // 本机无 WebView2 运行时：回退系统默认浏览器
         LayoutSearch();
         OpenUrl(url);
@@ -1937,6 +1944,13 @@ void Init(HINSTANCE inst, const std::wstring& cfgDir) {
                              L"Microsoft YaHei UI");
     BuildDefaults();
     LoadIni();
+    // 内嵌浏览器点最大化/还原时记住选择，下次点开沿用
+    navbrowser::SetMaximizeCallback([](bool maximized) {
+        if (g_browserMax != maximized) {
+            g_browserMax = maximized;
+            RewriteIni();
+        }
+    });
     // 注册弹窗类
     WNDCLASSEXW wc = {sizeof(wc)};
     wc.lpfnWndProc = DlgProc;
