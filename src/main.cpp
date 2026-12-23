@@ -6069,6 +6069,9 @@ static volatile LONG g_loopIdle = 0;      // 主循环处于空闲等待（此�
 static inline void WakeUi() { if (g_uiWakeEv) SetEvent(g_uiWakeEv); }
 static volatile LONG g_layerFixReq = 0;
 static volatile LONG g_clickLiftLeft = 0;   // 点击后连续校正桌面层 z 序的剩余次数（每 25ms 一次，共约 200ms）
+static volatile LONG g_swallowLbUpAt = 0;   // 吃掉「桌面右键菜单·刷新」这次按下的配套松开事件
+static volatile LONG g_softRefreshReq = 0;  // 1 = 桌面 F5，2 = 桌面右键菜单 刷新（键盘 E / 鼠标点击）
+static bool DesktopContextMenuOpen();
 static void ScheduleClickLayerLift() {
     // 80 次 × 25ms ≈ 2 秒：桌面右键「刷新」后 explorer 重排/抬起桌面壳可能持续一段时间，
     // 期间持续把小组件 / 固定网址导航压回桌面壳上方，避免刷新时闪隐藏
@@ -6096,6 +6099,32 @@ static BOOL CALLBACK LiftDesktopLayerEnumProc(HWND w, LPARAM) {
 
 static void FastLiftDesktopLayer() {
     EnumWindows(LiftDesktopLayerEnumProc, 0);
+}
+
+// Win10 桌面右键菜单是经典 #32768 菜单窗：用键盘 E 打开刷新已被 RefreshKeyProc 截下，
+// 但用户用鼠标点「刷新(E)」时不会产生按键事件，explorer 会真的刷新桌面（抬起桌面壳 → 小组件闪一下被盖住）。
+// 在低级鼠标钩子里认出光标正落在「刷新」菜单项上，吞掉这次点击并改走软刷新，explorer 完全不刷新。
+static bool PointOnDesktopRefreshItem(POINT pt) {
+    HWND fg = GetForegroundWindow();
+    if (!fg) return false;
+    wchar_t cls[32] = {};
+    if (!GetClassNameW(fg, cls, 32) || wcscmp(cls, L"#32768") != 0) return false;
+    if (!DesktopContextMenuOpen()) return false;
+    DWORD_PTR res = 0;
+    if (!SendMessageTimeoutW(fg, 0x01E1 /* MN_GETHMENU */, 0, 0,
+                             SMTO_ABORTIFHUNG | SMTO_BLOCK, 40, &res) || !res)
+        return false;
+    HMENU hm = (HMENU)res;
+    const int n = GetMenuItemCount(hm);
+    if (n <= 0 || n > 80) return false;
+    for (int i = 0; i < n; ++i) {
+        wchar_t txt[64] = {};
+        if (GetMenuStringW(hm, i, txt, 63, MF_BYPOSITION) <= 0) continue;
+        if (!wcsstr(txt, L"刷新") && !wcsstr(txt, L"Refresh")) continue;
+        RECT r = {};
+        return GetMenuItemRect(fg, hm, i, &r) && PtInRect(&r, pt);
+    }
+    return false;
 }
 
 static void CALLBACK DesktopLayerEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd,
@@ -6171,6 +6200,13 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
             InterlockedIncrement(&g_wkOther);
             WakeUi();
         } else if (wp == WM_LBUTTONDOWN || wp == WM_LBUTTONDBLCLK) {
+            // 鼠标点桌面右键菜单的「刷新」：截下来改走软刷新，别让 explorer 真的刷新（否则小组件会被桌面壳盖一下）
+            if (PointOnDesktopRefreshItem(ms->pt)) {
+                InterlockedExchange(&g_softRefreshReq, 2);
+                InterlockedExchange(&g_swallowLbUpAt, (LONG)GetTickCount());
+                WakeUi();
+                return 1;
+            }
             // Win10 点击桌面/图标会先把桌面壳激活抬起：点击当下立即把小组件/导航重新压回桌面壳之上
             FastLiftDesktopLayer();
             ScheduleClickLayerLift();
@@ -6216,6 +6252,10 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
                 return 1;
             }
         } else if (wp == WM_LBUTTONUP) {
+            {
+                const DWORD t = (DWORD)InterlockedExchange(&g_swallowLbUpAt, 0);
+                if (t && (DWORD)(GetTickCount() - t) < 900) return 1;   // 配套松开也吞掉，避免落到桌面变成一次空白点击
+            }
             FastLiftDesktopLayer();         // 松手时桌面壳已激活完毕，立刻再校正一次层级
             ScheduleClickLayerLift();
             InterlockedExchange(&g_layerFixReq, 1);
@@ -6237,7 +6277,6 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
 // explorer 收到桌面「刷新」(F5 / 右键菜单 刷新(E)) 时会重排整桌图标（实测 2026-12-19 有 23 个框内图标
 // 被成批冲出去）。这里用低级键盘钩子把桌面上的 F5、桌面右键菜单里的「刷新(E)」截下来，
 // 换成我们自己的"软刷新"：重画 + 重扫桌面文件，一个图标位置都不动。
-static volatile LONG g_softRefreshReq = 0;      // 1 = 桌面 F5，2 = 桌面右键菜单 刷新(E)
 
 static bool WindowIsDesktopRoot(HWND w)
 {
@@ -6443,7 +6482,7 @@ static void Frame(float dt, bool renderFrame)
                 keybd_event(VK_ESCAPE, 0, 0, 0);
                 keybd_event(VK_ESCAPE, 0, KEYEVENTF_KEYUP, 0);
             }
-            SoftDesktopRefresh(req == 1 ? "F5" : "menu E");
+            SoftDesktopRefresh(req == 1 ? "F5" : "menu refresh");
         }
         // 桌面刷新 / 点击激活 / Explorer 重启后：守住小组件和网址导航的桌面层 z 序（不重建窗口、不动位置）
         if (InterlockedExchange(&g_layerFixReq, 0)) EnsureDesktopLayerWindows();

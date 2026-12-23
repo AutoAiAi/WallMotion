@@ -1266,16 +1266,60 @@ void ClearNote(St& s) {
 }
 
 // ---------------------------------------------------------------- 尺寸 / 缩放
+// 编辑框宿主应该插到「便签窗口正上方」：SetWindowPos 的 hwndInsertAfter 是「排在被移动窗口下面」的参照，
+// 要放在 owner 上面必须传「owner 上面紧邻的那个窗口」（没有就用 HWND_TOP）。
+// 旧代码传 owner 自身，结果宿主被插到分层便签窗口底下，整片被盖住/点不到 → 便签无法输入文字。
+HWND NoteHostInsertAfter(HWND owner, HWND self) {
+    HWND above = GetWindow(owner, GW_HWNDPREV);
+    if (above == self) return nullptr;            // 已经在正上方
+    if (above && (GetWindowLongPtrW(above, GWL_EXSTYLE) & WS_EX_TOPMOST)) above = nullptr;
+    return above ? above : HWND_TOP;
+}
+
+void ApplyNoteEditPadding(HWND e, int ew, int eh) {
+    if (!e) return;
+    RECT fr = { 10, 8, ew - 10, eh - 8 };
+    SendMessageW(e, EM_SETRECTNP, 0, (LPARAM)&fr);
+}
+
 void SyncNoteEdit(St& s) {
     if (s.id != kNote || !s.editHost || !s.hwnd) return;
     RECT rc = {};
     if (!GetWindowRect(s.hwnd, &rc)) return;
     int ex = 22, ey = 49, ew = s.w - 44, eh = s.h - 69;
     if (ew < 40 || eh < 30) return;
-    SetWindowPos(s.editHost, s.hwnd, rc.left + ex, rc.top + ey, ew, eh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    const int tx = rc.left + ex, ty = rc.top + ey;
+    RECT hr = {};
+    GetWindowRect(s.editHost, &hr);
+    const bool sameRect = (hr.left == tx && hr.top == ty &&
+                           (hr.right - hr.left) == ew && (hr.bottom - hr.top) == eh);
+    const bool zOk = (GetWindow(s.hwnd, GW_HWNDPREV) == s.editHost);
+    if (sameRect && zOk && IsWindowVisible(s.editHost)) {
+        if (s.edit) {
+            RECT er = {};
+            GetWindowRect(s.edit, &er);
+            if ((er.right - er.left) != ew || (er.bottom - er.top) != eh) {
+                MoveWindow(s.edit, 0, 0, ew, eh, TRUE);
+                ApplyNoteEditPadding(s.edit, ew, eh);
+            }
+        }
+        return;
+    }
+    UINT flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    HWND ins = HWND_TOP;
+    if (zOk) flags |= SWP_NOZORDER;              // 只在几何变化：别动 z 序，避免闪一下
+    else {
+        ins = NoteHostInsertAfter(s.hwnd, s.editHost);
+        if (!ins) { flags |= SWP_NOZORDER; ins = HWND_TOP; }
+    }
+    if (sameRect) flags |= SWP_NOSIZE;
+    SetWindowPos(s.editHost, ins, tx, ty, ew, eh, flags);
     HRGN rgn = CreateRoundRectRgn(0, 0, ew + 1, eh + 1, 16, 16);
     if (rgn) SetWindowRgn(s.editHost, rgn, TRUE);
-    if (s.edit) MoveWindow(s.edit, 0, 0, ew, eh, TRUE);
+    if (s.edit) {
+        MoveWindow(s.edit, 0, 0, ew, eh, TRUE);
+        ApplyNoteEditPadding(s.edit, ew, eh);
+    }
 }
 
 void ApplyWindowRegion(HWND h, int w, int h2) {
@@ -2164,11 +2208,24 @@ LRESULT CALLBACK EditHostProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     St& s = *sp;
     switch (msg) {
     case WM_WINDOWPOSCHANGING: {
-        // 便签编辑框始终紧贴其小组件之上，不浮到其它普通窗口上面
+        // 便签编辑框始终紧贴在便签窗口正上方：既不落到分层便签后面（否则看不见、点不到），
+        // 也不因点击激活而跳到普通应用窗口上面
         WINDOWPOS* wpz = (WINDOWPOS*)lp;
-        if (wpz && !(wpz->flags & SWP_NOZORDER) && s.hwnd) wpz->hwndInsertAfter = s.hwnd;
+        if (wpz && !(wpz->flags & SWP_NOZORDER) && s.hwnd) {
+            if (GetWindow(s.hwnd, GW_HWNDPREV) == h) {
+                wpz->flags |= SWP_NOZORDER;
+            } else {
+                HWND ins = NoteHostInsertAfter(s.hwnd, h);
+                wpz->hwndInsertAfter = ins ? ins : HWND_TOP;
+            }
+        }
         break;
     }
+    case WM_MOUSEACTIVATE:
+        return MA_ACTIVATE;
+    case WM_SETFOCUS:
+        if (s.edit) { SetFocus(s.edit); return 0; }
+        break;
     case WM_CTLCOLOREDIT: {
         HDC hdc = (HDC)wp;
         SetTextColor(hdc, RGB(32, 38, 56));
@@ -2319,6 +2376,13 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_LBUTTONDOWN: {
         int mx = GET_X_LPARAM(lp), my = GET_Y_LPARAM(lp);
+        if (s.id == kNote && my >= 40 && HitKey(s, mx, my) < 0) {
+            // 兜底：点到便签输入区（万一编辑框宿主没在最上层）时，把宿主拉回正上方并聚焦输入框
+            SyncNoteEdit(s);
+            if (s.editHost) SetForegroundWindow(s.editHost);
+            if (s.edit) SetFocus(s.edit);
+            return 0;
+        }
         if (InGrip(s, mx, my)) {
             s.resizing = true;
             s.rzStartW = s.w;
@@ -2591,8 +2655,12 @@ void EnsureLayer() {
     // 桌面刷新 / Explorer 重建 / 点击激活后，把打开着的小组件拉回「桌面壳之上、普通窗口之下」
     for (int i = 0; i < 5; ++i)
         if (g_w[i].open && g_w[i].hwnd && IsWindowVisible(g_w[i].hwnd)) PlaceDesktopLayerWindow(g_w[i].hwnd);
-    for (St* n : g_notes)
-        if (n->open && n->hwnd && IsWindowVisible(n->hwnd)) PlaceDesktopLayerWindow(n->hwnd);
+    for (St* n : g_notes) {
+        if (n->open && n->hwnd && IsWindowVisible(n->hwnd)) {
+            PlaceDesktopLayerWindow(n->hwnd);
+            SyncNoteEdit(*n);          // 便签窗口被抬回桌面层后，编辑框宿主保持贴在它正上方
+        }
+    }
 }
 
 bool IsEnabled(int id) {
