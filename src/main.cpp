@@ -1990,7 +1990,7 @@ static void StartDesktopPet()
         pet::Show();
         return;
     }
-    pet::SetEnabled(true);
+    // 手动启动只本次运行，不改写 enabled：关闭宠物后下次启动仍保持不自动打开
     if (!pet::Start()) {
         ShowMessageAsync(L"桌面宠物启动失败。", L"桌面宠物", MB_ICONINFORMATION);
     }

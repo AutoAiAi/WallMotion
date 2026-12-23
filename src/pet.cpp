@@ -1663,6 +1663,7 @@ static void HandleCommand(int cmd) {
             L"关于桌面宠物", MB_OK | MB_ICONINFORMATION);
         break;
     case CMD_EXIT:
+        WriteEnabled(false);     // 用户关闭宠物：下次启动主程序不再自动打开，需从托盘手动启动
         DestroyWindow(s.hwnd);
         break;
     }
