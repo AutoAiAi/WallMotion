@@ -667,13 +667,13 @@ void PaintWeather(Graphics& g, St& s, int w, int h) {
                cityHot ? Color(255, 42, 112, 232) : Color(190, 72, 88, 122), 0, 0, 1);
     }
 
-    // 大号温度 + 度符号
+    // 大号温度 + 度符号（与城市名保留间距，度符号放在数字右上角外侧，不压住数字）
     wchar_t tb[32];
     swprintf(tb, 32, L"%.0f", s.wd.temp);
     std::wstring tempStr = tb;
-    TextIn(g, tempStr, RectF(20, 54, 180, 62), 54.0f, Color(255, 22, 30, 52), 1, 0, 1);
-    float tw = MeasureW(g, tempStr, 54.0f, 1);
-    TextIn(g, L"°", RectF(20.0f + tw - 21.0f, 52, 40, 34), 26.0f, Color(220, 62, 78, 110), 0, 0, 0);
+    TextIn(g, tempStr, RectF(20, 60, 180, 54), 52.0f, Color(255, 22, 30, 52), 1, 0, 1);
+    float tw = MeasureW(g, tempStr, 52.0f, 1);
+    TextIn(g, L"°", RectF(20.0f + tw - 9.0f, 60, 36, 32), 26.0f, Color(220, 62, 78, 110), 0, 0, 0);
 
     // 天气状况 · 体感
     std::wstring cond = WeatherDesc(s.wd.code);

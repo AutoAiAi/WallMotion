@@ -6066,7 +6066,9 @@ static inline void WakeUi() { if (g_uiWakeEv) SetEvent(g_uiWakeEv); }
 static volatile LONG g_layerFixReq = 0;
 static volatile LONG g_clickLiftLeft = 0;   // 点击后连续校正桌面层 z 序的剩余次数（每 25ms 一次，共约 200ms）
 static void ScheduleClickLayerLift() {
-    InterlockedExchange(&g_clickLiftLeft, 8);
+    // 80 次 × 25ms ≈ 2 秒：桌面右键「刷新」后 explorer 重排/抬起桌面壳可能持续一段时间，
+    // 期间持续把小组件 / 固定网址导航压回桌面壳上方，避免刷新时闪隐藏
+    InterlockedExchange(&g_clickLiftLeft, 80);
     SetTimer(nullptr, 0x51, 25, nullptr);
 }
 
@@ -6443,7 +6445,7 @@ static void Frame(float dt, bool renderFrame)
         if (InterlockedExchange(&g_layerFixReq, 0)) EnsureDesktopLayerWindows();
         static DWORD lastLayerGuard = 0;
         const DWORD lgNow = GetTickCount();
-        if (lgNow - lastLayerGuard >= 600) {
+        if (lgNow - lastLayerGuard >= 150) {
             lastLayerGuard = lgNow;
             EnsureDesktopLayerWindows();
         }
