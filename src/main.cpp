@@ -5766,23 +5766,69 @@ static bool DesktopTypingTarget()
     if (!fg || fg == g.hwnd) return true;
     wchar_t cls[64] = {};
     GetClassNameW(fg, cls, 64);
-    if (!wcscmp(cls, L"DWFileSearchWnd")) return false;   // 搜索窗已打开，交给它正常输入
+    if (!wcscmp(cls, L"DWFileSearchWnd") || !wcscmp(cls, L"WmNoteEditHost") ||
+        !wcscmp(cls, L"Edit") || !wcscmp(cls, L"WmDesktopNav") ||
+        !wcscmp(cls, L"WmNavBrowser"))
+        return false;   // 搜索窗 / 便签编辑 / 导航搜索与内嵌浏览器：交给它们自己输入
     if (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") ||
-        !wcscmp(cls, L"DesktopPetCat")) return true;
+        !wcscmp(cls, L"DesktopPetCat") || !wcscmp(cls, L"WmDesktopWidget") ||
+        !wcscmp(cls, L"WallMotionChrome")) return true;
     return false;
 }
 
-static bool DesktopTypeToSearch(const KBDLLHOOKSTRUCT* k)
+// 桌面搜索框内联输入：前台是桌面/壁纸时，按键直接写进桌面上的搜索框胶囊
+static volatile LONG g_sbDirtySeq = 0;   // 搜索框输入/状态变化序号（唤醒重绘）
+static bool SearchBoxKeyProc(WPARAM wp, LPARAM lp)
 {
+    if (wp != WM_KEYDOWN && wp != WM_SYSKEYDOWN) return false;
+    const KBDLLHOOKSTRUCT* k = (const KBDLLHOOKSTRUCT*)lp;
+    const bool focused = g.icons.SearchBoxFocused();
+    if (!focused && !DesktopTypingTarget()) return false;
+    const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool alt  = (GetKeyState(VK_MENU) & 0x8000) != 0;
+
+    if (k->vkCode == VK_ESCAPE) {
+        if (focused) { g.icons.SetSearchBoxFocus(false); return true; }
+        return false;
+    }
+    if (focused && k->vkCode == VK_BACK) { g.icons.SearchBoxBackspace(); return true; }
+    if (focused && k->vkCode == VK_RETURN) {
+        const std::wstring q = g.icons.SearchBoxTakeQuery();
+        dwsearch::OpenWindow(g.inst, q.empty() ? nullptr : q.c_str());
+        return true;
+    }
+    if (focused && ctrl && k->vkCode == 'V') {
+        if (OpenClipboard(g.hwnd)) {
+            HANDLE h = GetClipboardData(CF_UNICODETEXT);
+            if (h) {
+                const wchar_t* txt = (const wchar_t*)GlobalLock(h);
+                if (txt) { g.icons.SearchBoxPaste(txt); GlobalUnlock(h); }
+            }
+            CloseClipboard();
+        }
+        return true;
+    }
+    if (ctrl || alt) return false;
+    if (k->vkCode == VK_SHIFT || k->vkCode == VK_LSHIFT || k->vkCode == VK_RSHIFT ||
+        k->vkCode == VK_MENU || k->vkCode == VK_LMENU || k->vkCode == VK_RMENU ||
+        k->vkCode == VK_LWIN || k->vkCode == VK_RWIN || k->vkCode == VK_CAPITAL ||
+        k->vkCode == VK_NUMLOCK || k->vkCode == VK_SCROLL)
+        return false;
+    if (k->vkCode == VK_SPACE) {
+        if (!focused) return false;          // 空白桌面按空格不唤起搜索
+        g.icons.SearchBoxType(L' ');
+        return true;
+    }
     BYTE ks[256] = {};
     GetKeyboardState(ks);
     wchar_t buf[8] = {};
     const int n = ToUnicodeEx(k->vkCode, k->scanCode, ks, buf, 8, 0x4, GetKeyboardLayout(0));
-    std::wstring init;
+    std::wstring s;
     for (int i = 0; i < n && i < 8; ++i)
-        if (buf[i] >= 0x20 && buf[i] != 0x7F) init.push_back(buf[i]);
-    if (init.empty()) return false;
-    dwsearch::OpenWindow(g.inst, init.c_str());
+        if (buf[i] >= 0x20 && buf[i] != 0x7F) s.push_back(buf[i]);
+    if (s.empty()) return focused;           // 编辑中吞掉方向键等非字符键，避免触发桌面选择
+    if (!focused) g.icons.SetSearchBoxFocus(true);
+    for (wchar_t ch : s) g.icons.SearchBoxType(ch);
     return true;
 }
 
@@ -5790,10 +5836,7 @@ static LRESULT CALLBACK LaunchpadKeyProc(int code, WPARAM wp, LPARAM lp)
 {
     if (code == HC_ACTION && !g.icons.LaunchpadOpen() && g.icons.SearchBoxOn() &&
         (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN)) {
-        const KBDLLHOOKSTRUCT* k = (const KBDLLHOOKSTRUCT*)lp;
-        const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-        const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
-        if (!ctrl && !alt && DesktopTypingTarget() && DesktopTypeToSearch(k)) return 1;
+        if (SearchBoxKeyProc(wp, lp)) { InterlockedIncrement(&g_sbDirtySeq); return 1; }
     }
     if (code == HC_ACTION && g.icons.LaunchpadOpen()) {
         const KBDLLHOOKSTRUCT* k = (const KBDLLHOOKSTRUCT*)lp;
@@ -6380,6 +6423,20 @@ static void Frame(float dt, bool renderFrame)
     }
     HandleHotkeys();
     SyncLaunchpadHook();
+    {   // 搜索框编辑中：点了别处（任何窗口）或切走前台就退出编辑
+        static HWND s_sbFocusFg = nullptr;
+        if (g.icons.SearchBoxFocused()) {
+            HWND fg = GetForegroundWindow();
+            if (!s_sbFocusFg) s_sbFocusFg = fg;
+            else if (fg != s_sbFocusFg) {
+                if (!DesktopTypingTarget()) {
+                    g.icons.SetSearchBoxFocus(false);
+                    InterlockedIncrement(&g_sbDirtySeq);
+                }
+                s_sbFocusFg = fg;
+            }
+        } else s_sbFocusFg = nullptr;
+    }
     if (!g.running) return;
 
     // 调试：--shot-bar 运行 2 秒后把菜单栏画面存成 build\bar_shot.bmp 再退出
@@ -6531,6 +6588,12 @@ static void Frame(float dt, bool renderFrame)
             g.mouseClicked = true;
             g.mousePrev = true;
         }
+        // 点到搜索框外面（包括别的窗口）：退出搜索框编辑并清空
+        if (g.icons.SearchBoxFocused() && g.icons.SearchBoxOn() &&
+            !g.icons.SearchBoxHitTest((float)g.hookPress.x, (float)g.hookPress.y)) {
+            g.icons.SetSearchBoxFocus(false);
+            InterlockedIncrement(&g_sbDirtySeq);
+        }
     }
 
     // ---- 壁纸选择器：展开时独占输入；最小化成浮条后只拦浮条上的点击，桌面照常交互
@@ -6588,6 +6651,8 @@ static void Frame(float dt, bool renderFrame)
             g.fenceIdx = -1;
             g.fenceMode = 0;
             g.ctrlClickDeselect = -1;
+            if (g.icons.SearchBoxFocused() && !g.icons.SearchBoxHitTest(px, py))
+                g.icons.SetSearchBoxFocus(false);   // 点到搜索框外面：退出编辑并清空
 
 
             if (g.icons.DockArea(px, py)) {
@@ -6739,7 +6804,7 @@ static void Frame(float dt, bool renderFrame)
             if (!g.mouseDown) {
                 const int moved = abs(g.mousePos.x - g.pressPos.x) + abs(g.mousePos.y - g.pressPos.y);
                 g.icons.EndSearchBoxDrag(moved >= 5);
-                if (moved < 5) dwsearch::OpenWindow(g.inst, nullptr);
+                if (moved < 5) g.icons.SetSearchBoxFocus(true);   // 轻点：聚焦搜索框，直接在框里输入文字
             }
         }
 
@@ -8828,8 +8893,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         const double nowMs = PerfNowMs();
         bool sceneAnimated = false;
         const bool sceneDue = SceneDueNow(nowMs, sceneAnimated);
+        static LONG s_seenSbSeq = 0;
+        const LONG sbSeqNow = InterlockedCompareExchange(&g_sbDirtySeq, 0, 0);
+        const bool sbChanged = sbSeqNow != s_seenSbSeq;
+        if (sbChanged) s_seenSbSeq = sbSeqNow;
         const bool uiBusy = g.dragIdx >= 0 || g.fenceIdx >= 0 || g.icons.MarqueeActive() ||
                             g.icons.LaunchpadOpen() || wpgal::IsOpen() || wpgal::IsMinimized() ||
+                            g.icons.SearchBoxFocused() || sbChanged ||
                             g.icons.Pending() || g.mouseDown || g_lbDown != 0 || g.time < 4.0f;
         const bool uiActive = uiBusy || (cursorActive && g.overWallpaper);
         const bool needRender = sceneDue || uiActive || wokeInput || hadMsg;

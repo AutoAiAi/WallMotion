@@ -1194,6 +1194,10 @@ bool DesktopIcons::RefreshBegin(ID3D11Device* dev, int screenW, int screenH)
         m_sbText.Build(dev, L"搜索本地文件或云文件", 15, 260, 0, 0.88f, 0.93f, 1.0f, false, false);
     if (dev && !m_sbHint.srv)
         m_sbHint.Build(dev, L"Ctrl+Alt+F", 12, 120, 0, 0.62f, 0.72f, 0.86f, false, false);
+    m_sbQuery.clear();
+    m_sbQueryText.Release();
+    m_sbFocused = false;
+    m_sbQueryDirty = true;
     m_lpTextDirty = true;
 
     m_newAuto.clear();
@@ -1381,6 +1385,10 @@ void DesktopIcons::Release()
     m_lpEmpty.Release();
     m_sbText.Release();
     m_sbHint.Release();
+    m_sbQueryText.Release();
+    m_sbQuery.clear();
+    m_sbFocused = false;
+    m_sbQueryDirty = false;
     m_roll = -1;
     m_lpView.clear();
     m_lpQuery.clear();
@@ -5918,6 +5926,55 @@ void DesktopIcons::NudgeSearchBoxSize(float dw, float dh)
     SaveMap();
 }
 
+void DesktopIcons::SetSearchBoxFocus(bool on)
+{
+    if (on) {
+        if (!m_sbFocused) m_sbQueryDirty = true;
+        m_sbFocused = true;
+    } else {
+        if (m_sbFocused || !m_sbQuery.empty()) {
+            m_sbQuery.clear();
+            m_sbQueryDirty = true;
+        }
+        m_sbFocused = false;
+    }
+}
+
+void DesktopIcons::SearchBoxType(wchar_t ch)
+{
+    if (!m_searchBox || ch < 0x20 || ch == 0x7F) return;
+    if (m_sbQuery.size() >= 80) return;
+    m_sbFocused = true;
+    m_sbQuery.push_back(ch);
+    m_sbQueryDirty = true;
+}
+
+void DesktopIcons::SearchBoxBackspace()
+{
+    if (m_sbQuery.empty()) return;
+    m_sbQuery.pop_back();
+    if (m_sbQuery.size() >= 2 && m_sbQuery[m_sbQuery.size() - 2] >= 0xD800 &&
+        m_sbQuery[m_sbQuery.size() - 2] <= 0xDBFF)
+        m_sbQuery.pop_back();                       // emoji 代理对一起删
+    m_sbQueryDirty = true;
+}
+
+void DesktopIcons::SearchBoxPaste(const wchar_t* txt)
+{
+    if (!txt) return;
+    for (const wchar_t* p = txt; *p && *p != L'\r' && *p != L'\n'; ++p)
+        if (*p >= 0x20 && *p != 0x7F) SearchBoxType(*p);
+}
+
+std::wstring DesktopIcons::SearchBoxTakeQuery()
+{
+    std::wstring q = m_sbQuery;
+    m_sbQuery.clear();
+    m_sbQueryDirty = true;
+    m_sbFocused = false;
+    return q;
+}
+
 void DesktopIcons::DrawSearchBox(Renderer& r, int screenW, int screenH)
 {
     const float x = SearchBoxX(screenW), y = SearchBoxY(screenH);
@@ -5926,23 +5983,32 @@ void DesktopIcons::DrawSearchBox(Renderer& r, int screenW, int screenH)
     POINT mp = {};
     GetCursorPos(&mp);
     const float mx = (float)mp.x, my = (float)mp.y;
-    const bool hot = m_sbDrag || m_sbResize || (mx >= x && mx <= x + w && my >= y && my <= y + h);
+    const bool hot = m_sbDrag || m_sbResize || m_sbFocused ||
+                     (mx >= x && mx <= x + w && my >= y && my <= y + h);
 
     // 腾讯桌面整理(DeskGo) 风格：1px 细边圆角矩形、内部透明（无胶囊填充、无投影、无顶部高光）；
-    // 放大镜 + 占位文字作为一组水平居中，不显示快捷键提示。
+    // 放大镜 + 占位文字作为一组水平居中；进入编辑后改为左对齐显示输入内容与光标。
     const float rad = std::max(6.0f, std::min(10.0f, h * 0.28f));
+    const float fill = m_sbFocused ? 0.10f : (hot ? 0.05f : 0.0f);
     r.DrawRoundRect(x, y, w, h, rad,
-                    1.0f, 1.0f, 1.0f, hot ? 0.05f : 0.0f,
-                    1.0f, 1.0f, 1.0f, hot ? 0.05f : 0.0f,
-                    1.0f, 0.82f, 0.88f, 0.98f, hot ? 0.36f : 0.20f);
+                    1.0f, 1.0f, 1.0f, fill,
+                    1.0f, 1.0f, 1.0f, fill,
+                    1.0f, 0.82f, 0.88f, 0.98f, m_sbFocused ? 0.72f : (hot ? 0.36f : 0.20f));
 
-    // 放大镜图标（16px 视觉尺寸）+ 文字整体居中
+    // 放大镜图标（16px 视觉尺寸）+ 文字布局
     const float iconW = 20.0f, gap = 8.0f;
-    const float tw = m_sbText.srv ? (float)m_sbText.w : 0.0f;
-    const float total = iconW + (tw > 0.0f ? gap + tw : 0.0f);
-    const float sx = x + (w - total) * 0.5f;
+    const bool editing = m_sbFocused || !m_sbQuery.empty();
+    float iconX = 0.0f;
+    if (editing) {
+        iconX = x + 16.0f;
+    } else {
+        const float tw = m_sbText.srv ? (float)m_sbText.w : 0.0f;
+        const float total = iconW + (tw > 0.0f ? gap + tw : 0.0f);
+        iconX = x + (w - total) * 0.5f;
+    }
+    const float textX = iconX + iconW + gap;
     const float cy = y + h * 0.5f;
-    const float gx = sx + 2.0f, gy = cy - 2.0f;      // 镜片圆心
+    const float gx = iconX + 2.0f, gy = cy - 2.0f;      // 镜片圆心
     r.DrawRoundRect(gx - 6.0f, gy - 6.5f, 12.0f, 12.0f, 6.0f,
                     0.86f, 0.92f, 1.0f, 0.0f,
                     0.86f, 0.92f, 1.0f, 0.0f,
@@ -5953,13 +6019,37 @@ void DesktopIcons::DrawSearchBox(Renderer& r, int screenW, int screenH)
                         0.86f, 0.92f, 1.0f, hot ? 0.98f : 0.86f);
     }
 
-    if (m_sbText.srv) {
+    if (editing) {
+        float tx = textX;
+        if (m_sbQuery.empty()) {
+            if (m_sbText.srv) {
+                const float ty = y + (h - (float)m_sbText.h) * 0.5f;
+                r.DrawText(m_sbText, tx, ty, 0.48f);
+            }
+        } else {
+            if (m_sbQueryDirty && r.Ready()) {
+                m_sbQueryText.Release();
+                const int maxW = std::max(40, (int)(w - (textX - x) - 14.0f));
+                m_sbQueryText.Build(r.Device(), m_sbQuery.c_str(), 15, maxW, 0,
+                                    1.0f, 1.0f, 1.0f, false, false);
+                m_sbQueryDirty = false;
+            }
+            if (m_sbQueryText.srv) {
+                const float ty = y + (h - (float)m_sbQueryText.h) * 0.5f;
+                r.DrawText(m_sbQueryText, tx, ty, 0.98f);
+                tx += (float)m_sbQueryText.w + 2.0f;
+            }
+        }
+        if (m_sbFocused && (GetTickCount() / 500) % 2 == 0)        // 闪烁输入光标
+            r.DrawRect(tx, y + 9.0f, 1.5f, h - 18.0f, 1.0f, 1.0f, 1.0f, 0.95f);
+    } else if (m_sbText.srv) {
         const float ty = y + (h - (float)m_sbText.h) * 0.5f;
-        r.DrawText(m_sbText, sx + iconW + gap, ty, hot ? 0.95f : 0.90f);
+        r.DrawText(m_sbText, textX, ty, hot ? 0.95f : 0.90f);
     }
 
     // 右下角缩放角标（悬停或缩放时显示三条小斜点，提示可拖拽改大小）
-    if (hot || m_sbResize) {
+    const bool hover = (mx >= x && mx <= x + w && my >= y && my <= y + h);
+    if (hover || m_sbResize) {
         for (int k = 0; k < 3; ++k) {
             const float s = 2.0f;
             r.DrawRoundRect(x + w - 13.0f + k * 3.2f, y + h - 6.0f - k * 3.2f, s, s, 1.0f,

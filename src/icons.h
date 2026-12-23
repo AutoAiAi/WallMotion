@@ -295,6 +295,13 @@ public:
     void MoveSearchBoxResize(float px, float py);
     void EndSearchBoxResize(bool commit);
     void NudgeSearchBoxSize(float dw, float dh);    // 菜单：搜索框放大 / 缩小
+    // 搜索框内联输入：直接在桌面上的搜索框里打字（不走独立弹窗）
+    bool SearchBoxFocused() const { return m_sbFocused; }
+    void SetSearchBoxFocus(bool on);                // 聚焦 / 失焦（失焦清空已输入文字）
+    void SearchBoxType(wchar_t ch);
+    void SearchBoxBackspace();
+    void SearchBoxPaste(const wchar_t* txt);
+    std::wstring SearchBoxTakeQuery();              // 回车提交：取走文字并退出编辑
     void Relayout();                                // 工作区变化后重新排布图标
     void OpenLaunchpad();
     void CloseLaunchpad();
@@ -446,6 +453,10 @@ private:
     TextLayer m_lpEmpty;       // 无匹配提示
     TextLayer m_sbText;        // 桌面搜索框占位文字
     TextLayer m_sbHint;        // 桌面搜索框快捷键提示
+    TextLayer m_sbQueryText;   // 桌面搜索框内联输入的文字
+    std::wstring m_sbQuery;    // 搜索框里当前输入的内容
+    bool  m_sbFocused = false; // 搜索框是否处于编辑状态
+    bool  m_sbQueryDirty = false;
     void  RebuildLaunchpadView();
     float SearchBoxX(int screenW) const;
     float SearchBoxY(int screenH) const;
