@@ -1128,9 +1128,10 @@ bool DesktopIcons::RefreshBegin(ID3D11Device* dev, int screenW, int screenH)
                     CoTaskMemFree(pidl);
                     continue;                       // 重复项，跳过
                 }
-                if (m_native && !m_ghostNames.empty()) {
+                if (m_native && !m_ghostNames.empty() && !onRealDesktop(np)) {
                     // 已确认 explorer 桌面不显示的 Shell 项（网络 / 用户文件夹等）：
                     // 刷新时别再补回模型，否则会作为「新图标」反复追加占位，散放布局又出现空洞。
+                    // 只对系统命名空间项生效：桌面目录里的真实文件即使同名也绝不能被当成幽灵跳过。
                     std::wstring low = nn;
                     for (wchar_t& c : low) c = (wchar_t)towlower(c);
                     if (m_ghostNames.count(low)) { CoTaskMemFree(pidl); continue; }
@@ -1200,6 +1201,7 @@ bool DesktopIcons::RefreshBegin(ID3D11Device* dev, int screenW, int screenH)
     m_sbQueryDirty = true;
     m_lpTextDirty = true;
 
+    std::vector<std::wstring> carryNew = m_newAuto;   // 还没在真桌面摆好的新图标：刷新期间继续保留待摆放标记
     m_newAuto.clear();
     int freshNew = 0;
     if (firstRun) {
@@ -1230,12 +1232,19 @@ bool DesktopIcons::RefreshBegin(ID3D11Device* dev, int screenW, int screenH)
         LayoutFences();
         m_appendNewLayout = false;
         if (m_style == 1) ArrangeMacAll();     // macOS 风格仍按右侧成列重排（该风格没有单独位置存储）
+        // 上一次刷新发现、但主线程还没在真桌面摆到位的新图标：只要还在模型里就继续保留待摆放队列
+        for (const auto& nm : carryNew) {
+            bool present = false, dup = false;
+            for (const auto& it : m_items) if (it.name == nm && it.group < 0) { present = true; break; }
+            for (const auto& q : m_newAuto) if (q == nm) { dup = true; break; }
+            if (present && !dup) m_newAuto.push_back(nm);
+        }
         if (freshNew > 0) {
-            SaveMap();                         // 记下新图标位置（@new），下次同步/重启不重复挪动
             char b[96];
             sprintf(b, "desktop: %d new item(s) appended at end, no relayout", freshNew);
             Dbg(b);
         }
+        SaveMap();   // 新图标 / 被删除或改名的图标都同步写回 icons.ini，避免配置里残留过期项
     }
     m_deskSig = CalcDeskSig();
     return !m_items.empty();
@@ -2531,16 +2540,23 @@ bool DesktopIcons::PruneGhostLoose(const std::vector<std::wstring>& liveNames)
         for (const auto& s : liveNames) if (s == n) return true;
         return false;
     };
+    // 新文件刚出现在 Shell 枚举、但 Explorer 列表视图还没刷新时，也会短暂「不在 liveNames」里；
+    // 只要文件仍在磁盘上就绝不能判成幽灵，否则新建文件会被跳过/不再参与自动摆放。
+    auto ghost = [&](const DeskIcon& it) {
+        if (it.group >= 0 || it.portal || alive(it.name)) return false;
+        if (GetFileAttributesW(it.path.c_str()) != INVALID_FILE_ATTRIBUTES) return false;
+        return true;
+    };
     const size_t before = m_items.size();
     for (const auto& it : m_items) {
-        if (it.group < 0 && !it.portal && !alive(it.name)) {
+        if (ghost(it) && IsNamespacePath(it.path)) {
             std::wstring low = it.name;
             for (wchar_t& c : low) c = (wchar_t)towlower(c);
             m_ghostNames.insert(low);
         }
     }
     m_items.erase(std::remove_if(m_items.begin(), m_items.end(), [&](const DeskIcon& it) {
-        return it.group < 0 && !it.portal && !alive(it.name);
+        return ghost(it);
     }), m_items.end());
     const int removed = (int)(before - m_items.size());
     if (removed <= 0) return false;

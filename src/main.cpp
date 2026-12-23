@@ -6013,6 +6013,7 @@ static void SaveWindowShot(const std::wstring& path)
 
 // 全局滚轮监听（桌面图标覆盖层是点击穿透窗口，收不到 WM_MOUSEWHEEL，只能挂低级鼠标钩子）
 static volatile LONG g_wheelAccum = 0;
+static volatile LONG g_deskWatchDirty = 0;     // 桌面目录变化通知：后台线程置 1，主循环消费后清零
 static volatile LONG g_hookClicks = 0;
 static volatile LONG g_hookClickX = 0, g_hookClickY = 0;
 static volatile LONG g_hookDownTick = 0;   // 钩子收到按下时的系统 tick（ms->time），用于双击判定与统计
@@ -6594,49 +6595,52 @@ static void Frame(float dt, bool renderFrame)
             g.icons.WheelAt((float)g.mousePos.x, (float)g.mousePos.y, (int)wd);
         }
     }
-    // 桌面文件变化同步：每 2 秒比对一次桌面文件夹签名，有新文件/删除就自动重扫
+    // 桌面文件变化同步：目录变化事件即时触发（约 70ms 防抖），另以 400ms 周期兜底轮询门户目录等
     {
-        static float s_syncT = 0.0f;
-        s_syncT += dt;
-        if (s_syncT > 2.0f) {
-            s_syncT = 0.0f;
-            if (!g.icons.DockDragActive() && !g.icons.MarqueeActive()) g.icons.SyncCheck();
+        static DWORD s_lastDeskSync = 0, s_deskDirtyAt = 0;
+        const DWORD nowD = GetTickCount();
+        if (InterlockedExchange(&g_deskWatchDirty, 0)) s_deskDirtyAt = nowD;
+        const bool dirtyReady = s_deskDirtyAt && (nowD - s_deskDirtyAt >= 70);
+        const bool pollDue = (nowD - s_lastDeskSync >= 400);
+        if ((dirtyReady || pollDue) && !g.icons.DockDragActive() && !g.icons.MarqueeActive()) {
+            s_lastDeskSync = nowD;
+            s_deskDirtyAt = 0;
+            g.icons.SyncCheck();
         }
     }
     // 新文件同步（真桌面模式）：新出现的文件/图标在模型里已追加到桌面图标最后一个位置，
-    // 这里把真图标摆到该位置并写回 icons.ini（不动其它已有图标）。
+    // 这里等 Explorer 列表视图里也出现该图标后立刻把它摆到目标位置并写回 icons.ini（不动其它已有图标）。
     if (g.cfg.nativeDesk && g.icons.Style() == 0 && g.icons.NewAutoCount() > 0 && g.time > 5.0f &&
         !g.icons.LaunchpadOpen() && !g.icons.IconsHidden() && g.fenceIdx < 0 && !g.mouseDown &&
         !(g_lbDown && g_lbDrag)) {
-        // 最多重试 3 次（每次间隔 ≥700ms）：摆不到位就放弃自动落位，
-        // 交还给归属同步按单个拖动处理成散放——绝不能每帧重试导致图标无限重排（实测 2026-12-19 卡死循环）。
-        static int s_autoTries = 0;
-        static DWORD s_autoLast = 0;
+        static DWORD s_waitStart = 0, s_lastTry = 0;
         const DWORD nowA = GetTickCount();
-        if (s_autoTries > 0 && nowA - s_autoLast > 6000) s_autoTries = 0;
-        if (s_autoTries == 0 || nowA - s_autoLast >= 700) {
-            s_autoLast = nowA;
-            ++s_autoTries;
-            if (s_autoTries == 1) {
-                for (int i = 0; i < g.icons.NewAutoCount(); ++i) {
+        if (!s_waitStart) s_waitStart = nowA;
+        if (nowA - s_waitStart > 8000) {
+            LogA("native auto-file: waiting listview timeout, continue with desktop sync");
+            g.icons.ClearNewAuto();
+            s_waitStart = 0; s_lastTry = 0;
+        } else if (nowA - s_lastTry >= 90) {
+            // 先确认真桌面列表视图已经出现全部新图标，避免在 Explorer 还没画出来时空跑并误判
+            std::vector<std::wstring> lvNames; std::vector<POINT> lvPts;
+            const bool lvOk = LvReadItems(lvNames, &lvPts) && !lvNames.empty();
+            bool allThere = lvOk;
+            if (lvOk) {
+                for (int i = 0; i < g.icons.NewAutoCount() && allThere; ++i) {
                     const std::wstring nm = g.icons.NewAutoName(i);
-                    int idx = -1;
-                    for (int k = 0; k < g.icons.Count(); ++k)
-                        if (g.icons.ItemName(k) == nm) { idx = k; break; }
-                    char un[512] = {}, b[768] = {};
-                    WideCharToMultiByte(CP_UTF8, 0, nm.c_str(), -1, un, sizeof(un), nullptr, nullptr);
-                    sprintf(b, "native new item: '%s' -> appended at end (group %d)", un, idx >= 0 ? g.icons.ItemGroup(idx) : -1);
-                    LogA(b);
+                    bool found = false;
+                    for (const auto& n : lvNames) if (n == nm) { found = true; break; }
+                    if (!found) allThere = false;
                 }
             }
-            if (TidyRealDesktopIcons()) {
-                g.icons.SaveMap();
-                g.icons.ClearNewAuto();
-                s_autoTries = 0;
-            } else if (s_autoTries >= 3) {
-                LogA("native auto-file: tidy not converged x3, give up (leave to desktop sync)");
-                g.icons.ClearNewAuto();
-                s_autoTries = 0;
+            if (allThere) {
+                s_lastTry = nowA;
+                if (TidyRealDesktopIcons()) {
+                    g.icons.SaveMap();
+                    g.icons.ClearNewAuto();
+                    LogA("native new item placed at end");
+                    s_waitStart = 0; s_lastTry = 0;
+                }
             }
         }
     }
@@ -7421,6 +7425,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_HOTKEY:
         if (wp == 2) dwsearch::OpenWindow(g.inst, nullptr);
         else if (wp == 3) TogglePeek(!g_peek);
+        else if (wp == 4) widgets::TriggerScreenshot();
         return 0;
     case WM_DROPFILES: {
         // 文件拖到桌面：拖到图标上 = 用该图标程序打开（原版 Win 行为）；拖到整理框里 = 归进这个框；
@@ -8561,6 +8566,39 @@ static bool MoveOneIconForTest()
     return done;
 }
 
+static HANDLE g_deskWatchStop = nullptr;
+
+// 桌面 / 公共桌面目录变化监听：新建、删除、改名、文件大小/修改时间变化都会立刻唤醒主循环，
+// 桌面图标和「新文件追加到末尾」不再等 2 秒轮询，基本在 Explorer 出现新图标后的下一帧就跟上。
+static DWORD WINAPI DeskWatchThread(LPVOID) {
+    PWSTR p = nullptr;
+    std::wstring dirs[2];
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &p)) && p) { dirs[0] = p; CoTaskMemFree(p); }
+    p = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_PublicDesktop, 0, nullptr, &p)) && p) { dirs[1] = p; CoTaskMemFree(p); }
+    HANDLE hs[2] = { INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE };
+    const DWORD filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
+                         FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_CREATION;
+    for (int i = 0; i < 2; ++i) {
+        if (!dirs[i].empty())
+            hs[i] = FindFirstChangeNotificationW(dirs[i].c_str(), FALSE, filter);
+    }
+    for (;;) {
+        HANDLE wait[3] = {}; int hi[3] = {}; int n = 0;
+        for (int i = 0; i < 2; ++i) if (hs[i] != INVALID_HANDLE_VALUE) { wait[n] = hs[i]; hi[n] = i; ++n; }
+        if (g_deskWatchStop) { wait[n] = g_deskWatchStop; hi[n] = -1; ++n; }
+        if (n <= (g_deskWatchStop ? 1 : 0)) { Sleep(300); continue; }
+        const DWORD w = WaitForMultipleObjects((DWORD)n, wait, FALSE, 800);
+        if (w == WAIT_TIMEOUT || w == WAIT_FAILED) continue;
+        if (w >= (DWORD)n) continue;
+        if (hi[w] < 0) break;                       // 退出信号
+        InterlockedExchange(&g_deskWatchDirty, 1);
+        FindNextChangeNotification(hs[hi[w]]);
+    }
+    for (int i = 0; i < 2; ++i) if (hs[i] != INVALID_HANDLE_VALUE) FindCloseChangeNotification(hs[i]);
+    return 0;
+}
+
 static DWORD WINAPI SortWatchThread(LPVOID){
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     for (;;) {
@@ -8726,6 +8764,12 @@ static void RecoverWindow()
     SyncTrayIconWithMacBar();// explorer 重启后通知区图标要重新加回
     RegisterHotKey(g.hwnd, 2, MOD_CONTROL | MOD_ALT, 'F');   // 热键绑在窗口上，换窗口要重注册
     RegisterHotKey(g.hwnd, 3, MOD_CONTROL | MOD_ALT, VK_SPACE);   // Ctrl+Alt+Space 速览栅栏
+    if (!RegisterHotKey(g.hwnd, 4, MOD_ALT, 'A')) {          // Alt+A 微信风格区域截图
+        if (RegisterHotKey(g.hwnd, 4, MOD_CONTROL | MOD_ALT, 'A')) {
+            LogA("shot hotkey: Alt+A occupied, fallback Ctrl+Alt+A");
+            widgets::SetShotHotkey(L"Ctrl+Alt+A");
+        } else LogA("shot hotkey: register FAILED");
+    }
 
     // 桌面被重建（explorer 重启）后，新 explorer 把图标放回它自己的默认位置，
     // 「自动排列」也可能从注册表恢复成开。新的桌面视图（SysListView32）要等一两秒才建好，
@@ -8959,6 +9003,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     LogA("tray ok");
     if (!g_uiWakeEv) g_uiWakeEv = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     { HANDLE st = CreateThread(nullptr, 0, SortWatchThread, nullptr, 0, nullptr); if (st) CloseHandle(st); }
+    g_deskWatchStop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    { HANDLE dw = CreateThread(nullptr, 0, DeskWatchThread, nullptr, 0, nullptr); if (dw) CloseHandle(dw); }
     { HANDLE mh = CreateThread(nullptr, 0, MouseHookThread, nullptr, 0, nullptr); if (mh) CloseHandle(mh); }
     macbar::Init(inst, OnMacBarClick);
     if (g.shotBar) { macbar::SetVisible(true); g.icons.SetStyle(1); }
@@ -8967,6 +9013,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     if (macbar::Visible()) g.icons.Relayout();   // 菜单栏保留工作区后重排，避免顶部图标被压住
     RegisterHotKey(g.hwnd, 2, MOD_CONTROL | MOD_ALT, 'F');   // Ctrl+Alt+F 本地搜索
     RegisterHotKey(g.hwnd, 3, MOD_CONTROL | MOD_ALT, VK_SPACE);   // Ctrl+Alt+Space 速览栅栏
+    if (!RegisterHotKey(g.hwnd, 4, MOD_ALT, 'A')) {          // Alt+A 微信风格区域截图
+        if (RegisterHotKey(g.hwnd, 4, MOD_CONTROL | MOD_ALT, 'A')) {
+            LogA("shot hotkey: Alt+A occupied, fallback Ctrl+Alt+A");
+            widgets::SetShotHotkey(L"Ctrl+Alt+A");
+        } else LogA("shot hotkey: register FAILED");
+    }
     dwsearch::EnsureIndex();                                 // 开机就在后台把索引备好（有缓存则秒开）
     // 内置桌面宠物：随主程序一起启动；在「桌面宠物 ▸ 退出桌面宠物」关掉后，下次启动不再自动带出
     if (pet::Enabled()) LogA(pet::Start() ? "pet ok" : "pet start FAILED");

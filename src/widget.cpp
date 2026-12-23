@@ -39,6 +39,7 @@ const int kNoteEditId = 101;
 const float kRadius = 8.0f;  // 与 Win11 DWM 圆角一致，避免亚克力底在四角露出方角
 const int kBaseW = 300;      // 所有小组件的基准宽度（缩放时按 w/300 等比缩放绘制）
 const float kPi = 3.14159265f;
+std::wstring g_shotHotkeyLabel = L"Alt+A";   // 实际注册成功的截图快捷键（Alt+A 被占用时由主程序改为 Ctrl+Alt+A）
 
 struct WeatherData {
     bool ok = false;
@@ -1105,7 +1106,7 @@ void PaintShot(Graphics& g, St& s, int w, int h) {
         g.DrawLine(&pen, ix + 7.0f, iy - 4.0f, ix - 8.0f, iy + 4.0f);
         TextIn(g, L"区域截图", RectF(bx + 58.0f, by + 9.0f, bw - 70.0f, 24.0f), 16.0f,
                Color(255, 255, 255, 255), 1, 0, 0);
-        TextIn(g, L"拖动框选，Esc 取消", RectF(bx + 58.0f, by + 33.0f, bw - 70.0f, 18.0f), 11.5f,
+        TextIn(g, g_shotHotkeyLabel + L" 快捷截图，拖动框选后标注", RectF(bx + 58.0f, by + 33.0f, bw - 70.0f, 18.0f), 11.5f,
                Color(220, 255, 255, 255), 0, 0, 0);
     }
 
@@ -1664,11 +1665,32 @@ void ShowCityMenu(St& s) {
 HBITMAP g_shotBmp = nullptr;
 void* g_shotBits = nullptr;
 int g_shotW = 0, g_shotH = 0, g_shotVx = 0, g_shotVy = 0;
+enum ShotTool { ST_SELECT = 0, ST_RECT, ST_ELLIPSE, ST_ARROW, ST_PEN, ST_MOSAIC, ST_TEXT };
+struct ShotAnno {
+    int type = ST_RECT;
+    RECT r = { 0, 0, 0, 0 };
+    POINT a = { 0, 0 }, b = { 0, 0 };
+    std::vector<POINT> pts;
+    std::wstring text;
+};
 struct ShotSelState {
     HWND hwnd = nullptr;
-    bool dragging = false;
-    POINT p0 = {0, 0}, p1 = {0, 0};
+    bool dragging = false;          // 正在拖拽框选新区域
+    bool hasSel = false;
+    POINT p0 = { 0, 0 }, p1 = { 0, 0 };
     bool done = false;
+    int tool = ST_SELECT;
+    bool drawing = false;
+    POINT d0 = { 0, 0 }, d1 = { 0, 0 };
+    std::vector<POINT> penPts;
+    bool textActive = false;
+    POINT textPos = { 0, 0 };
+    std::wstring textBuf;
+    std::vector<ShotAnno> annos;
+    int hoverBtn = -1;
+    int pressedBtn = -1;
+    std::wstring toast;
+    DWORD toastUntil = 0;
 } g_shotSel;
 
 bool CaptureVirtualScreen() {
@@ -1728,6 +1750,267 @@ void DimScreenRect(HDC dc, int x, int y, int w, int h) {
     AlphaBlend(dc, x, y, w, h, oneDC, 0, 0, 1, 1, bf);
 }
 
+HBITMAP CropShot(int x, int y, int w, int h);
+void DeliverShot(St* s, HBITMAP bmp, int w, int h);
+HBITMAP BuildShotResult();
+
+const int kShotToolCount = 10;   // 0矩形 1椭圆 2箭头 3画笔 4马赛克 5文字 6撤销 7保存 8取消 9完成
+struct ShotBarLayout { RECT bar = { 0, 0, 0, 0 }; RECT btn[kShotToolCount]; };
+
+ShotBarLayout CalcShotBar(int W, int H, int x0, int y0, int x1, int y1) {
+    ShotBarLayout L;
+    const int bw = 34, bh = 42, gap = 2, pad = 8, barH = 46;
+    const int barW = pad * 2 + kShotToolCount * bw + (kShotToolCount - 1) * gap;
+    int bx = (x0 + x1) / 2 - barW / 2;
+    bx = max(4, min(bx, W - barW - 4));
+    int by = y1 + 10;
+    if (by + barH > H - 6) by = y0 - barH - 10;
+    if (by < 4) by = H - barH - 6;
+    if (by < 4) by = 4;
+    L.bar = { bx, by, bx + barW, by + barH };
+    for (int i = 0; i < kShotToolCount; ++i) {
+        const int x = bx + pad + i * (bw + gap);
+        const int y = by + (barH - bh) / 2;
+        L.btn[i] = { x, y, x + bw, y + bh };
+    }
+    return L;
+}
+
+int ShotHitButton(POINT pt) {
+    if (!g_shotSel.hasSel) return -1;
+    const int x0 = min(g_shotSel.p0.x, g_shotSel.p1.x), x1 = max(g_shotSel.p0.x, g_shotSel.p1.x);
+    const int y0 = min(g_shotSel.p0.y, g_shotSel.p1.y), y1 = max(g_shotSel.p0.y, g_shotSel.p1.y);
+    const ShotBarLayout L = CalcShotBar(g_shotW, g_shotH, x0, y0, x1, y1);
+    if (!PtInRect(&L.bar, pt)) return -1;
+    for (int i = 0; i < kShotToolCount; ++i)
+        if (PtInRect(&L.btn[i], pt)) return i;
+    return -2;
+}
+
+bool ShotPtInSel(POINT pt) {
+    if (!g_shotSel.hasSel) return false;
+    const int x0 = min(g_shotSel.p0.x, g_shotSel.p1.x), x1 = max(g_shotSel.p0.x, g_shotSel.p1.x);
+    const int y0 = min(g_shotSel.p0.y, g_shotSel.p1.y), y1 = max(g_shotSel.p0.y, g_shotSel.p1.y);
+    return pt.x >= x0 && pt.x <= x1 && pt.y >= y0 && pt.y <= y1;
+}
+
+POINT ShotClampPt(POINT pt) {
+    const LONG x0 = min(g_shotSel.p0.x, g_shotSel.p1.x), x1 = max(g_shotSel.p0.x, g_shotSel.p1.x);
+    const LONG y0 = min(g_shotSel.p0.y, g_shotSel.p1.y), y1 = max(g_shotSel.p0.y, g_shotSel.p1.y);
+    pt.x = max(x0, min(pt.x, x1));
+    pt.y = max(y0, min(pt.y, y1));
+    return pt;
+}
+
+// 生成一块像素化的马赛克位图（从原始截图 g_shotBits 的 (sx,sy) 起取 w×h）
+HBITMAP MakeShotMosaic(int sx, int sy, int w, int h, int block = 12) {
+    if (!g_shotBits || w <= 0 || h <= 0) return nullptr;
+    sx = max(0, min(sx, g_shotW - 1));
+    sy = max(0, min(sy, g_shotH - 1));
+    w = min(w, g_shotW - sx);
+    h = min(h, g_shotH - sy);
+    if (w <= 0 || h <= 0) return nullptr;
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    HDC sdc = GetDC(nullptr);
+    void* bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    ReleaseDC(nullptr, sdc);
+    if (!bmp || !bits) { if (bmp) DeleteObject(bmp); return nullptr; }
+    const BYTE* src = (const BYTE*)g_shotBits;
+    BYTE* dst = (BYTE*)bits;
+    for (int by = 0; by < h; by += block) {
+        const int bh = min(block, h - by);
+        for (int bx = 0; bx < w; bx += block) {
+            const int bw = min(block, w - bx);
+            unsigned long long sr = 0, sg = 0, sb = 0;
+            int cnt = 0;
+            for (int yy = 0; yy < bh; ++yy) {
+                const BYTE* p = src + (size_t)(sy + by + yy) * (size_t)g_shotW * 4 + (size_t)(sx + bx) * 4;
+                for (int xx = 0; xx < bw; ++xx) {
+                    sb += p[0]; sg += p[1]; sr += p[2]; ++cnt;
+                    p += 4;
+                }
+            }
+            const BYTE rb = (BYTE)(sb / cnt), gb = (BYTE)(sg / cnt), bb = (BYTE)(sr / cnt);
+            for (int yy = 0; yy < bh; ++yy) {
+                BYTE* p = dst + (size_t)(by + yy) * (size_t)w * 4 + (size_t)bx * 4;
+                for (int xx = 0; xx < bw; ++xx) {
+                    p[0] = rb; p[1] = gb; p[2] = bb; p[3] = 0xFF;
+                    p += 4;
+                }
+            }
+        }
+    }
+    return bmp;
+}
+
+// 在目标 DC（预览为整屏 mem，最终合成为裁剪后的位图）上画一条标注。
+// offX/offY：标注坐标 -> 目标坐标的平移；srcX/srcY：马赛克取原始截图的偏移。
+void DrawShotAnno(HDC dc, Graphics& g, const ShotAnno& a, int offX, int offY, int srcX, int srcY) {
+    const Color col(255, 250, 81, 81);      // 微信截图风格的橙红标注色
+    const Color dark(255, 43, 47, 54);
+    const float lw = 3.0f;
+    switch (a.type) {
+    case ST_RECT: {
+        const float x = (float)(min(a.a.x, a.b.x) - offX);
+        const float y = (float)(min(a.a.y, a.b.y) - offY);
+        const float w = (float)abs(a.b.x - a.a.x), h = (float)abs(a.b.y - a.a.y);
+        Pen pen(col, lw);
+        pen.SetLineJoin(LineJoinRound);
+        g.DrawRectangle(&pen, x, y, w, h);
+        break;
+    }
+    case ST_ELLIPSE: {
+        const float x = (float)(min(a.a.x, a.b.x) - offX);
+        const float y = (float)(min(a.a.y, a.b.y) - offY);
+        const float w = (float)abs(a.b.x - a.a.x), h = (float)abs(a.b.y - a.a.y);
+        Pen pen(col, lw);
+        g.DrawEllipse(&pen, x, y, w, h);
+        break;
+    }
+    case ST_ARROW: {
+        const float x1 = (float)(a.a.x - offX), y1 = (float)(a.a.y - offY);
+        const float x2 = (float)(a.b.x - offX), y2 = (float)(a.b.y - offY);
+        float dx = x2 - x1, dy = y2 - y1;
+        float len = sqrtf(dx * dx + dy * dy);
+        if (len < 1.0f) break;
+        dx /= len; dy /= len;
+        const float head = min(16.0f, len * 0.5f + 4.0f);
+        const float hw = head * 0.55f;
+        const float bx = x2 - dx * head, by = y2 - dy * head;
+        Pen pen(col, lw);
+        pen.SetStartCap(LineCapRound);
+        pen.SetEndCap(LineCapRound);
+        g.DrawLine(&pen, x1, y1, bx, by);
+        PointF tri[3] = {
+            PointF(x2, y2),
+            PointF(bx - dy * hw, by + dx * hw),
+            PointF(bx + dy * hw, by - dx * hw)
+        };
+        SolidBrush br(col);
+        g.FillPolygon(&br, tri, 3);
+        break;
+    }
+    case ST_PEN: {
+        if (a.pts.empty()) break;
+        Pen pen(col, lw);
+        pen.SetStartCap(LineCapRound);
+        pen.SetEndCap(LineCapRound);
+        pen.SetLineJoin(LineJoinRound);
+        if (a.pts.size() == 1) {
+            SolidBrush br(col);
+            g.FillEllipse(&br, (float)(a.pts[0].x - offX) - 1.8f, (float)(a.pts[0].y - offY) - 1.8f, 3.6f, 3.6f);
+        } else {
+            std::vector<PointF> fp;
+            fp.reserve(a.pts.size());
+            for (const POINT& p : a.pts) fp.emplace_back((float)(p.x - offX), (float)(p.y - offY));
+            g.DrawLines(&pen, fp.data(), (INT)fp.size());
+        }
+        break;
+    }
+    case ST_MOSAIC: {
+        const int w = a.r.right - a.r.left, h = a.r.bottom - a.r.top;
+        if (w <= 0 || h <= 0) break;
+        HBITMAP mb = MakeShotMosaic(srcX + a.r.left, srcY + a.r.top, w, h, 12);
+        if (!mb) break;
+        HDC tdc = CreateCompatibleDC(nullptr);
+        HGDIOBJ old = SelectObject(tdc, mb);
+        g.Flush();
+        BitBlt(dc, a.r.left - offX, a.r.top - offY, w, h, tdc, 0, 0, SRCCOPY);
+        SelectObject(tdc, old);
+        DeleteDC(tdc);
+        DeleteObject(mb);
+        break;
+    }
+    case ST_TEXT: {
+        if (a.text.empty()) break;
+        const float x = (float)(a.a.x - offX), y = (float)(a.a.y - offY);
+        TextIn(g, a.text, RectF(x + 1.4f, y + 1.4f, 3000.0f, 60.0f), 19.0f, Color(140, 0, 0, 0), FontStyleBold);
+        TextIn(g, a.text, RectF(x, y, 3000.0f, 60.0f), 19.0f, col, FontStyleBold);
+        break;
+    }
+    }
+}
+
+void DrawShotBarIcon(Graphics& g, int idx, float cx, float cy, bool active) {
+    const Color dark(255, 43, 47, 54);
+    Pen pen(dark, 1.7f);
+    pen.SetStartCap(LineCapRound);
+    pen.SetEndCap(LineCapRound);
+    pen.SetLineJoin(LineJoinRound);
+    switch (idx) {
+    case 0:
+        g.DrawRectangle(&pen, cx - 8.0f, cy - 7.0f, 16.0f, 14.0f);
+        break;
+    case 1:
+        g.DrawEllipse(&pen, cx - 8.0f, cy - 7.0f, 16.0f, 14.0f);
+        break;
+    case 2: {
+        g.DrawLine(&pen, cx - 8.0f, cy + 7.0f, cx + 7.0f, cy - 8.0f);
+        g.DrawLine(&pen, cx + 7.0f, cy - 8.0f, cx - 0.5f, cy - 7.0f);
+        g.DrawLine(&pen, cx + 7.0f, cy - 8.0f, cx + 6.0f, cy + 0.5f);
+        break;
+    }
+    case 3: {
+        GraphicsPath p;
+        p.AddBezier(cx - 8.0f, cy + 4.0f, cx - 4.0f, cy - 9.0f, cx + 1.0f, cy + 9.0f, cx + 8.0f, cy - 4.0f);
+        g.DrawPath(&pen, &p);
+        break;
+    }
+    case 4: {
+        SolidBrush b(Color(255, 120, 128, 140));
+        const float s = 6.0f, gap = 2.0f;
+        for (int yy = 0; yy < 2; ++yy)
+            for (int xx = 0; xx < 2; ++xx)
+                g.FillRectangle(&b, cx - s - gap / 2 + xx * (s + gap), cy - s - gap / 2 + yy * (s + gap), s, s);
+        break;
+    }
+    case 5:
+        TextIn(g, L"T", RectF(cx - 10.0f, cy - 11.0f, 20.0f, 22.0f), 17.0f, dark, FontStyleBold, 1, 1);
+        break;
+    case 6: {
+        GraphicsPath p;
+        p.AddArc(cx - 8.0f, cy - 7.0f, 16.0f, 14.0f, 20.0f, 240.0f);
+        g.DrawPath(&pen, &p);
+        // 箭头（在左侧向上）
+        g.DrawLine(&pen, cx - 8.5f, cy - 3.0f, cx - 8.5f, cy - 9.0f);
+        g.DrawLine(&pen, cx - 8.5f, cy - 9.0f, cx - 2.5f, cy - 9.0f);
+        break;
+    }
+    case 7: {
+        g.DrawLine(&pen, cx, cy - 8.0f, cx, cy + 2.0f);
+        g.DrawLine(&pen, cx, cy + 4.0f, cx - 4.5f, cy - 0.5f);
+        g.DrawLine(&pen, cx, cy + 4.0f, cx + 4.5f, cy - 0.5f);
+        g.DrawLine(&pen, cx - 8.0f, cy + 7.0f, cx + 8.0f, cy + 7.0f);
+        break;
+    }
+    case 8: {
+        Pen red(Color(255, 234, 66, 53), 2.0f);
+        red.SetStartCap(LineCapRound);
+        red.SetEndCap(LineCapRound);
+        g.DrawLine(&red, cx - 6.5f, cy - 6.5f, cx + 6.5f, cy + 6.5f);
+        g.DrawLine(&red, cx + 6.5f, cy - 6.5f, cx - 6.5f, cy + 6.5f);
+        break;
+    }
+    case 9: {
+        FillCircle(g, cx, cy, 13.0f, active ? Color(255, 6, 174, 86) : Color(255, 7, 193, 96));
+        Pen white(Color(255, 255, 255, 255), 2.2f);
+        white.SetStartCap(LineCapRound);
+        white.SetEndCap(LineCapRound);
+        white.SetLineJoin(LineJoinRound);
+        g.DrawLine(&white, cx - 5.5f, cy + 0.5f, cx - 1.5f, cy + 4.5f);
+        g.DrawLine(&white, cx - 1.5f, cy + 4.5f, cx + 6.0f, cy - 4.5f);
+        break;
+    }
+    }
+}
+
 void PaintShotOverlay(HWND h) {
     PAINTSTRUCT ps;
     HDC dc = BeginPaint(h, &ps);
@@ -1743,51 +2026,167 @@ void PaintShotOverlay(HWND h) {
     HGDIOBJ o2 = SelectObject(mem, back);
     BitBlt(mem, 0, 0, W, H, src, 0, 0, SRCCOPY);
 
-    const int x0 = min(g_shotSel.p0.x, g_shotSel.p1.x), x1 = max(g_shotSel.p0.x, g_shotSel.p1.x);
-    const int y0 = min(g_shotSel.p0.y, g_shotSel.p1.y), y1 = max(g_shotSel.p0.y, g_shotSel.p1.y);
-    const bool sel = g_shotSel.dragging && (x1 - x0) >= 1 && (y1 - y0) >= 1;
-    if (sel) {
+    const bool previewSel = g_shotSel.dragging;
+    const bool sel = g_shotSel.hasSel || previewSel;
+    int x0 = min(g_shotSel.p0.x, g_shotSel.p1.x), x1 = max(g_shotSel.p0.x, g_shotSel.p1.x);
+    int y0 = min(g_shotSel.p0.y, g_shotSel.p1.y), y1 = max(g_shotSel.p0.y, g_shotSel.p1.y);
+    x0 = max(0, x0); y0 = max(0, y0); x1 = min(W, x1); y1 = min(H, y1);
+    const bool validSel = sel && (x1 - x0) >= 1 && (y1 - y0) >= 1;
+
+    if (validSel) {
         DimScreenRect(mem, 0, 0, W, y0);
         DimScreenRect(mem, 0, y1, W, H - y1);
         DimScreenRect(mem, 0, y0, x0, y1 - y0);
         DimScreenRect(mem, x1, y0, W - x1, y1 - y0);
         BitBlt(mem, x0, y0, x1 - x0, y1 - y0, src, x0, y0, SRCCOPY);
-        HPEN pen = CreatePen(PS_SOLID, 2, RGB(72, 150, 255));
-        HGDIOBJ op = SelectObject(mem, pen);
-        HGDIOBJ ob = SelectObject(mem, GetStockObject(NULL_BRUSH));
-        Rectangle(mem, x0, y0, x1 + 1, y1 + 1);
-        SelectObject(mem, ob);
-        SelectObject(mem, op);
-        DeleteObject(pen);
-        wchar_t sz[64];
-        swprintf(sz, 64, L"%d × %d", x1 - x0, y1 - y0);
-        RECT lr = { x0, y0 > 28 ? y0 - 26 : y0 + 6, x0 + 96, (y0 > 28 ? y0 - 26 : y0 + 6) + 22 };
-        HBRUSH bb = CreateSolidBrush(RGB(32, 38, 52));
-        FillRect(mem, &lr, bb);
-        DeleteObject(bb);
-        SetBkMode(mem, TRANSPARENT);
-        SetTextColor(mem, RGB(255, 255, 255));
-        DrawTextW(mem, sz, -1, &lr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        if (g_shotSel.hasSel) {
+            // 已固定选区：先画标注（裁剪在选区内）
+            {
+                Graphics g(mem);
+                g.SetSmoothingMode(SmoothingModeAntiAlias);
+                g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+                g.SetClip(RectF((float)x0, (float)y0, (float)(x1 - x0), (float)(y1 - y0)));
+                for (const auto& a : g_shotSel.annos) DrawShotAnno(mem, g, a, 0, 0, 0, 0);
+                // 正在拖拽绘制的预览
+                if (g_shotSel.drawing) {
+                    ShotAnno tmp;
+                    tmp.type = g_shotSel.tool;
+                    tmp.a = g_shotSel.d0;
+                    tmp.b = g_shotSel.d1;
+                    if (tmp.type == ST_PEN) { tmp.pts = g_shotSel.penPts; tmp.pts.push_back(g_shotSel.d1); }
+                    if (tmp.type == ST_MOSAIC) {
+                        tmp.r = { min(g_shotSel.d0.x, g_shotSel.d1.x), min(g_shotSel.d0.y, g_shotSel.d1.y),
+                                  max(g_shotSel.d0.x, g_shotSel.d1.x), max(g_shotSel.d0.y, g_shotSel.d1.y) };
+                    }
+                    DrawShotAnno(mem, g, tmp, 0, 0, 0, 0);
+                }
+                if (g_shotSel.textActive) {
+                    ShotAnno tmp;
+                    tmp.type = ST_TEXT;
+                    tmp.a = g_shotSel.textPos;
+                    tmp.text = g_shotSel.textBuf;
+                    DrawShotAnno(mem, g, tmp, 0, 0, 0, 0);
+                    const float tw = MeasureW(g, g_shotSel.textBuf, 19.0f, FontStyleBold);
+                    SolidBrush caret(Color(230, 250, 81, 81));
+                    g.FillRectangle(&caret, (float)g_shotSel.textPos.x + tw + 1.5f,
+                                    (float)g_shotSel.textPos.y + 2.0f, 1.8f, 20.0f);
+                }
+                g.ResetClip();
+            }
+            // 绿色选区边框 + 8 个控制点
+            {
+                Graphics g(mem);
+                g.SetSmoothingMode(SmoothingModeAntiAlias);
+                Pen gp(Color(255, 7, 193, 96), 2.0f);
+                g.DrawRectangle(&gp, (float)x0 + 1.0f, (float)y0 + 1.0f,
+                                (float)max(1, x1 - x0 - 2), (float)max(1, y1 - y0 - 2));
+                auto handle = [&](float hx, float hy) {
+                    const float hs = 3.5f;
+                    SolidBrush wb(Color(255, 255, 255, 255));
+                    Pen hp(Color(255, 7, 193, 96), 1.5f);
+                    g.FillRectangle(&wb, hx - hs, hy - hs, hs * 2.0f, hs * 2.0f);
+                    g.DrawRectangle(&hp, hx - hs, hy - hs, hs * 2.0f, hs * 2.0f);
+                };
+                const float mx = (x0 + x1) * 0.5f, my = (y0 + y1) * 0.5f;
+                handle((float)x0, (float)y0); handle(mx, (float)y0); handle((float)x1, (float)y0);
+                handle((float)x0, my); handle((float)x1, my);
+                handle((float)x0, (float)y1); handle(mx, (float)y1); handle((float)x1, (float)y1);
+
+                // 尺寸标注（选区左上角外侧）
+                wchar_t sz[64];
+                swprintf(sz, 64, L"%d × %d", x1 - x0, y1 - y0);
+                Font f(L"Microsoft YaHei UI", 13.0f, FontStyleRegular, UnitPixel);
+                StringFormat sf;
+                sf.SetFormatFlags(StringFormatFlagsNoWrap);
+                RectF measure;
+                g.MeasureString(sz, -1, &f, PointF(0, 0), &sf, &measure);
+                const float lw = max(56.0f, measure.Width + 18.0f), lh = 24.0f;
+                float lx = (float)x0;
+                float ly = (float)y0 - lh - 6.0f;
+                if (ly < 4.0f) { lx = (float)x0 + 6.0f; ly = (float)y0 + 6.0f; }
+                lx = max(4.0f, min(lx, (float)W - lw - 4.0f));
+                FillRound(g, lx, ly, lw, lh, 6.0f, Color(215, 28, 34, 44));
+                TextIn(g, sz, RectF(lx, ly, lw, lh), 13.0f, Color(255, 255, 255, 255), FontStyleRegular, 1, 1);
+
+                // 悬浮工具栏
+                const ShotBarLayout L = CalcShotBar(W, H, x0, y0, x1, y1);
+                FillRound(g, (float)L.bar.left, (float)L.bar.top + 3.0f,
+                          (float)(L.bar.right - L.bar.left), (float)(L.bar.bottom - L.bar.top), 22.0f,
+                          Color(60, 0, 0, 0));
+                FillRound(g, (float)L.bar.left, (float)L.bar.top,
+                          (float)(L.bar.right - L.bar.left), (float)(L.bar.bottom - L.bar.top), 22.0f,
+                          Color(250, 255, 255, 255));
+                StrokeRound(g, (float)L.bar.left + 0.5f, (float)L.bar.top + 0.5f,
+                            (float)(L.bar.right - L.bar.left) - 1.0f, (float)(L.bar.bottom - L.bar.top) - 1.0f,
+                            21.5f, Color(46, 0, 0, 0), 1.0f);
+                // 分隔线（工具组 / 操作组之间）
+                Pen sep(Color(32, 0, 0, 0), 1.0f);
+                g.DrawLine(&sep, (float)(L.btn[5].right + L.btn[6].left) * 0.5f, (float)L.bar.top + 11.0f,
+                           (float)(L.btn[5].right + L.btn[6].left) * 0.5f, (float)L.bar.bottom - 11.0f);
+                for (int i = 0; i < kShotToolCount; ++i) {
+                    const RECT& b = L.btn[i];
+                    const bool active = (i <= 5 && g_shotSel.tool == i + 1) ||
+                                        (i < 8 && g_shotSel.pressedBtn == i) ||
+                                        (i >= 8 && g_shotSel.hoverBtn == i && g_shotSel.pressedBtn == -1);
+                    if (i < 8 && (active || g_shotSel.hoverBtn == i)) {
+                        FillRound(g, (float)b.left + 1.0f, (float)b.top + 1.0f,
+                                  (float)(b.right - b.left) - 2.0f, (float)(b.bottom - b.top) - 2.0f, 8.0f,
+                                  active ? Color(38, 7, 193, 96) : Color(22, 0, 0, 0));
+                    }
+                    if (i == 8 && g_shotSel.hoverBtn == i)
+                        FillRound(g, (float)b.left + 1.0f, (float)b.top + 1.0f,
+                                  (float)(b.right - b.left) - 2.0f, (float)(b.bottom - b.top) - 2.0f, 8.0f,
+                                  Color(26, 234, 66, 53));
+                    if (i == 9 && g_shotSel.hoverBtn == i)
+                        FillRound(g, (float)b.left + 1.0f, (float)b.top + 1.0f,
+                                  (float)(b.right - b.left) - 2.0f, (float)(b.bottom - b.top) - 2.0f, 8.0f,
+                                  Color(26, 7, 193, 96));
+                    DrawShotBarIcon(g, i, (b.left + b.right) * 0.5f, (b.top + b.bottom) * 0.5f, active);
+                }
+            }
+        } else {
+            // 框选拖拽中的预览绿框 + 尺寸
+            Graphics g(mem);
+            g.SetSmoothingMode(SmoothingModeAntiAlias);
+            Pen gp(Color(255, 7, 193, 96), 2.0f);
+            g.DrawRectangle(&gp, (float)x0 + 1.0f, (float)y0 + 1.0f,
+                            (float)max(1, x1 - x0 - 2), (float)max(1, y1 - y0 - 2));
+        }
     } else {
         DimScreenRect(mem, 0, 0, W, H);
-        SetBkMode(mem, TRANSPARENT);
-        SetTextColor(mem, RGB(255, 255, 255));
-        RECT tr = { 0, 24, W, 58 };
-        DrawTextW(mem, L"拖动鼠标框选截图区域   ·   Esc / 右键取消", -1, &tr,
-                  DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        POINT cp = {};
-        GetCursorPos(&cp);
-        cp.x -= g_shotVx;
-        cp.y -= g_shotVy;
-        HPEN cp1 = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
-        HGDIOBJ ocp = SelectObject(mem, cp1);
-        MoveToEx(mem, cp.x - 14, cp.y, nullptr);
-        LineTo(mem, cp.x + 14, cp.y);
-        MoveToEx(mem, cp.x, cp.y - 14, nullptr);
-        LineTo(mem, cp.x, cp.y + 14);
-        SelectObject(mem, ocp);
-        DeleteObject(cp1);
+        // 顶部提示胶囊
+        Graphics g(mem);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+        const std::wstring tip = L"拖动鼠标框选截图区域   ·   框选后可用工具栏标注、保存、复制   ·   Esc / 右键取消";
+        Font f(L"Microsoft YaHei UI", 15.0f, FontStyleRegular, UnitPixel);
+        StringFormat sf;
+        sf.SetFormatFlags(StringFormatFlagsNoWrap);
+        RectF measure;
+        g.MeasureString(tip.c_str(), (int)tip.size(), &f, PointF(0, 0), &sf, &measure);
+        const float pw = measure.Width + 36.0f, ph = 36.0f;
+        const float px = (W - pw) * 0.5f, py = 22.0f;
+        FillRound(g, px, py, pw, ph, 18.0f, Color(200, 24, 30, 40));
+        TextIn(g, tip, RectF(px, py, pw, ph), 15.0f, Color(255, 255, 255, 255), FontStyleRegular, 1, 1);
     }
+
+    // 保存提示 toast
+    if (g_shotSel.toastUntil && GetTickCount() < g_shotSel.toastUntil && !g_shotSel.toast.empty()) {
+        Graphics g(mem);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+        Font f(L"Microsoft YaHei UI", 14.0f, FontStyleRegular, UnitPixel);
+        StringFormat sf;
+        sf.SetFormatFlags(StringFormatFlagsNoWrap);
+        RectF measure;
+        g.MeasureString(g_shotSel.toast.c_str(), (int)g_shotSel.toast.size(), &f, PointF(0, 0), &sf, &measure);
+        const float pw = measure.Width + 32.0f, ph = 34.0f;
+        const float px = (W - pw) * 0.5f, py = (float)H - 64.0f;
+        FillRound(g, px, py, pw, ph, 17.0f, Color(225, 24, 30, 40));
+        TextIn(g, g_shotSel.toast, RectF(px, py, pw, ph), 14.0f, Color(255, 255, 255, 255), FontStyleRegular, 1, 1);
+    }
+
     BitBlt(dc, 0, 0, W, H, mem, 0, 0, SRCCOPY);
     SelectObject(mem, o2);
     SelectObject(src, o1);
@@ -1798,55 +2197,294 @@ void PaintShotOverlay(HWND h) {
     EndPaint(h, &ps);
 }
 
+void CommitShotText() {
+    if (!g_shotSel.textActive) return;
+    if (!g_shotSel.textBuf.empty()) {
+        ShotAnno a;
+        a.type = ST_TEXT;
+        a.a = g_shotSel.textPos;
+        a.text = g_shotSel.textBuf;
+        g_shotSel.annos.push_back(a);
+    }
+    g_shotSel.textActive = false;
+    g_shotSel.textBuf.clear();
+}
+
+void CancelShotText() {
+    g_shotSel.textActive = false;
+    g_shotSel.textBuf.clear();
+}
+
+void ShotUndo() {
+    if (g_shotSel.textActive) { CancelShotText(); return; }
+    if (!g_shotSel.annos.empty()) g_shotSel.annos.pop_back();
+}
+
+void ShotFinishOverlay(HWND h, bool saveOnly) {
+    CommitShotText();
+    if (!g_shotSel.hasSel) return;
+    const int x0 = min(g_shotSel.p0.x, g_shotSel.p1.x), y0 = min(g_shotSel.p0.y, g_shotSel.p1.y);
+    const int x1 = max(g_shotSel.p0.x, g_shotSel.p1.x), y1 = max(g_shotSel.p0.y, g_shotSel.p1.y);
+    const int cw = x1 - x0, ch = y1 - y0;
+    if (cw < 3 || ch < 3) return;
+    HBITMAP out = BuildShotResult();
+    if (out) DeliverShot(&g_w[kShot], out, cw, ch);
+    if (saveOnly) {
+        g_shotSel.toast = L"已保存到 图片\\Screenshots 并复制到剪贴板";
+        g_shotSel.toastUntil = GetTickCount() + 1800;
+        SetTimer(h, 1, 200, nullptr);
+        InvalidateRect(h, nullptr, FALSE);
+    } else {
+        g_shotSel.done = true;
+        DestroyWindow(h);
+    }
+}
+
+void ShotBarAction(HWND h, int b) {
+    if (b >= 0 && b <= 5) {
+        CommitShotText();
+        g_shotSel.tool = b + 1;
+    } else if (b == 6) {
+        ShotUndo();
+    } else if (b == 7) {
+        ShotFinishOverlay(h, true);
+    } else if (b == 8) {
+        CancelShotText();
+        g_shotSel.done = false;
+        DestroyWindow(h);
+        return;
+    } else if (b == 9) {
+        ShotFinishOverlay(h, false);
+        return;
+    }
+    InvalidateRect(h, nullptr, FALSE);
+}
+
 LRESULT CALLBACK ShotOverlayProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_ERASEBKGND:
         return 1;
-    case WM_SETCURSOR:
-        SetCursor(LoadCursorW(nullptr, IDC_CROSS));
+    case WM_SETCURSOR: {
+        POINT pt;
+        GetCursorPos(&pt);
+        ScreenToClient(h, &pt);
+        const int b = ShotHitButton(pt);
+        SetCursor(LoadCursorW(nullptr, b >= 0 ? IDC_HAND : (g_shotSel.hasSel ? (ShotPtInSel(pt) && g_shotSel.tool != ST_SELECT ? IDC_CROSS : IDC_ARROW) : IDC_CROSS)));
         return TRUE;
+    }
     case WM_PAINT:
         PaintShotOverlay(h);
         return 0;
-    case WM_LBUTTONDOWN:
+    case WM_TIMER:
+        if (wp == 1) {
+            if (GetTickCount() >= g_shotSel.toastUntil) KillTimer(h, 1);
+            InvalidateRect(h, nullptr, FALSE);
+        }
+        return 0;
+    case WM_LBUTTONDOWN: {
+        SetFocus(h);
+        POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        if (g_shotSel.hasSel) {
+            const int b = ShotHitButton(pt);
+            if (b >= 0) {
+                g_shotSel.pressedBtn = b;
+                SetCapture(h);
+                InvalidateRect(h, nullptr, FALSE);
+                return 0;
+            }
+            if (b == -2) return 0;
+            if (g_shotSel.tool == ST_SELECT) {
+                if (!ShotPtInSel(pt)) {
+                    CommitShotText();
+                    g_shotSel.hasSel = false;
+                    g_shotSel.annos.clear();
+                    g_shotSel.dragging = true;
+                    g_shotSel.p0 = g_shotSel.p1 = pt;
+                    SetCapture(h);
+                    InvalidateRect(h, nullptr, FALSE);
+                }
+                return 0;
+            }
+            if (!ShotPtInSel(pt)) return 0;
+            CommitShotText();
+            if (g_shotSel.tool == ST_TEXT) {
+                g_shotSel.textActive = true;
+                g_shotSel.textPos = pt;
+                g_shotSel.textBuf.clear();
+                InvalidateRect(h, nullptr, FALSE);
+                return 0;
+            }
+            pt = ShotClampPt(pt);
+            g_shotSel.drawing = true;
+            g_shotSel.d0 = g_shotSel.d1 = pt;
+            g_shotSel.penPts.clear();
+            g_shotSel.penPts.push_back(pt);
+            SetCapture(h);
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
+        g_shotSel.hasSel = false;
         g_shotSel.dragging = true;
-        g_shotSel.p0.x = GET_X_LPARAM(lp);
-        g_shotSel.p0.y = GET_Y_LPARAM(lp);
-        g_shotSel.p1 = g_shotSel.p0;
+        g_shotSel.p0 = g_shotSel.p1 = pt;
         SetCapture(h);
         InvalidateRect(h, nullptr, FALSE);
         return 0;
-    case WM_MOUSEMOVE:
+    }
+    case WM_MOUSEMOVE: {
+        POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
         if (g_shotSel.dragging) {
-            g_shotSel.p1.x = GET_X_LPARAM(lp);
-            g_shotSel.p1.y = GET_Y_LPARAM(lp);
+            g_shotSel.p1 = pt;
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
         }
-        InvalidateRect(h, nullptr, FALSE);
+        if (g_shotSel.drawing) {
+            pt = ShotClampPt(pt);
+            g_shotSel.d1 = pt;
+            if (g_shotSel.tool == ST_PEN) {
+                POINT last = g_shotSel.penPts.empty() ? pt : g_shotSel.penPts.back();
+                const int ddx = pt.x - last.x, ddy = pt.y - last.y;
+                if (ddx * ddx + ddy * ddy >= 4) g_shotSel.penPts.push_back(pt);
+            }
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
+        const int b = ShotHitButton(pt);
+        if (b != g_shotSel.hoverBtn) {
+            g_shotSel.hoverBtn = b;
+            InvalidateRect(h, nullptr, FALSE);
+        }
+        TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, h, 0 };
+        TrackMouseEvent(&tme);
         return 0;
-    case WM_LBUTTONUP:
+    }
+    case WM_MOUSELEAVE:
+        if (g_shotSel.hoverBtn != -1) {
+            g_shotSel.hoverBtn = -1;
+            InvalidateRect(h, nullptr, FALSE);
+        }
+        return 0;
+    case WM_LBUTTONUP: {
+        POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        if (g_shotSel.pressedBtn >= 0) {
+            const int b = g_shotSel.pressedBtn;
+            g_shotSel.pressedBtn = -1;
+            ReleaseCapture();
+            if (ShotHitButton(pt) == b) ShotBarAction(h, b);
+            else InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
         if (g_shotSel.dragging) {
             g_shotSel.dragging = false;
-            g_shotSel.p1.x = GET_X_LPARAM(lp);
-            g_shotSel.p1.y = GET_Y_LPARAM(lp);
             ReleaseCapture();
-            const int sw = abs(g_shotSel.p1.x - g_shotSel.p0.x);
-            const int sh = abs(g_shotSel.p1.y - g_shotSel.p0.y);
-            if (sw >= 3 && sh >= 3) {
-                g_shotSel.done = true;
-                DestroyWindow(h);
+            int ax = g_shotSel.p0.x, ay = g_shotSel.p0.y;
+            int bx = pt.x, by = pt.y;
+            ax = max(0, min(ax, g_shotW)); bx = max(0, min(bx, g_shotW));
+            ay = max(0, min(ay, g_shotH)); by = max(0, min(by, g_shotH));
+            const int sw = abs(bx - ax), sh = abs(by - ay);
+            if (sw >= 8 && sh >= 8) {
+                g_shotSel.p0.x = min(ax, bx); g_shotSel.p0.y = min(ay, by);
+                g_shotSel.p1.x = max(ax, bx); g_shotSel.p1.y = max(ay, by);
+                g_shotSel.hasSel = true;
+                g_shotSel.tool = ST_SELECT;
+                g_shotSel.annos.clear();
             } else {
-                InvalidateRect(h, nullptr, FALSE);
+                g_shotSel.hasSel = false;
+                g_shotSel.p0 = g_shotSel.p1 = { ax, ay };
             }
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
+        if (g_shotSel.drawing) {
+            g_shotSel.drawing = false;
+            ReleaseCapture();
+            pt = ShotClampPt(pt);
+            g_shotSel.d1 = pt;
+            const int dx = g_shotSel.d1.x - g_shotSel.d0.x, dy = g_shotSel.d1.y - g_shotSel.d0.y;
+            const int adx = abs(dx), ady = abs(dy);
+            if (g_shotSel.tool == ST_PEN) {
+                if (g_shotSel.penPts.empty() || abs(g_shotSel.penPts.back().x - pt.x) + abs(g_shotSel.penPts.back().y - pt.y) > 0)
+                    g_shotSel.penPts.push_back(pt);
+                if (g_shotSel.penPts.size() >= 2) {
+                    ShotAnno a;
+                    a.type = ST_PEN;
+                    a.pts = g_shotSel.penPts;
+                    g_shotSel.annos.push_back(a);
+                }
+            } else if (g_shotSel.tool == ST_MOSAIC) {
+                if (adx >= 6 && ady >= 6) {
+                    ShotAnno a;
+                    a.type = ST_MOSAIC;
+                    a.r = { min(g_shotSel.d0.x, g_shotSel.d1.x), min(g_shotSel.d0.y, g_shotSel.d1.y),
+                            max(g_shotSel.d0.x, g_shotSel.d1.x), max(g_shotSel.d0.y, g_shotSel.d1.y) };
+                    g_shotSel.annos.push_back(a);
+                }
+            } else if (adx >= 5 || ady >= 5) {
+                ShotAnno a;
+                a.type = g_shotSel.tool;
+                a.a = g_shotSel.d0;
+                a.b = g_shotSel.d1;
+                g_shotSel.annos.push_back(a);
+            }
+            g_shotSel.penPts.clear();
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
         }
         return 0;
+    }
     case WM_RBUTTONUP:
-        g_shotSel.done = false;
-        DestroyWindow(h);
+        if (g_shotSel.drawing) {
+            g_shotSel.drawing = false;
+            g_shotSel.penPts.clear();
+            ReleaseCapture();
+            InvalidateRect(h, nullptr, FALSE);
+        } else if (g_shotSel.textActive) {
+            CancelShotText();
+            InvalidateRect(h, nullptr, FALSE);
+        } else {
+            g_shotSel.done = false;
+            DestroyWindow(h);
+        }
+        return 0;
+    case WM_CHAR:
+        if (g_shotSel.textActive) {
+            const wchar_t ch = (wchar_t)wp;
+            if (ch == 8) {
+                if (!g_shotSel.textBuf.empty()) g_shotSel.textBuf.pop_back();
+            } else if (ch == 13) {
+                CommitShotText();
+            } else if (ch == 27) {
+                CancelShotText();
+            } else if (ch >= 32 && ch != 127) {
+                if (g_shotSel.textBuf.size() < 120) g_shotSel.textBuf.push_back(ch);
+            }
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
         return 0;
     case WM_KEYDOWN:
         if (wp == VK_ESCAPE) {
-            g_shotSel.done = false;
-            DestroyWindow(h);
+            if (g_shotSel.drawing) {
+                g_shotSel.drawing = false;
+                g_shotSel.penPts.clear();
+                ReleaseCapture();
+                InvalidateRect(h, nullptr, FALSE);
+            } else if (g_shotSel.textActive) {
+                CancelShotText();
+                InvalidateRect(h, nullptr, FALSE);
+            } else {
+                g_shotSel.done = false;
+                DestroyWindow(h);
+            }
+            return 0;
+        }
+        if (wp == VK_RETURN) {
+            if (g_shotSel.textActive) { CommitShotText(); InvalidateRect(h, nullptr, FALSE); }
+            else if (g_shotSel.hasSel) ShotBarAction(h, 9);
+            return 0;
+        }
+        if ((wp == 'Z' || wp == 'z') && (GetKeyState(VK_CONTROL) & 0x8000)) {
+            ShotUndo();
+            InvalidateRect(h, nullptr, FALSE);
             return 0;
         }
         break;
@@ -1883,6 +2521,32 @@ HBITMAP CropShot(int x, int y, int w, int h) {
                    srcBase + (size_t)(y + row) * (size_t)g_shotW * 4 + (size_t)x * 4,
                    (size_t)w * 4);
     }
+    return bmp;
+}
+
+// 把当前选区裁剪出来并按顺序合成所有标注（矩形/椭圆/箭头/画笔/马赛克/文字）
+HBITMAP BuildShotResult() {
+    if (!g_shotBits || !g_shotSel.hasSel) return nullptr;
+    const int x0 = min(g_shotSel.p0.x, g_shotSel.p1.x), y0 = min(g_shotSel.p0.y, g_shotSel.p1.y);
+    const int x1 = max(g_shotSel.p0.x, g_shotSel.p1.x), y1 = max(g_shotSel.p0.y, g_shotSel.p1.y);
+    const int cw = x1 - x0, ch = y1 - y0;
+    if (cw < 3 || ch < 3) return nullptr;
+    HBITMAP bmp = CropShot(x0, y0, cw, ch);
+    if (!bmp) return nullptr;
+    HDC sdc = GetDC(nullptr);
+    HDC dc = CreateCompatibleDC(sdc);
+    ReleaseDC(nullptr, sdc);
+    if (!dc) { DeleteObject(bmp); return nullptr; }
+    HGDIOBJ old = SelectObject(dc, bmp);
+    {
+        Graphics g(dc);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+        for (const auto& a : g_shotSel.annos) DrawShotAnno(dc, g, a, x0, y0, 0, 0);
+        g.Flush();
+    }
+    SelectObject(dc, old);
+    DeleteDC(dc);
     return bmp;
 }
 
@@ -2009,19 +2673,12 @@ void DoScreenshot(St& s, bool fullScreen) {
     }
     HBITMAP crop = nullptr;
     int cw = 0, ch = 0;
-    if (captured) {
-        if (fullScreen) {
-            cw = g_shotW;
-            ch = g_shotH;
-            crop = CropShot(0, 0, cw, ch);
-        } else if (g_shotSel.done) {
-            const int x0 = min(g_shotSel.p0.x, g_shotSel.p1.x), y0 = min(g_shotSel.p0.y, g_shotSel.p1.y);
-            const int x1 = max(g_shotSel.p0.x, g_shotSel.p1.x), y1 = max(g_shotSel.p0.y, g_shotSel.p1.y);
-            cw = x1 - x0;
-            ch = y1 - y0;
-            if (cw >= 3 && ch >= 3) crop = CropShot(x0, y0, cw, ch);
-        }
+    if (captured && fullScreen) {
+        cw = g_shotW;
+        ch = g_shotH;
+        crop = CropShot(0, 0, cw, ch);
     }
+    // 区域截图：ok / save / cancel 与带标注的合成都在覆盖层内完成（见 ShotFinishOverlay）
     if (g_shotBmp) { DeleteObject(g_shotBmp); g_shotBmp = nullptr; g_shotBits = nullptr; }
     if (hideSelf && s.hwnd) {
         ShowWindow(s.hwnd, SW_SHOW);
@@ -2693,6 +3350,18 @@ void SetEnabled(int id, bool on) {
 
 void AddNote() {
     DoAddNote();
+}
+
+// 全局快捷键（默认 Alt+A）触发微信风格区域截图：框选后可标注、保存、复制，与截图卡片是否开启无关
+void TriggerScreenshot() {
+    if (!g_gdi) return;
+    DoScreenshot(g_w[kShot], false);
+}
+
+void SetShotHotkey(const std::wstring& label) {
+    if (label.empty()) return;
+    g_shotHotkeyLabel = label;
+    if (g_w[kShot].hwnd) InvalidateRect(g_w[kShot].hwnd, nullptr, FALSE);
 }
 
 } // namespace widgets

@@ -29,4 +29,9 @@ void AddNote();
 // 桌面层 z 序守护：把打开着的小组件保持/拉回「桌面壳之上、普通应用窗口之下」
 void EnsureLayer();
 
+// 触发区域截图（供全局快捷键调用；不要求截图小组件处于开启状态）
+void TriggerScreenshot();
+// 更新截图卡片上显示的快捷键文案（主程序注册热键后调用）
+void SetShotHotkey(const std::wstring& label);
+
 } // namespace widgets
