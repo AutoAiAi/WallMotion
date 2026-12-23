@@ -49,6 +49,7 @@
 #include "scene_nebula.h"
 #include "scene_styles.h"
 #include "walllogo.h"
+#include "components.h"
 #include "scene_video.h"
 #include "scene_image.h"
 #include "scene_desktop.h"
@@ -617,7 +618,8 @@ enum {
     IDM_WP_GALLERY = 1044, IDM_SEARCHBOX_BIGGER = 1045, IDM_SEARCHBOX_SMALLER = 1046,
     IDM_PET_START = 1047, IDM_PET_EXIT = 1048, IDM_TRANSFER = 1049,
     IDM_WIDGET_WEATHER = 1050, IDM_WIDGET_CALENDAR = 1051, IDM_WIDGET_CALC = 1052, IDM_WIDGET_NOTE = 1053, IDM_WIDGET_NEWNOTE = 1054,
-    IDM_NAV = 1055, IDM_WIDGET_SHOT = 1056, IDM_WP_SPACE = 1057
+    IDM_NAV = 1055, IDM_WIDGET_SHOT = 1056, IDM_WP_SPACE = 1057,
+    IDM_RECORDER = 1060
 };
 
 static HICON CreateFishIcon(int S)
@@ -793,7 +795,7 @@ static void ShowHelpBox()
 //     完成后「立即更新」→ 新 exe 的 --apply-update 等旧进程退出、覆盖、重启
 //   · 官网：https://autoaiai.com/wallmotion/
 //   · 交流群：GitHub Issues（问题反馈与功能建议）
-static const wchar_t* kAppVersion  = L"1.2.6";
+static const wchar_t* kAppVersion  = L"1.2.7";
 static const wchar_t* kWmSiteUrl   = L"https://autoaiai.com/wallmotion/";
 static const wchar_t* kWmGroupUrl  = L"https://github.com/AutoAiAi/WallMotion/issues";
 // 更新源：GitHub Releases 为主（latest/download 自动指向最新版本），官网作为备用镜像
@@ -2084,8 +2086,16 @@ static HMENU BuildTrayMenu()
     AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kNote) ? MF_CHECKED : 0),
                 IDM_WIDGET_NOTE, L"便签");
     AppendMenuW(widgetMenu, MF_STRING, IDM_WIDGET_NEWNOTE, L"新建便签");
-    AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kShot) ? MF_CHECKED : 0),
-                IDM_WIDGET_SHOT, L"截图");
+    {
+        // 截图项右侧显示当前生效的全局快捷键（\t 让菜单右对齐显示，如「截图    Ctrl+Alt+A」）
+        const std::wstring shotItem = L"截图\t" + widgets::ShotHotkey();
+        AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kShot) ? MF_CHECKED : 0),
+                    IDM_WIDGET_SHOT, shotItem.c_str());
+    }
+        {
+        // 屏幕录像：可选组件，首次使用时按需单独下载（不进安装包）；截图保存位置在每次截图时于「另存为」里选
+        AppendMenuW(widgetMenu, MF_STRING, IDM_RECORDER, L"屏幕录像");
+    }
     AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)widgetMenu, L"小组件");
     AppendMenuW(m, MF_STRING, IDM_NAV, L"网址导航");
 
@@ -5636,6 +5646,10 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_WIDGET_NOTE:     widgets::Toggle(widgets::kNote); break;
         case IDM_WIDGET_NEWNOTE:  widgets::AddNote(); break;
         case IDM_WIDGET_SHOT:     widgets::Toggle(widgets::kShot); break;
+        case IDM_RECORDER:
+            // 屏幕录像（可选组件）：已下载直接启动；首次使用弹确认后下载进度窗，下载完自动打开
+            components::OpenScreenRecorder(g.trayHost, Utf8ToWide(g.cfg.shotDir));
+            break;
         case IDM_NAV:             nav::Toggle(); break;
         case IDM_WP_VIDEO:
             if (g_videoScene) {
@@ -9137,10 +9151,10 @@ static void RecoverWindow()
     SyncTrayIconWithMacBar();// explorer 重启后通知区图标要重新加回
     RegisterHotKey(g.hwnd, 2, MOD_CONTROL | MOD_ALT, 'F');   // 热键绑在窗口上，换窗口要重注册
     RegisterHotKey(g.hwnd, 3, MOD_CONTROL | MOD_ALT, VK_SPACE);   // Ctrl+Alt+Space 速览栅栏
-    if (!RegisterHotKey(g.hwnd, 4, MOD_ALT, 'A')) {          // Alt+A 微信风格区域截图
-        if (RegisterHotKey(g.hwnd, 4, MOD_CONTROL | MOD_ALT, 'A')) {
-            LogA("shot hotkey: Alt+A occupied, fallback Ctrl+Alt+A");
-            widgets::SetShotHotkey(L"Ctrl+Alt+A");
+    if (!RegisterHotKey(g.hwnd, 4, MOD_CONTROL | MOD_ALT, 'A')) {   // Ctrl+Alt+A 区域截图
+        if (RegisterHotKey(g.hwnd, 4, MOD_ALT, 'A')) {
+            LogA("shot hotkey: Ctrl+Alt+A occupied, fallback Alt+A");
+            widgets::SetShotHotkey(L"Alt+A");
         } else LogA("shot hotkey: register FAILED");
     }
 
@@ -9170,6 +9184,11 @@ static void RetryRecoverTidy()
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 {
+    // 内置屏幕录像：主程序 exe 带 --recorder 启动时，直接进入录像功能（不初始化桌面，不占单实例）
+    if (wcsstr(GetCommandLineW(), L"--recorder")) {
+        extern int WINAPI WmRecorderMain(HINSTANCE, HINSTANCE, PWSTR, int);
+        return WmRecorderMain(inst, nullptr, nullptr, 0);
+    }
     { std::wstring lp = JoinPath(ExeDir(), L"wallpaper_log.txt"); _wremove(lp.c_str()); }
     LogA("boot");
     g.inst = inst;
@@ -9386,10 +9405,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     if (macbar::Visible()) g.icons.Relayout();   // 菜单栏保留工作区后重排，避免顶部图标被压住
     RegisterHotKey(g.hwnd, 2, MOD_CONTROL | MOD_ALT, 'F');   // Ctrl+Alt+F 本地搜索
     RegisterHotKey(g.hwnd, 3, MOD_CONTROL | MOD_ALT, VK_SPACE);   // Ctrl+Alt+Space 速览栅栏
-    if (!RegisterHotKey(g.hwnd, 4, MOD_ALT, 'A')) {          // Alt+A 微信风格区域截图
-        if (RegisterHotKey(g.hwnd, 4, MOD_CONTROL | MOD_ALT, 'A')) {
-            LogA("shot hotkey: Alt+A occupied, fallback Ctrl+Alt+A");
-            widgets::SetShotHotkey(L"Ctrl+Alt+A");
+    if (!RegisterHotKey(g.hwnd, 4, MOD_CONTROL | MOD_ALT, 'A')) {   // Ctrl+Alt+A 区域截图
+        if (RegisterHotKey(g.hwnd, 4, MOD_ALT, 'A')) {
+            LogA("shot hotkey: Ctrl+Alt+A occupied, fallback Alt+A");
+            widgets::SetShotHotkey(L"Alt+A");
         } else LogA("shot hotkey: register FAILED");
     }
     dwsearch::EnsureIndex();                                 // 开机就在后台把索引备好（有缓存则秒开）
@@ -9400,6 +9419,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         size_t sl = wdir.find_last_of(L"\\/");
         if (sl != std::wstring::npos) wdir.resize(sl);
         widgets::Init(inst, wdir);
+        widgets::SetShotSaveDir(Utf8ToWide(g.cfg.shotDir));   // 上次另存为的目录（空 = 默认 图片\Screenshots）
+        // 截图「另存为」里换了目录时记住它：写入配置并传给录像保存目录等复用
+        widgets::SetShotDirSaver([](const std::wstring& d) {
+            std::wstring dir = d;
+            while (dir.size() > 3 && (dir.back() == L'\\' || dir.back() == L'/')) dir.pop_back();
+            g.cfg.shotDir = WideToUtf8(dir);
+            SaveConfig(g.cfgPath, g.cfg);
+            widgets::SetShotSaveDir(dir);
+            LogA("shot: save dir remembered");
+        });
         nav::Init(inst, wdir);
         if (nav::IsPinned()) { nav::Open(); LogA("nav auto open (pinned)"); }
         LogA("widgets init ok");

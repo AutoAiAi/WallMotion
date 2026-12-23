@@ -112,6 +112,7 @@ bool LoadConfig(const std::wstring& path, Config& c)
         else if (!strcmp(key, "logo_image"))  c.logoImage = val;
         else if (!strcmp(key, "logo_pos"))    { int v = atoi(val); c.logoPos = (v >= 0 && v <= 8) ? v : 8; }
         else if (!strcmp(key, "logo_size"))   { int v = atoi(val); c.logoSize = (v >= 50 && v <= 200) ? v : 100; }
+        else if (!strcmp(key, "shot_dir"))    c.shotDir = val;
     }
     fclose(f);
     return true;
@@ -141,5 +142,6 @@ void SaveConfig(const std::wstring& path, const Config& c)
     if (!c.logoImage.empty()) fprintf(f, "logo_image=%s\n", c.logoImage.c_str());
     fprintf(f, "logo_pos=%d\n", c.logoPos);
     fprintf(f, "logo_size=%d\n", c.logoSize);
+    if (!c.shotDir.empty()) fprintf(f, "shot_dir=%s\n", c.shotDir.c_str());
     fclose(f);
 }

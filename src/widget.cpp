@@ -39,7 +39,29 @@ const int kNoteEditId = 101;
 const float kRadius = 8.0f;  // 与 Win11 DWM 圆角一致，避免亚克力底在四角露出方角
 const int kBaseW = 300;      // 所有小组件的基准宽度（缩放时按 w/300 等比缩放绘制）
 const float kPi = 3.14159265f;
-std::wstring g_shotHotkeyLabel = L"Alt+A";   // 实际注册成功的截图快捷键（Alt+A 被占用时由主程序改为 Ctrl+Alt+A）
+std::wstring g_shotHotkeyLabel = L"Ctrl+Alt+A";   // 实际注册成功的截图快捷键（Ctrl+Alt+A 被占用时由主程序改为 Alt+A）
+std::wstring g_shotSaveDir;                  // 上次截图保存的目录（空 = 默认 图片\Screenshots）
+void (*g_shotDirSaver)(const std::wstring&) = nullptr;   // 主程序注入：记住用户另存为时选的目录
+
+// 默认截图目录：图片\Screenshots
+std::wstring DefaultShotDir() {
+    wchar_t dir[MAX_PATH] = {};
+    if (SHGetFolderPathW(nullptr, CSIDL_MYPICTURES, nullptr, 0, dir) != S_OK) {
+        wchar_t up[MAX_PATH] = {};
+        GetEnvironmentVariableW(L"USERPROFILE", up, MAX_PATH);
+        swprintf(dir, MAX_PATH, L"%s\\Pictures", up);
+    }
+    return std::wstring(dir) + L"\\Screenshots";
+}
+// 截图保存位置的简短显示名：默认 → 图片\Screenshots；自定义 → 最后一段文件夹名
+std::wstring ShotDirLabel() {
+    if (g_shotSaveDir.empty()) return L"图片\\Screenshots";
+    std::wstring d = g_shotSaveDir;
+    while (d.size() > 3 && (d.back() == L'\\' || d.back() == L'/')) d.pop_back();
+    const size_t sl = d.find_last_of(L"\\/");
+    return (sl == std::wstring::npos) ? d : d.substr(sl + 1);
+}
+std::wstring ShotSavedHint() { return L"已保存到 " + ShotDirLabel() + L" 并复制到剪贴板"; }
 
 struct WeatherData {
     bool ok = false;
@@ -1122,7 +1144,7 @@ void PaintShot(Graphics& g, St& s, int w, int h) {
 
     std::wstring msg = (!s.shotMsg.empty() && GetTickCount() < s.shotMsgUntil)
                            ? s.shotMsg
-                           : L"保存到 图片\\Screenshots 并复制到剪贴板";
+                           : (L"保存到 " + ShotDirLabel() + L" 并复制到剪贴板");
     TextIn(g, msg, RectF(16.0f, 164.0f, (float)w - 32.0f, 16.0f), 11.5f,
            (!s.shotMsg.empty() && GetTickCount() < s.shotMsgUntil) ? Color(230, 42, 112, 232)
                                                                    : Color(190, 72, 88, 122),
@@ -2230,7 +2252,7 @@ void ShotFinishOverlay(HWND h, bool saveOnly) {
     HBITMAP out = BuildShotResult();
     if (out) DeliverShot(&g_w[kShot], out, cw, ch);
     if (saveOnly) {
-        g_shotSel.toast = L"已保存到 图片\\Screenshots 并复制到剪贴板";
+        g_shotSel.toast = ShotSavedHint();
         g_shotSel.toastUntil = GetTickCount() + 1800;
         SetTimer(h, 1, 200, nullptr);
         InvalidateRect(h, nullptr, FALSE);
@@ -2614,26 +2636,73 @@ void CopyShotToClipboard(HBITMAP bmp, int w, int h) {
     }
 }
 
+// 截图保存时的「另存为」对话框：默认落在上次保存的目录，用户可当场改保存位置
+static bool ShotSaveDialog(HWND owner, const std::wstring& dir, const std::wstring& defName, std::wstring& outPath) {
+    wchar_t file[MAX_PATH] = {};
+    const std::wstring initial = dir + L"\\" + defName;
+    wcsncpy(file, initial.c_str(), MAX_PATH - 1);
+    OPENFILENAMEW of = {};
+    of.lStructSize = sizeof(of);
+    of.hwndOwner = owner;
+    of.lpstrFilter = L"PNG 图片\0*.png\0所有文件\0*.*\0";
+    of.nFilterIndex = 1;
+    of.lpstrTitle = L"保存截图";
+    of.lpstrFile = file;
+    of.nMaxFile = MAX_PATH;
+    of.lpstrInitialDir = dir.c_str();
+    of.lpstrDefExt = L"png";
+    of.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetSaveFileNameW(&of)) return false;
+    outPath = file;
+    if (outPath.size() < 4 || _wcsicmp(outPath.c_str() + outPath.size() - 4, L".png") != 0) outPath += L".png";
+    return true;
+}
+
 void DeliverShot(St* s, HBITMAP bmp, int w, int h) {
     if (!bmp || w <= 0 || h <= 0) { if (bmp) DeleteObject(bmp); return; }
-    wchar_t dir[MAX_PATH] = {};
-    if (SHGetFolderPathW(nullptr, CSIDL_MYPICTURES, nullptr, 0, dir) != S_OK) {
-        wchar_t up[MAX_PATH] = {};
-        GetEnvironmentVariableW(L"USERPROFILE", up, MAX_PATH);
-        swprintf(dir, MAX_PATH, L"%s\\Pictures", up);
-    }
-    std::wstring outDir = std::wstring(dir) + L"\\Screenshots";
+    // 默认目录：上次另存为选的目录；没有或不可用时回退 图片\Screenshots
+    std::wstring outDir = g_shotSaveDir.empty() ? DefaultShotDir() : g_shotSaveDir;
+    while (outDir.size() > 3 && (outDir.back() == L'\\' || outDir.back() == L'/')) outDir.pop_back();
     CreateDirectoryW(outDir.c_str(), nullptr);
+    {
+        const DWORD at = GetFileAttributesW(outDir.c_str());
+        if (at == INVALID_FILE_ATTRIBUTES || !(at & FILE_ATTRIBUTE_DIRECTORY)) {
+            outDir = DefaultShotDir();
+            CreateDirectoryW(outDir.c_str(), nullptr);
+        }
+    }
     SYSTEMTIME st;
     GetLocalTime(&st);
     wchar_t name[96];
     swprintf(name, 96, L"Screenshot_%04d%02d%02d_%02d%02d%02d.png",
              st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-    const std::wstring path = outDir + L"\\" + name;
-    const bool saved = SaveShotPng(bmp, path);
+
+    // 先复制到剪贴板，再弹「另存为」让用户当场选保存位置
     CopyShotToClipboard(bmp, w, h);
+    std::wstring path;
+    const HWND owner = (g_shotSel.hwnd && IsWindow(g_shotSel.hwnd)) ? g_shotSel.hwnd : nullptr;
+    const bool picked = ShotSaveDialog(owner, outDir, name, path);
+    bool saved = false;
+    std::wstring msg;
+    if (picked) {
+        saved = SaveShotPng(bmp, path);
+        // 记住这次选的目录，下次截图默认从这里开始
+        std::wstring nd = path;
+        const size_t sl = nd.find_last_of(L"\\/");
+        if (sl != std::wstring::npos) {
+            nd.resize(sl);
+            if (nd.size() > 3 && nd.back() == L':') nd.push_back(L'\\');
+            if (nd != outDir) {
+                if (g_shotDirSaver) g_shotDirSaver(nd);
+                else g_shotSaveDir = nd;
+            }
+        }
+        msg = saved ? (L"已保存到 " + path + L"，并复制到剪贴板") : L"已复制到剪贴板（保存 PNG 失败）";
+    } else {
+        msg = L"已复制到剪贴板（未保存文件）";
+    }
     if (s) {
-        s->shotMsg = saved ? L"已保存到 图片\\Screenshots 并复制到剪贴板" : L"已复制到剪贴板（保存 PNG 失败）";
+        s->shotMsg = msg;
         s->shotMsgUntil = GetTickCount() + 4000;
         if (s->hwnd) {
             SetTimer(s->hwnd, kTimerShotMsg, 4200, nullptr);
@@ -3362,6 +3431,19 @@ void SetShotHotkey(const std::wstring& label) {
     if (label.empty()) return;
     g_shotHotkeyLabel = label;
     if (g_w[kShot].hwnd) InvalidateRect(g_w[kShot].hwnd, nullptr, FALSE);
+}
+
+std::wstring ShotHotkey() {
+    return g_shotHotkeyLabel;
+}
+
+void SetShotSaveDir(const std::wstring& dir) {
+    g_shotSaveDir = dir;
+    if (g_w[kShot].hwnd) InvalidateRect(g_w[kShot].hwnd, nullptr, FALSE);
+}
+
+void SetShotDirSaver(void (*cb)(const std::wstring&)) {
+    g_shotDirSaver = cb;
 }
 
 } // namespace widgets

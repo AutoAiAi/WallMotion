@@ -33,5 +33,11 @@ void EnsureLayer();
 void TriggerScreenshot();
 // 更新截图卡片上显示的快捷键文案（主程序注册热键后调用）
 void SetShotHotkey(const std::wstring& label);
+// 当前生效的截图快捷键文案（供托盘菜单在「截图」后显示，如 Alt+A / Ctrl+Alt+A）
+std::wstring ShotHotkey();
+// 截图保存目录（空 = 默认 图片\Screenshots）；由主程序按配置调用，立即生效
+void SetShotSaveDir(const std::wstring& dir);
+// 主程序注入：用户在截图「另存为」里换了目录时回调（用于记住该目录）
+void SetShotDirSaver(void (*cb)(const std::wstring&));
 
 } // namespace widgets

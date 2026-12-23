@@ -24,6 +24,8 @@ struct Config {
     std::string logoImage;       // Logo 图片路径（UTF-8，建议 PNG 透明底）
     int   logoPos     = 8;       // 九宫格位置：0 左上 1 上中 2 右上 3 左中 4 居中 5 右中 6 左下 7 下中 8 右下
     int   logoSize    = 100;     // Logo 大小百分比 50 ~ 200
+    // 截图保存位置（空 = 默认 图片\Screenshots）
+    std::string shotDir;
 };
 
 std::wstring ExeDir();

@@ -27,6 +27,8 @@ $srcs = @(
   "$root\src\macbar.cpp",
   "$root\src\overlay.cpp",
   "$root\src\update.cpp",
+  "$root\src\components.cpp",
+  "$root\recorder\recorder.cpp",
   "$root\src\kantu.cpp",
   "$root\src\pet.cpp",
   "$root\src\transfer.cpp",
@@ -35,7 +37,7 @@ $srcs = @(
   "$root\src\navbrowser.cpp"
 )
 $libs = @("-ld3d11","-ldxgi","-ldcomp","-ld3dcompiler","-lshell32","-luser32","-lgdi32","-lole32","-luuid","-lshlwapi","-luxtheme","-lcomctl32","-lcomdlg32","-loleaut32","-lwindowscodecs","-lmfplat","-lmfreadwrite","-lmfuuid","-lpropsys","-lwininet","-lmsimg32","-lgdiplus","-lws2_32","-liphlpapi")
-$common = @("-std=c++17","-O2","-municode","-DNOMINMAX","-Wall","-Wno-unused-variable","-I","$root\src","-I","$root\third_party\webview2")
+$common = @("-std=c++17","-O2","-municode","-DNOMINMAX","-DWM_RECORDER_AS_MODULE","-Wall","-Wno-unused-variable","-I","$root\src","-I","$root\third_party\webview2")
 
 $tmp = Join-Path $env:TEMP "nebula_build"
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
