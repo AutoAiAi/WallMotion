@@ -64,10 +64,10 @@ static const int kHotkeyStop = 1, kHotkeyPause = 2;
 
 static const int IDC_BTN_FULL = 1001, IDC_BTN_REGION = 1002, IDC_BTN_OPEN = 1003;
 static const int IDC_STATUS = 1005, IDC_BTN_PAUSE = 1004, IDC_BTN_STOP = 1006;
-static const int IDC_CHK_MIC = 1007, IDC_CHK_SYS = 1008;
+static const int IDC_CHK_MIC = 1007, IDC_CHK_SYS = 1008, IDC_CHK_KEYS = 1009;
 static const int IDM_TRAY_STOP = 2001, IDM_TRAY_OPEN = 2002, IDM_TRAY_EXIT = 2003, IDM_TRAY_PAUSE = 2004;
 
-static bool g_optMic = true, g_optSys = true;   // 复选框状态：使用麦克风 / 使用抓取的声音
+static bool g_optMic = true, g_optSys = true, g_optKeys = true;   // 复选框状态：使用麦克风 / 使用抓取的声音 / 显示按键
 
 // WASAPI 接口 GUID（手写，避免 MinGW 下 __uuidof 兼容问题）
 static const CLSID kClsidMMDeviceEnumerator = { 0xbcde0395, 0xe52f, 0x467c, { 0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e } };
@@ -563,6 +563,198 @@ static void RemoveTrayIcon() {
     g_trayAdded = false;
 }
 
+// ---------------------------------------------------------------- 按键显示（录制时在屏幕上显示按下的快捷键，会被录进视频）
+static HHOOK g_kbHook = nullptr;
+static HWND g_keyHwnd = nullptr;
+static bool g_kmCtrl = false, g_kmAlt = false, g_kmShift = false, g_kmWin = false;
+static DWORD g_keyHideAt = 0;
+static const UINT_PTR kKeyTimer = 1;
+static const wchar_t* kKeyClass = L"WmKeyOverlay";
+
+static std::wstring KeyNameOf(DWORD vk) {
+    if (vk >= 'A' && vk <= 'Z') return std::wstring(1, (wchar_t)vk);
+    if (vk >= '0' && vk <= '9') return std::wstring(1, (wchar_t)vk);
+    if (vk >= VK_F1 && vk <= VK_F24) return L"F" + std::to_wstring((int)(vk - VK_F1 + 1));
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) return std::wstring(1, (wchar_t)(L'0' + (vk - VK_NUMPAD0)));
+    switch (vk) {
+    case VK_SPACE: return L"空格";
+    case VK_RETURN: return L"Enter";
+    case VK_ESCAPE: return L"Esc";
+    case VK_TAB: return L"Tab";
+    case VK_BACK: return L"Backspace";
+    case VK_DELETE: return L"Delete";
+    case VK_INSERT: return L"Insert";
+    case VK_HOME: return L"Home";
+    case VK_END: return L"End";
+    case VK_PRIOR: return L"PgUp";
+    case VK_NEXT: return L"PgDn";
+    case VK_LEFT: return L"←";
+    case VK_UP: return L"↑";
+    case VK_RIGHT: return L"→";
+    case VK_DOWN: return L"↓";
+    case VK_CAPITAL: return L"CapsLock";
+    case VK_SNAPSHOT: return L"PrintScreen";
+    case VK_OEM_MINUS: return L"-";
+    case VK_OEM_PLUS: return L"=";
+    case VK_OEM_4: return L"[";
+    case VK_OEM_6: return L"]";
+    case VK_OEM_5: return L"\\";
+    case VK_OEM_1: return L";";
+    case VK_OEM_7: return L"'";
+    case VK_OEM_COMMA: return L",";
+    case VK_OEM_PERIOD: return L".";
+    case VK_OEM_2: return L"/";
+    case VK_OEM_3: return L"`";
+    case VK_MULTIPLY: return L"*";
+    case VK_ADD: return L"+";
+    case VK_SUBTRACT: return L"-";
+    case VK_DIVIDE: return L"/";
+    case VK_DECIMAL: return L".";
+    }
+    return L"";
+}
+
+static bool IsModKey(DWORD vk, bool down) {
+    switch (vk) {
+    case VK_LCONTROL: case VK_RCONTROL: case VK_CONTROL: g_kmCtrl = down; return true;
+    case VK_LMENU: case VK_RMENU: case VK_MENU: g_kmAlt = down; return true;
+    case VK_LSHIFT: case VK_RSHIFT: case VK_SHIFT: g_kmShift = down; return true;
+    case VK_LWIN: case VK_RWIN: g_kmWin = down; return true;
+    }
+    return false;
+}
+
+static std::wstring BuildKeyCombo(const std::wstring& key) {
+    std::wstring s;
+    auto add = [&](const std::wstring& part) { if (!s.empty()) s += L" + "; s += part; };
+    if (g_kmCtrl) add(L"Ctrl");
+    if (g_kmAlt) add(L"Alt");
+    if (g_kmShift) add(L"Shift");
+    if (g_kmWin) add(L"Win");
+    if (!key.empty()) add(key);
+    return s;
+}
+
+static void DrawKeyOverlay(const std::wstring& text) {
+    if (!g_keyHwnd || text.empty()) return;
+    HDC sdc = GetDC(nullptr);
+    HFONT fnt = CreateFontW(-22, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                            0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft YaHei UI");
+    HGDIOBJ oldf = SelectObject(sdc, fnt);
+    SIZE ts = { 0, 0 };
+    GetTextExtentPoint32W(sdc, text.c_str(), (int)text.size(), &ts);
+    SelectObject(sdc, oldf);
+    int w = ts.cx + 46, h = 48;
+    if (w < 104) w = 104;
+    HDC mdc = CreateCompatibleDC(sdc);
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (bmp && bits && mdc) {
+        HGDIOBJ oldb = SelectObject(mdc, bmp);
+        {
+            Gdiplus::Bitmap gb(w, h, w * 4, PixelFormat32bppPARGB, (BYTE*)bits);
+            Gdiplus::Graphics g(&gb);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+            g.Clear(Gdiplus::Color(0, 0, 0, 0));
+            Gdiplus::GraphicsPath p;
+            const float r = 14.0f, d = r * 2.0f;
+            p.AddArc(0.0f, 0.0f, d, d, 180.0f, 90.0f);
+            p.AddArc((float)w - d, 0.0f, d, d, 270.0f, 90.0f);
+            p.AddArc((float)w - d, (float)h - d, d, d, 0.0f, 90.0f);
+            p.AddArc(0.0f, (float)h - d, d, d, 90.0f, 90.0f);
+            p.CloseFigure();
+            Gdiplus::SolidBrush b(Gdiplus::Color(224, 20, 22, 28));
+            g.FillPath(&b, &p);
+            Gdiplus::Pen edge(Gdiplus::Color(70, 255, 255, 255), 1.2f);
+            g.DrawPath(&edge, &p);
+            Gdiplus::Font ff(L"Microsoft YaHei UI", 18.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+            Gdiplus::SolidBrush tb(Gdiplus::Color(255, 255, 255, 255));
+            Gdiplus::StringFormat sf;
+            sf.SetAlignment(Gdiplus::StringAlignmentCenter);
+            sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+            sf.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+            Gdiplus::RectF tr(0, 0, (float)w, (float)h);
+            g.DrawString(text.c_str(), (int)text.size(), &ff, tr, &sf, &tb);
+        }
+        const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+        POINT ptDst = { (sw - w) / 2, sh - h - 92 };   // 主屏底部居中（任务栏上方）
+        POINT ptSrc = { 0, 0 };
+        SIZE sz = { w, h };
+        BLENDFUNCTION bf = {};
+        bf.BlendOp = AC_SRC_OVER;
+        bf.SourceConstantAlpha = 255;
+        bf.AlphaFormat = AC_SRC_ALPHA;
+        UpdateLayeredWindow(g_keyHwnd, sdc, &ptDst, &sz, mdc, &ptSrc, 0, &bf, ULW_ALPHA);
+        SetWindowPos(g_keyHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SelectObject(mdc, oldb);
+    }
+    if (bmp) DeleteObject(bmp);
+    if (mdc) DeleteDC(mdc);
+    if (fnt) DeleteObject(fnt);
+    ReleaseDC(nullptr, sdc);
+}
+
+static LRESULT CALLBACK KeyOverlayProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_TIMER && wp == kKeyTimer) {
+        if ((LONG)(GetTickCount() - g_keyHideAt) >= 0) {
+            KillTimer(h, kKeyTimer);
+            ShowWindow(h, SW_HIDE);
+        }
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+static LRESULT CALLBACK KbProc(int nCode, WPARAM wp, LPARAM lp) {
+    if (nCode == HC_ACTION) {
+        const KBDLLHOOKSTRUCT* ks = (const KBDLLHOOKSTRUCT*)lp;
+        if (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN) {
+            const bool mod = IsModKey(ks->vkCode, true);
+            std::wstring txt = mod ? BuildKeyCombo(L"") : BuildKeyCombo(KeyNameOf(ks->vkCode));
+            if (!txt.empty() && g_keyHwnd) {
+                DrawKeyOverlay(txt);
+                g_keyHideAt = GetTickCount() + 1100;
+                SetTimer(g_keyHwnd, kKeyTimer, 100, nullptr);
+            }
+        } else if (wp == WM_KEYUP || wp == WM_SYSKEYUP) {
+            IsModKey(ks->vkCode, false);
+        }
+    }
+    return CallNextHookEx(nullptr, nCode, wp, lp);
+}
+
+static void StartKeyOverlay() {
+    g_kmCtrl = g_kmAlt = g_kmShift = g_kmWin = false;
+    if (!g_keyHwnd) {
+        WNDCLASSEXW wc = {};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = KeyOverlayProc;
+        wc.hInstance = g_inst;
+        wc.lpszClassName = kKeyClass;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        RegisterClassExW(&wc);
+        g_keyHwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                                    kKeyClass, L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, g_inst, nullptr);
+    }
+    if (!g_kbHook) g_kbHook = SetWindowsHookExW(WH_KEYBOARD_LL, KbProc, GetModuleHandleW(nullptr), 0);
+}
+
+static void StopKeyOverlay() {
+    if (g_kbHook) { UnhookWindowsHookEx(g_kbHook); g_kbHook = nullptr; }
+    if (g_keyHwnd) {
+        KillTimer(g_keyHwnd, kKeyTimer);
+        ShowWindow(g_keyHwnd, SW_HIDE);
+    }
+}
+
 // ---------------------------------------------------------------- 录制控制
 static void StopRecordingAndWait();
 static void UpdateButtons();
@@ -630,6 +822,7 @@ static bool StartRecording(RECT rc, const std::wstring& explicitPath, bool useMi
         AddTrayIcon();
         RegisterHotKey(g_hwnd, kHotkeyPause, 0, VK_F7);
         RegisterHotKey(g_hwnd, kHotkeyStop, 0, VK_F8);
+        if (g_optKeys) StartKeyOverlay();   // 勾选「显示按键」时，录制期间在屏幕上显示按下的快捷键
         UpdateButtons();
     }
     return true;
@@ -649,6 +842,7 @@ static void StopRecordingAndWait() {
         UnregisterHotKey(g_hwnd, kHotkeyPause);
         UnregisterHotKey(g_hwnd, kHotkeyStop);
     }
+    StopKeyOverlay();
     RemoveTrayIcon();
     if (g_hwnd) {
         ShowWindow(g_hwnd, SW_RESTORE);
@@ -814,8 +1008,9 @@ static UiRect BtnRect(int id) {
     case IDC_BTN_PAUSE:  return { 239, 16, 101, 74 };
     case IDC_BTN_STOP:   return { 348, 16, 101, 74 };
     case IDC_BTN_OPEN:   return { 18, 172, 120, 30 };
-    case IDC_CHK_MIC:    return { 244, 170, 98, 32 };
-    case IDC_CHK_SYS:    return { 348, 170, 116, 32 };
+    case IDC_CHK_KEYS:   return { 144, 170, 84, 32 };
+    case IDC_CHK_MIC:    return { 232, 170, 96, 32 };
+    case IDC_CHK_SYS:    return { 332, 170, 122, 32 };
     }
     return { 0, 0, 0, 0 };
 }
@@ -826,7 +1021,8 @@ static bool UiEnabled(int id) {
     case IDC_BTN_FULL:
     case IDC_BTN_REGION:
     case IDC_CHK_MIC:
-    case IDC_CHK_SYS: return !rec;
+    case IDC_CHK_SYS:
+    case IDC_CHK_KEYS: return !rec;
     case IDC_BTN_PAUSE:
     case IDC_BTN_STOP: return rec;
     case IDC_BTN_OPEN: return true;
@@ -839,7 +1035,7 @@ static bool PtInRectUi(const UiRect& r, POINT pt) {
 }
 
 static int HitTestUi(POINT pt) {
-    const int ids[] = { IDC_BTN_FULL, IDC_BTN_REGION, IDC_BTN_PAUSE, IDC_BTN_STOP, IDC_BTN_OPEN, IDC_CHK_MIC, IDC_CHK_SYS };
+    const int ids[] = { IDC_BTN_FULL, IDC_BTN_REGION, IDC_BTN_PAUSE, IDC_BTN_STOP, IDC_BTN_OPEN, IDC_CHK_KEYS, IDC_CHK_MIC, IDC_CHK_SYS };
     for (int id : ids) {
         if (PtInRectUi(BtnRect(id), pt)) return id;
     }
@@ -1045,6 +1241,7 @@ static void PaintUi(HDC hdc, int W, int H) {
         Gdiplus::RectF tr((float)r.x + 24.0f, (float)r.y, (float)r.w - 24.0f, (float)r.h);
         g.DrawString(label, -1, &fl, tr, &sf, &tb);
     };
+    drawChk(IDC_CHK_KEYS, L"显示按键", g_optKeys);
     drawChk(IDC_CHK_MIC, L"使用麦克风", g_optMic);
     drawChk(IDC_CHK_SYS, L"使用抓取的声音", g_optSys);
 }
@@ -1075,6 +1272,7 @@ static void DoUiAction(HWND h, int id) {
     else if (id == IDC_BTN_REGION) PickRegionAndRecord();
     else if (id == IDC_BTN_PAUSE) { TogglePause(); UpdateButtons(); }
     else if (id == IDC_BTN_STOP) StopRecordingAndWait();
+    else if (id == IDC_CHK_KEYS) { g_optKeys = !g_optKeys; UpdateButtons(); }
     else if (id == IDC_CHK_MIC) { g_optMic = !g_optMic; UpdateButtons(); }
     else if (id == IDC_CHK_SYS) { g_optSys = !g_optSys; UpdateButtons(); }
     else if (id == IDC_BTN_OPEN) OpenOutFolder(h);
