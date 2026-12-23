@@ -37,6 +37,7 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 
 [Files]
 Source: "F:\动态壁纸\build\3A Wall Motion.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "F:\动态壁纸\build\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "F:\动态壁纸\build\shader_cache\*"; DestDir: "{app}\shader_cache"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 [Icons]

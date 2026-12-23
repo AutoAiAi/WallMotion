@@ -41,9 +41,12 @@ readme = (
 )
 
 base = "3A WallMotion"
+LOADER = ROOT / "build" / "WebView2Loader.dll"
 with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     z.writestr(f"{base}/使用说明.txt", readme.encode("utf-8-sig"))
     z.write(EXE, f"{base}/3A Wall Motion.exe")
+    if LOADER.exists():
+        z.write(LOADER, f"{base}/WebView2Loader.dll")
     n = 0
     for f in sorted(CACHE.rglob("*")):
         if f.is_file():
