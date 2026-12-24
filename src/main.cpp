@@ -127,6 +127,16 @@ struct App {
 static const float kAutoWallpaperSec = 30.0f;   // 自动壁纸轮换间隔
 
 static App g;
+
+// 桌面图标的客户区坐标原点：壁纸窗口可见时就是它的屏幕原点；关闭壁纸后壁纸窗口被隐藏，
+// 桌面改画在位于屏幕 (0,0) 的全屏 Chrome 透明层上，此时隐藏窗口的 ClientToScreen 不再可靠，
+// 必须回退到屏幕原点，否则点击/拖动坐标整体偏移，图标全部点不中。
+static POINT LayerOrigin()
+{
+    POINT o = { 0, 0 };
+    if (g.hwnd && IsWindowVisible(g.hwnd)) ClientToScreen(g.hwnd, &o);
+    return o;
+}
 static VideoScene*  g_videoScene = nullptr;  // 场景表下标 2（视频壁纸）
 static PictureScene* g_imageScene = nullptr; // 场景表下标 3（图片壁纸）
 static DesktopWallpaperScene* g_desktopScene = nullptr; // 场景表下标 8（本机壁纸）
@@ -2059,7 +2069,7 @@ static const FeatRowDef kFeatRows[] = {
     { IDM_FEAT_TIDY,      L"桌面整理",  false, true  },
     { IDM_FEAT_PET,       L"桌面宠物",  false, true  },
     { IDM_FEAT_WIDGETS,   L"小组件",    false, true  },
-    { IDM_FEAT_NAV,       L"网址导航",  false, true  },
+    { IDM_FEAT_NAV,       L"网址导航",  false, false },   // 无开关，点击直接打开网址导航
     { IDM_FEAT_TRANSFER,  L"文件互传…", false, false },   // 无开关，点击直接打开文件互传
 };
 // 托盘菜单顶部的桌面模式图标行（Windows / macOS 横排）
@@ -2083,7 +2093,7 @@ static bool FeatRowOn(UINT id)
     case IDM_FEAT_TIDY:      return g.cfg.featTidy;
     case IDM_FEAT_PET:       return g.cfg.featPet;
     case IDM_FEAT_WIDGETS:   return g.cfg.featWidgets;
-    case IDM_FEAT_NAV:       return g.cfg.featNav;
+    case IDM_FEAT_NAV:       return true;   // 网址导航改为直接入口，不再提供开关
     default: return false;
     }
 }
@@ -3236,8 +3246,7 @@ static void RenameSelectedDesktopIcon()
     float bw = cw + 96.0f;
     if (bw < 160.0f) bw = 160.0f;
     if (bw > 280.0f) bw = 280.0f;
-    POINT origin = { 0, 0 };
-    ClientToScreen(g.hwnd, &origin);
+    POINT origin = LayerOrigin();
     const int bx = (int)(origin.x + ix + cw * 0.5f - bw * 0.5f);
     const int by = (int)(origin.y + iy + 60.0f);
 
@@ -7091,7 +7100,7 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
             if (g.cfg.featWidgets)
                 components::OpenScreenRecorder(g.trayHost, Utf8ToWide(g.cfg.shotDir));
             break;
-        case IDM_NAV:             if (!g.cfg.featNav) FeatureNavSet(true); nav::Toggle(); break;
+        case IDM_NAV:             nav::Toggle(); break;
         case IDM_WP_VIDEO:
             if (!g.cfg.featWallpaper) FeatureWallpaperSet(true);
             if (g_videoScene) {
@@ -7218,6 +7227,19 @@ static bool CursorOverWallpaper(App& a)
 static bool TidyOnChromeOverlay()
 {
     return !g.cfg.featWallpaper && g.cfg.featTidy && !g.icons.NativeDesktop() && chrome::Hwnd() != nullptr;
+}
+
+// 关闭壁纸后桌面整理画在 Chrome 透明层上，它必须始终高于 explorer 桌面壳；
+// 点桌面 / Win+D / explorer 刷新可能把桌面壳抬到最前，这里检测到被压住就重新插回。
+static bool ChromeUnderDesktopShell()
+{
+    HWND ch = chrome::Hwnd();
+    if (!ch || !IsWindowVisible(ch)) return false;
+    for (HWND w = GetWindow(ch, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV)) {
+        if (!IsWindowVisible(w)) continue;
+        if (IsShellDesktopWindow(w)) return true;
+    }
+    return false;
 }
 
 static void SyncChromeLayer()
@@ -7487,8 +7509,7 @@ static void UpdateMouse()
 {
     POINT p = {};
     GetCursorPos(&p);
-    POINT origin = { 0, 0 };
-    ClientToScreen(g.hwnd, &origin);
+    POINT origin = LayerOrigin();
     g.mousePos.x = p.x - origin.x;
     g.mousePos.y = p.y - origin.y;
     g.mouseInside = g.mousePos.x >= 0 && g.mousePos.y >= 0 &&
@@ -8083,7 +8104,8 @@ static BOOL CALLBACK LiftDesktopLayerEnumProc(HWND w, LPARAM) {
     if (!w || !IsWindowVisible(w)) return TRUE;
     wchar_t cls[64] = {};
     if (!GetClassNameW(w, cls, 63)) return TRUE;
-    if (wcscmp(cls, L"WmDesktopWidget") && wcscmp(cls, L"WmDesktopNav") && wcscmp(cls, L"WmNoteEditHost"))
+    if (wcscmp(cls, L"WmDesktopWidget") && wcscmp(cls, L"WmDesktopNav") &&
+        wcscmp(cls, L"WmNoteEditHost") && wcscmp(cls, L"WallMotionChrome"))
         return TRUE;
     LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
     if (ex & WS_EX_TOPMOST) return TRUE;      // 未固定的置顶导航保持置顶
@@ -8842,8 +8864,7 @@ static void Frame(float dt, bool renderFrame)
         } else if (dtick) {
             g_perfClickDetectMs = (double)(DWORD)((DWORD)GetTickCount() - (DWORD)dtick);
         }
-        POINT origin = { 0, 0 };
-        ClientToScreen(g.hwnd, &origin);
+        POINT origin = LayerOrigin();
         // 按下点单独记下来（命中测试 / 起拖偏移用按下位置），不能拿它当"当前光标"：
         // 低帧率（别的窗口在前台时 8fps）下快速一甩，按下与松手会落在同一帧里，
         // 用按下点做投放判定就会把图标扔回原地，永远进不了整理框（实测）。
@@ -9107,8 +9128,8 @@ static void Frame(float dt, bool renderFrame)
             if (g.dragIdx >= 0 && !s_oleDragTried && g_lbDown) {
                 const int md = abs((int)mx - g.pressPos.x) + abs((int)my - g.pressPos.y);
                 if (md >= 8) {
-                    POINT opt = { (LONG)mx, (LONG)my };
-                    ClientToScreen(g.hwnd, &opt);
+                    const POINT lo = LayerOrigin();
+                    POINT opt = { lo.x + (LONG)mx, lo.y + (LONG)my };
                     HWND oh = WindowFromPoint(opt);
                     HWND oroot = oh ? GetAncestor(oh, GA_ROOT) : nullptr;
                     DWORD opid = 0;
@@ -9144,8 +9165,7 @@ static void Frame(float dt, bool renderFrame)
                 // 松手瞬间的落点以低级鼠标钩子记录的光标位置为准（拖拽期间最后一次 move / up 的坐标），
                 // 不依赖本帧轮询到的光标，免得低帧率下拿到延迟的位置而错过整理框。
                 if (g_lbCurX != 0 || g_lbCurY != 0) {
-                    POINT origin = { 0, 0 };
-                    ClientToScreen(g.hwnd, &origin);
+                    POINT origin = LayerOrigin();
                     dragX = (float)((LONG)g_lbCurX - origin.x);
                     dragY = (float)((LONG)g_lbCurY - origin.y);
                 }
@@ -9159,8 +9179,7 @@ static void Frame(float dt, bool renderFrame)
                 LONG dsx = 0, dsy = 0;
                 if (g_lbCurX != 0 || g_lbCurY != 0) { dsx = (LONG)g_lbCurX; dsy = (LONG)g_lbCurY; }
                 else {
-                    POINT o = { 0, 0 };
-                    ClientToScreen(g.hwnd, &o);
+                    POINT o = LayerOrigin();
                     dsx = o.x + (LONG)dragX; dsy = o.y + (LONG)dragY;
                 }
                 POINT spt = { dsx, dsy };
@@ -10952,6 +10971,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     g.cfgPath = UserCfgFile(L"wallpaper.ini");
     LoadConfig(g.cfgPath, g.cfg);
     g.cfg.featTransfer = true;   // 文件互传已取消开关，始终可用
+    g.cfg.featNav = true;        // 网址导航已取消开关，始终可用
     // 退出/异常退出时兜底：把被覆盖层隐藏的 explorer 真实桌面图标列表恢复显示
     std::atexit(RestoreRealDesktopIconList);
     SetUnhandledExceptionFilter(CrashRestoreDesktopIconsFilter);
@@ -11178,6 +11198,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
                     : 0.05f;
                 offPrev = nowOff;
                 if (odt > 0.25f) odt = 0.25f;
+                if (TidyOnChromeOverlay() && ChromeUnderDesktopShell()) PlaceDesktopLayerWindow(chrome::Hwnd());
                 Frame(odt, false);                                // 只跑鼠标/整理框交互逻辑，不出壁纸帧
                 if (chrome::Visible()) chrome::Draw(g.renderer, g.width, g.height, g.time);
             } else {
