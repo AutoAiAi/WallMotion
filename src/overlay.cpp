@@ -156,6 +156,12 @@ void SetVisible(bool on)
 bool Visible() { return g_on && g_wnd != nullptr; }
 HWND Hwnd() { return g_wnd; }
 void ReapplyZOrder() { ApplyZOrder(); }
+void SetTopmost(bool on)
+{
+    if (g_topmost == on) return;
+    g_topmost = on;
+    ApplyZOrder();
+}
 
 void SetHotRect(const RECT& r, bool on)
 {

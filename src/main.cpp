@@ -3900,6 +3900,13 @@ struct GLayout {
 static bool   s_open = false;
 static int    s_page = 0;            // 0 壁纸选择器；1 桌面整理；2 桌面宠物；3 小组件；4 暂停/播放动画
 static int    s_tab = 0;
+// 弹窗窗口矩形（屏幕坐标）：像网址导航一样可拖动、可缩放，并记住上次位置和大小
+static int    s_gx = 0, s_gy = 0, s_gw = 1180, s_gh = 760;
+static bool   s_geoLoaded = false;
+static bool   s_dragging = false, s_resizing = false;
+static int    s_dragOffX = 0, s_dragOffY = 0;
+static int    s_rsW = 0, s_rsH = 0, s_rsX = 0, s_rsY = 0;
+static const int kGalMinW = 980, kGalMinH = 620, kGalGrip = 24;
 static bool   s_preview = false;
 static int    s_previewScene = -1;
 static int    s_savedScene = 0;
@@ -3934,19 +3941,61 @@ static bool InRect(float mx, float my, float x, float y, float w, float h)
 }
 
 // ---------------------------------------------------------------- 布局
+// ---------------------------------------------------------------- 弹窗位置 / 大小（像网址导航窗口一样可拖动缩放）
+static void EnsurePanelGeo()
+{
+    if (s_geoLoaded) return;
+    s_geoLoaded = true;
+    const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+    const std::wstring ini = UserCfgFile(L"gallery.ini");
+    s_gw = GetPrivateProfileIntW(L"gallery", L"w", 1180, ini.c_str());
+    s_gh = GetPrivateProfileIntW(L"gallery", L"h", 760, ini.c_str());
+    s_gx = GetPrivateProfileIntW(L"gallery", L"x", -99999, ini.c_str());
+    s_gy = GetPrivateProfileIntW(L"gallery", L"y", -99999, ini.c_str());
+    if (s_gw < kGalMinW) s_gw = kGalMinW;
+    if (s_gh < kGalMinH) s_gh = kGalMinH;
+    if (s_gw > sw - 20) s_gw = sw - 20;
+    if (s_gh > sh - 60) s_gh = sh - 60;
+    if (s_gx == -99999 || s_gy == -99999) {
+        s_gx = (sw - s_gw) / 2;
+        s_gy = (sh - s_gh) / 2;
+    }
+    if (s_gx < -(s_gw - 120)) s_gx = -(s_gw - 120);
+    if (s_gx > sw - 120) s_gx = sw - 120;
+    if (s_gy < 0) s_gy = 0;
+    if (s_gy > sh - 80) s_gy = sh - 80;
+}
+
+static void SavePanelGeo()
+{
+    const std::wstring ini = UserCfgFile(L"gallery.ini");
+    wchar_t buf[32];
+    swprintf_s(buf, L"%d", s_gx); WritePrivateProfileStringW(L"gallery", L"x", buf, ini.c_str());
+    swprintf_s(buf, L"%d", s_gy); WritePrivateProfileStringW(L"gallery", L"y", buf, ini.c_str());
+    swprintf_s(buf, L"%d", s_gw); WritePrivateProfileStringW(L"gallery", L"w", buf, ini.c_str());
+    swprintf_s(buf, L"%d", s_gh); WritePrivateProfileStringW(L"gallery", L"h", buf, ini.c_str());
+}
+
+static void ClampPanelGeo()
+{
+    const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+    if (s_gw < kGalMinW) s_gw = kGalMinW;
+    if (s_gh < kGalMinH) s_gh = kGalMinH;
+    if (s_gw > sw - 20) s_gw = sw - 20;
+    if (s_gh > sh - 60) s_gh = sh - 60;
+    if (s_gx < -(s_gw - 120)) s_gx = -(s_gw - 120);
+    if (s_gx > sw - 120) s_gx = sw - 120;
+    if (s_gy < 0) s_gy = 0;
+    if (s_gy > sh - 80) s_gy = sh - 80;
+}
+
 static GLayout CalcLayout(int W, int H)
 {
+    (void)W; (void)H;
+    EnsurePanelGeo();
     GLayout L = {};
-    L.pw = (float)W - 120.0f;
-    if (L.pw > 1180.0f) L.pw = 1180.0f;
-    if (L.pw < 520.0f)  L.pw = (float)W - 24.0f;
-    L.ph = (float)H - 96.0f;
-    if (L.ph > 760.0f) L.ph = 760.0f;
-    if (L.ph < 420.0f) L.ph = (float)H - 40.0f;
-    if (L.pw < 100.0f) L.pw = 100.0f;
-    if (L.ph < 100.0f) L.ph = 100.0f;
-    L.px = ((float)W - L.pw) * 0.5f;
-    L.py = ((float)H - L.ph) * 0.5f;
+    L.px = (float)s_gx; L.py = (float)s_gy;
+    L.pw = (float)s_gw; L.ph = (float)s_gh;
     L.cx = L.px + 28.0f;
     L.cy = L.py + 72.0f;
     L.cw = L.pw - 56.0f;
@@ -3962,6 +4011,12 @@ static GLayout CalcLayout(int W, int H)
     L.rows = rows;
     L.per = rows * 4;
     return L;
+}
+
+static bool PanelGripAt(const GLayout& L, float mx, float my)
+{
+    return mx >= L.px + L.pw - (float)kGalGrip && mx <= L.px + L.pw &&
+           my >= L.py + L.ph - (float)kGalGrip && my <= L.py + L.ph;
 }
 
 static void CardPos(const GLayout& L, int slot, float& x, float& y)
@@ -4352,6 +4407,7 @@ static void Finish(bool applied)
     s_msg.clear();
     ReleaseTextCache();
     nav::SetModalOpen(false);
+    chrome::SetTopmost(false);
 }
 
 // 退出全屏实时预览，回到选择器列表（不改配置）
@@ -5251,11 +5307,29 @@ static void DrawPreview(Renderer& r, int W, int H);
 // ---------------------------------------------------------------- 公开接口
 bool IsOpen() { return s_open; }
 
+// 面板当前窗口矩形（屏幕坐标）：Chrome 层只在这块区域接管鼠标，窗口外点击照常落到桌面
+bool PanelRect(RECT& out)
+{
+    if (!IsPanelActive() || s_preview || s_minimized) return false;
+    const GLayout L = CalcLayout(g.width, g.height);
+    out.left = (LONG)L.px; out.top = (LONG)L.py;
+    out.right = (LONG)(L.px + L.pw); out.bottom = (LONG)(L.py + L.ph);
+    return out.right > out.left && out.bottom > out.top;
+}
+
+// 鼠标是否在右下角缩放手柄上（主循环据此显示斜向缩放光标）
+bool GripAt(float mx, float my)
+{
+    if (!IsPanelActive() || s_preview || s_minimized) return false;
+    const GLayout L = CalcLayout(g.width, g.height);
+    return PanelGripAt(L, mx, my);
+}
+
 void Open()
 {
     if (s_open) {
         // 已打开但处于最小化：再点一次入口（托盘/顶栏）就展开
-        if (s_minimized) { s_minimized = false; LogA("wallgallery: restored from minimized"); }
+        if (s_minimized) { s_minimized = false; chrome::SetTopmost(true); LogA("wallgallery: restored from minimized"); }
         if (s_page != 0) {
             s_page = 0; s_tab = 0; s_preview = false; s_msg.clear(); s_msgUntil = 0;
             LogA("wallgallery: switch to wallpaper page");
@@ -5263,6 +5337,7 @@ void Open()
         return;
     }
     if (!g.renderer.Ready()) return;
+    EnsurePanelGeo();
     if (g.icons.LaunchpadOpen()) g.icons.CloseLaunchpad();
     s_open = true;
     s_page = 0;
@@ -5271,6 +5346,7 @@ void Open()
     s_previewScene = -1;
     s_minimized = false;
     nav::SetModalOpen(true);
+    chrome::SetTopmost(true);
     s_savedScene = g.sceneIndex;
     s_savedCfg = g.cfg;
     s_onlinePage = 0;
@@ -5288,6 +5364,7 @@ void OpenFeature(int page)
 {
     if (page < 1 || page > 4) page = 1;
     if (!g.renderer.Ready()) return;
+    EnsurePanelGeo();
     if (g.icons.LaunchpadOpen()) g.icons.CloseLaunchpad();
     if (!s_open) {
         s_open = true;
@@ -5304,6 +5381,7 @@ void OpenFeature(int page)
     s_previewScene = -1;
     s_minimized = false;
     nav::SetModalOpen(true);
+    chrome::SetTopmost(true);
     s_msg.clear();
     s_msgUntil = 0;
     LogA("featurepanel: open");
@@ -5342,6 +5420,33 @@ void UpdateFrame(float dt)
     }
 
     if (s_preview || s_minimized) return;
+
+    // 拖动 / 缩放面板窗口（松开左键时记住位置大小）
+    if (s_dragging || s_resizing) {
+        POINT pt = {};
+        GetCursorPos(&pt);
+        const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+        if (s_dragging) {
+            s_gx = pt.x - s_dragOffX;
+            s_gy = pt.y - s_dragOffY;
+            ClampPanelGeo();
+        } else {
+            int nw = s_rsW + (pt.x - s_rsX);
+            int nh = s_rsH + (pt.y - s_rsY);
+            if (nw < kGalMinW) nw = kGalMinW;
+            if (nh < kGalMinH) nh = kGalMinH;
+            const int maxW = sw - s_gx, maxH = sh - s_gy;
+            if (nw > maxW) nw = maxW > kGalMinW ? maxW : kGalMinW;
+            if (nh > maxH) nh = maxH > kGalMinH ? maxH : kGalMinH;
+            s_gw = nw; s_gh = nh;
+        }
+        if (!(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
+            s_dragging = false;
+            s_resizing = false;
+            ClampPanelGeo();
+            SavePanelGeo();
+        }
+    }
 
     if (s_tab == 1) {
         const DWORD now = GetTickCount();
@@ -5391,6 +5496,7 @@ void Click(float mx, float my)
         if (InRect(mx, my, cx + cw - 46.0f, cy + 12.0f, 32.0f, 32.0f)) { Finish(false); return; }
         if (InRect(mx, my, cx, cy, cw, ch)) {
             s_minimized = false;
+            chrome::SetTopmost(true);
             s_msg.clear();
             LogA("wallgallery: restored from minimized");
         }
@@ -5398,6 +5504,15 @@ void Click(float mx, float my)
     }
 
     const GLayout L = CalcLayout(g.width, g.height);
+    if (PanelGripAt(L, mx, my)) {
+        POINT pt = {};
+        GetCursorPos(&pt);
+        s_resizing = true;
+        s_rsW = s_gw; s_rsH = s_gh;
+        s_rsX = pt.x; s_rsY = pt.y;
+        LogA("featurepanel: resize start");
+        return;
+    }
     float clx = 0, cly = 0;
     CloseRect(L, clx, cly);
     if (InRect(mx, my, clx, cly, 34.0f, 34.0f)) { Finish(false); return; }
@@ -5406,6 +5521,7 @@ void Click(float mx, float my)
     MinimizeRect(L, mnx, mny);
     if (InRect(mx, my, mnx, mny, 34.0f, 34.0f)) {
         s_minimized = true;
+        chrome::SetTopmost(false);
         s_msg.clear();
         LogA("wallgallery: minimized");
         return;
@@ -5435,6 +5551,17 @@ void Click(float mx, float my)
                 return;
             }
         }
+    }
+
+    // 标题栏空白处按住可拖动窗口（位置与大小会记住，和网址导航一样）
+    if (mx >= L.px && mx <= L.px + L.pw && my >= L.py && my <= L.py + 58.0f) {
+        POINT pt = {};
+        GetCursorPos(&pt);
+        s_dragging = true;
+        s_dragOffX = pt.x - s_gx;
+        s_dragOffY = pt.y - s_gy;
+        LogA("featurepanel: drag start");
+        return;
     }
 
     // 点面板外（桌面空白处）不隐藏选择器：保持面板展开，也不把这次点击传给下面的图标/桌面
@@ -5796,8 +5923,6 @@ void Draw(Renderer& r, int W, int H)
     bool glass = r.BlurBackdropReady();
     if (!glass) glass = r.CaptureBlurBackdrop(2.2f);
 
-    r.DrawRect(0.0f, 0.0f, (float)W, (float)H, 0.01f, 0.02f, 0.04f, 0.50f);
-
     r.DrawShadow(L.px, L.py + 4.0f, L.pw, L.ph, 20.0f, 34.0f, 0.38f);
     if (glass) {
         r.DrawGlassRoundRect(L.px, L.py, L.pw, L.ph, 20.0f,
@@ -5809,6 +5934,14 @@ void Draw(Renderer& r, int W, int H)
                         0.11f, 0.12f, 0.17f, 0.96f,
                         0.05f, 0.06f, 0.09f, 0.97f,
                         1.0f, 1.0f, 1.0f, 1.0f, 0.24f);
+    }
+    // 右下角缩放把手（两条直角细线）
+    {
+        const float ga = (s_resizing || PanelGripAt(L, mx, my)) ? 0.62f : 0.30f;
+        r.DrawRoundRect(L.px + L.pw - 22.0f, L.py + L.ph - 9.0f, 12.0f, 2.0f, 1.0f,
+                        1, 1, 1, ga, 1, 1, 1, ga);
+        r.DrawRoundRect(L.px + L.pw - 9.0f, L.py + L.ph - 22.0f, 2.0f, 12.0f, 1.0f,
+                        1, 1, 1, ga, 1, 1, 1, ga);
     }
 
     // 标题 + 副标题
@@ -6781,7 +6914,7 @@ static bool CursorOverWallpaper(App& a)
 static void SyncChromeLayer()
 {
     if (!chrome::Hwnd()) return;
-    const bool want = (g.icons.NativeDesktop() && g.cfg.featTidy) || chrome::TestBadge();
+    const bool want = (g.icons.NativeDesktop() && g.cfg.featTidy) || chrome::TestBadge() || wpgal::IsOpen();
     if (chrome::Visible() == want) return;
     chrome::SetVisible(want);
     if (want) MarkNotFullscreenApp(chrome::Hwnd());
@@ -6804,6 +6937,19 @@ static void UpdateChromeHotRects()
 {
     if (!chrome::Hwnd()) return;
     chrome::ClearHotRects();
+    // 弹窗展开时：只有弹窗矩形接管鼠标（可拖动/缩放，像普通窗口一样），其余区域完全穿透
+    if (wpgal::IsPanelActive()) {
+        RECT pr = {};
+        if (wpgal::PanelRect(pr)) {
+            if (pr.left < 0) pr.left = 0;
+            if (pr.top < 0) pr.top = 0;
+            if (pr.right > g.width) pr.right = g.width;
+            if (pr.bottom > g.height) pr.bottom = g.height;
+            chrome::SetHotRect(pr, true);
+        }
+        chrome::CommitHotRects();
+        return;
+    }
     // 桌面整理已关闭（或壁纸已关闭）：不拦截任何桌面点击，全部交给 explorer 原生桌面
     if (!g.cfg.featTidy) { chrome::CommitHotRects(); InterlockedExchange(&g_rmbEatByFence, 0); return; }
     if (g.cfg.nativeDesk && g.icons.Style() == 0) {
@@ -6833,13 +6979,21 @@ static void UpdateChromeHotRects()
         RECT sb = {};
         if (g.icons.SearchBoxRect(sb)) chrome::SetHotRect(sb, true);
     }
-    if (g.icons.LaunchpadOpen() || wpgal::IsPanelActive()) {
+    if (g.icons.LaunchpadOpen()) {
         RECT full = { 0, 0, g.width, g.height };
         chrome::SetHotRect(full, true);
-    } else if (wpgal::IsMinimized()) {
-        // 只把浮条本身设成热区，屏幕其它地方仍要穿透到真桌面（点击/右键/框选都可用）
+    } else if (wpgal::IsPanelActive() || wpgal::IsMinimized()) {
+        // 弹窗也当普通窗口：只有面板自身矩形接管鼠标，窗口外的点击/右键照常落给真桌面
+        RECT pr = {};
+        if (wpgal::PanelRect(pr)) {
+            if (pr.left < 0) pr.left = 0;
+            if (pr.top < 0) pr.top = 0;
+            if (pr.right > g.width) pr.right = g.width;
+            if (pr.bottom > g.height) pr.bottom = g.height;
+            chrome::SetHotRect(pr, true);
+        }
         float cx = 0, cy = 0, cw = 0, ch = 0;
-        if (wpgal::ChipBounds(cx, cy, cw, ch)) {
+        if (wpgal::IsMinimized() && wpgal::ChipBounds(cx, cy, cw, ch)) {
             RECT chip = { (LONG)cx, (LONG)cy, (LONG)(cx + cw), (LONG)(cy + ch) };
             chrome::SetHotRect(chip, true);
         }
@@ -8315,7 +8469,8 @@ static void Frame(float dt, bool renderFrame)
         };
         const float hx = (float)g.mousePos.x, hy = (float)g.mousePos.y;
         if (wpgal::IsPanelActive()) {
-            if (wpgal::HandAt(hx, hy)) SetCursor(curHand);
+            if (wpgal::GripAt(hx, hy)) SetCursor(curSize);
+            else if (wpgal::HandAt(hx, hy)) SetCursor(curHand);
         }
         else if (wpgal::IsChipAt(hx, hy)) SetCursor(curHand);
         else if (g.icons.SearchBoxResizeActive()) applyResizeCursor(g.icons.SearchBoxResizeMode());
@@ -8380,7 +8535,13 @@ static void Frame(float dt, bool renderFrame)
         wpgal::Click((float)g.mousePos.x, (float)g.mousePos.y);
         wpChipClick = true;
     }
+    bool wpOnPanel = false;
     if (wpPanel) {
+        RECT pr = {};
+        POINT p = { (LONG)g.mousePos.x, (LONG)g.mousePos.y };
+        wpOnPanel = wpgal::PanelRect(pr) && PtInRect(&pr, p);
+    }
+    if (wpPanel && wpOnPanel) {
         if (g.mouseClicked) wpgal::Click((float)g.mousePos.x, (float)g.mousePos.y);
         g.dragIdx = -1;
         g.fenceIdx = -1;

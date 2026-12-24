@@ -18,6 +18,7 @@ void SetVisible(bool on);
 bool Visible();
 HWND Hwnd();
 void ReapplyZOrder();      // explorer 重启换了图标宿主后，把 Chrome 层重新贴回它下面
+void SetTopmost(bool on);  // 壁纸选择器 / 功能弹窗打开时置顶显示，关闭后回到桌面层
 
 // 热区：鼠标落在这些矩形里才由 Chrome 层接收，其余一律穿透给真桌面。
 // 每帧由主循环喂进来（Dock 面板、菜单栏、搜索框胶囊、启动台），喂完必须调 CommitHotRects()：
