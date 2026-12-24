@@ -647,10 +647,6 @@ void PaintWeather(Graphics& g, St& s, int w, int h) {
     const Color accGlow(255, 92, 160, 250);     // 背景柔光
     DrawCardBase(g, w, h, Color(255, 255, 255, 255), Color(255, 224, 236, 255), accGlow, kRadius / k);
 
-    // 标题
-    FillCircle(g, 22.0f, 27.0f, 3.0f, acc);
-    TextIn(g, L"天气", RectF(31, 15, 90, 24), 13.0f, Color(225, 48, 96, 204), 0, 0, 0);
-
     // 刷新按钮（圆形，抓取中旋转）
     {
         const float cx = (float)w - 30.0f, cy = 27.0f, r = 15.0f;
