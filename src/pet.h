@@ -19,4 +19,8 @@ void Show();
 bool Enabled();
 void SetEnabled(bool on);
 
+// 宠物形象：0 = 小橘猫（默认），1 = 蓝发鲸鱼女仆。
+int Skin();
+void SetSkin(int skin);
+
 }  // namespace pet

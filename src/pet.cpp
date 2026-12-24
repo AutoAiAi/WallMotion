@@ -146,6 +146,12 @@ struct AppState {
     float moodTimer = 0.0f;
     int skin = 0;                // 0 = 小橘猫（默认），1 = 蓝发鲸鱼女仆
 
+    // 鲸鱼女仆动作：跳跃/转圈表演 + 待机自动动作 + 拖动惯性
+    float whaleJumpT = 9.0f;     // <1 表示正在表演（0..1），>=1 空闲
+    int   whaleJumpKind = 0;     // 0 转圈跳，1 摇摆舞
+    float whaleNextAct = 2.8f;   // 待机自动表演倒计时
+    float whaleDragVel = 0.0f;   // 拖动时横向速度，给立绘摆动惯性
+
     // 拖动
     bool dragging = false;
     bool dragMoved = false;
@@ -572,31 +578,93 @@ static void DrawWhalePet(Graphics& g) {
     if (!g_whaleSprite || g_whaleSprite->GetWidth() <= 0 || g_whaleSprite->GetHeight() <= 0) return;
     const float t = s.time;
     const float wt = s.wt, wm = s.wm, wv = s.wv;
-    const float petW = s.petW, sleepW = s.sleepW;
-    const float breath = std::sin(t * 2.1f);
+    const float petW = s.petW, sleepW = s.sleepW, feedW = s.feedW;
+    const float breath = std::sin(t * 2.2f);
     auto tapWave = [](float ph) {
         return ph >= 1.0f ? 0.0f : std::sin(kPi * ClampF(ph, 0.0f, 1.0f));
     };
     const float boost = 1.0f + 0.55f * s.typeEnergy;
     const float tapPulse = max(tapWave(s.tapPhaseL), tapWave(s.tapPhaseR)) * wt * boost;
-    const float hop = -3.2f * tapPulse - 3.5f * petW + breath * 0.6f;
-    const float bob = breath * 1.4f;
-    const float tilt = 0.020f * std::sin(t * 1.15f) - 0.030f * wm * (s.lookX / 2.6f)
-                     - 0.070f * sleepW + 0.030f * wv * std::sin(t * 1.4f);
-    const float sc = 1.0f + 0.010f * breath + 0.035f * petW - 0.012f * sleepW
-                   + 0.018f * tapPulse;
-    const float dx = s.lookX * 1.5f * wm + s.mouseVecX * 0.10f * wm;
+
+    // ---- 动作表演（点击/摸头/喂食/定时自动触发）：转圈跳 or 摇摆舞
+    const bool acting = s.whaleJumpT < 1.0f;
+    const float jp = acting ? ClampF(s.whaleJumpT, 0.0f, 1.0f) : 0.0f;
+    const float arc = acting ? std::sin(kPi * jp) : 0.0f;
+    float jumpY = -20.0f * arc;
+    float spinDeg = 0.0f;
+    float danceDeg = 0.0f;
+    float squash = 0.0f;
+    float spinScale = 1.0f;
+    if (acting) {
+        if (s.whaleJumpKind == 0) {
+            // 缓入缓出转一整圈：转圈时略微缩小，保证头顶/裙摆不超出窗口被裁切
+            const float e = jp < 0.5f ? 2.0f * jp * jp : 1.0f - std::pow(-2.0f * jp + 2.0f, 2.0f) * 0.5f;
+            spinDeg = 360.0f * e;
+            spinScale = 1.0f - 0.22f * arc;
+            const float edge = jp < 0.12f ? (1.0f - jp / 0.12f)
+                             : (jp > 0.88f ? (jp - 0.88f) / 0.12f : 0.0f);
+            squash = -0.10f * arc + 0.13f * edge;   // 落地压扁、腾空拉长
+        } else {
+            // 开心摇摆舞：左右大幅摆动 + 两次小跳
+            danceDeg = 11.0f * std::sin(jp * 4.0f * kPi) * (1.0f - 0.3f * jp);
+            jumpY = -(9.0f + 10.0f * std::abs(std::sin(jp * 2.0f * kPi))) * (1.0f - jp * 0.15f);
+            squash = -0.08f * arc;
+        }
+    }
+
+    // ---- 待机/互动姿态：呼吸、轻摆、打字弹跳、看视频摇晃、睡觉歪头
+    const float swayDeg = 2.8f * std::sin(t * 1.35f) + 1.1f * std::sin(t * 2.75f)
+                        - 1.8f * wm * (s.lookX / 2.6f)
+                        + 1.8f * wv * std::sin(t * 2.8f)
+                        + 5.5f * wt * std::sin(t * 7.0f)
+                        + 7.0f * petW * std::sin(t * 10.0f)
+                        - 9.0f * sleepW
+                        + ClampF(-s.whaleDragVel * 1.2f, -14.0f, 14.0f);
+    const float bob = breath * 2.0f;
+    const float tapBounce = -6.0f * tapPulse;
+    const float happyBounce = -5.0f * petW * std::abs(std::sin(t * 9.0f))
+                            - 4.0f * feedW * std::abs(std::sin(t * 8.0f))
+                            - 2.5f * wv * std::abs(std::sin(t * 2.8f));
+    const float sc = 1.0f + 0.018f * breath + 0.025f * petW
+                   - 0.010f * sleepW + 0.016f * tapPulse;
+    const float sxScale = sc * (1.0f - squash * 0.55f);
+    const float syScale = sc * (1.0f + squash);
+    const float dx = s.lookX * 2.2f * wm + s.mouseVecX * 0.14f * wm
+                   + 1.5f * wv * std::sin(t * 2.8f) + 2.0f * wt * std::sin(t * 6.5f);
     const float sw = (float)g_whaleSprite->GetWidth();
     const float sh = (float)g_whaleSprite->GetHeight();
-    const float H = 286.0f;
+    const float H = 270.0f;
     const float W = H * sw / sh;
+
+    // ---- 海洋气泡：待机缓缓上浮，表演/摸头时更密集
+    {
+        static const float kBaseX[6] = { 62.0f, 258.0f, 96.0f, 238.0f, 282.0f, 46.0f };
+        for (int i = 0; i < 6; ++i) {
+            const float ph = std::fmod(t * 0.26f + (float)i * 0.19f, 1.0f);
+            const float bx = kBaseX[i] + std::sin(t * 1.6f + (float)i * 1.7f) * 9.0f;
+            const float by = 252.0f - ph * 210.0f;
+            const float br = 3.5f + (float)((i * 3) % 5) + 2.0f * arc;
+            const float ba = ClampF(std::sin(kPi * ph) * (0.34f + 0.46f * arc + 0.22f * petW), 0.0f, 1.0f);
+            if (ba <= 0.02f) continue;
+            Pen bp(Col((int)(ba * 210), 132, 198, 255), 1.7f);
+            g.DrawEllipse(&bp, bx - br, by - br, br * 2.0f, br * 2.0f);
+            SolidBrush hl(Col((int)(ba * 230), 255, 255, 255));
+            FillEllipseC(g, &hl, bx - br * 0.35f, by - br * 0.35f, br * 0.28f, br * 0.28f);
+        }
+    }
+
     GraphicsState gs = g.Save();
-    g.TranslateTransform(170.0f + dx, 300.0f + hop);
-    g.RotateTransform(tilt * 180.0f / kPi);
-    g.ScaleTransform(sc, sc);
+    g.TranslateTransform(170.0f + dx, 297.0f + bob + tapBounce + happyBounce + jumpY);
+    g.RotateTransform(swayDeg + danceDeg);
+    if (spinDeg != 0.0f) {      // 绕身体中部转圈，不绕脚底甩出去
+        g.TranslateTransform(0.0f, -H * 0.53f);
+        g.RotateTransform(spinDeg);
+        g.TranslateTransform(0.0f, H * 0.53f);
+    }
+    g.ScaleTransform(sxScale * spinScale, syScale * spinScale);
     g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
     g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
-    g.DrawImage(g_whaleSprite, RectF(-W * 0.5f, -H + bob, W, H), 0.0f, 0.0f, sw, sh, UnitPixel);
+    g.DrawImage(g_whaleSprite, RectF(-W * 0.5f, -H, W, H), 0.0f, 0.0f, sw, sh, UnitPixel);
     g.Restore(gs);
 }
 
@@ -624,13 +692,17 @@ static void Render() {
     g.Clear(Color(0, 0, 0, 0));
 
     // 落地软影：贴在任何壁纸上都不显得"飘"（多层低透明度椭圆模拟柔和衰减）
+    // 鲸鱼女仆起跳时影子跟着缩小变淡，落地恢复
     {
-        SolidBrush sh1(Col(26, 18, 12, 8));
-        FillEllipseC(g, &sh1, 170.0f, 301.0f, 160.0f, 12.5f);
-        SolidBrush sh2(Col(40, 18, 12, 8));
-        FillEllipseC(g, &sh2, 170.0f, 300.0f, 144.0f, 9.0f);
-        SolidBrush sh3(Col(58, 18, 12, 8));
-        FillEllipseC(g, &sh3, 170.0f, 299.0f, 126.0f, 5.8f);
+        const float jumpArc = (s.skin == 1 && s.whaleJumpT < 1.0f)
+                                  ? std::sin(kPi * ClampF(s.whaleJumpT, 0.0f, 1.0f)) : 0.0f;
+        const float shk = 1.0f - 0.34f * jumpArc;
+        SolidBrush sh1(Col((int)(26 * shk), 18, 12, 8));
+        FillEllipseC(g, &sh1, 170.0f, 301.0f, 160.0f * shk, 12.5f);
+        SolidBrush sh2(Col((int)(40 * shk), 18, 12, 8));
+        FillEllipseC(g, &sh2, 170.0f, 300.0f, 144.0f * shk, 9.0f);
+        SolidBrush sh3(Col((int)(58 * shk), 18, 12, 8));
+        FillEllipseC(g, &sh3, 170.0f, 299.0f, 126.0f * shk, 5.8f);
     }
 
     const float t = s.time;
@@ -1368,6 +1440,31 @@ static void Tick(float dt) {
     s.petW += ((s.petTimer > 0.0f ? 1.0f : 0.0f) - s.petW) * (1.0f - std::exp(-dt * 8.0f));
     s.feedW += ((s.feedTimer > 0.0f ? 1.0f : 0.0f) - s.feedW) * (1.0f - std::exp(-dt * 8.0f));
 
+    // 鲸鱼女仆：动作表演推进 + 待机自动跳舞/转圈 + 打字时飘音符 + 拖动惯性
+    s.whaleDragVel *= std::exp(-dt * 6.0f);
+    if (s.skin == 1) {
+        if (s.whaleJumpT < 1.0f) {
+            s.whaleJumpT += dt / 0.85f;
+            if (s.whaleJumpT >= 1.0f) s.whaleJumpT = 9.0f;
+        }
+        if (!s.sleeping && s.petTimer <= 0.0f && s.feedTimer <= 0.0f && s.whaleJumpT >= 1.0f) {
+            s.whaleNextAct -= dt;
+            if (s.whaleNextAct <= 0.0f) {
+                s.whaleNextAct = 5.5f + (float)(rand() % 35) / 10.0f;
+                s.whaleJumpT = 0.0f;
+                s.whaleJumpKind = rand() % 2;
+            }
+        }
+        if (s.wt > 0.35f && !s.sleeping) {
+            s.noteSpawn -= dt;
+            if (s.noteSpawn <= 0.0f) {
+                s.noteSpawn = 0.42f;
+                PushChar(L'♪', 170.0f + (float)(rand() % 76 - 38),
+                         70.0f + (float)(rand() % 24), -19.0f, 15.0f, 1.15f, 128, 196, 255);
+            }
+        }
+    }
+
     // 眨眼
     if (s.blinkT > 0.0f) {
         s.blinkT -= dt;
@@ -1577,6 +1674,48 @@ static void WriteEnabled(bool on) {
     }
 }
 
+// 宠物形象（pet.ini 的 skin= 行；0 小橘猫，1 蓝发鲸鱼女仆）
+static int g_skinCache = -1;
+static DWORD g_skinCacheTick = 0;
+static int ReadSkin() {
+    std::wstring p = DataDir() + L"\\pet.ini";
+    FILE* f = _wfopen(p.c_str(), L"rb");
+    if (!f) return 0;
+    int skin = 0, v = 0;
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        if (sscanf(line, "skin=%d", &v) == 1) skin = (v == 1) ? 1 : 0;
+    }
+    fclose(f);
+    return skin;
+}
+
+static void WriteSkin(int skin) {
+    skin = (skin == 1) ? 1 : 0;
+    g_skinCache = skin;
+    g_skinCacheTick = GetTickCount();
+    const std::wstring p = DataDir() + L"\\pet.ini";
+    std::vector<std::string> lines;
+    bool replaced = false;
+    if (FILE* f = _wfopen(p.c_str(), L"rb")) {
+        char line[512];
+        while (fgets(line, sizeof(line), f)) {
+            if (strncmp(line, "skin=", 5) == 0) {
+                lines.push_back(std::string("skin=") + (skin == 1 ? "1" : "0") + "\n");
+                replaced = true;
+            } else {
+                lines.push_back(line);
+            }
+        }
+        fclose(f);
+    }
+    if (!replaced) lines.push_back(std::string("skin=") + (skin == 1 ? "1" : "0") + "\n");
+    if (FILE* f = _wfopen(p.c_str(), L"wb")) {
+        for (const auto& l : lines) fwrite(l.data(), 1, l.size(), f);
+        fclose(f);
+    }
+}
+
 // 应用尺寸档位（只更新全局缩放/输出尺寸，窗口和绘制缓冲区由调用方同步）
 static void ApplyPetSize(int idx) {
     if (idx < PET_SIZE_SMALL || idx > PET_SIZE_LARGE) idx = PET_SIZE_MEDIUM;
@@ -1597,6 +1736,8 @@ static void SaveIni() {
             s.winX, s.winY, g_outW, g_sizeIdx, s.topmost ? 1 : 0, s.syncOn ? 1 : 0,
             s.mood, en ? 1 : 0, s.skin);
     fclose(f);
+    g_skinCache = s.skin;
+    g_skinCacheTick = GetTickCount();
 }
 
 static void LoadIni() {
@@ -1685,12 +1826,14 @@ static void HandleCommand(int cmd) {
         s.feedTimer = 2.6f;
         s.noteSpawn = 0.0f;
         s.mood = min(100.0f, s.mood + 18.0f);
+        if (s.skin == 1) { s.whaleJumpT = 0.0f; s.whaleJumpKind = 1; }
         break;
     case CMD_PET:
         WakeUp();
         s.petTimer = 2.0f;
         s.heartSpawn = 0.0f;
         s.mood = min(100.0f, s.mood + 6.0f);
+        if (s.skin == 1) { s.whaleJumpT = 0.0f; s.whaleJumpKind = 0; }
         break;
     case CMD_SLEEP:
         if (s.sleeping) {
@@ -1732,6 +1875,9 @@ static void HandleCommand(int cmd) {
         break;
     case CMD_SKIN_WHALE:
         s.skin = 1;
+        s.whaleJumpT = 0.0f;      // 切换过来先转圈跳一下打招呼
+        s.whaleJumpKind = 0;
+        s.whaleNextAct = 4.0f;
         SaveIni();
         if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
         break;
@@ -1832,6 +1978,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             const int dy = cur.y - s.dragStartCursor.y;
             if (!s.dragMoved && (abs(dx) + abs(dy) > 4)) s.dragMoved = true;
             if (s.dragMoved) MoveWindowTo(s.dragStartWinX + dx, s.dragStartWinY + dy, false);
+            if (s.skin == 1) s.whaleDragVel = ClampF((float)dx * 0.55f, -16.0f, 16.0f);
         }
         return 0;
     }
@@ -1845,6 +1992,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 s.petTimer = 2.0f;
                 s.heartSpawn = 0.0f;
                 s.mood = min(100.0f, s.mood + 6.0f);
+                if (s.skin == 1) { s.whaleJumpT = 0.0f; s.whaleJumpKind = 0; }
             }
         }
         return 0;
@@ -2001,6 +2149,22 @@ bool Enabled() {
 
 void SetEnabled(bool on) {
     WriteEnabled(on);
+}
+
+int Skin() {
+    const DWORD now = GetTickCount();
+    if (g_skinCache < 0 || now - g_skinCacheTick > 250) {
+        g_skinCache = ReadSkin();
+        g_skinCacheTick = now;
+    }
+    return g_skinCache;
+}
+
+void SetSkin(int skin) {
+    skin = (skin == 1) ? 1 : 0;
+    WriteSkin(skin);
+    if (HWND ex = FindWindowW(kClass, nullptr))
+        PostMessageW(ex, WM_COMMAND, (WPARAM)(CMD_SKIN_CAT + skin), 0);
 }
 
 }  // namespace pet

@@ -5065,7 +5065,7 @@ static const wchar_t* PageSubtitleText(int page)
 {
     switch (page) {
     case 1: return L"桌面格子、图标归类与搜索框";
-    case 2: return L"橘猫桌面宠物状态与互动";
+    case 2: return L"宠物形象、状态与互动";
     case 3: return L"小组件开关、截图与屏幕录像";
     case 4: return L"暂停或继续动态壁纸";
     default: return L"";
@@ -5098,7 +5098,7 @@ static const wchar_t* PageHintText(int page)
 {
     switch (page) {
     case 1: return L"点击卡片执行操作 · 开关即时生效 · Esc 或右上角 × 关闭";
-    case 2: return L"点击卡片启动 / 前置或退出桌面宠物 · Esc 或右上角 × 关闭";
+    case 2: return L"点击卡片切换宠物形象、启动 / 前置或退出 · Esc 或右上角 × 关闭";
     case 3: return L"点击卡片开关小组件或执行动作 · 修改立即保存 · Esc 或右上角 × 关闭";
     case 4: return L"点击卡片切换动画状态 · Esc 或右上角 × 关闭";
     default: return L"";
@@ -5111,7 +5111,7 @@ static const float kTidyTogglesOff = 308.0f, kTidyToggleH = 72.0f;
 static const float kTidyBtnsOff = 428.0f, kTidyBtnH = 42.0f;
 static const float kPetStatusOff = 2.0f, kPetStatusH = 128.0f;
 static const float kPetActionsOff = 150.0f, kPetActionH = 108.0f;
-static const float kPetInfoOff = 302.0f, kPetInfoH = 118.0f;
+static const float kPetSkinOff = 302.0f, kPetSkinH = 118.0f;
 static const float kWidgetCardsOff = 26.0f, kWidgetCardH = 200.0f;
 static const float kWidgetActionsOff = 260.0f, kWidgetActionH = 96.0f;
 static const float kPauseCardsOff = 128.0f, kPauseCardH = 280.0f, kPauseCardW = 440.0f, kPauseGap = 28.0f;
@@ -5349,8 +5349,8 @@ static void DrawPetPage(Renderer& r, const GLayout& L, float mx, float my)
     const float sx = L.cx, sy = L.cy + kPetStatusOff, sw = L.cw, sh = kPetStatusH;
     DrawTileBg(r, sx, sy, sw, sh, false, false, true, 16.0f);
     DrawGlyphSquare(r, sx + 22.0f, sy + 26.0f, 76.0f, L"宠", true, 1);
-    TextAt(r, L"橘猫桌面宠物", 22, sx + 120.0f, sy + 24.0f, 0.98f, true);
-    TextAt(r, running ? L"运行中 · 它会跟着你打字、移动鼠标，还会陪你看视频"
+    TextAt(r, L"桌面宠物", 22, sx + 120.0f, sy + 24.0f, 0.98f, true);
+    TextAt(r, running ? L"运行中 · 会跟着你打字、移动鼠标、看视频，还会自己跳舞"
                       : L"未启动 · 点击下方「启动桌面宠物」把它叫出来",
            14, sx + 120.0f, sy + 62.0f, 0.70f);
     {
@@ -5370,7 +5370,7 @@ static void DrawPetPage(Renderer& r, const GLayout& L, float mx, float my)
         GridCellRect(L, L.cy + kPetActionsOff, 2, 0, kPetActionH, x, y, w);
         DrawWideActionTile(r, x, y, w, kPetActionH, running ? L"前" : L"启",
                            running ? L"前置桌面宠物" : L"启动桌面宠物",
-                           running ? L"把宠物窗口提到最前，和它互动" : L"启动橘猫宠物，让它出现在桌面上",
+                           running ? L"把宠物窗口提到最前，和它互动" : L"启动当前形象的宠物，让它出现在桌面上",
                            InRect(mx, my, x, y, w, kPetActionH));
         GridCellRect(L, L.cy + kPetActionsOff, 2, 1, kPetActionH, x, y, w);
         DrawWideActionTile(r, x, y, w, kPetActionH, L"退", L"退出桌面宠物",
@@ -5378,20 +5378,33 @@ static void DrawPetPage(Renderer& r, const GLayout& L, float mx, float my)
                            InRect(mx, my, x, y, w, kPetActionH), running);
     }
 
-    TextAt(r, L"宠物互动", 13, L.cx, L.cy + 278.0f, 0.66f, true);
-    struct PDef { const wchar_t* glyph; const wchar_t* title; const wchar_t* desc; };
-    static const PDef kInfo[] = {
-        { L"键", L"键盘同步", L"你打字时它也会趴在桌上敲键盘" },
-        { L"鼠", L"鼠标同步", L"你移动鼠标它也会跟着推鼠标" },
-        { L"影", L"陪看视频", L"你打开视频时它还会吃爆米花陪你看" },
+    const int curSkin = pet::Skin();
+    TextAt(r, L"宠物形象", 13, L.cx, L.cy + 278.0f, 0.66f, true);
+    struct SkinDef { const wchar_t* glyph; const wchar_t* title; const wchar_t* desc; int tone; };
+    static const SkinDef kSkins[] = {
+        { L"猫", L"小橘猫", L"橘猫与电脑桌 · 敲键盘 / 推鼠标 / 陪看视频", 1 },
+        { L"鲸", L"蓝发鲸鱼女仆", L"蓝发 Q 版女仆 · 跳舞 / 转圈 / 气泡互动", 2 },
     };
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 2; ++i) {
         float x = 0, y = 0, w = 0;
-        GridCellRect(L, L.cy + kPetInfoOff, 3, i, kPetInfoH, x, y, w);
-        DrawTileBg(r, x, y, w, kPetInfoH, false, false, true);
-        DrawGlyphSquare(r, x + 16.0f, y + 14.0f, 40.0f, kInfo[i].glyph, true, i % 2 ? 2 : 0);
-        TextAt(r, kInfo[i].title, 16, x + 68.0f, y + 22.0f, 0.92f, true);
-        TextAt(r, Cut(kInfo[i].desc, 22), 12, x + 16.0f, y + 74.0f, 0.58f);
+        GridCellRect(L, L.cy + kPetSkinOff, 2, i, kPetSkinH, x, y, w);
+        const bool hot = InRect(mx, my, x, y, w, kPetSkinH);
+        const bool cur = (curSkin == i);
+        DrawTileBg(r, x, y, w, kPetSkinH, hot, cur, true, 16.0f);
+        DrawGlyphSquare(r, x + 20.0f, y + 30.0f, 58.0f, kSkins[i].glyph, true, kSkins[i].tone);
+        TextAt(r, kSkins[i].title, 18, x + 94.0f, y + 26.0f, cur ? 1.0f : 0.94f, true);
+        TextAt(r, Cut(kSkins[i].desc, 26), 12, x + 94.0f, y + 62.0f, 0.60f);
+        const float bw = 76.0f, bh = 26.0f;
+        const float bx = x + w - bw - 16.0f, by = y + 16.0f;
+        if (cur) {
+            r.DrawRoundRect(bx, by, bw, bh, bh * 0.5f, 0.20f, 0.62f, 0.42f, 0.85f,
+                            0.12f, 0.46f, 0.32f, 0.88f, 1.0f, 0.55f, 0.95f, 0.78f, 0.45f);
+            TextCenterAt(r, L"使用中", 12, bx + bw * 0.5f, by + bh * 0.5f, 0.96f, true);
+        } else {
+            r.DrawRoundRect(bx, by, bw, bh, bh * 0.5f, 1, 1, 1, hot ? 0.18f : 0.08f,
+                            1, 1, 1, hot ? 0.18f : 0.08f, 1.0f, 1, 1, 1, hot ? 0.34f : 0.18f);
+            TextCenterAt(r, L"点击选择", 12, bx + bw * 0.5f, by + bh * 0.5f, hot ? 0.95f : 0.66f, true);
+        }
     }
 }
 
@@ -5402,6 +5415,10 @@ static bool PetHandAt(const GLayout& L, float mx, float my)
     if (InRect(mx, my, x, y, w, kPetActionH)) return true;
     GridCellRect(L, L.cy + kPetActionsOff, 2, 1, kPetActionH, x, y, w);
     if (InRect(mx, my, x, y, w, kPetActionH) && pet::IsRunning()) return true;
+    for (int i = 0; i < 2; ++i) {
+        GridCellRect(L, L.cy + kPetSkinOff, 2, i, kPetSkinH, x, y, w);
+        if (InRect(mx, my, x, y, w, kPetSkinH)) return true;
+    }
     return false;
 }
 
@@ -5419,6 +5436,16 @@ static void PetClick(const GLayout& L, float mx, float my)
     if (InRect(mx, my, x, y, w, kPetActionH)) {
         if (pet::IsRunning()) { StopDesktopPet(); SetMsg(L"桌面宠物已退出"); }
         else SetMsg(L"宠物当前未运行");
+        return;
+    }
+    for (int i = 0; i < 2; ++i) {
+        GridCellRect(L, L.cy + kPetSkinOff, 2, i, kPetSkinH, x, y, w);
+        if (InRect(mx, my, x, y, w, kPetSkinH)) {
+            if (pet::Skin() == i) { SetMsg(i == 1 ? L"当前已是蓝发鲸鱼女仆" : L"当前已是小橘猫"); return; }
+            pet::SetSkin(i);
+            SetMsg(i == 1 ? L"已切换为蓝发鲸鱼女仆" : L"已切换为小橘猫");
+            return;
+        }
     }
 }
 
