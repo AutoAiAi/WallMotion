@@ -3109,69 +3109,59 @@ float wolfSkelSDF(float2 p, float runAmt, float howl, float ph, float T)
 }
 
 // 参考图提取的狂啸姿态狼轮廓（脚底中心为原点，单位 U，高 60U）
-static const float2 kWolfPoly[53] = {
-    float2( 33.360, 59.520),
-    float2( 31.920, 60.000),
-    float2( 29.040, 55.200),
-    float2( 25.200, 53.280),
-    float2( 19.440, 47.520),
-    float2( 18.000, 47.520),
-    float2( 18.960, 45.120),
-    float2( 21.360, 43.680),
-    float2( 18.480, 38.880),
-    float2( 13.680, 36.480),
-    float2( 1.200, 36.960),
-    float2(-8.400, 33.120),
-    float2(-12.720, 28.800),
-    float2(-17.520, 18.720),
-    float2(-21.840, 12.960),
-    float2(-32.400, 5.280),
-    float2(-27.120, 4.320),
-    float2(-18.960, 8.160),
-    float2(-15.120, 17.760),
-    float2(-13.200, 19.680),
-    float2(-14.640, 11.520),
-    float2(-16.080, 9.120),
-    float2(-16.080, 4.800),
-    float2(-18.480, 0.000),
-    float2(-14.640, 0.000),
-    float2(-15.120, 3.360),
-    float2(-13.200, 8.160),
-    float2(-7.920, 14.880),
-    float2(-5.040, 15.840),
-    float2(-3.600, 15.360),
-    float2(-6.480, 12.000),
-    float2(-6.480, 5.280),
-    float2(-5.040, 0.960),
-    float2(-10.800, 0.000),
-    float2( 13.680, 0.000),
-    float2( 13.680, 3.360),
-    float2( 16.080, 8.640),
-    float2( 19.920, 12.480),
-    float2( 19.920, 10.080),
-    float2( 16.080, 2.400),
-    float2( 16.080, 0.000),
-    float2( 18.480, 0.000),
-    float2( 20.400, 8.160),
-    float2( 23.760, 12.000),
-    float2( 26.640, 19.680),
-    float2( 30.000, 23.520),
-    float2( 30.960, 27.840),
-    float2( 30.480, 32.640),
-    float2( 33.840, 43.680),
-    float2( 38.160, 51.360),
-    float2( 33.840, 48.960),
-    float2( 32.400, 49.440),
-    float2( 34.320, 54.720),
+static const float2 kWolfPoly[106] = {
+    float2(33.000, 59.640), float2(32.280, 59.880), float2(31.200, 58.800),
+    float2(29.760, 56.400), float2(28.080, 54.720), float2(26.160, 53.760),
+    float2(23.760, 51.840), float2(20.880, 48.960), float2(19.080, 47.520),
+    float2(18.360, 47.520), float2(18.240, 46.920), float2(18.720, 45.720),
+    float2(19.560, 44.760), float2(20.760, 44.040), float2(20.640, 42.480),
+    float2(19.200, 40.080), float2(17.280, 38.280), float2(14.880, 37.080),
+    float2(10.560, 36.600), float2( 4.320, 36.840), float2(-1.200, 36.000),
+    float2(-6.000, 34.080), float2(-9.480, 32.040), float2(-11.640, 29.880),
+    float2(-13.920, 26.280), float2(-16.320, 21.240), float2(-18.600, 17.280),
+    float2(-20.760, 14.400), float2(-24.480, 11.040), float2(-29.760,  7.200),
+    float2(-31.080,  5.040), float2(-28.440,  4.560), float2(-25.080,  5.280),
+    float2(-21.000,  7.200), float2(-18.000, 10.560), float2(-16.080, 15.360),
+    float2(-14.640, 18.240), float2(-13.680, 19.200), float2(-13.560, 17.640),
+    float2(-14.280, 13.560), float2(-15.000, 10.920), float2(-15.720,  9.720),
+    float2(-16.080,  8.040), float2(-16.080,  5.880), float2(-16.680,  3.600),
+    float2(-17.880,  1.200), float2(-17.520,  0.000), float2(-15.600,  0.000),
+    float2(-14.760,  0.840), float2(-15.000,  2.520), float2(-14.640,  4.560),
+    float2(-13.680,  6.960), float2(-11.880,  9.840), float2(-9.240, 13.200),
+    float2(-7.200, 15.120), float2(-5.760, 15.600), float2(-4.680, 15.720),
+    float2(-3.960, 15.480), float2(-4.320, 14.520), float2(-5.760, 12.840),
+    float2(-6.480, 10.320), float2(-6.480,  6.960), float2(-6.120,  4.200),
+    float2(-5.400,  2.040), float2(-6.480,  0.720), float2(-9.360,  0.240),
+    float2(-4.680,  0.000), float2( 7.560,  0.000), float2(13.680,  0.840),
+    float2(13.680,  2.520), float2(14.280,  4.680), float2(15.480,  7.320),
+    float2(17.040,  9.600), float2(18.960, 11.520), float2(19.920, 11.880),
+    float2(19.920, 10.680), float2(18.960,  8.160), float2(17.040,  4.320),
+    float2(16.080,  1.800), float2(16.080,  0.600), float2(16.680,  0.000),
+    float2(17.880,  0.000), float2(18.960,  2.040), float2(19.920,  6.120),
+    float2(21.240,  9.120), float2(22.920, 11.040), float2(24.480, 13.920),
+    float2(25.920, 17.760), float2(27.480, 20.640), float2(29.160, 22.560),
+    float2(30.240, 24.600), float2(30.720, 26.760), float2(30.840, 29.040),
+    float2(30.600, 31.440), float2(31.320, 35.400), float2(33.000, 40.920),
+    float2(34.920, 45.600), float2(37.080, 49.440), float2(37.080, 50.760),
+    float2(34.920, 49.560), float2(33.480, 49.080), float2(32.760, 49.320),
+    float2(32.880, 50.760), float2(33.840, 53.400), float2(34.080, 55.920),
+    float2(33.600, 58.320),
 };
+
 float sdWolfPoly(float2 p)
 {
+    // 包围盒外快速返回，避免每像素遍历全部轮廓边
+    if (p.x < -40.0 || p.x > 46.0 || p.y < -8.0 || p.y > 68.0)
+    {
+        float2 qq = max(max(float2(-40.0 - p.x, p.x - 46.0), float2(-8.0 - p.y, p.y - 68.0)), 0.0);
+        return 50.0 + length(qq);
+    }
     float d = 1e9;
     float s = 1.0;
-    for (int i = 0; i < 53; i++)
+    for (int i = 0; i < 106; i++)
     {
         float2 a = kWolfPoly[i];
-        float2 b = kWolfPoly[(i + 1) % 53];
+        float2 b = kWolfPoly[(i + 1) % 106];
         float2 e = b - a, w = p - a;
         float2 bq = w - e * saturate(dot(w, e) / max(dot(e, e), 1e-6));
         d = min(d, dot(bq, bq));
@@ -3207,6 +3197,16 @@ float4 PSMain(FSOut i) : SV_Target
     // 夜空大尺度云雾状明暗（很轻）
     float skyMott = fbm4(float2(q.x * 1.5 + 2.0, q.y * 1.5) + 4.0) - 0.5;
     col += float3(0.004, 0.010, 0.016) * skyMott;
+    // 银河薄带 + 高空月照薄云，让夜空更有层次
+    float bandCoord = (q.y + 0.42 * q.x - 0.14) / 0.22;
+    float band = exp(-bandCoord * bandCoord);
+    float bandDust = fbm4(float2(q.x * 3.1 + q.y * 1.4, q.y * 4.2 - q.x * 1.2) + 9.0);
+    col += float3(0.030, 0.055, 0.105) * band * smoothstep(0.34, 0.78, bandDust) * 0.30;
+    float2 cp = float2(q.x * 1.35 + T * 0.003, q.y * 2.8 - T * 0.001);
+    float cir = fbm4(cp + 5.0) * 0.68 + fbm3(cp * 2.3 + 2.0) * 0.32;
+    float cirMask = smoothstep(0.50, 0.78, cir) * smoothstep(-0.18, 0.22, q.y);
+    float moonSide = exp(-length((q - Moon) * float2(0.75, 1.25)) / 0.62);
+    col += float3(0.050, 0.105, 0.165) * (cirMask * (0.22 + 0.55 * moonSide));
     // 月晕的大范围冷光散射
     col += float3(0.020, 0.032, 0.046) * exp(-rM / 0.55);
 
@@ -3230,20 +3230,29 @@ float4 PSMain(FSOut i) : SV_Target
             float core = smoothstep(radQ, radQ * 0.30, ddq);
             float glow = exp(-ddq / max(radQ * 2.2, 1e-4)) * 0.20;
             float amp = (0.20 + 0.58 * hb) * ((L == 0) ? 1.0 : (L == 1) ? 0.72 : 0.48) * tw;
-            stars += float3(0.80, 0.89, 1.0) * ((core + glow) * amp);
+            float tint = hash21(id + 43.0);
+            float3 starCol = lerp(float3(0.72, 0.84, 1.0), float3(1.0, 0.93, 0.82), smoothstep(0.55, 0.95, tint));
+            stars += starCol * ((core + glow) * amp);
         }
     }
     col += stars * starFade;
 
-    // ---------- 满月：白盘 + 紧凑偏暖光晕 ----------
-    float moonR = 0.0415;
-    float moonDisk = smoothstep(moonR + 0.0018, moonR - 0.0012, rM);
+    // ---------- 满月：白盘 + 月海纹理 + 冷色大光晕 ----------
+    float moonR = 0.0445;
+    float aaM = max(fwidth(rM), 1e-5);
+    float moonDisk = smoothstep(moonR + aaM, moonR - aaM, rM);
     float dM = max(rM - moonR, 0.0);
-    float halo = 0.27 * exp(-dM / 0.012) + 0.065 * exp(-dM / 0.046) + 0.010 * exp(-dM / 0.13);
-    col += float3(1.0, 0.965, 0.905) * (halo * (1.0 - moonDisk));
-    float limb = 1.0 - 0.035 * smoothstep(moonR * 0.60, moonR, rM);
-    float mTex = 0.986 + 0.014 * fbm3((q - Moon) * 72.0);
-    col = lerp(col, float3(1.0, 0.997, 0.985) * (mTex * limb), moonDisk);
+    float halo = 0.34 * exp(-dM / 0.014) + 0.10 * exp(-dM / 0.052) + 0.020 * exp(-dM / 0.16);
+    col += float3(0.78, 0.88, 1.0) * (halo * (1.0 - moonDisk));
+    float2 mq = (q - Moon) / moonR;
+    float mr = length(mq);
+    float maria = fbm4(mq * 1.8 + float2(3.4, 1.7)) * 0.62 + fbm3(mq * 4.1 - float2(2.2, 4.6)) * 0.38;
+    float mariaMask = smoothstep(0.46, 0.64, maria);
+    float crater = smoothstep(0.62, 0.80, fbm3(mq * 7.5 + 9.0));
+    float3 moonCol = lerp(float3(1.0, 0.985, 0.94), float3(0.80, 0.86, 0.92), mariaMask * 0.42);
+    moonCol *= 1.0 - 0.10 * pow(saturate(mr), 3.0);
+    moonCol += float3(0.10, 0.10, 0.08) * (crater * (1.0 - mariaMask) * 0.25);
+    col = lerp(col, moonCol, moonDisk);
 
     // ---------- 中下部青蓝云雾：大团云絮 + 近底部亮青辉光 + 上冲光幕 ----------
     float mt = T * 0.022;
@@ -3275,56 +3284,100 @@ float4 PSMain(FSOut i) : SV_Target
     // 亮部青白高光（云团受月光最亮处）
     col += float3(0.035, 0.260, 0.260) * (pow(saturate(mistAmt * 0.80), 3.0) * 0.14);
 
-    // ---------- 狼剪影：始终立于山洞崖顶对月狂啸（已取消奔跑登顶动画，直接狂啸） ----------
-    float wx = -0.209;
+    // ---------- 狼剪影：始终立于崖顶对月狂啸（已取消奔跑登顶动画，直接狂啸） ----------
+    float wx = -0.208;
     float wy = ridgeY(wx) + 0.0008;
-    float wolfAlpha = 1.0;
 
-    // 参考图提取的狂啸轮廓（脚底中心为原点，单位 U，高 60U）
-    const float U = 0.00197;
+    // 平滑后的高密度轮廓（脚底中心为原点，单位 U，高 60U）
+    const float U = 0.00220;
     float2 lp = q - float2(wx, wy);
     float2 pU = lp / U;
-    // 呼吸起伏：胸腔/身体随狼啸轻微起伏，头部与嘴部更明显
-    float breath = sin(T * 2.05);
-    pU.y -= 0.38 * breath * smoothstep(2.0, 12.0, pU.y);
-    pU.x -= 0.12 * sin(T * 2.05 + 0.6) * smoothstep(34.0, 50.0, pU.x) * smoothstep(42.0, 56.0, pU.y);
-    float wd = sdWolfPoly(pU) * U;
-    // 屏幕空间导数做抗锯齿边缘，轮廓更干净锐利
-    float wpx = max(fwidth(wd), 1e-6);
-    float wolfMask = smoothstep(wpx * 0.85, -wpx * 0.85, wd);
-    // 月光勾边：背光侧（靠月亮/上方）更亮的一圈冷蓝轮廓光
-    float wolfRim = smoothstep(0.0042, 0.0, abs(wd)) * (1.0 - wolfMask * 0.55);
-    col += float3(0.10, 0.30, 0.50) * (wolfRim * 0.16);
-    col = lerp(col, float3(0.003, 0.007, 0.018), wolfMask);
 
-    // 狂啸时嘴边一缕淡淡的哈气，顺风向右上飘散循环
+    // 呼吸起伏 + 啸叫时头颈微仰
+    float breath = sin(T * 2.05);
+    pU.y -= 0.42 * breath * smoothstep(1.0, 12.0, pU.y);
+    pU.x -= 0.14 * sin(T * 2.05 + 0.6) * smoothstep(34.0, 50.0, pU.x) * smoothstep(40.0, 56.0, pU.y);
+    float wdBase = sdWolfPoly(pU) * U;
+
+    // 背部、颈胸与尾巴边缘加入细碎毛发起伏
+    float tuftMask = smoothstep(10.0, 22.0, pU.y) * (1.0 - smoothstep(54.0, 59.0, pU.y));
+    float tuft = (fbm3(pU * 0.62 + float2(4.1, 2.3)) - 0.5) * 1.15
+               + (fbm3(pU * 1.55 + float2(1.7, 8.2)) - 0.5) * 0.55;
+    float wd = wdBase + tuft * U * 0.42 * tuftMask;
+
+    float wpx = max(1.0 / H, 1e-5);
+    float wolfMask = smoothstep(wpx * 0.80, -wpx * 0.72, wd);
+
+    // 轮廓法线：用冷色月光勾出背脊和上缘，内部保留深蓝层次
+    float epsU = 1.15;
+    float2 wg = float2(
+        sdWolfPoly(pU + float2(epsU, 0.0)) - sdWolfPoly(pU - float2(epsU, 0.0)),
+        sdWolfPoly(pU + float2(0.0, epsU)) - sdWolfPoly(pU - float2(0.0, epsU)));
+    float2 wN = normalize(wg + float2(1e-5, 1e-5));
+    float2 wolfCenter = float2(wx, wy) + U * float2(4.0, 38.0);
+    float2 toMoon = normalize(Moon - wolfCenter);
+    float ndl = saturate(dot(wN, toMoon));
+    float inDepth = max(-wd, 0.0);
+    float edgeSoft = smoothstep(0.0, 0.028, inDepth);
+    float rimLine = pow(1.0 - edgeSoft, 2.4);
+    float rimCore = exp(-pow((inDepth - 0.0045) / 0.0045, 2.0)) * (0.20 + 0.80 * ndl);
+    float3 wolfBody = lerp(float3(0.002, 0.005, 0.014), float3(0.008, 0.022, 0.052),
+                           smoothstep(6.0, 46.0, pU.y) * 0.52 + smoothstep(-12.0, 28.0, pU.x) * 0.28);
+    wolfBody += float3(0.020, 0.060, 0.105) * (rimLine * (0.15 + 0.85 * ndl) * 1.02 + rimCore * 0.60);
+    col = lerp(col, wolfBody, wolfMask);
+    col += float3(0.24, 0.46, 0.76) * ((rimLine * pow(ndl, 1.7) * 0.24 + rimCore * ndl * 0.10) * wolfMask);
+    // 轮廓外一点柔和背光，让狼融入月夜空气
+    float haloW = smoothstep(0.012, 0.0, abs(wd)) * (1.0 - wolfMask) * (0.28 + 0.72 * ndl);
+    col += float3(0.045, 0.11, 0.19) * haloW * 0.20;
+
+    // 狂啸嘴边多层哈气，随夜风向右上飘散
     {
-        float breathPhase = frac(T * 0.22);
-        float2 m0 = float2(wx, wy) + U * float2(34.5, 50.5);       // 嘴部
-        float2 bp = q - m0 - float2(0.030, 0.022) * breathPhase - float2(0.010, 0.008) * breathPhase * breathPhase;
-        float br = length(bp * float2(1.0, 0.62));
-        float bEnv = exp(-pow(br / (0.012 + 0.030 * breathPhase), 2.0));
-        float bFade = sin(breathPhase * 3.14159);
-        col += float3(0.35, 0.55, 0.68) * (bEnv * bFade * 0.13);
+        float2 m0 = float2(wx, wy) + U * float2(34.5, 50.5);
+        float2 wind = float2(0.060, 0.042);
+        float puffSum = 0.0;
+        for (int k = 0; k < 3; k++)
+        {
+            float ph2 = frac(T * 0.18 + k * 0.3333);
+            float spread = 0.55 + 0.45 * k;
+            float2 bp = q - m0 - wind * ph2 * spread - float2(0.006, 0.004) * k;
+            float2 bpS = bp * float2(1.0, 0.62);
+            float n = fbm3(bp * 44.0 + float2(k * 7.3, ph2 * 3.0));
+            float rad = 0.008 + 0.032 * ph2 * (0.85 + 0.18 * k);
+            float env = exp(-pow(length(bpS + float2(n - 0.5, n - 0.5) * 0.010) / rad, 2.0));
+            float fade = sin(clamp(ph2 * 1.08, 0.0, 1.0) * 3.14159);
+            puffSum += env * fade * (1.0 - k * 0.22);
+        }
+        col += float3(0.36, 0.56, 0.70) * (puffSum * 0.10);
     }
 
-    // ---------- 山崖剪影（压在狼脚之下绘制，暗蓝岩体 + 轻纹理） ----------
+    // ---------- 山崖剪影（压在狼脚之下绘制，暗蓝岩体 + 岩面层次 + 顶部月光） ----------
     float ry = ridgeY(q.x);
     float cx = cliffX(q.y);
-    float rock = smoothstep(ry + 0.0018, ry - 0.0018, q.y) * smoothstep(cx + 0.0018, cx - 0.0018, q.x);
+    float aaR = max(fwidth(ry) * 0.85, 1e-4);
+    float aaC = max(fwidth(cx) * 0.85, 1e-4);
+    float rock = smoothstep(ry + aaR, ry - aaR, q.y) * smoothstep(cx + aaC, cx - aaC, q.x);
+    float slope = (ridgeY(q.x + 0.004) - ridgeY(q.x - 0.004)) / 0.008;
+    float litFace = saturate(0.46 + 0.20 * slope);
     float strata = fbm4(float2(q.x * 7.0, q.y * 22.0));
     float ridgeTex = 1.0 - abs(fbm4(float2(q.x * 5.5 + 2.0, q.y * 15.0)) - 0.5) * 2.0;
+    float facets = fbm4(float2(q.x * 15.0 + q.y * 8.0, q.y * 17.0 - q.x * 5.0));
+    float cracks = smoothstep(0.46, 0.52, abs(fbm4(float2(q.x * 21.0, q.y * 9.0)) - 0.5));
     float grain  = fbm4(float2(q.x * 40.0, q.y * 40.0));
-    float3 rockCol = float3(0.002, 0.022, 0.080)
-                   + float3(0.005, 0.024, 0.055) * strata
-                   + float3(0.005, 0.026, 0.050) * (ridgeTex * ridgeTex) * 0.60
+    float3 rockCol = float3(0.002, 0.016, 0.058)
+                   + float3(0.004, 0.020, 0.046) * strata
+                   + float3(0.006, 0.028, 0.052) * facets * (0.35 + 0.65 * litFace)
+                   + float3(0.005, 0.026, 0.048) * (ridgeTex * ridgeTex) * 0.50
+                   - float3(0.001, 0.008, 0.014) * (cracks * 0.45)
                    + float3(0.002, 0.006, 0.012) * grain;
-    float topEdge  = exp(-max(ry - q.y, 0.0) / 0.014) * (1.0 - smoothstep(cx - 0.03, cx, q.x));
-    float wallEdge = exp(-max(q.x - cx, 0.0) / 0.011) * smoothstep(ry + 0.02, ry - 0.01, q.y);
-    rockCol += float3(0.018, 0.090, 0.160) * (topEdge * 0.16 + wallEdge * 0.14);
+    float topEdge  = exp(-max(ry - q.y, 0.0) / 0.011) * (1.0 - smoothstep(cx - 0.03, cx, q.x));
+    float wallEdge = exp(-max(q.x - cx, 0.0) / 0.009) * smoothstep(ry + 0.02, ry - 0.01, q.y);
+    rockCol += float3(0.026, 0.105, 0.185) * (topEdge * (0.14 + 0.20 * litFace) + wallEdge * 0.18);
     float glow = exp(-pow((q.x + 0.16) / 0.30, 2.0)) * smoothstep(ry - 0.02, ry - 0.22, q.y);
     rockCol += float3(0.003, 0.022, 0.038) * glow;
     col = lerp(col, rockCol, rock);
+    // 崖底前景流雾，拉开远近层次
+    float frontFog = smoothstep(-0.27, -0.47, q.y) * smoothstep(0.34, 0.80, fbm4(float2(q.x * 2.6 + T * 0.025, q.y * 3.2 - T * 0.012) + 4.0));
+    col += float3(0.018, 0.180, 0.215) * (frontFog * 0.24);
 
     // 轻微颗粒，抑制色带
     col += (hash21(frag + T * 7.0) - 0.5) * 0.0030;

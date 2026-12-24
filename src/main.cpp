@@ -2360,12 +2360,7 @@ static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
     RECT lr = { px + pw + 12, r.top, r.right - (fr.hasSub ? 28 : 8), r.bottom };
     DrawTextW(dc, fr.label, -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-    // 子菜单箭头
-    if (fr.hasSub) {
-        SetTextColor(dc, !on ? RGB(190, 193, 198) : (sel ? RGB(70, 90, 120) : RGB(110, 116, 128)));
-        RECT ar = { r.right - 28, r.top, r.right - 10, r.bottom };
-        DrawTextW(dc, L"›", -1, &ar, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-    }
+    // 子菜单箭头由系统原生绘制（MF_POPUP），不再自绘“›”，避免两个箭头重叠
     SelectObject(dc, of);
 }
 
