@@ -2099,6 +2099,23 @@ static const FeatRowDef kFeatRows[] = {
     { IDM_FEAT_NAV,       L"网址导航",  false, false },   // 无开关，点击直接打开网址导航
     { IDM_FEAT_TRANSFER,  L"文件互传…", false, false },   // 无开关，点击直接打开文件互传
 };
+// 托盘暂停动画行：自绘胶囊开关，点击直接切换暂停/播放，不再弹面板
+static const FeatRowDef kPauseRow = { IDM_PAUSE, L"暂停壁纸动画", false, true };
+// 开机启动行：同样用胶囊开关，点击直接切换
+static const FeatRowDef kAutoStartRow = { IDM_AUTOSTART, L"开机启动", false, true };
+// 其余普通菜单行统一用同样的行高和字体，避免和开关行大小不一致
+static const FeatRowDef kLaunchpadRow = { IDM_LAUNCHPAD, L"Launchpad 全屏面板", false, false };
+static const FeatRowDef kAboutRow = { IDM_ABOUT, L"关于 3A动态桌面", false, false };
+static const FeatRowDef kExitRow = { IDM_EXIT, L"退出", false, false };
+static const FeatRowDef* ExtraSwitchRowByData(ULONG_PTR d)
+{
+    if (d == (ULONG_PTR)&kPauseRow) return &kPauseRow;
+    if (d == (ULONG_PTR)&kAutoStartRow) return &kAutoStartRow;
+    if (d == (ULONG_PTR)&kLaunchpadRow) return &kLaunchpadRow;
+    if (d == (ULONG_PTR)&kAboutRow) return &kAboutRow;
+    if (d == (ULONG_PTR)&kExitRow) return &kExitRow;
+    return nullptr;
+}
 // 托盘菜单顶部的桌面模式图标行（Windows / macOS 横排）
 static const int g_modeRowTag = 0;
 static const FeatRowDef* FindFeatRow(UINT id)
@@ -2121,6 +2138,8 @@ static bool FeatRowOn(UINT id)
     case IDM_FEAT_PET:       return g.cfg.featPet;
     case IDM_FEAT_WIDGETS:   return g.cfg.featWidgets;
     case IDM_FEAT_NAV:       return true;   // 网址导航改为直接入口，不再提供开关
+    case IDM_PAUSE:          return g.paused;
+    case IDM_AUTOSTART:      return IsAutoStartEnabled();
     default: return false;
     }
 }
@@ -2201,8 +2220,6 @@ static HMENU BuildWidgetSubMenu()
 static HMENU BuildTrayMenu()
 {
     const bool macMode = macbar::Visible() && g.icons.Style() == 1 && g.icons.DockOn();
-    const UINT noWp = g.cfg.featWallpaper ? 0 : MF_GRAYED;
-    const UINT noTidy = g.cfg.featTidy ? 0 : MF_GRAYED;
 
     HMENU m = CreatePopupMenu();
 
@@ -2218,14 +2235,13 @@ static HMENU BuildTrayMenu()
     AppendMenuW(m, MF_OWNERDRAW, IDM_MODE_ROW, (LPCWSTR)&g_modeRowTag);
     (void)macMode;
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING | (g.paused ? MF_CHECKED : 0) | noWp, IDM_PAUSE,
-                g.paused ? L"播放壁纸动画…" : L"暂停壁纸动画…");
-    AppendMenuW(m, MF_STRING | noTidy, IDM_LAUNCHPAD, L"Launchpad 全屏面板");
-    AppendMenuW(m, MF_STRING | (IsAutoStartEnabled() ? MF_CHECKED : 0), IDM_AUTOSTART, L"开机启动");
+    AppendMenuW(m, MF_OWNERDRAW, IDM_PAUSE, (LPCWSTR)&kPauseRow);   // 自绘胶囊开关：直接暂停/播放，不弹面板
+    AppendMenuW(m, MF_OWNERDRAW, IDM_LAUNCHPAD, (LPCWSTR)&kLaunchpadRow);
+    AppendMenuW(m, MF_OWNERDRAW, IDM_AUTOSTART, (LPCWSTR)&kAutoStartRow);   // 自绘胶囊开关：直接切换开机启动
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, IDM_ABOUT, L"关于 3A动态桌面");
+    AppendMenuW(m, MF_OWNERDRAW, IDM_ABOUT, (LPCWSTR)&kAboutRow);
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, IDM_EXIT, L"退出");
+    AppendMenuW(m, MF_OWNERDRAW, IDM_EXIT, (LPCWSTR)&kExitRow);
     return m;
 }
 // 壁纸分类里的具体项（场景 / 本地壁纸 / 自动壁纸 / 密度）。
@@ -2392,9 +2408,10 @@ static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
         SelectObject(dc, ob2); SelectObject(dc, op2);
         DeleteObject(kb); DeleteObject(kp);
 
-        // 标签（功能关闭时变灰，表示分类不可用）
+        // 标签（顶部功能行关闭时变灰，表示分类不可用；暂停/开机启动等独立开关行保持正常颜色）
         SelectObject(dc, g_featRowFont);
-        SetTextColor(dc, !on ? RGB(166, 169, 176) : (sel ? RGB(16, 20, 28) : RGB(32, 36, 46)));
+        const bool topFeat = FindFeatRow((UINT)fr.id) != nullptr;
+        SetTextColor(dc, (topFeat && !on) ? RGB(166, 169, 176) : (sel ? RGB(16, 20, 28) : RGB(32, 36, 46)));
         lr = { px + pw + 12, r.top, r.right - (fr.hasSub ? 28 : 8), r.bottom };
         DrawTextW(dc, fr.label, -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         SelectObject(dc, of);
@@ -2592,6 +2609,7 @@ static LRESULT CALLBACK MenuHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return TRUE;
         }
         const FeatRowDef* fr = mi ? FindFeatRowByData(mi->itemData) : nullptr;
+        if (!fr && mi) fr = ExtraSwitchRowByData(mi->itemData);
         if (fr) {
             mi->itemWidth = 248;
             mi->itemHeight = 38;
@@ -2604,6 +2622,7 @@ static LRESULT CALLBACK MenuHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (di) {
             if (di->itemData == (UINT_PTR)&g_modeRowTag) { DrawModeMenuRow(di); return TRUE; }
             const FeatRowDef* fr = FindFeatRowByData(di->itemData);
+            if (!fr) fr = ExtraSwitchRowByData(di->itemData);
             if (fr) { DrawFeatMenuRow(di, *fr); return TRUE; }
         }
         return FALSE;
@@ -2721,7 +2740,7 @@ static DWORD WINAPI MenuThreadProc(LPVOID param)
             else if (cmd == IDM_FEAT_TIDY)      cmd = IDM_TIDY_PANEL;
             else if (cmd == IDM_FEAT_PET)       cmd = IDM_PET_PANEL;
             else if (cmd == IDM_FEAT_WIDGETS)   cmd = IDM_WIDGETS_PANEL;
-            else if (cmd == IDM_PAUSE)          cmd = IDM_PAUSE_PANEL;
+            // IDM_PAUSE 直接交给主线程切换暂停/播放，不再打开暂停面板
         }
         DestroyMenu(menu);
         DestroyWindow(host);
