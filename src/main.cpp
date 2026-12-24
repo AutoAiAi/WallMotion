@@ -5066,7 +5066,7 @@ static const wchar_t* PageSubtitleText(int page)
     switch (page) {
     case 1: return L"桌面格子、图标归类与搜索框";
     case 2: return L"宠物形象、状态与互动";
-    case 3: return L"小组件开关、截图与屏幕录像";
+    case 3: return L"小组件开关、系统工具与屏幕录像";
     case 4: return L"暂停或继续动态壁纸";
     default: return L"";
     }
@@ -5113,7 +5113,8 @@ static const float kPetStatusOff = 2.0f, kPetStatusH = 128.0f;
 static const float kPetActionsOff = 150.0f, kPetActionH = 108.0f;
 static const float kPetSkinOff = 302.0f, kPetSkinH = 118.0f;
 static const float kWidgetCardsOff = 26.0f, kWidgetCardH = 200.0f;
-static const float kWidgetActionsOff = 260.0f, kWidgetActionH = 96.0f;
+static const float kWidgetActionsOff = 254.0f, kWidgetActionH = 80.0f, kWidgetActionGap = 10.0f;
+static const int   kWidgetActionCount = 5;
 static const float kPauseCardsOff = 128.0f, kPauseCardH = 280.0f, kPauseCardW = 440.0f, kPauseGap = 28.0f;
 
 static void GridCellRect(const GLayout& L, float top, int cols, int idx, float h,
@@ -5578,6 +5579,17 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
     }
 }
 
+// 小组件「工具与动作」两行布局：第一行 3 个（新建便签 / 截图 / 屏幕录像），第二行 2 个（卸载插件 / 驱动安装）
+static void WidgetActionRect(const GLayout& L, int idx, float& x, float& y, float& w)
+{
+    if (idx < 3) {
+        GridCellRect(L, L.cy + kWidgetActionsOff, 3, idx, kWidgetActionH, x, y, w);
+    } else {
+        GridCellRect(L, L.cy + kWidgetActionsOff + kWidgetActionH + kWidgetActionGap, 2, idx - 3,
+                     kWidgetActionH, x, y, w);
+    }
+}
+
 static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
 {
     struct WDef { int id; const wchar_t* glyph; const wchar_t* title; };
@@ -5604,32 +5616,42 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
                on ? 0.78f : 0.48f, true);
     }
 
-    TextAt(r, L"工具与动作", 13, L.cx, L.cy + 236.0f, 0.66f, true);
+    TextAt(r, L"工具与动作", 13, L.cx, L.cy + 232.0f, 0.66f, true);
     {
         float x = 0, y = 0, w = 0;
-        GridCellRect(L, L.cy + kWidgetActionsOff, 3, 0, kWidgetActionH, x, y, w);
+        WidgetActionRect(L, 0, x, y, w);
         DrawWideActionTile(r, x, y, w, kWidgetActionH, L"便", L"新建便签",
                            L"在桌面新建一张便签，随手记录想法",
                            InRect(mx, my, x, y, w, kWidgetActionH));
 
-        GridCellRect(L, L.cy + kWidgetActionsOff, 3, 1, kWidgetActionH, x, y, w);
+        WidgetActionRect(L, 1, x, y, w);
         const bool shotOn = widgets::IsEnabled(widgets::kShot);
         DrawWideToggleTile(r, x, y, w, kWidgetActionH, L"截", L"截图",
                            (L"快捷键 " + widgets::ShotHotkey() + L" · 保存位置可选").c_str(),
                            shotOn, InRect(mx, my, x, y, w, kWidgetActionH));
 
-        GridCellRect(L, L.cy + kWidgetActionsOff, 3, 2, kWidgetActionH, x, y, w);
+        WidgetActionRect(L, 2, x, y, w);
         DrawWideActionTile(r, x, y, w, kWidgetActionH, L"录", L"屏幕录像",
                            L"录制桌面或窗口 · 首次使用按需下载组件",
+                           InRect(mx, my, x, y, w, kWidgetActionH));
+
+        WidgetActionRect(L, 3, x, y, w);
+        DrawWideActionTile(r, x, y, w, kWidgetActionH, L"卸", L"卸载插件",
+                           L"扫描已安装软件 · 一键卸载与清理登记",
+                           InRect(mx, my, x, y, w, kWidgetActionH));
+
+        WidgetActionRect(L, 4, x, y, w);
+        DrawWideActionTile(r, x, y, w, kWidgetActionH, L"驱", L"驱动安装",
+                           L"检测缺失/异常驱动 · 在线更新或本地安装",
                            InRect(mx, my, x, y, w, kWidgetActionH));
     }
 
     {
-        const float ty = L.cy + 376.0f;
-        DrawTileBg(r, L.cx, ty, L.cw, 56.0f, false, false, true);
-        TextAt(r, L"提示", 13, L.cx + 18.0f, ty + 18.0f, 0.70f, true);
+        const float ty = L.cy + 434.0f;
+        DrawTileBg(r, L.cx, ty, L.cw, 46.0f, false, false, true);
+        TextAt(r, L"提示", 13, L.cx + 18.0f, ty + 14.0f, 0.70f, true);
         TextAt(r, L"关闭「小组件」开关会隐藏桌面上的全部小组件；重新开启会恢复上次的组件组合。", 13,
-               L.cx + 70.0f, ty + 18.0f, 0.58f);
+               L.cx + 70.0f, ty + 14.0f, 0.58f);
     }
 }
 
@@ -5640,8 +5662,8 @@ static bool WidgetsHandAt(const GLayout& L, float mx, float my)
         GridCellRect(L, L.cy + kWidgetCardsOff, 4, i, kWidgetCardH, x, y, w);
         if (InRect(mx, my, x, y, w, kWidgetCardH)) return true;
     }
-    for (int i = 0; i < 3; ++i) {
-        GridCellRect(L, L.cy + kWidgetActionsOff, 3, i, kWidgetActionH, x, y, w);
+    for (int i = 0; i < kWidgetActionCount; ++i) {
+        WidgetActionRect(L, i, x, y, w);
         if (InRect(mx, my, x, y, w, kWidgetActionH)) return true;
     }
     return false;
@@ -5660,8 +5682,8 @@ static void WidgetsClick(const GLayout& L, float mx, float my)
         SetMsg(std::wstring(kNames[i]) + (widgets::IsEnabled(kW[i]) ? L"小组件已开启" : L"小组件已关闭"));
         return;
     }
-    for (int i = 0; i < 3; ++i) {
-        GridCellRect(L, L.cy + kWidgetActionsOff, 3, i, kWidgetActionH, x, y, w);
+    for (int i = 0; i < kWidgetActionCount; ++i) {
+        WidgetActionRect(L, i, x, y, w);
         if (!InRect(mx, my, x, y, w, kWidgetActionH)) continue;
         if (!g.cfg.featWidgets) return;
         if (i == 0) {
@@ -5671,10 +5693,16 @@ static void WidgetsClick(const GLayout& L, float mx, float my)
             widgets::Toggle(widgets::kShot);
             SetMsg(widgets::IsEnabled(widgets::kShot) ? L"截图已开启，快捷键 " + widgets::ShotHotkey()
                                                       : L"截图已关闭");
-        } else {
+        } else if (i == 2) {
             const std::wstring shotDir = Utf8ToWide(g.cfg.shotDir);
             Finish(false);
             components::OpenScreenRecorder(g.trayHost, shotDir);
+        } else if (i == 3) {
+            Finish(false);
+            components::OpenUninstaller(g.trayHost);
+        } else {
+            Finish(false);
+            components::OpenDriverInstaller(g.trayHost);
         }
         return;
     }

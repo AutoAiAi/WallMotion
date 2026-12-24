@@ -9,4 +9,10 @@ namespace components {
 // saveDir 非空时把保存目录传给录像界面
 void OpenScreenRecorder(HWND owner, const std::wstring& saveDir);
 
+// 小组件工具：卸载插件（已安装软件扫描 / 搜索 / 卸载 / 清理登记）
+void OpenUninstaller(HWND owner);
+
+// 小组件工具：驱动安装（设备驱动扫描 / Windows Update 驱动更新 / 本地 inf 安装）
+void OpenDriverInstaller(HWND owner);
+
 } // namespace components
