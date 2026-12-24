@@ -12,7 +12,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "1.2.7"
+VERSION = "1.2.8"
 EXE = ROOT / "build" / "3A Wall Motion.exe"
 CACHE = ROOT / "build" / "shader_cache"
 DIST = ROOT / "dist"
@@ -36,7 +36,7 @@ readme = (
     "1. 双击「3A Wall Motion.exe」即可运行，无需安装，也不需要任何外部引擎。\r\n"
     "2. 程序没有主窗口，入口在右上角白色小鱼图标或右下角托盘图标。\r\n"
     "3. 桌面整理内置于主程序：托盘菜单「桌面整理」里可新建桌面格子、映射文件夹抽屉、\r\n"
-    "   管理自动归类规则、整理桌面图标；壁纸沉在真实桌面图标之下，图标保持 explorer 原生行为。\r\n"
+    "   管理自动归类规则、整理桌面图标；桌面整理采用自绘图标、两行文件名与图片/视频/PDF 缩略图，自动对齐 RDI 图标格网。\r\n"
     "4. 配置保存在 %LOCALAPPDATA%\\3A Wall Motion\\config，删除该目录即可恢复默认设置。\r\n"
 )
 
