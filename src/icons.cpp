@@ -9,6 +9,7 @@
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <shobjidl.h>
+#include <commoncontrols.h>
 #include <cstdarg>
 #include <cstdio>
 #include <algorithm>
@@ -473,6 +474,69 @@ static std::wstring Ellipsize(const std::wstring& s, int fontPx, int maxW)
     return out;
 }
 
+// RDI 风格两行标签：第一行按格宽折行，剩余放第二行（超出用省略号），避免长文件名被截成一个字
+static std::wstring WrapTwoLines(const std::wstring& s, int fontPx, int maxW)
+{
+    if (s.empty()) return s;
+    HDC screen = GetDC(nullptr);
+    HDC dc = CreateCompatibleDC(screen);
+    LOGFONTW lf = {};
+    lf.lfHeight  = -fontPx;
+    lf.lfWeight  = FW_NORMAL;
+    lf.lfCharSet = DEFAULT_CHARSET;
+    lf.lfQuality = ANTIALIASED_QUALITY;
+    lstrcpynW(lf.lfFaceName, L"Microsoft YaHei UI", LF_FACESIZE);
+    HFONT font = CreateFontIndirectW(&lf);
+    HGDIOBJ old = SelectObject(dc, font);
+    auto width = [&](const std::wstring& t) -> int {
+        SIZE sz = {};
+        GetTextExtentPoint32W(dc, t.c_str(), (int)t.size(), &sz);
+        return sz.cx;
+    };
+    if (width(s) <= maxW) {
+        SelectObject(dc, old); DeleteObject(font); DeleteDC(dc); ReleaseDC(nullptr, screen);
+        return s;
+    }
+    std::wstring line1, rest;
+    size_t i = 0;
+    for (; i < s.size(); ++i) {
+        std::wstring probe = line1 + s[i];
+        if (!line1.empty() && width(probe) > maxW) break;
+        line1.push_back(s[i]);
+    }
+    // 英文文件名优先在空格/连字符处换行，避免把单词从中间劈开
+    size_t brk = std::wstring::npos;
+    for (size_t j = i; j > 0; --j) {
+        const wchar_t c = s[j - 1];
+        if (c == L' ' || c == L'-' || c == L'_' || c == L'.') { brk = j; break; }
+    }
+    if (brk != std::wstring::npos && brk < i) {
+        while (brk > 0 && s[brk - 1] == L' ') --brk;
+        line1 = s.substr(0, brk);
+        i = brk;
+        while (i < s.size() && s[i] == L' ') ++i;
+    }
+    rest = s.substr(i);
+    if (!rest.empty()) {
+        std::wstring second;
+        for (size_t k = 0; k < rest.size(); ++k) {
+            std::wstring probe = second + rest[k];
+            if (width(probe) > maxW) break;
+            second.push_back(rest[k]);
+        }
+        if (second.size() < rest.size()) {
+            while (!second.empty() && width(second + L"…") > maxW) second.pop_back();
+            second += L"…";
+        }
+        rest = second;
+    }
+    SelectObject(dc, old);
+    DeleteObject(font);
+    DeleteDC(dc);
+    ReleaseDC(nullptr, screen);
+    return rest.empty() ? line1 : (line1 + L"\n" + rest);
+}
+
 // ---------------------------------------------------------------- 图标贴图
 
 // 回收站 CLSID（::{645ff040-5081-101b-9f08-00aa002f954e}）用 IShellItemImageFactory
@@ -532,6 +596,121 @@ static HICON RecycleBinDynamicIcon(const std::wstring& path, bool* handled)
     return icon;
 }
 
+// RDI thumbable 集合：图片 + 视频 + PDF 显示真实缩略图，其余用系统图标
+static bool IsThumbExtPath(const std::wstring& path)
+{
+    const size_t dot = path.find_last_of(L'.');
+    if (dot == std::wstring::npos) return false;
+    std::wstring e = path.substr(dot + 1);
+    for (wchar_t& c : e) c = (wchar_t)towlower(c);
+    static const wchar_t* kThumbExts[] = {
+        L"png", L"jpg", L"jpeg", L"jfif", L"gif", L"bmp", L"webp", L"svg", L"ico",
+        L"tif", L"tiff", L"heic", L"heif", L"avif", L"psd", L"raw", L"dng", L"cr2", L"cr3",
+        L"nef", L"arw", L"orf", L"rw2", L"raf",
+        L"mp4", L"mkv", L"avi", L"mov", L"wmv", L"webm", L"flv", L"f4v", L"m4v",
+        L"mpg", L"mpeg", L"m2ts", L"mts", L"3gp", L"ogv", L"vob", L"rmvb", L"asf",
+        L"pdf"
+    };
+    for (const wchar_t* x : kThumbExts) if (e == x) return true;
+    return false;
+}
+
+// 快速系统图标：SHGetFileInfo(SYSICONINDEX) + SHGetImageList 直接画 48px，
+// 对齐 RDI 的 shell/icons.rs，避免每个图标都走 IShellItemImageFactory（几十毫秒/个）。
+static bool ShellImageListToTexture(ID3D11Device* dev, const std::wstring& path,
+                                    ID3D11Texture2D** outTex, ID3D11ShaderResourceView** outSrv,
+                                    int* outW, int* outH)
+{
+    static const GUID kIID_IImageList = {0x46EB5926, 0x582E, 0x4017, {0x9F, 0xDF, 0xE8, 0x99, 0x8D, 0xAA, 0x09, 0x50}};
+    SHFILEINFOW sfi = {};
+    DWORD_PTR ok = 0;
+    if (IsNamespacePath(path)) {
+        PIDLIST_ABSOLUTE pidl = PidlOfPath(path);
+        if (pidl) {
+            ok = SHGetFileInfoW((LPCWSTR)pidl, 0, &sfi, sizeof(sfi), SHGFI_SYSICONINDEX | SHGFI_PIDL);
+            CoTaskMemFree(pidl);
+        }
+    } else {
+        ok = SHGetFileInfoW(path.c_str(), 0, &sfi, sizeof(sfi), SHGFI_SYSICONINDEX | SHGFI_LARGEICON);
+    }
+    if (!ok) return false;
+
+    IImageList* list = nullptr;
+    if (FAILED(SHGetImageList(SHIL_EXTRALARGE, kIID_IImageList, (void**)&list)) || !list) {
+        list = nullptr;
+        if (FAILED(SHGetImageList(SHIL_JUMBO, kIID_IImageList, (void**)&list)) || !list) return false;
+    }
+
+    const int px = 48;
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = px;
+    bmi.bmiHeader.biHeight = -px;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HDC screen = GetDC(nullptr);
+    HBITMAP dib = CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    bool done = false;
+    if (dib && bits) {
+        HDC mem = CreateCompatibleDC(screen);
+        HGDIOBJ old = SelectObject(mem, dib);
+        memset(bits, 0, (size_t)px * px * 4);
+        IMAGELISTDRAWPARAMS d = {};
+        d.cbSize = sizeof(d);
+        d.himl = (HIMAGELIST)list;
+        d.i = sfi.iIcon;
+        d.hdcDst = mem;
+        d.x = 0; d.y = 0; d.cx = px; d.cy = px;
+        d.rgbBk = CLR_NONE;
+        d.fStyle = ILD_TRANSPARENT;
+        if (SUCCEEDED(list->Draw(&d))) {
+            GdiFlush();
+            std::vector<BYTE> buf((size_t)px * px * 4, 0);
+            memcpy(buf.data(), bits, buf.size());
+            BYTE* p = buf.data();
+            for (size_t i = 0, n = (size_t)px * px; i < n; ++i, p += 4) {
+                const BYTE a = p[3];
+                if (a == 0) p[0] = p[1] = p[2] = 0;
+                else if (a != 255) {
+                    p[0] = (BYTE)std::min(255, p[0] * 255 / a);
+                    p[1] = (BYTE)std::min(255, p[1] * 255 / a);
+                    p[2] = (BYTE)std::min(255, p[2] * 255 / a);
+                }
+            }
+            D3D11_TEXTURE2D_DESC td = {};
+            td.Width = px; td.Height = px;
+            td.MipLevels = 1; td.ArraySize = 1;
+            td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            td.SampleDesc.Count = 1;
+            td.Usage = D3D11_USAGE_DEFAULT;
+            td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SUBRESOURCE_DATA init = {};
+            init.pSysMem = buf.data();
+            init.SysMemPitch = px * 4;
+            if (SUCCEEDED(dev->CreateTexture2D(&td, &init, outTex))) {
+                D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+                sd.Format = td.Format;
+                sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+                sd.Texture2D.MipLevels = 1;
+                if (SUCCEEDED(dev->CreateShaderResourceView(*outTex, &sd, outSrv))) {
+                    *outW = px; *outH = px;
+                    done = true;
+                } else {
+                    (*outTex)->Release(); *outTex = nullptr;
+                }
+            }
+        }
+        SelectObject(mem, old);
+        DeleteDC(mem);
+    }
+    if (dib) DeleteObject(dib);
+    ReleaseDC(nullptr, screen);
+    list->Release();
+    return done;
+}
+
 static bool IconToTexture(ID3D11Device* dev, const std::wstring& path,
                           ID3D11Texture2D** outTex, ID3D11ShaderResourceView** outSrv,
                           int* outW, int* outH, bool allowThumb = true)
@@ -573,37 +752,38 @@ static bool IconToTexture(ID3D11Device* dev, const std::wstring& path,
 
     // 回收站动态图标已取到就不要再走 factory —— factory 对 CLSID 固定返回「满」图标会覆盖掉空态
     if (!hbm) {
-        IShellItemImageFactory* factory = nullptr;
-        if (SUCCEEDED(SHCreateItemFromParsingName(path.c_str(), nullptr,
-                                                  IID_PPV_ARGS(&factory))) && factory) {
-            // 图片文件优先出缩略图（THUMBNAILONLY），失败再退回普通图标
-            std::wstring low = path;
-            for (wchar_t& c : low) c = (wchar_t)towlower(c);
-            const size_t dot = low.find_last_of(L'.');
-            const std::wstring ext = (dot == std::wstring::npos) ? L"" : low.substr(dot);
-            bool tryThumb = allowThumb &&
-                            (ext == L".png" || ext == L".jpg" || ext == L".jpeg" || ext == L".jfif" ||
-                             ext == L".bmp" || ext == L".gif" || ext == L".webp" ||
-                             ext == L".tif" || ext == L".tiff");
-            if (tryThumb) {
-                // 大图片不做同步缩略图：GetImage 可能耗时数秒阻塞主线程（桌面来大文件就卡死）
-                WIN32_FILE_ATTRIBUTE_DATA fad = {};
-                if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) {
-                    const unsigned long long bytes =
-                        ((unsigned long long)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
-                    if (bytes > 16ULL * 1024 * 1024) tryThumb = false;
-                }
+        bool tryThumb = allowThumb && IsThumbExtPath(path);
+        if (tryThumb) {
+            // 特大体积极端情况仍设上限，避免主线程被单张大图卡住
+            WIN32_FILE_ATTRIBUTE_DATA fad = {};
+            if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) {
+                const unsigned long long bytes =
+                    ((unsigned long long)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+                if (bytes > 256ULL * 1024 * 1024) tryThumb = false;
             }
-            if (tryThumb) {
+        }
+        if (tryThumb) {
+            IShellItemImageFactory* factory = nullptr;
+            if (SUCCEEDED(SHCreateItemFromParsingName(path.c_str(), nullptr,
+                                                      IID_PPV_ARGS(&factory))) && factory) {
                 SIZE sz = { 128, 128 };
                 if (FAILED(factory->GetImage(sz, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK, &hbm)))
                     hbm = nullptr;
+                factory->Release();
             }
-            if (!hbm) {
-                SIZE sz = { 60, 60 };
+        }
+        if (!hbm) {
+            // RDI 快速路径：系统图像列表直接画 48px 图标（快捷方式/文件夹/系统项只需微秒级）
+            if (ShellImageListToTexture(dev, path, outTex, outSrv, outW, outH)) return true;
+        }
+        if (!hbm) {
+            IShellItemImageFactory* factory = nullptr;
+            if (SUCCEEDED(SHCreateItemFromParsingName(path.c_str(), nullptr,
+                                                      IID_PPV_ARGS(&factory))) && factory) {
+                SIZE sz = { 48, 48 };
                 factory->GetImage(sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &hbm);
+                factory->Release();
             }
-            factory->Release();
         }
     }
     if (!hbm) return false;
@@ -667,6 +847,19 @@ static bool IconToTexture(ID3D11Device* dev, const std::wstring& path,
     }
     *outW = w; *outH = h;
     return true;
+}
+
+// RDI blit_fit：缩略图按原始宽高比放进方形图标框，居中绘制，不拉伸变形
+static void DrawDeskIconFit(Renderer& r, const DeskIcon& it, float x, float y, float box, float alpha = 1.0f)
+{
+    if (!it.srv) return;
+    float w = box, h = box;
+    if (it.imgW > 0 && it.imgH > 0) {
+        const float s = std::min(box / (float)it.imgW, box / (float)it.imgH);
+        w = (float)it.imgW * s;
+        h = (float)it.imgH * s;
+    }
+    r.DrawTexture(it.srv, x + (box - w) * 0.5f, y + (box - h) * 0.5f, w, h, alpha);
 }
 
 // ---------------------------------------------------------------- 配置存档
@@ -826,6 +1019,12 @@ void DesktopIcons::LoadMap(ID3D11Device* dev)
             continue;
         }
 
+        // "@grid|2" —— RDI 104×104 自绘格网版本（缺省=旧 76×101 坐标，加载后迁移一次）
+        if (s.rfind("@grid|", 0) == 0) {
+            m_gridVer = atoi(s.c_str() + 6);
+            continue;
+        }
+
         // "@auto|0/1" —— 桌面散放图标是否自动排列
         if (s.rfind("@auto|", 0) == 0) {
             m_autoLoose = (s.size() > 6 && s[6] == '1');
@@ -945,6 +1144,7 @@ void DesktopIcons::SaveMap() const
     fprintf(f, "@auto|%d\n", m_autoLoose ? 1 : 0);
     fprintf(f, "@autoarrange|%d\n", m_autoArrange ? 1 : 0);
     fprintf(f, "@style|%d\n", m_style);
+    fprintf(f, "@grid|2\n");
     fprintf(f, "@searchbox|%d\n", m_searchBox ? 1 : 0);
     if (m_sbPosSet && m_screenW > 0 && m_screenH > 0)
         fprintf(f, "@searchboxpos|%.6f|%.6f\n", m_sbX / (float)m_screenW, m_sbY / (float)m_screenH);
@@ -1253,6 +1453,17 @@ bool DesktopIcons::RefreshBegin(ID3D11Device* dev, int screenW, int screenH)
         if (m_style == 1) ArrangeMacAll();
     } else {
         LoadMap(dev);
+        // 旧 76×101 散放坐标迁移到 RDI 104×104 格网（只迁移非真桌面自绘模式，一次）
+        if (!m_native && m_gridVer < 2) {
+            for (auto& it : m_items) {
+                if (it.group >= 0 || !it.hasPos) continue;
+                const int col = (int)llround((it.x - (float)m_marginX) / 76.0f);
+                const int row = (int)llround((it.y - (float)m_marginY) / 101.0f);
+                it.x = (float)m_marginX + col * 104.0f;
+                it.y = (float)m_marginY + row * 104.0f;
+            }
+            m_gridVer = 2;
+        }
         ScanPortals();             // 文件夹门户：按配置读入源目录当前内容（归属已加载后才排进去）
         // 桌面上新出现的文件 / 图标（icons.ini 里没有记录、还没有摆放位置的）：
         // 不再自动归类进框，也不重排整个桌面 —— 统一散放并追加到「桌面图标最后一个」位置。
@@ -1401,10 +1612,12 @@ void DesktopIcons::TextureStep(ID3D11Device* dev, int budgetMs)
             if (hadTex || IconToTexture(dev, item.path, &item.tex, &item.srv, &item.imgW, &item.imgH, allowThumb)) {
                 if (!hadTex) ++m_textured;
                 if (!item.label.srv) {
-                    const std::wstring cap = Ellipsize(item.name, 12, m_cellW - 12);
-                    item.label.Build(dev, cap.c_str(), 12, m_cellW - 12, 0,
+                    // RDI 风格：格宽内自动折成两行，超出第二行才省略
+                    const int labelW = std::max(48, m_cellW - 10);
+                    const std::wstring cap = WrapTwoLines(item.name, 12, labelW);
+                    item.label.Build(dev, cap.c_str(), 12, labelW, 0,
                                      1.0f, 1.0f, 1.0f, false, true);
-                    item.labelShadow.Build(dev, cap.c_str(), 12, m_cellW - 12, 0,
+                    item.labelShadow.Build(dev, cap.c_str(), 12, labelW, 0,
                                            0.0f, 0.0f, 0.0f, false, true);
                 }
             }
@@ -2314,6 +2527,11 @@ void DesktopIcons::LayoutFences()
                 fn.h = ClampF(fn.h, minH, maxH);
                 cols = std::max(1, std::min((int)((fn.w - m_pad * 2) / m_cellW), maxCols));
                 rows = (n + cols - 1) / cols;
+                if (!m_native && !resizing && n > 0) {
+                    // RDI auto_height：格子装不下时自动加高到刚好容纳全部图标（不裁掉/不出现滚动条）
+                    const float needH = (float)m_titleH + gTop + (float)rows * m_cellH + gBot;
+                    if (needH > fn.h && needH <= maxH) fn.h = needH;
+                }
                 if (m_native && !resizing) {
                     // 真桌面图标是 explorer 摆在模型坐标上的，没法裁剪 / 滚动：
                     // 卡片必须自动加高到装得下全部图标，否则 explorer 格网变大（实测 76x98 → 106x160）
@@ -4332,7 +4550,7 @@ int DesktopIcons::HitVisualAt(float px, float py) const
             if (it.y + (float)m_cellH <= clipTop || it.y >= clipBot) continue;
         }
         // 图标本体：居中 54x54（macOS 风格 64x64）；标签：图标下方一行文字的实际宽高
-        const float iconSz = (m_style == 1) ? 64.0f : 54.0f;
+        const float iconSz = (m_style == 1) ? 64.0f : 48.0f;
         const float ix0 = it.x + (m_cellW - iconSz) * 0.5f;
         const float iy0 = it.y + 1.0f;
         const float pad = 4.0f;
@@ -5691,9 +5909,9 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
                 if (m_native && !it.portal) continue;   // 桌面分层：真图标由 explorer 画
                 if (!it.srv) continue;
                 if (!it.dragging && (it.y + (float)m_cellH <= clipTop || it.y >= clipBot)) continue;
-                const float iconW = 54.0f, iconH = 54.0f;
+                const float iconW = 48.0f;
                 const float ix = it.x + (m_cellW - iconW) * 0.5f;
-                const float iy = it.y + 1.0f;
+                const float iy = it.y + 10.0f;
 
                 if (it.dragging) continue;   // 拖拽中的图标留到 Draw 末尾统一画在最上层
                 if (it.selected)
@@ -5701,10 +5919,10 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
                                     0.30f, 0.62f, 1.0f, 0.36f, 0.30f, 0.62f, 1.0f, 0.36f,
                                     1.0f, 0.62f, 0.86f, 1.0f, 0.65f);
 
-                r.DrawTexture(it.srv, ix, iy, iconW, iconH, 1.0f);
+                DrawDeskIconFit(r, it, ix, iy, iconW);
                 if (it.label.srv)
                     r.DrawText(it.label, it.x + (m_cellW - it.label.w) * 0.5f,
-                               it.y + iconH + 4.0f, 0.94f);
+                               it.y + 10.0f + iconW + 4.0f, 0.94f);
             }
         }
 
@@ -5732,17 +5950,17 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
         if (it.group >= 0 || !it.srv) continue;
         if (m_native) break;   // 桌面分层：散放图标也是 explorer 的真图标，不再自绘
         if (it.dragging) continue;   // 拖拽中的图标留到 Draw 末尾统一画在最上层
-        const float iconW = 54.0f, iconH = 54.0f;
+        const float iconW = 48.0f;
         const float ix = it.x + (m_cellW - iconW) * 0.5f;
-        const float iy = it.y + 1.0f;
+        const float iy = it.y + 10.0f;
         if (it.selected)
             r.DrawRoundRect(it.x - 1.0f, it.y - 1.0f, (float)m_cellW - 2.0f, (float)m_cellH - 2.0f, 8.0f,
                             0.30f, 0.62f, 1.0f, 0.36f, 0.30f, 0.62f, 1.0f, 0.36f,
                             1.0f, 0.62f, 0.86f, 1.0f, 0.65f);
-        r.DrawTexture(it.srv, ix, iy, iconW, iconH, 1.0f);
+        DrawDeskIconFit(r, it, ix, iy, iconW);
         if (it.label.srv)
             r.DrawText(it.label, it.x + (m_cellW - it.label.w) * 0.5f,
-                       it.y + iconH + 4.0f, 0.94f);
+                       it.y + 10.0f + iconW + 4.0f, 0.94f);
     }
 
     // 移动/缩放整理框时的对齐参考线（吸附到其它框边/中心或工作区边缘时显示）

@@ -76,7 +76,8 @@ public:
     // 避免一次卡住半秒导致「壁纸出来了但桌面半天不动」。
     bool RefreshBegin(ID3D11Device* dev, int screenW, int screenH);
     void TextureStep(ID3D11Device* dev, int budgetMs);
-    bool Pending() const { return m_texCursor < (int)m_items.size() + (int)m_apps.size(); }
+    // Dock 关闭时不必启动就预加载 147 个开始菜单图标：等 Dock / Launchpad 真正打开再补（对齐 RDI 仅加载可见页）
+    bool Pending() const { return m_texCursor < (int)m_items.size() + ((m_dockOn || m_launchpad) ? (int)m_apps.size() : 0); }
     void Release();
 
     void Organize();                       // 自动分类 + 排布
@@ -367,9 +368,10 @@ private:
     std::vector<DeskIcon>  m_apps;       // 本机已安装软件（开始菜单里的快捷方式）
     std::vector<IconFence> m_fences;
     int m_screenW = 1920, m_screenH = 1080;
-    int m_cellW = 76, m_cellH = 101;     // 默认取 Windows 桌面图标格 76x101（启动时按 explorer 实测值覆盖）
+    int m_cellW = 104, m_cellH = 104;    // RDI 默认：48px 图标 + 两行标签 = 104×104 格子
     int m_gridOX = 0, m_gridOY = 0;      // explorer 图标吸附格网原点（对格距的余数，实测本机 (14,2)）
     bool m_gridValid = false;            // 是否已从 explorer 实测到格网（未实测前按 0 原点、不吸附框）
+    int m_gridVer = 0;                   // 自绘桌面格网版本（0/1 = 旧 76×101；2 = RDI 104×104）
     int m_perRow = 4;
     // 对标腾讯桌面整理：框允许贴到屏幕最右/最上（留 4px 边），不再强制内缩 18/16
     int m_pad = 24, m_titleH = 32, m_gap = 14, m_marginX = 24, m_marginY = 14;

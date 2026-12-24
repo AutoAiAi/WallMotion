@@ -18,7 +18,8 @@ struct Config {
     bool  autoWallpaper = false; // 自动壁纸：每 30 秒自动切换一张联网精选美图（离线回退内置壁纸）
     int   fps         = 30;      // 壁纸目标帧率（24/30/60），只在桌面可见时才按这个跑
     int   bgScale     = 2;       // 程序化背景按 1/N 分辨率渲染再放大（1=全分辨率最高画质，2=默认半分辨率）
-    bool  nativeDesk  = true;    // 桌面分层（默认，对齐 RDI 架构）：壁纸压到真图标之下，图标交还 explorer，自己只画栅栏/装饰
+    bool  nativeDesk  = false;   // true = 真桌面（图标交还 explorer）；默认 false = RDI 架构：隐藏 explorer 图标，自绘图标/缩略图/排版
+    bool  rdiOverlay  = true;    // 新配置标记：已迁移到 RDI 自绘桌面，避免旧 native_desktop=1 把默认覆盖回真桌面
     // 壁纸 Logo（显示在壁纸上的文字 / 图片标记；文字和图片可单独或同时设置，全空 = 不显示）
     std::string logoText;        // Logo 文字（UTF-8）
     std::string logoImage;       // Logo 图片路径（UTF-8，建议 PNG 透明底）
