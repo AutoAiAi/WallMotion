@@ -3275,56 +3275,37 @@ float4 PSMain(FSOut i) : SV_Target
     // 亮部青白高光（云团受月光最亮处）
     col += float3(0.035, 0.260, 0.260) * (pow(saturate(mistAmt * 0.80), 3.0) * 0.14);
 
-    // ---------- 时间轴：奔跑登顶 -> 仰头狂啸 -> 收势淡出 -> 无缝循环 ----------
-    float u = fmod(T, 28.0);
-    const float runDur = 11.5;
-    float prog, runAmt, howl, morph, wolfAlpha;
-    if (u < runDur)
-    {
-        float t = u / runDur;
-        prog = smoothstep(0.0, 1.0, t);
-        runAmt = smoothstep(0.0, 0.07, t) * (1.0 - smoothstep(0.80, 0.97, t));
-        morph = smoothstep(runDur - 1.2, runDur, u);
-        howl = morph;
-        wolfAlpha = smoothstep(0.0, 0.6, u);
-    }
-    else
-    {
-        prog = 1.0;
-        runAmt = 0.0;
-        float s = u - runDur;
-        morph = 1.0;                                    // 保持狂啸轮廓，末尾溶入夜色
-        howl = 1.0;
-        wolfAlpha = 1.0 - smoothstep(14.0, 16.3, s);
-    }
-    float wx = lerp(-1.02, -0.209, prog);
+    // ---------- 狼剪影：始终立于山洞崖顶对月狂啸（已取消奔跑登顶动画，直接狂啸） ----------
+    float wx = -0.209;
     float wy = ridgeY(wx) + 0.0008;
-    float ph = T * 8.5;
+    float wolfAlpha = 1.0;
 
-    // ---------- 狼剪影 ----------
+    // 参考图提取的狂啸轮廓（脚底中心为原点，单位 U，高 60U）
     const float U = 0.00197;
     float2 lp = q - float2(wx, wy);
     float2 pU = lp / U;
-    // 狂啸时轻微呼吸起伏（胸腔/身体）
-    pU.y -= 0.38 * howl * sin(T * 2.05) * smoothstep(2.0, 12.0, pU.y);
-    float dSkel = wolfSkelSDF(lp, runAmt, howl, ph, T);
-    float dPoly = sdWolfPoly(pU) * U;
-    float wd = lerp(dSkel, dPoly, morph);
-    float wolfMask = smoothstep(0.0010, -0.0005, wd) * wolfAlpha;
-    float wolfRim = smoothstep(0.0036, 0.0, abs(wd)) * (1.0 - wolfMask * 0.5) * wolfAlpha;
-    col += float3(0.10, 0.28, 0.46) * (wolfRim * 0.12);
+    // 呼吸起伏：胸腔/身体随狼啸轻微起伏，头部与嘴部更明显
+    float breath = sin(T * 2.05);
+    pU.y -= 0.38 * breath * smoothstep(2.0, 12.0, pU.y);
+    pU.x -= 0.12 * sin(T * 2.05 + 0.6) * smoothstep(34.0, 50.0, pU.x) * smoothstep(42.0, 56.0, pU.y);
+    float wd = sdWolfPoly(pU) * U;
+    // 屏幕空间导数做抗锯齿边缘，轮廓更干净锐利
+    float wpx = max(fwidth(wd), 1e-6);
+    float wolfMask = smoothstep(wpx * 0.85, -wpx * 0.85, wd);
+    // 月光勾边：背光侧（靠月亮/上方）更亮的一圈冷蓝轮廓光
+    float wolfRim = smoothstep(0.0042, 0.0, abs(wd)) * (1.0 - wolfMask * 0.55);
+    col += float3(0.10, 0.30, 0.50) * (wolfRim * 0.16);
     col = lerp(col, float3(0.003, 0.007, 0.018), wolfMask);
 
-    // 狂啸时嘴边极淡的一缕哈气，顺风向右上飘散
-    if (howl > 0.01)
+    // 狂啸时嘴边一缕淡淡的哈气，顺风向右上飘散循环
     {
-        float2 breathPhase = frac(T * 0.22);
+        float breathPhase = frac(T * 0.22);
         float2 m0 = float2(wx, wy) + U * float2(34.5, 50.5);       // 嘴部
         float2 bp = q - m0 - float2(0.030, 0.022) * breathPhase - float2(0.010, 0.008) * breathPhase * breathPhase;
         float br = length(bp * float2(1.0, 0.62));
         float bEnv = exp(-pow(br / (0.012 + 0.030 * breathPhase), 2.0));
         float bFade = sin(breathPhase * 3.14159);
-        col += float3(0.35, 0.55, 0.68) * (bEnv * bFade * 0.13 * howl * wolfAlpha);
+        col += float3(0.35, 0.55, 0.68) * (bEnv * bFade * 0.13);
     }
 
     // ---------- 山崖剪影（压在狼脚之下绘制，暗蓝岩体 + 轻纹理） ----------

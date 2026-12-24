@@ -740,7 +740,7 @@ static void ShowHelpBox()
         L"  · 赛博霓虹：雨夜霓虹都市、飞车光轨、湿街倒影（鼠标点亮霓虹光晕）\n"
         L"  · 萤火森林：夜林月光、光柱雾气 + 萤火虫（鼠标吸引萤火虫）\n"
         L"  · 星球日出：漆黑行星剪影与一线亮边，太阳从弧线后探出成金色钻石环，云顶与大气随之点亮（纯自动循环，不随鼠标偏移）\n"
-        L"  · 狼啸月：深蓝夜空、满月星野与蓝色云雾，狼沿山脊奔跑登顶后仰头对月狂啸（纯自动循环，不随鼠标偏移）\n"
+        L"  · 狼啸月：深蓝夜空、满月星野与蓝色云雾，狼直接站立在山洞崖顶对月狂啸（纯自动循环，不随鼠标偏移）\n"
         L"  · 壁纸 Logo：壁纸选择器「壁纸 LOGO」页可设置文字和图片作为 Logo，显示在壁纸上（九宫格位置、大小可调，支持透明底 PNG）\n"
         L"  · 自动壁纸：每 30 秒自动切换一张联网精选美图（必应每日壁纸，后台下载缓存；离线时轮换缓存或内置动态壁纸）\n\n"
         L"桌面整理\n"
@@ -798,7 +798,7 @@ static void ShowHelpBox()
 //     完成后「立即更新」→ 新 exe 的 --apply-update 等旧进程退出、覆盖、重启
 //   · 官网：https://autoaiai.com/wallmotion/
 //   · 交流群：GitHub Issues（问题反馈与功能建议）
-static const wchar_t* kAppVersion  = L"1.2.8";
+static const wchar_t* kAppVersion  = L"1.2.7";
 static const wchar_t* kWmSiteUrl   = L"https://autoaiai.com/wallmotion/";
 static const wchar_t* kWmGroupUrl  = L"https://github.com/AutoAiAi/WallMotion/issues";
 // 更新源：GitHub Releases 为主（latest/download 自动指向最新版本），官网作为备用镜像
@@ -2064,6 +2064,12 @@ static const FeatRowDef* FindFeatRow(UINT id)
     for (const FeatRowDef& r : kFeatRows) if ((UINT)r.id == id) return &r;
     return nullptr;
 }
+static const FeatRowDef* FindFeatRowByData(ULONG_PTR d)
+{
+    if (!d) return nullptr;
+    for (const FeatRowDef& r : kFeatRows) if ((ULONG_PTR)&r == d) return &r;
+    return nullptr;
+}
 static bool FeatRowOn(UINT id)
 {
     switch (id) {
@@ -2096,7 +2102,7 @@ static HMENU BuildTidySubMenu()
     AppendMenuW(tidyMenu, MF_STRING, IDM_SEARCHBOX_RESET, L"搜索框位置复位");
     AppendMenuW(tidyMenu, MF_STRING, IDM_SEARCHBOX_BIGGER, L"搜索框放大");
     AppendMenuW(tidyMenu, MF_STRING, IDM_SEARCHBOX_SMALLER, L"搜索框缩小");
-    if (!g.cfg.featTidy || !g.cfg.featWallpaper) {
+    if (!g.cfg.featTidy) {
         for (int i = 0; i < GetMenuItemCount(tidyMenu); ++i) {
             UINT id = GetMenuItemID(tidyMenu, i);
             if (id) EnableMenuItem(tidyMenu, id, MF_BYCOMMAND | MF_GRAYED);
@@ -2154,19 +2160,25 @@ static HMENU BuildTrayMenu()
 {
     const bool macMode = macbar::Visible() && g.icons.Style() == 1 && g.icons.DockOn();
     const UINT noWp = g.cfg.featWallpaper ? 0 : MF_GRAYED;
-    const UINT noTidy = (g.cfg.featTidy && g.cfg.featWallpaper) ? 0 : MF_GRAYED;
+    const UINT noTidy = g.cfg.featTidy ? 0 : MF_GRAYED;
 
     HMENU m = CreatePopupMenu();
 
-    // 六个功能开关直接嵌在各自功能行左侧（自绘胶囊开关）：开关区点击 = 启用/停用，文字区点击 = 原功能入口
-    AppendMenuW(m, MF_OWNERDRAW, IDM_FEAT_WALLPAPER, nullptr);
-    AppendMenuW(m, MF_OWNERDRAW, IDM_FEAT_TRANSFER,  nullptr);
-    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_OWNERDRAW, IDM_FEAT_TIDY,      nullptr);
-    AppendMenuW(m, MF_OWNERDRAW, IDM_FEAT_PET,       nullptr);
-    AppendMenuW(m, MF_OWNERDRAW, IDM_FEAT_WIDGETS,   nullptr);
-    AppendMenuW(m, MF_OWNERDRAW, IDM_FEAT_NAV,       nullptr);
-
+    // 六个功能开关直接嵌在各自功能行左侧（自绘胶囊开关）：
+    //  • 已开启且带二级分类的行 = 真正的原生弹出子菜单（鼠标悬停自动展开二级分类）
+    //  • 已关闭的行 = 置灰不可点（只能通过左侧胶囊开关重新开启）
+    for (int i = 0; i < 6; ++i) {
+        if (i == 2) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);   // 文件互传 与 桌面整理 之间分隔条
+        const FeatRowDef& fr = kFeatRows[i];
+        const bool on = FeatRowOn((UINT)fr.id);
+        if (fr.hasSub && on) {
+            HMENU sub = (fr.id == IDM_FEAT_TIDY) ? BuildTidySubMenu()
+                      : (fr.id == IDM_FEAT_PET) ? BuildPetSubMenu() : BuildWidgetSubMenu();
+            AppendMenuW(m, MF_POPUP | MF_OWNERDRAW, (UINT_PTR)sub, (LPCWSTR)&fr);
+        } else {
+            AppendMenuW(m, MF_OWNERDRAW, (UINT_PTR)fr.id, (LPCWSTR)&fr);   // 保持可绘制；关闭态由自绘置灰 + 钩子拦截点击
+        }
+    }
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     // 两个主选项：点一下整套界面（图标布局 / Dock / 菜单栏 / 任务栏 / 默认壁纸）一次到位
     AppendMenuW(m, MF_STRING | (!macMode ? MF_CHECKED : 0), IDM_MODE_WIN, L"Windows 桌面");
@@ -2292,7 +2304,7 @@ static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
     HDC dc = di->hDC;
     RECT r = di->rcItem;
     const bool sel = (di->itemState & ODS_SELECTED) != 0;
-    const bool on  = FeatRowOn((UINT)di->itemID);
+    const bool on  = FeatRowOn((UINT)fr.id);
 
     HBRUSH bb = CreateSolidBrush(sel ? RGB(232, 238, 248) : RGB(250, 250, 251));
     FillRect(dc, &r, bb);
@@ -2342,15 +2354,15 @@ static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
     SelectObject(dc, ob2); SelectObject(dc, op2);
     DeleteObject(kb); DeleteObject(kp);
 
-    // 标签
+    // 标签（功能关闭时变灰，表示分类不可用）
     SelectObject(dc, g_featRowFont);
-    SetTextColor(dc, sel ? RGB(16, 20, 28) : RGB(32, 36, 46));
+    SetTextColor(dc, !on ? RGB(166, 169, 176) : (sel ? RGB(16, 20, 28) : RGB(32, 36, 46)));
     RECT lr = { px + pw + 12, r.top, r.right - (fr.hasSub ? 28 : 8), r.bottom };
     DrawTextW(dc, fr.label, -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     // 子菜单箭头
     if (fr.hasSub) {
-        SetTextColor(dc, sel ? RGB(70, 90, 120) : RGB(110, 116, 128));
+        SetTextColor(dc, !on ? RGB(190, 193, 198) : (sel ? RGB(70, 90, 120) : RGB(110, 116, 128)));
         RECT ar = { r.right - 28, r.top, r.right - 10, r.bottom };
         DrawTextW(dc, L"›", -1, &ar, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     }
@@ -2359,6 +2371,9 @@ static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
 
 // 菜单打开期间（WM_TIMER 运行时）缓存的每个功能行屏幕矩形：供关闭后判断点击是否落在左侧开关区
 static HMENU g_menuRectSrc = nullptr;
+static int   g_pendingTrayCmd = 0;        // 菜单选中命令（宿主窗口收到 WM_COMMAND 后暂存）
+static volatile LONG g_trayMenuOpen = 0;  // 托盘菜单当前是否展开（供低级鼠标钩子识别胶囊点击）
+static HWND  g_menuHostHwnd = nullptr;    // 当前菜单宿主窗口（钩子据此请求关闭菜单）
 static RECT  g_featRowRect[6] = {};
 static bool  g_featRowRectOk[6] = {};
 static RECT  g_trayMenuRect = {};
@@ -2383,14 +2398,29 @@ static void CaptureTrayMenuRects()
     if (!pop) return;
     RECT mr = {};
     if (GetWindowRect(pop, &mr)) { g_trayMenuRect = mr; g_trayMenuRectOk = true; }
-    if (!g_menuRectSrc) return;
+    if (!g_trayMenuRectOk) return;
+    // 六个功能行在菜单顶部纵向排列：行高 38，第 2 行后有 1 个 10px 分隔条
+    static const int kRowOff[6] = { 3, 41, 89, 127, 165, 203 };
+    bool gotAll = g_menuRectSrc != nullptr;
     for (int i = 0; i < 6; ++i) {
         RECT r = {};
-        if (GetMenuItemRect(pop, g_menuRectSrc, (UINT)kFeatRows[i].id, &r) && r.right > r.left) {
-            g_featRowRect[i] = r;
-            g_featRowRectOk[i] = true;
+        bool ok = gotAll && GetMenuItemRect(pop, g_menuRectSrc, (UINT)kFeatRows[i].id, &r) && r.right > r.left;
+        if (!ok) {
+            r.left = g_trayMenuRect.left + 2;
+            r.right = g_trayMenuRect.right - 2;
+            r.top = g_trayMenuRect.top + kRowOff[i];
+            r.bottom = r.top + 38;
         }
+        g_featRowRect[i] = r;
+        g_featRowRectOk[i] = true;
     }
+}
+
+static bool GetFeatRowRect(int idx, RECT& r)
+{
+    if (idx < 0 || idx >= 6 || !g_featRowRectOk[idx]) return false;
+    r = g_featRowRect[idx];
+    return true;
 }
 
 static int FeatRowIndex(UINT id)
@@ -2403,7 +2433,8 @@ static LRESULT CALLBACK MenuHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (msg == WM_MEASUREITEM) {
         MEASUREITEMSTRUCT* mi = (MEASUREITEMSTRUCT*)lp;
-        if (mi && FindFeatRow((UINT)mi->itemID)) {
+        const FeatRowDef* fr = mi ? FindFeatRowByData(mi->itemData) : nullptr;
+        if (fr) {
             mi->itemWidth = 248;
             mi->itemHeight = 38;
             return TRUE;
@@ -2413,12 +2444,36 @@ static LRESULT CALLBACK MenuHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     if (msg == WM_DRAWITEM) {
         DRAWITEMSTRUCT* di = (DRAWITEMSTRUCT*)lp;
         if (di) {
-            const FeatRowDef* fr = FindFeatRow((UINT)di->itemID);
+            const FeatRowDef* fr = FindFeatRowByData(di->itemData);
             if (fr) { DrawFeatMenuRow(di, *fr); return TRUE; }
         }
         return FALSE;
     }
-    if (msg == WM_TIMER) {
+    // 菜单项被选中：Windows 把命令发到菜单宿主窗口（子菜单项 / 文字区点击都走这里）
+    if (msg == WM_COMMAND) {
+        const UINT id = LOWORD(wp);
+        if (const FeatRowDef* fr = FindFeatRow(id)) {
+            // 开关区点击由低级鼠标钩子拦截；能走到这里的都是文字区点击（关闭态忽略）
+            if (FeatRowOn(id)) {
+                if (id == IDM_FEAT_WALLPAPER)      g_pendingTrayCmd = IDM_WP_GALLERY;
+                else if (id == IDM_FEAT_TRANSFER)  g_pendingTrayCmd = IDM_TRANSFER;
+                else if (id == IDM_FEAT_NAV)       g_pendingTrayCmd = IDM_NAV;
+            }
+        } else if (id > 0) {
+            g_pendingTrayCmd = (int)id;
+        }
+        return 0;
+    }
+    // 钩子拦截了胶囊开关点击：关闭当前菜单（开关命令已另行投递给主线程）
+    if (msg == WM_APP + 10) {
+        EndMenu();
+        return 0;
+    }
+    if (msg == WM_MENUSELECT) {
+        // 选中项变化时顺便刷新菜单窗口矩形（供开关区命中判定使用）
+        CaptureTrayMenuRects();
+        return 0;
+    }    if (msg == WM_TIMER) {
         CaptureTrayMenuRects();
         MenuHostState* st = (MenuHostState*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
         if (st) {
@@ -2479,48 +2534,20 @@ static DWORD WINAPI MenuThreadProc(LPVOID param)
         for (int i = 0; i < 6; ++i) { g_featRowRectOk[i] = false; g_featRowRect[i] = {}; }
         g_trayMenuRectOk = false;
         g_menuRectSrc = menu;
+        g_pendingTrayCmd = 0;
+        g_menuHostHwnd = host;
         SetTimer(host, 1, 40, nullptr);
-        const UINT flags = TPM_RETURNCMD | TPM_RIGHTBUTTON | (upward ? TPM_BOTTOMALIGN : TPM_TOPALIGN);
-        cmd = (int)TrackPopupMenu(menu, flags, pt.x, pt.y, 0, host, nullptr);
+        InterlockedExchange(&g_trayMenuOpen, 1);
+        const UINT flags = TPM_RIGHTBUTTON | (upward ? TPM_BOTTOMALIGN : TPM_TOPALIGN);
+        TrackPopupMenu(menu, flags, pt.x, pt.y, 0, host, nullptr);
+        InterlockedExchange(&g_trayMenuOpen, 0);
         KillTimer(host, 1);
         PostMessageW(host, WM_NULL, 0, 0);
+        g_menuHostHwnd = nullptr;
         g_menuRectSrc = nullptr;
-        // 功能开关行：点在左侧开关区 = 启用/停用；点在文字区 = 打开原面板或展开子菜单
-        if (cmd > 0 && job->kind == 0 && FindFeatRow((UINT)cmd)) {
-            POINT cp = {};
-            GetCursorPos(&cp);
-            const int fi = FeatRowIndex((UINT)cmd);
-            RECT ir = {};
-            bool haveRect = false;
-            if (fi >= 0 && g_featRowRectOk[fi]) { ir = g_featRowRect[fi]; haveRect = true; }
-            else if (GetMenuItemRect(nullptr, menu, (UINT)cmd, &ir) && ir.right > ir.left) haveRect = true;
-            bool onSwitch;
-            if (haveRect && g_trayMenuRectOk) {
-                // 胶囊开关位于行左侧：菜单左边界 + 6 .. + 74 像素为开关区，其余为文字区
-                onSwitch = cp.x >= g_trayMenuRect.left + 6 && cp.x < g_trayMenuRect.left + 74;
-            } else if (haveRect) {
-                onSwitch = cp.x >= ir.left && cp.x < ir.left + 68;
-            } else {
-                onSwitch = cp.x < pt.x + 68;
-            }
-            if (!onSwitch) {
-                if (cmd == IDM_FEAT_WALLPAPER)      cmd = IDM_WP_GALLERY;
-                else if (cmd == IDM_FEAT_TRANSFER)  cmd = IDM_TRANSFER;
-                else if (cmd == IDM_FEAT_NAV)       cmd = IDM_NAV;
-                else {
-                    HMENU sub = (cmd == IDM_FEAT_TIDY) ? BuildTidySubMenu()
-                              : (cmd == IDM_FEAT_PET) ? BuildPetSubMenu() : BuildWidgetSubMenu();
-                    cmd = 0;
-                    if (sub) {
-                        const int sx = haveRect ? ir.right - 6 : (g_trayMenuRectOk ? g_trayMenuRect.right - 4 : pt.x + 200);
-                        const int sy = haveRect ? ir.top : (g_trayMenuRectOk ? g_trayMenuRect.top + 80 : pt.y);
-                        cmd = (int)TrackPopupMenu(sub, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN,
-                                                  sx, sy, 0, host, nullptr);
-                        DestroyMenu(sub);
-                    }
-                }
-            }
-        }
+        cmd = g_pendingTrayCmd;
+        g_pendingTrayCmd = 0;
+        DestroyMenu(menu);
         DestroyMenu(menu);
         DestroyWindow(host);
     }
@@ -6020,7 +6047,7 @@ static bool CursorOverWallpaper(App& a)
 static void SyncChromeLayer()
 {
     if (!chrome::Hwnd()) return;
-    const bool want = (g.icons.NativeDesktop() && g.cfg.featTidy && g.cfg.featWallpaper) || chrome::TestBadge();
+    const bool want = (g.icons.NativeDesktop() && g.cfg.featTidy) || chrome::TestBadge();
     if (chrome::Visible() == want) return;
     chrome::SetVisible(want);
     if (want) MarkNotFullscreenApp(chrome::Hwnd());
@@ -6044,7 +6071,7 @@ static void UpdateChromeHotRects()
     if (!chrome::Hwnd()) return;
     chrome::ClearHotRects();
     // 桌面整理已关闭（或壁纸已关闭）：不拦截任何桌面点击，全部交给 explorer 原生桌面
-    if (!g.cfg.featTidy || !g.cfg.featWallpaper) { chrome::CommitHotRects(); InterlockedExchange(&g_rmbEatByFence, 0); return; }
+    if (!g.cfg.featTidy) { chrome::CommitHotRects(); InterlockedExchange(&g_rmbEatByFence, 0); return; }
     if (g.cfg.nativeDesk && g.icons.Style() == 0) {
     // 图标隐藏期间框也不可见：别再把框标题/缩放角设成热区，否则恢复显示时会被误拦
     if (!g.icons.IconsHidden()) {
@@ -6119,7 +6146,14 @@ static void ChromeLayerDraw(Renderer& r, int w, int h)
     // 壁纸选择器（整屏弹层）：原生桌面分层模式下真桌面图标在上层，必须画到 Chrome 层
     if (wpgal::IsOpen()) { wpgal::Draw(r, w, h); return; }
     // 只搬"整屏级"的元素：启动台是整屏面板，留在壁纸层会被真图标压穿
-    if (!g.icons.LaunchpadOpen()) return;
+    if (!g.icons.LaunchpadOpen()) {
+        // 动态壁纸关闭时：桌面整理仍然独立可用，整理框/搜索框画在 Chrome 透明层上（透出系统桌面背景）
+        if (!g.cfg.featWallpaper && g.cfg.featTidy && g.icons.NativeDesktop() && !g.icons.IconsHidden()) {
+            g.icons.Draw(r, w, h);
+            if (g.icons.SearchBoxOn()) g.icons.DrawSearchBox(r, w, h);
+        }
+        return;
+    }
     // 真图标在这层下面，先用近乎不透明的暗底压住，再叠启动台面板
     r.DrawRect(0.0f, 0.0f, (float)w, (float)h, 0.03f, 0.04f, 0.06f, 0.92f);
     g.icons.DrawLaunchpad(r, w, h);
@@ -6188,7 +6222,7 @@ static void GuardRealDesktopIconList()
     HWND lv = FindDesktopListView();
     if (!lv) return;
     const bool overlay = !g.icons.NativeDesktop();   // 自绘覆盖层（Windows 自绘 / macOS 风格）
-    const bool wantHide = (overlay && g.icons.TidyOn() && g.cfg.featWallpaper) || g.icons.IconsHidden();
+    const bool wantHide = (overlay && g.icons.TidyOn()) || g.icons.IconsHidden();
     if (wantHide) {
         if (IsWindowVisible(lv)) {
             ShowWindow(lv, SW_HIDE);
@@ -6741,10 +6775,8 @@ static void FeatureTidySet(bool on)
     g.icons.SetTidyOn(on);
     if (on) {
         g.icons.SetNativeDesktop(g.cfg.nativeDesk && g.icons.Style() == 0);
-        if (g.cfg.featWallpaper) {
-            g.icons.Relayout();
-            if (g.icons.NativeDesktop()) TidyRealDesktopIcons();
-        }
+        g.icons.Relayout();
+        if (g.icons.NativeDesktop()) TidyRealDesktopIcons();
     } else {
         if (g_peek) TogglePeek(false);
         g.icons.CloseLaunchpad();
@@ -6925,6 +6957,37 @@ static DWORD WINAPI MouseHookThread(LPVOID)
     return 0;
 }
 
+// 托盘菜单展开时，判断光标是否落在六个功能行之一；isPill = 落在左侧胶囊开关区
+static bool HitTrayFeatureRow(POINT pt, UINT* outId, bool* isPill)
+{
+    struct Ctx { POINT pt; RECT found; bool ok; } ctx = { pt, {}, false };
+    EnumWindows([](HWND h, LPARAM lp) -> BOOL {
+        Ctx* c = (Ctx*)lp;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid);
+        if (pid != GetCurrentProcessId()) return TRUE;
+        wchar_t cls[32] = {};
+        if (!GetClassNameW(h, cls, 32) || wcscmp(cls, L"#32768") != 0) return TRUE;
+        RECT r = {};
+        if (!GetWindowRect(h, &r)) return TRUE;
+        if (r.right - r.left < 200 || r.bottom - r.top < 200) return TRUE;
+        if (!PtInRect(&r, c->pt)) return TRUE;
+        c->found = r; c->ok = true;
+        return FALSE;
+    }, (LPARAM)&ctx);
+    if (!ctx.ok) return false;
+    const RECT wr = ctx.found;
+    static const int kRowOff[6] = { 3, 41, 89, 127, 165, 203 };
+    for (int i = 0; i < 6; ++i) {
+        const int top = wr.top + kRowOff[i];
+        if (pt.y >= top && pt.y < top + 38 && pt.x >= wr.left + 2 && pt.x < wr.right - 2) {
+            if (outId) *outId = (UINT)kFeatRows[i].id;
+            if (isPill) *isPill = (pt.x >= wr.left + 8 && pt.x < wr.left + 78);
+            return true;
+        }
+    }
+    return false;
+}
 static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
 {
     if (code == HC_ACTION) {
@@ -6934,6 +6997,22 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
             InterlockedIncrement(&g_wkOther);
             WakeUi();
         } else if (wp == WM_LBUTTONDOWN || wp == WM_LBUTTONDBLCLK) {
+            // 托盘菜单功能行：左侧胶囊 = 切换功能开关并关闭菜单；关闭态行的文字区 = 灰色不可点击（吞掉点击）
+            if (InterlockedCompareExchange(&g_trayMenuOpen, 0, 0)) {
+                UINT hitId = 0; bool inPill = false;
+                if (HitTrayFeatureRow(ms->pt, &hitId, &inPill)) {
+                    if (inPill) {
+                        InterlockedExchange(&g_swallowLbUpAt, (LONG)GetTickCount());
+                        if (g.trayHost) PostMessageW(g.trayHost, WM_COMMAND, (WPARAM)hitId, 0);
+                        HWND mh = g_menuHostHwnd;
+                        if (mh) PostMessageW(mh, WM_APP + 10, 0, 0);
+                        return 1;
+                    } else if (hitId && !FeatRowOn(hitId)) {
+                        InterlockedExchange(&g_swallowLbUpAt, (LONG)GetTickCount());
+                        return 1;   // 关闭态：分类灰色，点击无效
+                    }
+                }
+            }
             // 鼠标点桌面右键菜单的「刷新」：截下来改走软刷新，别让 explorer 真的刷新（否则小组件会被桌面壳盖一下）
             if (PointOnDesktopRefreshItem(ms->pt)) {
                 InterlockedExchange(&g_softRefreshReq, 2);
@@ -7252,7 +7331,7 @@ static void Frame(float dt, bool renderFrame)
     // 真桌面归属同步：每 2s 看一眼图标位置，拖进/拖出框后自动认领（Fences 语义）
     // 2026-12-19 改用跨进程 LVM_GETITEMPOSITION 读真图标位置（和 Tidy 同一套，已验证可靠）。
     // 保护条件：拖动栅栏期间、按住鼠标期间（用户正选择/拉框/右键）不采样、不跨进程读 ListView。
-    if (g.cfg.nativeDesk && g.cfg.featTidy && g.cfg.featWallpaper) {
+    if (g.cfg.nativeDesk && g.cfg.featTidy) {
         // 真桌面守护：700ms 盯一次 explorer 的「自动排列图标」，用户一点就关掉并把图标摆回框里
         {
             static DWORD lastGuard = 0;
@@ -7299,7 +7378,7 @@ static void Frame(float dt, bool renderFrame)
                 !ExplorerAutoArrangeRecovering()) // 系统自动排列被打开/还没摆回原样：这不是用户拖的，不采样
                 SyncFenceMembershipFromDesktop();
         }
-    } else if (g.cfg.featTidy && g.cfg.featWallpaper) {
+    } else if (g.cfg.featTidy) {
         // 自绘桌面（覆盖层）：350ms 对一次 Windows 菜单「自动排列图标」勾选状态，
         // 勾上就把每个整理格子 + 桌面散放图标自动排齐（并持续保持）
         static DWORD lastAutoChk = 0;
@@ -8623,7 +8702,7 @@ static bool ExplorerAutoArrangeRecovering()
 
 static void GuardExplorerAutoArrange()
 {
-    if (!g.cfg.featTidy || !g.cfg.featWallpaper) return;
+    if (!g.cfg.featTidy) return;
     if (!g.cfg.nativeDesk || g.icons.Style() != 0 || g.icons.LaunchpadOpen() || g.icons.IconsHidden()) return;
     if (g.icons.Count() <= 0) return;
     // 外部程序（如腾讯桌面整理）会把真图标的 SysListView32 藏起来、换成它自己的自绘虚拟图标层；
@@ -8730,7 +8809,7 @@ static void GuardExplorerAutoArrange()
 // 把散放图标挪回旧位置（第一列顶部空出一截）；发现漂移就静默重摆一次，直到真图标与模型一致。
 static void MaintainAutoArrangeLayout()
 {
-    if (!g.cfg.featTidy || !g.cfg.featWallpaper) return;
+    if (!g.cfg.featTidy) return;
     if (!g.cfg.nativeDesk || g.icons.Count() <= 0) return;
     std::vector<std::wstring> names;
     std::vector<POINT> pts;
@@ -8779,7 +8858,7 @@ static void MaintainAutoArrangeLayout()
 //   取消 → 交还手动摆放（拖动后留空位）
 static void SyncWindowsAutoArrange()
 {
-    if (!g.cfg.featTidy || !g.cfg.featWallpaper) return;
+    if (!g.cfg.featTidy) return;
     if (g.icons.Style() != 0 || g.icons.LaunchpadOpen() || g.icons.IconsHidden()) return;
     const bool on = ExplorerAutoArrangeBit();
     static int lastOn = -1;
@@ -8866,7 +8945,7 @@ static void ApplyExplorerGridMetrics()
 //   LVM_SETITEMPOSITION  把图标摆到模型坐标（SelectAndPositionItems 在本机不生效，这个是实测有效的）
 static bool TidyRealDesktopIcons()
 {
-    if (!g.cfg.featTidy || !g.cfg.featWallpaper) return true;
+    if (!g.cfg.featTidy) return true;
     if (!g.cfg.nativeDesk || g.icons.Count() <= 0) return true;
 
     // 先关系统「自动排列图标」，否则摆完立刻被 explorer 冲回密集网格
@@ -9832,7 +9911,25 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         }
         if (!g.running) break;
         if (g_uiWakeEv && WaitForSingleObject(g_uiWakeEv, 0) == WAIT_OBJECT_0) wokeInput = true;
-        if (!g.cfg.featWallpaper) { WaitLoop(0.05); continue; }   // 壁纸功能已关闭：只处理消息，后台原生桌面
+        if (!g.cfg.featWallpaper) {
+            // 动态壁纸已关闭：不渲染壁纸，但桌面整理等桌面层功能保持独立运行
+            if (g.cfg.featTidy) {
+                static LARGE_INTEGER offPrev = {};
+                LARGE_INTEGER nowOff;
+                QueryPerformanceCounter(&nowOff);
+                float odt = offPrev.QuadPart
+                    ? (float)((double)(nowOff.QuadPart - offPrev.QuadPart) / (double)freq.QuadPart)
+                    : 0.05f;
+                offPrev = nowOff;
+                if (odt > 0.25f) odt = 0.25f;
+                Frame(odt, false);                                // 只跑鼠标/整理框交互逻辑，不出壁纸帧
+                if (chrome::Visible()) chrome::Draw(g.renderer, g.width, g.height, g.time);
+            } else {
+                SyncChromeLayer();
+            }
+            WaitLoop(0.05);
+            continue;
+        }
         g_perfLoops++;
 
         // 自愈：explorer 重启/桌面重建时，旧 WorkerW 连同挂在它下面的壁纸窗口一起被销毁，
