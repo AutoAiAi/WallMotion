@@ -2351,6 +2351,77 @@ static BOOL CALLBACK MenuHitProc(HWND w, LPARAM lp)
 static HFONT g_featRowFont = nullptr;
 static HFONT g_featPillFont = nullptr;
 static HFONT g_modeFont = nullptr;
+
+// 无开关菜单行前置的小图标（GDI 矢量绘制，不依赖外部资源）
+static int RowIconId(UINT id)
+{
+    switch (id) {
+    case IDM_FEAT_NAV:      return 1;   // 网址导航：地球
+    case IDM_FEAT_TRANSFER: return 2;   // 文件互传：双向箭头
+    case IDM_LAUNCHPAD:     return 3;   // Launchpad：四宫格
+    case IDM_ABOUT:         return 4;   // 关于：信息圆
+    case IDM_EXIT:          return 5;   // 退出：退出门箭头
+    default: return 0;
+    }
+}
+
+static void DrawRowIcon(HDC dc, int kind, const RECT& r, COLORREF col)
+{
+    const int saved = SaveDC(dc);
+    const int cx = r.left + 23;
+    const int cy = (r.top + r.bottom) / 2;
+    const int s = 7;
+    SetBkMode(dc, TRANSPARENT);
+    HPEN pen = CreatePen(PS_SOLID, 1, col);
+    SelectObject(dc, pen);
+    SelectObject(dc, GetStockObject(NULL_BRUSH));
+    if (kind == 1) {
+        // 地球：外圆 + 经线椭圆 + 赤道
+        Ellipse(dc, cx - s, cy - s, cx + s, cy + s);
+        Ellipse(dc, cx - s / 2, cy - s, cx + s / 2, cy + s);
+        MoveToEx(dc, cx - s, cy, nullptr);
+        LineTo(dc, cx + s, cy);
+    } else if (kind == 2) {
+        // 文件互传：上下两条反向箭头
+        MoveToEx(dc, cx - s, cy - 3, nullptr); LineTo(dc, cx + s, cy - 3);
+        MoveToEx(dc, cx + s - 3, cy - 6, nullptr); LineTo(dc, cx + s, cy - 3); LineTo(dc, cx + s - 3, cy);
+        MoveToEx(dc, cx + s, cy + 3, nullptr); LineTo(dc, cx - s, cy + 3);
+        MoveToEx(dc, cx - s + 3, cy, nullptr); LineTo(dc, cx - s, cy + 3); LineTo(dc, cx - s + 3, cy + 6);
+    } else if (kind == 3) {
+        // Launchpad：2x2 圆角小方块
+        HBRUSH br = CreateSolidBrush(col);
+        HGDIOBJ ob = SelectObject(dc, br);
+        RoundRect(dc, cx - 7, cy - 7, cx - 2, cy - 2, 2, 2);
+        RoundRect(dc, cx + 2, cy - 7, cx + 7, cy - 2, 2, 2);
+        RoundRect(dc, cx - 7, cy + 2, cx - 2, cy + 7, 2, 2);
+        RoundRect(dc, cx + 2, cy + 2, cx + 7, cy + 7, 2, 2);
+        SelectObject(dc, ob);
+        DeleteObject(br);
+    } else if (kind == 4) {
+        // 关于：圆圈 i
+        Ellipse(dc, cx - s, cy - s, cx + s, cy + s);
+        HBRUSH br = CreateSolidBrush(col);
+        HGDIOBJ ob = SelectObject(dc, br);
+        Ellipse(dc, cx - 1, cy - 5, cx + 1, cy - 3);
+        SelectObject(dc, ob);
+        DeleteObject(br);
+        MoveToEx(dc, cx, cy - 1, nullptr);
+        LineTo(dc, cx, cy + 4);
+    } else if (kind == 5) {
+        // 退出：门框 + 向外箭头
+        MoveToEx(dc, cx - 1, cy - s, nullptr);
+        LineTo(dc, cx - s, cy - s);
+        LineTo(dc, cx - s, cy + s);
+        LineTo(dc, cx - 1, cy + s);
+        MoveToEx(dc, cx - 2, cy, nullptr);
+        LineTo(dc, cx + s, cy);
+        MoveToEx(dc, cx + s - 3, cy - 3, nullptr);
+        LineTo(dc, cx + s, cy);
+        LineTo(dc, cx + s - 3, cy + 3);
+    }
+    DeleteObject(pen);
+    RestoreDC(dc, saved);
+}
 static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
 {
     HDC dc = di->hDC;
@@ -2417,8 +2488,15 @@ static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
         SelectObject(dc, of);
     } else {
         SelectObject(dc, g_featRowFont);
-        SetTextColor(dc, sel ? RGB(16, 20, 28) : RGB(32, 36, 46));
-        lr = { r.left + 16, r.top, r.right - 8, r.bottom };
+        const int icon = RowIconId((UINT)fr.id);
+        const COLORREF txt = sel ? RGB(16, 20, 28) : RGB(32, 36, 46);
+        SetTextColor(dc, txt);
+        if (icon) {
+            DrawRowIcon(dc, icon, r, sel ? RGB(16, 20, 28) : RGB(72, 78, 92));
+            lr = { r.left + 40, r.top, r.right - 8, r.bottom };
+        } else {
+            lr = { r.left + 16, r.top, r.right - 8, r.bottom };
+        }
         DrawTextW(dc, fr.label, -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     }
 }
