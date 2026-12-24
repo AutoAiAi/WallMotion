@@ -259,9 +259,9 @@ volatile LONG g_icStop = 0;
 const UINT kMsgIconDone = WM_APP + 7;
 
 // ---------------------------------------------------------------- 布局（桌面组件风格窗口：可拖动、可缩放、记住位置）
-const int kRailX = 12, kRailY = 16, kRailW = 76, kRailPadX = 19;
+const int kRailX = 12, kRailY = 16, kRailW = 58, kRailPadX = 10;
 const int kRowH = 44, kRowPitch = 48, kIconSide = 38;
-const int kGridX0 = 176, kTileW = 104, kTileH = 112, kIcon = 62;
+const int kGridX0 = 160, kTileW = 104, kTileH = 112, kIcon = 62;
 const int kSearchH = 44, kSearchY = 42;
 const int kGrip = 18;
 const int kDefW = 800, kDefH = 520;
@@ -300,13 +300,13 @@ int SearchX() {
     return kGridX0 + (g_w - 18 - kGridX0 - SearchW()) / 2;
 }
 
-// 侧栏顶部 Logo 区域占位（Logo 方块 + 分隔线下面的间距）
-int SideTop() { return kRailY + 14 + kIconSide + 24; }
+// 侧栏顶部不再放 Logo，只留少量呼吸间距
+int SideTop() { return kRailY + 12; }
 
 float SidePitch() {
     int n = (int)g_cats.size();
     if (n < 1) n = 1;
-    // 顶部留给 Logo，底部留给「+ 新建分类」
+    // 底部留给「+ 新建分类」
     float avail = (float)(g_h - kRailY - SideTop() - 58);
     float p = avail / (float)n;
     if (p > (float)kRowPitch) p = (float)kRowPitch;
@@ -731,35 +731,21 @@ void PaintNav(Graphics& g) {
     StrokeRound(g, 0.5f, 0.5f, (float)g_w - 1.0f, (float)g_h - 1.0f, rad, C(72, 48, 62, 96), 1.0f);
     StrokeRound(g, 1.5f, 1.5f, (float)g_w - 3.0f, (float)g_h - 3.0f, rad - 1.0f, C(160, 255, 255, 255), 1.0f);
 
-    // 2. 左侧分类栏：深色半透明圆角栏，白色图标 + 图标右侧白色文字（参考图样式）
+    // 2. 左侧分类栏：浅色半透明圆角窄条，图标只放在框内，分类文字在框外右侧
     float railH = (float)(g_h - 32);
-    FillRound(g, (float)kRailX, (float)kRailY, (float)kRailW, railH, 24, C(172, 34, 40, 52));
-    // 顶部柔光，让深色栏不死板
+    FillRound(g, (float)kRailX, (float)kRailY, (float)kRailW, railH, 22, C(170, 236, 241, 250));
+    // 顶部柔光
     {
         float bx0 = (float)kRailX, by0 = (float)kRailY;
         LinearGradientBrush railSheen(PointF(bx0, by0), PointF(bx0 + kRailW, by0 + 180.0f),
-                                      C(42, 255, 255, 255), C(0, 255, 255, 255));
+                                      C(110, 255, 255, 255), C(0, 255, 255, 255));
         GraphicsPath rp;
-        RoundPath(rp, (float)kRailX, (float)kRailY, (float)kRailW, 200.0f, 24);
+        RoundPath(rp, (float)kRailX, (float)kRailY, (float)kRailW, 200.0f, 22);
         g.SetClip(&rp);
         g.FillRectangle(&railSheen, bx0, by0, (float)kRailW, 200.0f);
         g.ResetClip();
     }
-    StrokeRound(g, kRailX + 0.5f, kRailY + 0.5f, kRailW - 1.0f, railH - 1.0f, 24, C(54, 255, 255, 255));
-    // 顶部 Logo（白色圆角方块 + 蓝色 “3A”）
-    {
-        const float lx = (float)(kRailX + kRailPadX) + 1.0f;
-        const float ly = (float)kRailY + 14.0f;
-        const float ls = (float)kIconSide;
-        DrawGlow(g, lx + ls * 0.5f, ly + ls * 0.5f, 30.0f, C(80, 70, 110, 255));
-        FillRoundGrad(g, lx, ly, ls, ls, 12, C(255, 255, 255, 255), C(228, 240, 255, 255));
-        StrokeRound(g, lx + 0.5f, ly + 0.5f, ls - 1.0f, ls - 1.0f, 12, C(160, 255, 255, 255));
-        TextIn(g, L"3A", RectF(lx, ly - 1.0f, ls, ls), 15.0f, C(255, 44, 104, 224),
-               FontStyleBold, 1, 1);
-        Pen dv(C(44, 255, 255, 255), 1.0f);
-        float dvy = ly + ls + 11.0f;
-        g.DrawLine(&dv, (float)(kRailX + 16), dvy, (float)(kRailX + kRailW - 16), dvy);
-    }
+    StrokeRound(g, kRailX + 0.5f, kRailY + 0.5f, kRailW - 1.0f, railH - 1.0f, 22, C(120, 255, 255, 255));
     int ss = SideStart();
     float pitch = SidePitch();
     for (int i = 0; i < (int)g_cats.size(); ++i) {
@@ -767,26 +753,26 @@ void PaintNav(Graphics& g) {
         bool act = (i == g_cat), hov = (i == g_hotSide);
         float bx = (float)(kRailX + kRailPadX);
         float by = top + (kRowH - kIconSide) / 2.0f;
-        // 图标底：默认很淡，悬停/选中为浅灰圆角方块（像参考图里的图标胶囊）
+        // 图标底：浅色栏上选中为白色浮起方块，悬停/默认很淡
         if (act) {
-            DrawGlow(g, bx + kIconSide * 0.5f, by + kIconSide * 0.5f, 26, C(56, 200, 220, 255));
+            DrawGlow(g, bx + kIconSide * 0.5f, by + kIconSide * 0.5f, 26, C(64, 90, 150, 255));
             FillRoundGrad(g, bx, by, (float)kIconSide, (float)kIconSide, 12,
-                          C(84, 255, 255, 255), C(58, 228, 236, 246));
-            StrokeRound(g, bx + 0.5f, by + 0.5f, kIconSide - 1.0f, kIconSide - 1.0f, 12, C(90, 255, 255, 255));
+                          C(248, 255, 255, 255), C(214, 234, 244, 255));
+            StrokeRound(g, bx + 0.5f, by + 0.5f, kIconSide - 1.0f, kIconSide - 1.0f, 12, C(190, 255, 255, 255));
         } else if (hov) {
-            FillRound(g, bx, by, (float)kIconSide, (float)kIconSide, 12, C(66, 255, 255, 255));
+            FillRound(g, bx, by, (float)kIconSide, (float)kIconSide, 12, C(150, 255, 255, 255));
         } else {
-            FillRound(g, bx, by, (float)kIconSide, (float)kIconSide, 12, C(26, 255, 255, 255));
+            FillRound(g, bx, by, (float)kIconSide, (float)kIconSide, 12, C(40, 255, 255, 255));
         }
-        Color ic = (act || hov) ? C(255, 255, 255, 255) : C(224, 240, 246, 252);
+        Color ic = act ? C(255, 34, 100, 214) : (hov ? C(255, 30, 92, 170) : C(242, 58, 74, 104));
         DrawCatIcon(g, g_cats[i].icon, bx + kIconSide * 0.5f, by + kIconSide * 0.5f, 22.5f, ic);
-        // 分类文字：深色框外面（框内只放图标），选中为蓝色加粗
-        const float tx = bx + kIconSide + 10.0f;
+        // 分类文字：完全在深色框外面，选中为蓝色加粗
+        const float tx = kRailX + kRailW + 8.0f;
         const float tw = 72.0f;
         if (tw > 8.0f) {
             Color tc = act ? C(255, 34, 100, 214) : (hov ? C(255, 22, 34, 58) : C(250, 40, 54, 82));
             FontStyle fs = act ? FontStyleBold : FontStyleRegular;
-            // 文字在图标框外：加一圈很淡的白色描边，透出深色桌面背景时也清晰
+            // 加一圈很淡的白色描边，透出桌面背景时也清晰
             Color halo(190, 255, 255, 255);
             TextIn(g, g_cats[i].name, RectF(tx - 1.0f, (float)top, tw, (float)kRowH), 15.0f, halo, fs, 0, 1);
             TextIn(g, g_cats[i].name, RectF(tx + 1.0f, (float)top, tw, (float)kRowH), 15.0f, halo, fs, 0, 1);
@@ -800,10 +786,10 @@ void PaintNav(Graphics& g) {
         RECT ar;
         if (SideAddRect(ar)) {
             float cx = (ar.left + ar.right) / 2.0f, cy = (ar.top + ar.bottom) / 2.0f;
-            FillCircle(g, cx, cy, 17.0f, g_hotSideAdd ? C(80, 255, 255, 255) : C(24, 255, 255, 255));
-            Pen ring(g_hotSideAdd ? C(235, 255, 255, 255) : C(150, 232, 240, 248), 1.4f);
+            FillCircle(g, cx, cy, 17.0f, g_hotSideAdd ? C(160, 255, 255, 255) : C(60, 255, 255, 255));
+            Pen ring(g_hotSideAdd ? C(255, 34, 100, 214) : C(180, 112, 130, 164), 1.4f);
             g.DrawEllipse(&ring, cx - 16.3f, cy - 16.3f, 32.6f, 32.6f);
-            Pen pp(g_hotSideAdd ? C(255, 255, 255, 255) : C(220, 240, 246, 252), 2.0f);
+            Pen pp(g_hotSideAdd ? C(255, 34, 100, 214) : C(220, 92, 110, 146), 2.0f);
             pp.SetStartCap(LineCapRound);
             pp.SetEndCap(LineCapRound);
             g.DrawLine(&pp, cx - 6.0f, cy, cx + 6.0f, cy);
