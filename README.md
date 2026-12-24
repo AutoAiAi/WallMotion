@@ -10,15 +10,15 @@
 
 ## About / 关于
 
-**WallMotion (3A动态桌面)** is a lightweight Windows desktop companion that combines six GPU-rendered dynamic wallpapers, a wallpaper library (Bing daily photos plus local images and videos), a fenced desktop organizer, a macOS-style Dock and menu bar, a built-in desktop pet, phone-to-PC QR file transfer, and a playable **Fishing Master** wallpaper you can play directly on the desktop.
+**WallMotion (3A动态桌面)** is a lightweight Windows desktop companion that combines eight GPU-rendered dynamic wallpapers, a wallpaper library (Bing daily photos plus local images and videos), a fenced desktop organizer, a macOS-style Dock and menu bar, a built-in desktop pet, phone-to-PC QR file transfer, and a playable **Fishing Master** wallpaper you can play directly on the desktop.
 
-**WallMotion（3A动态桌面）** 是一款轻量的 Windows 桌面增强工具：六款 GPU 实时渲染的动态壁纸、壁纸库（必应每日壁纸与本地图片 / 视频）、图标栅栏桌面整理、macOS 风格 Dock 与菜单栏、桌面宠物、手机扫码文件互传，以及可直接在桌面上玩的「捕鱼达人」动态壁纸。
+**WallMotion（3A动态桌面）** 是一款轻量的 Windows 桌面增强工具：八款 GPU 实时渲染的动态壁纸、壁纸库（必应每日壁纸与本地图片 / 视频）、图标栅栏桌面整理、macOS 风格 Dock 与菜单栏、桌面宠物、手机扫码文件互传，以及可直接在桌面上玩的「捕鱼达人」动态壁纸。
 
 - **Official Website / 官网**：https://autoaiai.com/wallmotion/
 - **Source & Releases / 源码与发布**：https://github.com/AutoAiAi/WallMotion
-- **Current Version / 当前版本**：v1.2.7
+- **Current Version / 当前版本**：v1.2.8
 
-## 六款动态壁纸，全是实时画的
+## 八款动态壁纸，全是实时画的
 
 全部由全屏 HLSL 着色器逐帧渲染：不循环视频，不依赖外部素材。鼠标移进画面，它们还会回应你。
 
@@ -30,9 +30,10 @@
 | **樱色黄昏** | 落日、鸟居、水面碎金与垂落樱枝；花瓣会在鼠标附近打旋。 |
 | **赛博霓虹** | 雨夜霓虹楼群、飞车光轨，还有整座城市在湿街上的倒影。 |
 | **萤火森林** | 月夜针叶林、斜穿林间的光柱与成群萤火虫；鼠标像一盏吸引它们的小灯。 |
-| **星球日出** | 轨道视角下的地球：漆黑行星剪影与一线亮边，太阳从弧线后探出成金色钻石环，云顶、城市灯火与冷蓝大气随之点亮，约 32 秒日出日落循环（纯自动播放，不随鼠标偏移）。 |
+| **星球日出** | 轨道破晓：漆黑行星剪影与一线亮边 → 太阳从弧线后探出成金色钻石环 → 日面脱离升起，点亮奶油金云顶与橙金云层、远侧亮边转冷蓝白，弧线外浮起暖色尘埃带；约 32 秒日出日落循环（纯自动播放，不随鼠标偏移）。 |
+| **狼啸月** | 深蓝夜空、满月与细碎星野，青蓝云雾光幕之上是嶙峋黑崖：狼沿山脊奔跑登顶，站定崖顶仰头对月狂啸，再溶入夜色循环重来；约 28 秒一循环（纯自动播放，不随鼠标偏移）。 |
 
-**不止六款——更多壁纸来源：**
+**不止八款——更多壁纸来源：**
 
 - **本机壁纸**：直接显示当前 Windows 桌面壁纸；系统里换了，2 秒内自动跟上。
 - **自动壁纸**：每 30 秒换一张联网精选美图（必应每日壁纸）；离线自动回退内置壁纸。
@@ -43,7 +44,7 @@
 
 从托盘菜单「壁纸选择」、顶部菜单栏「壁纸」或右下角托盘菜单打开，一个居中的毛玻璃大面板，四页标签：**动态壁纸 / 在线壁纸 / 本地壁纸 / 壁纸 LOGO**。
 
-- **默认静态封面**：六款动态壁纸每个都有一张静态封面图（首次打开时渲染一帧抓取），面板打开时不会自己动、也不会自己收起。
+- **默认静态封面**：八款动态壁纸每个都有一张静态封面图（首次打开时渲染一帧抓取），面板打开时不会自己动、也不会自己收起。
 - **预览动画**：鼠标移到动态壁纸卡片上会高亮并出现「▶ 预览」按钮；点它整屏切进该壁纸的实时预览，底部预览条可「‹ 返回列表」（或 Esc 返回）、点小图换一款继续预览、点屏幕任意位置把当前预览设为壁纸。
 - **在线壁纸库**：后台从必应每日壁纸历史抓取最多 15 张（缩略图缓存到 `online_cache\thumbs\`，列表缓存到 `online_cache\gallery_index.txt`，6 小时内不重复抓列表）；卡片右上角标「已下载 / 可下载」，点卡片时已缓存直接应用，未缓存则后台下载原图（约 30 秒超时提示下载失败）再应用；支持「‹ ›」按钮或滚轮翻页、「刷新在线列表」。
 - **本地壁纸页**：本机壁纸、图片壁纸、视频壁纸、选择本地图片…、选择本地视频…，一页直达；**自动壁纸**开关在面板标题栏右侧（紧挨「—」最小化按钮，任意标签页都可点，绿色 = 已开启），开启后每 30 秒换一张联网美图。
