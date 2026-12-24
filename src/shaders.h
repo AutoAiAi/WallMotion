@@ -2917,6 +2917,378 @@ float4 PSMain(FSOut i) : SV_Target
 }
 )";
 
+// ---------------------------------------------------------------- 狼啸月（参考「狼对月狂啸」海报 · 程序化动态壁纸）
+// 纯程序化：深蓝夜空 + 满月星野 + 蓝色云雾光柱 + 黑色嶙峋山崖 + 狼剪影
+// 时间轴：28 秒一循环 —— 狼沿山脊奔跑登顶 → 仰头对月狂啸（轮廓取自参考图）→ 收势淡出无缝重来
+// 交互：密度 F3/F4 控制星野疏密；画面纯自动播放，不随鼠标偏移
+static const char* kWolfHowlBgPS = R"(cbuffer Ocean : register(b0) { float4 gP; float4 gM; };
+struct FSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+
+// ============================================================ 基础工具
+float hash21(float2 p)
+{
+    p = frac(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return frac(p.x * p.y);
+}
+float noise2(float2 p)
+{
+    float2 i = floor(p), f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i), b = hash21(i + float2(1, 0));
+    float c = hash21(i + float2(0, 1)), d = hash21(i + float2(1, 1));
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+float fbm3(float2 p)
+{
+    float v = 0.0, a = 0.5;
+    for (int i = 0; i < 3; i++) { v += a * noise2(p); p = p * 2.03 + float2(17.1, 9.7); a *= 0.5; }
+    return v;
+}
+float fbm4(float2 p)
+{
+    float v = 0.0, a = 0.5;
+    for (int i = 0; i < 4; i++) { v += a * noise2(p); p = p * 2.02 + float2(11.3, 5.9); a *= 0.5; }
+    return v;
+}
+float smin(float a, float b, float k)
+{
+    float h = saturate(0.5 + 0.5 * (b - a) / k);
+    return lerp(b, a, h) - k * h * (1.0 - h);
+}
+float sdSeg(float2 p, float2 a, float2 b, float ra, float rb)
+{
+    float2 pa = p - a, ba = b - a;
+    float h = saturate(dot(pa, ba) / max(dot(ba, ba), 1e-6));
+    return length(pa - ba * h) - lerp(ra, rb, h);
+}
+float sdTri(float2 p, float2 a, float2 b, float2 c)
+{
+    float2 e0 = b - a, e1 = c - b, e2 = a - c;
+    float2 v0 = p - a, v1 = p - b, v2 = p - c;
+    float2 pq0 = v0 - e0 * saturate(dot(v0, e0) / max(dot(e0, e0), 1e-6));
+    float2 pq1 = v1 - e1 * saturate(dot(v1, e1) / max(dot(e1, e1), 1e-6));
+    float2 pq2 = v2 - e2 * saturate(dot(v2, e2) / max(dot(e2, e2), 1e-6));
+    float s = sign(e0.x * e2.y - e0.y * e2.x);
+    float2 d = min(min(float2(dot(pq0, pq0), s * (v0.x * e0.y - v0.y * e0.x)),
+                       float2(dot(pq1, pq1), s * (v1.x * e1.y - v1.y * e1.x))),
+                       float2(dot(pq2, pq2), s * (v2.x * e2.y - v2.y * e2.x)));
+    return -sqrt(d.x) * sign(d.y);
+}
+
+// ============================================================ 山崖轮廓
+float ridgeY(float x)
+{
+    float u = saturate((x + 1.25) / 1.07);          // x=-1.25->0, x=-0.18->1
+    float base = -0.545 + 0.215 * pow(u, 0.72);
+    float r1 = fbm3(float2(x * 5.0 + 3.0, 1.2)) - 0.5;
+    float r2 = fbm3(float2(x * 12.0, 5.7)) - 0.5;
+    float r3 = fbm3(float2(x * 27.0, 9.3)) - 0.5;
+    float amp = 1.0 - smoothstep(0.78, 0.97, u);    // 崖顶平台趋平
+    float rough = base + (0.075 * r1 + 0.030 * r2 + 0.010 * r3) * amp;
+    // 狼站立的崖顶平台压平到 -0.332，保证狼腿间镂空透出天空
+    float plat = smoothstep(-0.24, -0.20, x) * (1.0 - smoothstep(-0.14, -0.11, x));
+    return lerp(rough, -0.332, plat);
+}
+float cliffX(float y)
+{
+    float d = saturate((-0.332 - y) / 0.22);
+    // 崖顶悬挑 + 崖壁嶙峋凹凸
+    float shape = -0.150 - 0.058 * d + 0.020 * sin(d * 5.5 + 0.4)
+                + 0.022 * (fbm3(float2(y * 16.0, 2.1)) - 0.5)
+                + 0.010 * (fbm3(float2(y * 40.0, 7.7)) - 0.5);
+    return shape;
+}
+
+// ============================================================ 狼剪影 SDF
+// 局部坐标 p：原点在狼脚底中心，+x 朝右（朝月亮），+y 向上，单位 U
+float wolfSkelSDF(float2 p, float runAmt, float howl, float ph, float T)
+{
+    const float U = 0.00272;
+    p /= U;
+
+    float bob = runAmt * 2.4 * sin(ph * 2.0);
+    p.y -= bob;
+
+    float2 hip   = float2(-18.0, 34.0);
+    float2 shldr = float2( 16.0, 38.0);
+    float2 chest = float2( 17.0, 29.0);
+    float2 neck0 = float2( 19.0, 41.0);
+
+    // 躯干：流畅背线 + 厚实胸 + 臀
+    float d = sdSeg(p, hip, shldr, 7.2, 7.8);
+    d = smin(d, sdSeg(p, float2(-10.0, 39.0), float2(4.0, 41.5), 6.2, 6.6), 3.2);
+    d = smin(d, length(p - hip) - 7.8, 3.0);
+    d = smin(d, length(p - chest) - 7.6, 3.0);
+
+    // 颈 / 头
+    float a = lerp(0.58, 1.24, howl) - 0.14 * runAmt;
+    float2 head = neck0 + 13.0 * float2(cos(a), sin(a));
+    d = smin(d, sdSeg(p, neck0, head, 5.8, 4.4), 2.6);
+
+    // 上颌（朝右上）与下颌（狂啸张开）：min 合并保留 V 形张口
+    float aUp  = a + lerp(-0.10, -0.08, howl);
+    float aLow = a - 0.68 * howl;
+    float2 muzzle = head + 12.0 * float2(cos(aUp), sin(aUp));
+    float2 jaw    = head + 10.5 * float2(cos(aLow), sin(aLow));
+    float upper = smin(length(p - head) - 4.8, sdSeg(p, head, muzzle, 3.4, 1.2), 1.6);
+    float lower = sdSeg(p, head - 1.0 * float2(cos(a), sin(a)), jaw, 2.2, 1.0) + (1.0 - howl) * 9.0;
+    float headAll = min(upper, lower);
+    d = smin(d, headAll, 1.8);
+
+    // 后掠的尖耳（贴着后脑，不是竖直天线）
+    float2 eBase = head + 2.5 * float2(cos(a + 1.35), sin(a + 1.35));
+    float2 eTip1 = eBase + 8.0 * float2(cos(a + 0.62), sin(a + 0.62));
+    float2 eTip2 = eBase + 6.5 * float2(cos(a + 1.25), sin(a + 1.25));
+    d = smin(d, sdTri(p, eBase + float2(-2.0, -1.5), eTip1, eBase + float2(3.2, 1.0)), 0.8);
+    d = smin(d, sdTri(p, eBase + float2(-4.0, -2.5), eTip2, eBase + float2(0.5, 0.0)), 0.8);
+
+    // 四肢
+    float2 rf = float2(16.0, 36.0), rb = float2(-18.0, 34.0);
+    for (int i = 0; i < 4; i++)
+    {
+        bool isFront = (i < 2);
+        float2 root = isFront ? rf + float2(i == 0 ? 0.0 : -4.5, 0.0)
+                              : rb + float2(i == 2 ? 0.0 : -4.0, 0.0);
+        float phase = (i == 0 || i == 3) ? 0.0 : 3.14159;
+        float sw = sin(ph + phase);
+        float lift = max(0.0, cos(ph + phase));
+
+        float2 stK, stH, stF;
+        if (isFront) {
+            stK = root + float2(1.0, -16.0);
+            stH = root + float2(2.0, -26.0);
+            stF = root + float2(2.5, -35.0);
+        } else {
+            stK = root + float2(3.0, -14.0);
+            stH = root + float2(-2.0, -24.0);
+            stF = root + float2(1.0, -33.0);
+        }
+        float2 rnK = root + float2(9.0 * sw, -15.0);
+        float2 rnH = root + float2(13.0 * sw, -25.0);
+        float2 rnF = root + float2(18.0 * sw, -33.0 + 9.0 * lift);
+        float2 K = lerp(stK, rnK, runAmt);
+        float2 H2 = lerp(stH, rnH, runAmt);
+        float2 F = lerp(stF, rnF, runAmt);
+        float dl = sdSeg(p, root, K, 4.2, 3.2);
+        dl = smin(dl, sdSeg(p, K, H2, 3.1, 2.3), 1.8);
+        dl = smin(dl, sdSeg(p, H2, F, 2.3, 1.7), 1.6);
+        dl = smin(dl, sdSeg(p, F, F + float2(3.5, 0.0), 1.7, 1.1), 1.2);
+        d = smin(d, dl, 2.2);
+    }
+
+    // 蓬松下垂的大尾巴
+    float wag = 4.0 * sin(ph) * runAmt + 0.7 * sin(T * 1.7) * howl;
+    float2 t0 = hip + float2(-6.0, 2.0);
+    float2 t1 = lerp(t0 + float2(-12.0, -5.0), t0 + float2(-15.0, 5.0 + wag), runAmt);
+    float2 t2 = lerp(t1 + float2(-12.0, -10.0), t1 + float2(-12.0, 2.0 + wag), runAmt);
+    float2 t3 = lerp(t2 + float2(-9.0, -5.0), t2 + float2(-7.0, 0.0 + wag), runAmt);
+    d = smin(d, sdSeg(p, t0, t1, 4.3, 3.4), 2.2);
+    d = smin(d, sdSeg(p, t1, t2, 3.4, 2.0), 1.8);
+    d = smin(d, sdSeg(p, t2, t3, 2.0, 0.5), 1.2);
+
+    return d * U;
+}
+
+// 参考图提取的狂啸姿态狼轮廓（脚底中心为原点，单位 U，高 60U）
+static const float2 kWolfPoly[53] = {
+float2( 33.360, 59.520),
+    float2( 31.920, 60.000),
+    float2( 29.040, 55.200),
+    float2( 25.200, 53.280),
+    float2( 19.440, 47.520),
+    float2( 18.000, 47.520),
+    float2( 18.960, 45.120),
+    float2( 21.360, 43.680),
+    float2( 18.480, 38.880),
+    float2( 13.680, 36.480),
+    float2( 1.200, 36.960),
+    float2(-8.400, 33.120),
+    float2(-12.720, 28.800),
+    float2(-17.520, 18.720),
+    float2(-21.840, 12.960),
+    float2(-32.400, 5.280),
+    float2(-27.120, 4.320),
+    float2(-18.960, 8.160),
+    float2(-15.120, 17.760),
+    float2(-13.200, 19.680),
+    float2(-14.640, 11.520),
+    float2(-16.080, 9.120),
+    float2(-16.080, 4.800),
+    float2(-18.480, 0.000),
+    float2(-14.640, 0.000),
+    float2(-15.120, 3.360),
+    float2(-13.200, 8.160),
+    float2(-7.920, 14.880),
+    float2(-5.040, 15.840),
+    float2(-3.600, 15.360),
+    float2(-6.480, 12.000),
+    float2(-6.480, 5.280),
+    float2(-5.040, 0.960),
+    float2(-10.800, 0.000),
+    float2( 13.680, 0.000),
+    float2( 13.680, 3.360),
+    float2( 16.080, 8.640),
+    float2( 19.920, 12.480),
+    float2( 19.920, 10.080),
+    float2( 16.080, 2.400),
+    float2( 16.080, 0.000),
+    float2( 18.480, 0.000),
+    float2( 20.400, 8.160),
+    float2( 23.760, 12.000),
+    float2( 26.640, 19.680),
+    float2( 30.000, 23.520),
+    float2( 30.960, 27.840),
+    float2( 30.480, 32.640),
+    float2( 33.840, 43.680),
+    float2( 38.160, 51.360),
+    float2( 33.840, 48.960),
+    float2( 32.400, 49.440),
+    float2( 34.320, 54.720),
+};
+float sdWolfPoly(float2 p)
+{
+    float d = 1e9;
+    float s = 1.0;
+    for (int i = 0; i < 53; i++)
+    {
+        float2 a = kWolfPoly[i];
+        float2 b = kWolfPoly[(i + 1) % 53];
+        float2 e = b - a, w = p - a;
+        float2 bq = w - e * saturate(dot(w, e) / max(dot(e, e), 1e-6));
+        d = min(d, dot(bq, bq));
+        bool c1 = p.y >= a.y;
+        bool c2 = p.y < b.y;
+        bool c3 = e.x * w.y > e.y * w.x;
+        if ((c1 && c2 && c3) || (!c1 && !c2 && !c3)) s = -s;
+    }
+    return s * sqrt(d);
+}
+
+// ============================================================ 主片元
+float4 PSMain(FSOut i) : SV_Target
+{
+    float W = gP.x, H = gP.y, T = gP.z;
+    float dens = gM.w;
+    float2 frag = i.uv * float2(W, H);
+    float2 q = (frag - 0.5 * float2(W, H)) / H;
+
+    q += float2(0.004 * sin(T * 0.11), 0.003 * cos(T * 0.13));
+
+    float2 Moon = float2(0.55, 0.345);
+    float rM = length(q - Moon);
+
+    // ---------- 天空 ----------
+    float3 skyTop = float3(0.004, 0.018, 0.055);
+    float3 skyMid = float3(0.010, 0.070, 0.165);
+    float3 skyLow = float3(0.055, 0.300, 0.480);
+    float3 col = lerp(skyLow, skyMid, smoothstep(-0.46, 0.06, q.y));
+    col = lerp(col, skyTop, smoothstep(0.04, 0.48, q.y));
+    col += float3(0.016, 0.042, 0.088) * exp(-rM / 0.34);
+
+    // ---------- 星野 ----------
+    float starMask = smoothstep(-0.28, 0.06, q.y);
+    for (int L = 0; L < 3; L++)
+    {
+        float sc = (30.0 + L * 21.0) * (0.65 + 0.35 * dens);
+        float2 g = q * sc + float2(L * 13.7, L * 7.3);
+        float2 id = floor(g), f = frac(g) - 0.5;
+        float h = hash21(id + L * 31.7);
+        float thr = 0.938 - 0.016 * L - 0.020 * (dens - 1.0);
+        if (h > thr)
+        {
+            float2 off = (float2(hash21(id + 3.1), hash21(id + 7.9)) - 0.5) * 0.7;
+            float dd = length(f - off);
+            float rad = 0.014 + 0.024 * hash21(id + 19.3);
+            float tw = 0.72 + 0.28 * sin(T * (0.6 + h * 2.5) + h * 53.0);
+            float core = smoothstep(rad, rad * 0.10, dd);
+            float glow = exp(-dd / (rad * 2.4)) * 0.18;
+            col += float3(0.80, 0.90, 1.0) * ((core + glow) * (0.34 + 0.85 * pow(hash21(id + 41.0), 3.0)) * tw * starMask);
+        }
+    }
+
+    // ---------- 中下部蓝色云雾 / 竖直光柱 ----------
+    float mt = T * 0.030;
+    float2 cp = float2(q.x * 1.9 + mt * 0.35, q.y * 1.5);
+    float c1 = fbm4(cp);
+    float c2 = fbm4(cp * 2.15 + 5.0 + c1 * 0.65);
+    float cloud = smoothstep(0.30, 0.74, c1 * 0.60 + c2 * 0.40);
+    float wisp = 0.55 + 0.45 * fbm4(float2(q.x * 4.2 - mt * 0.6, q.y * 3.1) + 3.7);
+    float mistEnv = smoothstep(-0.53, -0.12, q.y) * (1.0 - smoothstep(0.02, 0.34, q.y));
+    float mistX = 0.28 + 0.72 * exp(-pow((q.x - 0.09) / 0.56, 2.0));
+    float beam = exp(-pow((q.x - 0.10 - 0.04 * sin(T * 0.09)) / 0.25, 2.0)) * (0.55 + 0.45 * fbm3(float2(q.x * 6.0, q.y * 0.8 + mt)));
+    float mist = cloud * wisp * mistEnv * mistX;
+    col += float3(0.045, 0.38, 0.66) * (mist * 1.10);
+    col += float3(0.09, 0.60, 0.88) * (beam * mistEnv * 0.55);
+    col += float3(0.14, 0.70, 0.94) * (pow(mist, 2.2) * 0.62);
+
+    // ---------- 满月与光晕 ----------
+    float moonDisk = smoothstep(0.041, 0.037, rM);
+    float moonHalo = 0.38 * exp(-rM / 0.050) + 0.16 * exp(-rM / 0.140) + 0.050 * exp(-rM / 0.30);
+    float3 moonCol = float3(1.0, 0.99, 0.96);
+    col += float3(0.76, 0.88, 1.0) * (moonHalo * (1.0 - moonDisk * 0.6));
+    float mTex = 0.98 + 0.02 * fbm3((q - Moon) * 55.0);
+    col = lerp(col, moonCol * mTex, moonDisk);
+
+    // ---------- 时间轴：奔跑登顶 -> 仰头狂啸 -> 收势淡出 -> 无缝循环 ----------
+    float u = fmod(T, 28.0);
+    const float runDur = 11.5;
+    float prog, runAmt, howl, morph, wolfAlpha;
+    if (u < runDur)
+    {
+        float t = u / runDur;
+        prog = smoothstep(0.0, 1.0, t);
+        runAmt = smoothstep(0.0, 0.08, t) * (1.0 - smoothstep(0.84, 1.0, t));
+        morph = smoothstep(runDur - 1.3, runDur, u);   // 接近崖顶时抬头变形
+        howl = morph;
+        wolfAlpha = smoothstep(0.0, 0.7, u);           // 从画面外跑入
+    }
+    else
+    {
+        prog = 1.0;
+        runAmt = 0.0;
+        float s = u - runDur;                          // 0 ~ 16.5
+        morph = 1.0 - smoothstep(12.0, 14.5, s);       // 狂啸后缓缓放平头
+        howl = morph;
+        wolfAlpha = 1.0 - smoothstep(14.2, 16.4, s);   // 末尾溶入夜色，无缝回到起点
+    }
+    float wx = lerp(-1.05, -0.182, prog);
+    float wy = ridgeY(wx) + 0.001;
+    float ph = T * 13.0;
+
+    // ---------- 狼剪影：骨骼奔跑 -> 参考轮廓狂啸 ----------
+    const float U = 0.00272;
+    float2 lp = q - float2(wx, wy);
+    float2 pU = lp / U;
+    // 狂啸时的轻微呼吸起伏
+    pU.y -= 0.35 * howl * sin(T * 2.1) * smoothstep(2.0, 12.0, pU.y);
+    float dSkel = wolfSkelSDF(lp, runAmt, howl, ph, T);
+    float dPoly = sdWolfPoly(pU) * U;
+    float wd = lerp(dSkel, dPoly, morph);
+    float wolfMask = smoothstep(0.0011, -0.0005, wd) * wolfAlpha;
+    float wolfRim = smoothstep(0.0042, 0.0, abs(wd)) * (1.0 - wolfMask * 0.5) * wolfAlpha;
+    col += float3(0.09, 0.24, 0.42) * (wolfRim * 0.14);
+    col = lerp(col, float3(0.004, 0.008, 0.020), wolfMask);
+
+    // ---------- 山崖剪影 ----------
+    float ry = ridgeY(q.x);
+    float cx = cliffX(q.y);
+    float rock = smoothstep(ry + 0.002, ry - 0.003, q.y) * smoothstep(cx + 0.003, cx - 0.002, q.x);
+    float rockTex = fbm4(float2(q.x * 18.0, q.y * 18.0));
+    float rockBig = fbm3(float2(q.x * 5.0, q.y * 5.0));
+    float3 rockCol = float3(0.003, 0.008, 0.020) + float3(0.005, 0.012, 0.028) * rockBig
+                   + float3(0.003, 0.008, 0.018) * rockTex;
+    float topLight = exp(-max(ry - q.y, 0.0) / 0.016) * smoothstep(cx + 0.004, cx - 0.004, q.x);
+    float wallLight = exp(-max(q.x - cx, 0.0) / 0.010) * smoothstep(ry + 0.01, ry - 0.02, q.y);
+    rockCol += float3(0.016, 0.058, 0.110) * topLight * 0.55;
+    rockCol += float3(0.012, 0.048, 0.095) * wallLight * 0.45;
+    col = lerp(col, rockCol, rock);
+
+    col += (hash21(frag + T * 7.0) - 0.5) * 0.0035;
+    return float4(saturate(col), 1.0);
+}
+)";
+
 // ---------------------------------------------------------------- 背景模糊（毛玻璃卡片用）
 // 两遍可分离高斯：全分辨率画面拷贝 → 半分辨率 A（水平 + 缩小）→ 半分辨率 B（垂直）
 static const char* kBlurPS = R"(

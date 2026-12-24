@@ -618,7 +618,7 @@ enum {
     IDM_WP_GALLERY = 1044, IDM_SEARCHBOX_BIGGER = 1045, IDM_SEARCHBOX_SMALLER = 1046,
     IDM_PET_START = 1047, IDM_PET_EXIT = 1048, IDM_TRANSFER = 1049,
     IDM_WIDGET_WEATHER = 1050, IDM_WIDGET_CALENDAR = 1051, IDM_WIDGET_CALC = 1052, IDM_WIDGET_NOTE = 1053, IDM_WIDGET_NEWNOTE = 1054,
-    IDM_NAV = 1055, IDM_WIDGET_SHOT = 1056, IDM_WP_SPACE = 1057,
+    IDM_NAV = 1055, IDM_WIDGET_SHOT = 1056, IDM_WP_SPACE = 1057, IDM_WP_WOLF = 1058,
     IDM_RECORDER = 1060,
     IDM_FEAT_WALLPAPER = 1070, IDM_FEAT_TRANSFER = 1071, IDM_FEAT_TIDY = 1072,
     IDM_FEAT_PET = 1073, IDM_FEAT_WIDGETS = 1074, IDM_FEAT_NAV = 1075
@@ -740,6 +740,7 @@ static void ShowHelpBox()
         L"  · 赛博霓虹：雨夜霓虹都市、飞车光轨、湿街倒影（鼠标点亮霓虹光晕）\n"
         L"  · 萤火森林：夜林月光、光柱雾气 + 萤火虫（鼠标吸引萤火虫）\n"
         L"  · 星球日出：漆黑行星剪影与一线亮边，太阳从弧线后探出成金色钻石环，云顶与大气随之点亮（纯自动循环，不随鼠标偏移）\n"
+        L"  · 狼啸月：深蓝夜空、满月星野与蓝色云雾，狼沿山脊奔跑登顶后仰头对月狂啸（纯自动循环，不随鼠标偏移）\n"
         L"  · 壁纸 Logo：壁纸选择器「壁纸 LOGO」页可设置文字和图片作为 Logo，显示在壁纸上（九宫格位置、大小可调，支持透明底 PNG）\n"
         L"  · 自动壁纸：每 30 秒自动切换一张联网精选美图（必应每日壁纸，后台下载缓存；离线时轮换缓存或内置动态壁纸）\n\n"
         L"桌面整理\n"
@@ -1898,7 +1899,7 @@ static bool TrySwitchToOnlinePhoto()
 
 static void AutoNextProcedural()
 {
-    static const int kOrder[] = { 0, 1, 4, 5, 6, 7, 9 };
+    static const int kOrder[] = { 0, 1, 4, 5, 6, 7, 9, 10 };
     const int n = (int)(sizeof(kOrder) / sizeof(kOrder[0]));
     int cur = -1;
     for (int i = 0; i < n; ++i)
@@ -2000,7 +2001,7 @@ namespace wpgal { void Open(); }
 // 现在把菜单放到一个短命的工作线程里弹：主渲染循环照常跑，选中的菜单项再投递回主线程执行。
 enum WallpaperMenuCmd {
     WP_OCEAN = 3001, WP_NEBULA, WP_AURORA, WP_SAKURA, WP_CYBER, WP_FOREST, WP_SPACE,
-    WP_DESKTOP, WP_IMAGE, WP_VIDEO, WP_PICK_IMAGE, WP_PICK_VIDEO, WP_AUTO
+    WP_DESKTOP, WP_IMAGE, WP_VIDEO, WP_PICK_IMAGE, WP_PICK_VIDEO, WP_AUTO, WP_WOLF
 };
 
 static LONG g_menuBusy = 0;   // 同一时间只允许弹一个菜单
@@ -2191,6 +2192,7 @@ static void FillWallpaperMenu(HMENU m)
     AppendMenuW(m, MF_STRING | (g.sceneIndex == 6 ? MF_CHECKED : 0), WP_CYBER,  L"赛博霓虹");
     AppendMenuW(m, MF_STRING | (g.sceneIndex == 7 ? MF_CHECKED : 0), WP_FOREST, L"萤火森林");
     AppendMenuW(m, MF_STRING | (g.sceneIndex == 9 ? MF_CHECKED : 0), WP_SPACE,  L"星球日出");
+    AppendMenuW(m, MF_STRING | (g.sceneIndex == 10 ? MF_CHECKED : 0), WP_WOLF,  L"狼啸月");
     AppendMenuW(m, MF_STRING | (g.sceneIndex == 8 ? MF_CHECKED : 0), WP_DESKTOP, L"本机壁纸");
     std::wstring il = g.cfg.image.empty() ? L"图片壁纸（点击选择图片…）" : L"图片壁纸（本地图片）";
     if (g_imageScene && g_imageScene->IsOpen() && onlinephotos::IsOnlinePath(g_imageScene->File()))
@@ -2227,12 +2229,12 @@ static void HandleWallpaperMenuCommand(int cmd)
     if (cmd == IDM_DENS_DOWN)  { SetDensity(g.cfg.density - 0.15f); return; }
     if (cmd == IDM_DENS_RESET) { SetDensity(1.0f); return; }
     if (cmd == WP_OCEAN || cmd == WP_NEBULA || cmd == WP_AURORA || cmd == WP_SAKURA ||
-        cmd == WP_CYBER || cmd == WP_FOREST || cmd == WP_SPACE) {
+        cmd == WP_CYBER || cmd == WP_FOREST || cmd == WP_SPACE || cmd == WP_WOLF) {
         static const int kMap[][2] = {
             { WP_OCEAN, 0 }, { WP_NEBULA, 1 }, { WP_AURORA, 4 },
-            { WP_SAKURA, 5 }, { WP_CYBER, 6 }, { WP_FOREST, 7 }, { WP_SPACE, 9 },
+            { WP_SAKURA, 5 }, { WP_CYBER, 6 }, { WP_FOREST, 7 }, { WP_SPACE, 9 }, { WP_WOLF, 10 },
         };
-        for (int i = 0; i < 7; ++i) {
+        for (int i = 0; i < 8; ++i) {
             if (cmd == kMap[i][0]) { ApplyScene(kMap[i][1]); break; }
         }
         SaveConfig(g.cfgPath, g.cfg);
@@ -3851,7 +3853,7 @@ struct DynDef { int scene; const wchar_t* name; };
 static const DynDef kDyn[] = {
     { 0, L"捕鱼达人" }, { 1, L"星云磁场" }, { 4, L"极光雪原" },
     { 5, L"樱色黄昏" }, { 6, L"赛博霓虹" }, { 7, L"萤火森林" },
-    { 9, L"星球日出" },
+    { 9, L"星球日出" }, { 10, L"狼啸月" },
 };
 static const int kDynCount = (int)(sizeof(kDyn) / sizeof(kDyn[0]));
 
@@ -4211,7 +4213,7 @@ static void EnsureDynamicThumbs()
         g.sceneIndex = sceneIdx;
         SceneInput in;
         in.dt = 0.016f;
-        in.time = (sceneIdx == 9) ? 14.2f : 8.0f;   // 星球日出取太阳完全升起、云顶被照亮的一刻做封面（r≈15 秒）
+        in.time = (sceneIdx == 9) ? 14.2f : (sceneIdx == 10) ? 14.0f : 8.0f;   // 星球日出取太阳升起一刻；狼啸月取对月狂啸姿态做封面
         in.mx = (float)g.width * 0.55f;
         in.my = (float)g.height * 0.45f;
         in.inside = false;
@@ -5840,6 +5842,7 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_WP_CYBER:     ApplyScene(6); SaveConfig(g.cfgPath, g.cfg); UpdateTrayTip(); break;
         case IDM_WP_FOREST:    ApplyScene(7); SaveConfig(g.cfgPath, g.cfg); UpdateTrayTip(); break;
         case IDM_WP_SPACE:     ApplyScene(9); SaveConfig(g.cfgPath, g.cfg); UpdateTrayTip(); break;
+        case IDM_WP_WOLF:      ApplyScene(10); SaveConfig(g.cfgPath, g.cfg); UpdateTrayTip(); break;
         case IDM_WP_DESKTOP:   ApplyScene(8); SaveConfig(g.cfgPath, g.cfg); UpdateTrayTip(); break;
         case IDM_WP_AUTO:      if (!g.cfg.featWallpaper) FeatureWallpaperSet(true); ToggleAutoWallpaper(); break;
         case IDM_FEAT_WALLPAPER: FeatureWallpaperSet(!g.cfg.featWallpaper); break;
@@ -9657,7 +9660,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     }
 
     // ---- 壁纸注册表（下标：0 海底世界 / 1 星云磁场 / 2 视频壁纸 / 3 图片壁纸
-    //                   4 极光雪原 / 5 樱色黄昏 / 6 赛博霓虹 / 7 萤火森林）
+    //                   4 极光雪原 / 5 樱色黄昏 / 6 赛博霓虹 / 7 萤火森林
+    //                   8 本机壁纸 / 9 星球日出 / 10 狼啸月）
     g.scenes.push_back(new OceanScene());
     g.scenes.push_back(new NebulaScene());
     g_videoScene = new VideoScene();
@@ -9671,6 +9675,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     g_desktopScene = new DesktopWallpaperScene();
     g.scenes.push_back(g_desktopScene);
     g.scenes.push_back(new SpaceSunriseScene());
+    g.scenes.push_back(new WolfHowlScene());
 
     for (Scene* s : g.scenes) {
         s->SetDensity(g.cfg.density);

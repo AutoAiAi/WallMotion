@@ -34,4 +34,7 @@ DW_STYLE_SCENE_CLASS(ForestScene, L"萤火森林", L"移动鼠标：萤火虫会
 // 星球日出：轨道视角深空星野、行星弧线地平线、太阳升起 + 云海与蓝色大气
 DW_STYLE_SCENE_CLASS(SpaceSunriseScene, L"星球日出", L"自动循环：行星弧线破晓、钻石环日出与云海大气")
 
+// 狼啸月：深蓝夜空、满月星野、蓝色云雾、黑色山崖，狼沿山脊奔跑登顶对月狂啸
+DW_STYLE_SCENE_CLASS(WolfHowlScene, L"狼啸月", L"自动循环：狼跑上山峰，对月狂啸")
+
 #undef DW_STYLE_SCENE_CLASS
