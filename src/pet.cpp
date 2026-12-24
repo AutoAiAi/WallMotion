@@ -126,6 +126,8 @@ enum PetCmd {
     CMD_SIZE_SMALL,
     CMD_SIZE_MEDIUM,
     CMD_SIZE_LARGE,
+    CMD_SKIN_CAT,
+    CMD_SKIN_WHALE,
     CMD_ABOUT,
     CMD_EXIT
 };
@@ -142,6 +144,7 @@ struct AppState {
     float sleepW = 0.0f;
     float mood = 80.0f;
     float moodTimer = 0.0f;
+    int skin = 0;                // 0 = 小橘猫（默认），1 = 蓝发鲸鱼女仆
 
     // 拖动
     bool dragging = false;
@@ -183,6 +186,8 @@ struct AppState {
     LARGE_INTEGER qpf = {}, prevQ = {};
 };
 static AppState s;
+static inline float PetCenterX() { return s.skin == 1 ? 170.0f : CAT_CX; }
+static inline float PetHeadY() { return s.skin == 1 ? 92.0f : HEAD_CY; }
 
 // ---------------------------------------------------------------- 后台活动探测
 static std::atomic<int>   g_keyCount{ 0 };
@@ -534,6 +539,67 @@ static void DrawScreen(Graphics& g, float x, float y, float w, float h) {
     g.Restore(st);
 }
 
+// ---------------------------------------------------------------- 新形象：蓝发鲸鱼女仆（1:1 参考图透明立绘）
+static Bitmap* g_whaleSprite = nullptr;
+static IStream* g_whaleStream = nullptr;
+static void LoadWhaleSprite() {
+    if (g_whaleSprite) return;
+    HRSRC hr = FindResourceW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101), RT_RCDATA);
+    if (!hr) return;
+    HGLOBAL hg = LoadResource(GetModuleHandleW(nullptr), hr);
+    const DWORD sz = SizeofResource(GetModuleHandleW(nullptr), hr);
+    void* data = hg ? LockResource(hg) : nullptr;
+    if (!data || sz == 0) return;
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, sz);
+    if (!mem) return;
+    void* dst = GlobalLock(mem);
+    if (!dst) { GlobalFree(mem); return; }
+    memcpy(dst, data, sz);
+    GlobalUnlock(mem);
+    if (FAILED(CreateStreamOnHGlobal(mem, TRUE, &g_whaleStream)) || !g_whaleStream) {
+        GlobalFree(mem);
+        return;
+    }
+    g_whaleSprite = Bitmap::FromStream(g_whaleStream, FALSE);
+    if (g_whaleSprite && g_whaleSprite->GetLastStatus() != Ok) {
+        delete g_whaleSprite;
+        g_whaleSprite = nullptr;
+    }
+}
+
+static void DrawWhalePet(Graphics& g) {
+    LoadWhaleSprite();
+    if (!g_whaleSprite || g_whaleSprite->GetWidth() <= 0 || g_whaleSprite->GetHeight() <= 0) return;
+    const float t = s.time;
+    const float wt = s.wt, wm = s.wm, wv = s.wv;
+    const float petW = s.petW, sleepW = s.sleepW;
+    const float breath = std::sin(t * 2.1f);
+    auto tapWave = [](float ph) {
+        return ph >= 1.0f ? 0.0f : std::sin(kPi * ClampF(ph, 0.0f, 1.0f));
+    };
+    const float boost = 1.0f + 0.55f * s.typeEnergy;
+    const float tapPulse = max(tapWave(s.tapPhaseL), tapWave(s.tapPhaseR)) * wt * boost;
+    const float hop = -3.2f * tapPulse - 3.5f * petW + breath * 0.6f;
+    const float bob = breath * 1.4f;
+    const float tilt = 0.020f * std::sin(t * 1.15f) - 0.030f * wm * (s.lookX / 2.6f)
+                     - 0.070f * sleepW + 0.030f * wv * std::sin(t * 1.4f);
+    const float sc = 1.0f + 0.010f * breath + 0.035f * petW - 0.012f * sleepW
+                   + 0.018f * tapPulse;
+    const float dx = s.lookX * 1.5f * wm + s.mouseVecX * 0.10f * wm;
+    const float sw = (float)g_whaleSprite->GetWidth();
+    const float sh = (float)g_whaleSprite->GetHeight();
+    const float H = 286.0f;
+    const float W = H * sw / sh;
+    GraphicsState gs = g.Save();
+    g.TranslateTransform(170.0f + dx, 300.0f + hop);
+    g.RotateTransform(tilt * 180.0f / kPi);
+    g.ScaleTransform(sc, sc);
+    g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+    g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+    g.DrawImage(g_whaleSprite, RectF(-W * 0.5f, -H + bob, W, H), 0.0f, 0.0f, sw, sh, UnitPixel);
+    g.Restore(gs);
+}
+
 // ---------------------------------------------------------------- 整帧绘制
 static void Render() {
     if (g_petSizeWindowSync && s.hwnd) {
@@ -582,6 +648,9 @@ static void Render() {
     const float tapPulse = max(tapL, tapR);
 
     // ---- 姿态（打字时爪子大幅抬起、身体轻弹、脑袋一点一点跟着敲）
+    if (s.skin == 1) {
+        DrawWhalePet(g);
+    } else {
     const float bodyDx = -4.0f * wv + 2.5f * wt * (tapL - tapR);
     const float bodyDy = breath * 1.4f + 3.5f * sleepW - 3.5f * wt * tapPulse;
     const float headDx = bodyDx - 2.0f * wv - 3.0f * wt + s.mouseVecX * 0.12f * wm;
@@ -1050,6 +1119,7 @@ static void Render() {
         pgb.SetSurroundColors(surround, &cnt);
         g.FillPath(&pgb, &gpath);
     }
+    }   // end 小橘猫场景
 
     // ---- 特效：爱心 / 打字火花 / Zzz / 音符 / 小鱼
     for (const auto& h : s.hearts) {
@@ -1085,8 +1155,8 @@ static void Render() {
     if (feedW > 0.05f) {
         const int a = (int)(255 * ClampF(feedW, 0.0f, 1.0f));
         // 小鱼干
-        const float fx = CAT_CX + 44.0f + std::sin(t * 3.0f) * 3.0f;
-        const float fy = 122.0f + std::sin(t * 5.0f) * 2.0f;
+        const float fx = (s.skin == 1 ? 210.0f : CAT_CX + 44.0f) + std::sin(t * 3.0f) * 3.0f;
+        const float fy = (s.skin == 1 ? 132.0f : 122.0f) + std::sin(t * 5.0f) * 2.0f;
         SolidBrush fb(Col(a, 120, 170, 230));
         FillEllipseC(g, &fb, fx, fy, 11.0f, 6.0f);
         GraphicsPath tailp;
@@ -1134,7 +1204,7 @@ static void Render() {
         const int a = (int)(240 * s.bubbleA);
         RectF box;
         outGp->MeasureString(s.bubbleText.c_str(), -1, g_fTiny, PointF(0.0f, 0.0f), &box);
-        const float bhx = (CAT_CX + 20.0f) * g_petScale;
+        const float bhx = (s.skin == 1 ? 170.0f : (CAT_CX + 20.0f)) * g_petScale;
         const float tw = box.Width + 10.0f;
         const float bh = (g_sizeIdx == PET_SIZE_SMALL) ? 12.0f :
                          (g_sizeIdx == PET_SIZE_LARGE) ? 18.0f : 14.0f;
@@ -1258,8 +1328,8 @@ static void Tick(float dt) {
     // 瞳孔跟随真实光标
     POINT cur = {};
     if (GetCursorPos(&cur)) {
-        const float relX = (float)(cur.x - s.winX) - (CAT_CX + 40.0f) * g_petScale;
-        const float relY = (float)(cur.y - s.winY) - HEAD_CY * g_petScale;
+        const float relX = (float)(cur.x - s.winX) - (s.skin == 1 ? 170.0f : (CAT_CX + 40.0f)) * g_petScale;
+        const float relY = (float)(cur.y - s.winY) - PetHeadY() * g_petScale;
         const float d = std::sqrt(relX * relX + relY * relY);
         if (d > 1.0f) {
             const float tx = ClampF(relX / max(d, 160.0f) * 2.6f, -2.6f, 2.6f);
@@ -1326,8 +1396,8 @@ static void Tick(float dt) {
         if (s.heartSpawn <= 0.0f) {
             s.heartSpawn = 0.16f;
             HeartFx h;
-            h.x = CAT_CX + (float)(rand() % 84 - 42);
-            h.y = 58.0f + (float)(rand() % 20);
+            h.x = PetCenterX() + (float)(rand() % 84 - 42);
+            h.y = (s.skin == 1 ? 26.0f : 58.0f) + (float)(rand() % 20);
             h.vy = -(22.0f + (float)(rand() % 16));
             h.maxLife = h.life = 1.0f + (float)(rand() % 40) / 100.0f;
             h.size = 5.8f + (float)(rand() % 4);
@@ -1353,7 +1423,7 @@ static void Tick(float dt) {
         s.zzzSpawn -= dt;
         if (s.zzzSpawn <= 0.0f) {
             s.zzzSpawn = 0.9f;
-            PushChar(L'Z', CAT_CX + 30.0f + (float)(rand() % 12), HEAD_CY - 16.0f, -14.0f, 15.0f, 1.6f, 96, 120, 170);
+            PushChar(L'Z', PetCenterX() + 30.0f + (float)(rand() % 12), PetHeadY() - 16.0f, -14.0f, 15.0f, 1.6f, 96, 120, 170);
         }
     }
     // 喂食音符
@@ -1361,7 +1431,7 @@ static void Tick(float dt) {
         s.noteSpawn -= dt;
         if (s.noteSpawn <= 0.0f) {
             s.noteSpawn = 0.32f;
-            PushChar(L'♪', CAT_CX + 26.0f + (float)(rand() % 26), 112.0f, -20.0f, 15.0f, 1.2f, 220, 110, 160);
+            PushChar(L'♪', PetCenterX() + 26.0f + (float)(rand() % 26), s.skin == 1 ? 104.0f : 112.0f, -20.0f, 15.0f, 1.2f, 220, 110, 160);
         }
     }
     for (auto& c : s.chars) { c.life -= dt; c.y += c.vy * dt; }
@@ -1523,9 +1593,9 @@ static void SaveIni() {
     std::wstring p = DataDir() + L"\\pet.ini";
     FILE* f = _wfopen(p.c_str(), L"wb");
     if (!f) return;
-    fprintf(f, "x=%d\ny=%d\nw=%d\nsize=%d\ntopmost=%d\nsync=%d\nmood=%.1f\nenabled=%d\n",
+    fprintf(f, "x=%d\ny=%d\nw=%d\nsize=%d\ntopmost=%d\nsync=%d\nmood=%.1f\nenabled=%d\nskin=%d\n",
             s.winX, s.winY, g_outW, g_sizeIdx, s.topmost ? 1 : 0, s.syncOn ? 1 : 0,
-            s.mood, en ? 1 : 0);
+            s.mood, en ? 1 : 0, s.skin);
     fclose(f);
 }
 
@@ -1546,6 +1616,7 @@ static void LoadIni() {
         else if (sscanf(line, "topmost=%d", &v) == 1) s.topmost = v != 0;
         else if (sscanf(line, "sync=%d", &v) == 1) s.syncOn = v != 0;
         else if (sscanf(line, "mood=%f", &m) == 1) s.mood = ClampF(m, 0.0f, 100.0f);
+        else if (sscanf(line, "skin=%d", &v) == 1) s.skin = (v == 1) ? 1 : 0;
     }
     fclose(f);
     // 老配置没有 size 字段，按原样保持「中」；新版才需要应用用户选过的档位
@@ -1589,6 +1660,10 @@ static void MoveWindowTo(int x, int y, bool clamp) {
 
 // 命中区域：只有猫 / 桌子 / 显示器等实体区域接收点击，其余透明区穿透到桌面
 static bool HitScene(float x, float y) {
+    if (s.skin == 1) {
+        // 蓝发鲸鱼女仆立绘区域
+        return x >= 52.0f && x <= 288.0f && y >= 12.0f && y <= 302.0f;
+    }
     if (y >= 30.0f && y <= 136.0f && x >= 60.0f && x <= 164.0f) return true;      // 头 + 耳朵
     if (x >= 54.0f && x <= 176.0f && y >= 98.0f && y <= 232.0f) return true;      // 身体 + 椅背
     if (x >= 2.0f && x <= 338.0f && y >= 200.0f && y <= 266.0f) return true;      // 桌面 + 整块前挡板
@@ -1650,6 +1725,16 @@ static void HandleCommand(int cmd) {
     case CMD_SIZE_LARGE:
         SetPetSize(cmd - CMD_SIZE_SMALL);
         break;
+    case CMD_SKIN_CAT:
+        s.skin = 0;
+        SaveIni();
+        if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+        break;
+    case CMD_SKIN_WHALE:
+        s.skin = 1;
+        SaveIni();
+        if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+        break;
     case CMD_ABOUT:
         MessageBoxW(s.hwnd,
             L"桌面宠物 · 小橘猫\n\n"
@@ -1687,6 +1772,15 @@ static void ShowMenu() {
         }
         std::wstring label = std::wstring(L"大小（当前：") + kSizeNames[g_sizeIdx] + L"）";
         AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)sizeMenu, label.c_str());
+    }
+    {
+        HMENU skinMenu = CreatePopupMenu();
+        AppendMenuW(skinMenu, MF_STRING | MFT_RADIOCHECK | (s.skin == 0 ? MF_CHECKED : MF_UNCHECKED),
+                    CMD_SKIN_CAT, L"小橘猫");
+        AppendMenuW(skinMenu, MF_STRING | MFT_RADIOCHECK | (s.skin == 1 ? MF_CHECKED : MF_UNCHECKED),
+                    CMD_SKIN_WHALE, L"蓝发鲸鱼女仆");
+        std::wstring skinLabel = std::wstring(L"形象（当前：") + (s.skin == 1 ? L"蓝发鲸鱼女仆" : L"小橘猫") + L"）";
+        AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)skinMenu, skinLabel.c_str());
     }
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, CMD_SET_LOGO, L"设置办公桌 Logo…");
