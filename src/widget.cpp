@@ -665,9 +665,9 @@ void PaintWeather(Graphics& g, St& s, int w, int h) {
     // 城市名可点击切换（悬停显示浅色圆角底 + 小三角提示）
     const bool cityHot = s.hotKey == 1;
     if (!s.wHave) {
-        TextIn(g, city, RectF(20, 46, 180, 24), 16.0f, Color(255, 26, 34, 54), 1, 0, 0);
+        TextIn(g, city, RectF(20, 40, 180, 24), 16.0f, Color(255, 26, 34, 54), 1, 0, 0);
         float cw0 = MeasureW(g, city, 16.0f, 1);
-        TextIn(g, L"▾", RectF(24.0f + cw0, 45, 18, 24), 13.0f,
+        TextIn(g, L"▾", RectF(24.0f + cw0, 39, 18, 24), 13.0f,
                cityHot ? Color(255, 42, 112, 232) : Color(180, 72, 88, 122), 0, 0, 1);
         std::wstring msg = s.wFetching ? L"正在获取天气…"
                           : (s.wErr.empty() ? L"点击右上角按钮刷新天气" : s.wErr);
@@ -680,9 +680,9 @@ void PaintWeather(Graphics& g, St& s, int w, int h) {
     // 城市（点击弹出城市选择菜单）
     {
         float cw0 = MeasureW(g, city, 15.0f, 1);
-        if (cityHot) FillRound(g, 14.0f, 36.0f, cw0 + 42.0f, 28.0f, 8.0f, Color(120, 255, 255, 255));
-        TextIn(g, city, RectF(20, 39, 180, 22), 15.0f, Color(255, 28, 36, 58), 1, 0, 0);
-        TextIn(g, L"▾", RectF(24.0f + cw0, 39, 18, 22), 13.0f,
+        if (cityHot) FillRound(g, 14.0f, 30.0f, cw0 + 42.0f, 28.0f, 8.0f, Color(120, 255, 255, 255));
+        TextIn(g, city, RectF(20, 33, 180, 22), 15.0f, Color(255, 28, 36, 58), 1, 0, 0);
+        TextIn(g, L"▾", RectF(24.0f + cw0, 33, 18, 22), 13.0f,
                cityHot ? Color(255, 42, 112, 232) : Color(190, 72, 88, 122), 0, 0, 1);
     }
 
