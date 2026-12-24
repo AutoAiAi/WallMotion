@@ -45,10 +45,29 @@ static HWND IconHost()
     return ctx.found;
 }
 
+// 弹窗需要“出现在当前前台窗口前面”，但本程序平时没有前台激活权：
+// 普通 SetWindowPos(HWND_TOP) 会被系统的前台锁挡住（实测抬不过正在播放的短剧窗口）。
+// 先短暂置顶再立刻取消置顶：既能把窗口真正提到普通窗口最前，又不会长期保持置顶。
+static void RaisePopupToFront()
+{
+    if (!g_wnd) return;
+    const UINT show = g_on ? SWP_SHOWWINDOW : 0;
+    SetWindowPos(g_wnd, HWND_TOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | show);
+    SetWindowPos(g_wnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
 static void ApplyZOrder()
 {
     if (!g_wnd) return;
-    HWND after = g_topmost ? HWND_TOPMOST : (g_popup ? HWND_TOP : IconHost());
+    if (g_topmost) {
+        SetWindowPos(g_wnd, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | (g_on ? SWP_SHOWWINDOW : 0));
+        return;
+    }
+    if (g_popup) { RaisePopupToFront(); return; }
+    HWND after = IconHost();
     if (!after) after = HWND_BOTTOM;
     // 只有逻辑上可见（SetVisible(true)）才真的显示；隐藏态下重新排 z 序不要顺手把窗口显出来
     SetWindowPos(g_wnd, after, 0, 0, 0, 0,
@@ -162,8 +181,7 @@ void SetFloating(bool on)
 {
     if (on) {
         g_popup = true;
-        if (g_wnd && g_on)
-            SetWindowPos(g_wnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        if (g_wnd && g_on) RaisePopupToFront();
         return;
     }
     if (!g_popup) return;

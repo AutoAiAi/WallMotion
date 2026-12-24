@@ -536,6 +536,31 @@ static bool KeepWallpaperAboveDesktop()
     return moved;
 }
 
+// 关闭桌面整理（overlay 模式）：把壁纸窗口临时嵌到桌面图标层之下（与 nativeDesk 相同做法），
+// 让 explorer 原生默认图标盖在动态壁纸之上，恢复系统原生图标与框选/拖拽交互。
+static bool EmbedWallpaperUnderIcons()
+{
+    if (!g.hwnd || !IsWindow(g.hwnd) || !g.cfg.featWallpaper) return false;
+    if (g.cfg.nativeDesk) return PlaceAboveProgman();   // 原生桌面模式本身已嵌在图标层之下
+    HWND progman = FindTopByClass(L"Progman");
+    if (!progman) return false;
+    HWND target = FindWallpaperWorkerW();
+    if (!target) target = progman;
+    if (GetParent(g.hwnd) != target) {
+        SetWindowLongPtrW(g.hwnd, GWL_STYLE, WS_CHILD | WS_VISIBLE);
+        SetParent(g.hwnd, target);
+        g.embedded = true;
+    }
+    RECT pr = {};
+    GetWindowRect(target, &pr);
+    const int tw = pr.right - pr.left, th = pr.bottom - pr.top;
+    HWND defview = FindWindowExW(target, nullptr, L"SHELLDLL_DefView", nullptr);
+    HWND after = defview ? defview : HWND_BOTTOM;   // SetWindowPos(hwnd, X) 插到 X 正下方
+    SetWindowPos(g.hwnd, after, 0, 0, tw > 0 ? tw : g.width, th > 0 ? th : g.height,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    return true;
+}
+
 static void NotifyResize(int w, int h)
 {
     g.width  = w;
@@ -577,6 +602,8 @@ static void EnterOverlay()
     MarkNotFullscreenApp(g.hwnd);
 
     if (w != g.width || h != g.height) NotifyResize(w, h);
+    // 关闭桌面整理时壁纸退到 explorer 图标层之下，让系统默认图标显示在动态壁纸之上
+    if (!g.cfg.featTidy && !g.cfg.nativeDesk) EmbedWallpaperUnderIcons();
 }
 
 // ---------------------------------------------------------------- Peek 速览（Ctrl+Alt+Space）
@@ -8030,12 +8057,17 @@ static void FeatureTidySet(bool on)
         g.icons.SetNativeDesktop(g.cfg.nativeDesk && g.icons.Style() == 0);
         g.icons.Relayout();
         if (g.icons.NativeDesktop()) TidyRealDesktopIcons();
+        // 从「关闭整理」的嵌入状态切回自绘覆盖桌面
+        if (g.cfg.featWallpaper && g.embedded && !g.cfg.nativeDesk) EnterOverlay();
+        if (!TidyOnChromeOverlay()) RestoreRealDesktopIconList();
     } else {
         if (g_peek) TogglePeek(false);
         g.icons.CloseLaunchpad();
         if (g.icons.IconsHidden()) ApplyDesktopIconsHidden(false);
         g.icons.SetIconsHidden(false);
         if (!g.icons.NativeDesktop()) RestoreRealDesktopIconList();
+        // overlay 模式下壁纸窗口盖住了 explorer 图标：退到图标层之下，露出系统默认图标
+        if (g.cfg.featWallpaper && !g.cfg.nativeDesk) EmbedWallpaperUnderIcons();
     }
     LogA(on ? "feature: tidy ON" : "feature: tidy OFF");
     WakeUi();
@@ -8107,6 +8139,8 @@ static BOOL CALLBACK LiftDesktopLayerEnumProc(HWND w, LPARAM) {
     if (wcscmp(cls, L"WmDesktopWidget") && wcscmp(cls, L"WmDesktopNav") &&
         wcscmp(cls, L"WmNoteEditHost") && wcscmp(cls, L"WallMotionChrome"))
         return TRUE;
+    // 功能弹窗/壁纸选择器展开时 Chrome 层是“普通浮动窗口”，不能被桌面点击校正重新压回桌面层
+    if (!wcscmp(cls, L"WallMotionChrome") && wpgal::IsPanelActive()) return TRUE;
     LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
     if (ex & WS_EX_TOPMOST) return TRUE;      // 未固定的置顶导航保持置顶
     HWND a = DesktopLayerAnchor(w);
@@ -8844,14 +8878,14 @@ static void Frame(float dt, bool renderFrame)
         else if (wpgal::IsChipAt(hx, hy)) SetCursor(curHand);
         else if (g.icons.SearchBoxResizeActive()) applyResizeCursor(g.icons.SearchBoxResizeMode());
         else if (g.icons.DockDragActive() || g.icons.SearchBoxDragActive()) SetCursor(curMove);
-        else if (g.overWallpaper && g.icons.FenceButtonAt(hx, hy) >= 0)  SetCursor(curHand);
-        else if (g.overWallpaper && g.icons.SearchBoxOn()) {
+        else if (g.overWallpaper && g.cfg.featTidy && g.icons.FenceButtonAt(hx, hy) >= 0)  SetCursor(curHand);
+        else if (g.overWallpaper && g.cfg.featTidy && g.icons.SearchBoxOn()) {
             int rmode = 0;
             if (g.icons.SearchBoxResizeHitTest(hx, hy, &rmode)) applyResizeCursor(rmode);
             else if (g.icons.SearchBoxHitTest(hx, hy)) SetCursor(curHand);
         }
-        else if (g.overWallpaper && g.icons.FenceCornerAt(hx, hy) >= 0)  SetCursor(curSize);
-        else if (g.overWallpaper && g.icons.FenceTitleAt(hx, hy) >= 0)   SetCursor(curMove);
+        else if (g.overWallpaper && g.cfg.featTidy && g.icons.FenceCornerAt(hx, hy) >= 0)  SetCursor(curSize);
+        else if (g.overWallpaper && g.cfg.featTidy && g.icons.FenceTitleAt(hx, hy) >= 0)   SetCursor(curMove);
     }
     g.mouseClicked = g.mouseDown && !g.mousePrev;
     if (InterlockedExchange(&g_hookClicks, 0) > 0) {
@@ -8942,7 +8976,7 @@ static void Frame(float dt, bool renderFrame)
         g.dragIdx = -1;
         g.fenceIdx = -1;
         g.dockSlot = -1;
-    } else
+    } else if (g.cfg.featTidy)
 
     // ---- 桌面图标交互：拖图标、双击打开；拖标题条移动整理框、拖右下角改大小
     {
@@ -9441,7 +9475,8 @@ static void Frame(float dt, bool renderFrame)
                     g.icons.DrawLaunchpad(g.renderer, g.width, g.height);
             }
         }
-        if (wpgal::IsOpen() && !nativeShell) wpgal::Draw(g.renderer, g.width, g.height);
+        if (wpgal::IsOpen() && !nativeShell && !chrome::Visible())
+            wpgal::Draw(g.renderer, g.width, g.height);
         double tRender2 = PerfNowMs();
         g_perfIconsMs = tRender2 - tRender1;
         g_pfDraws.add((double)g.renderer.DrawCalls());
@@ -9453,7 +9488,7 @@ static void Frame(float dt, bool renderFrame)
             g_perfClickFullMs = PerfNowMs() - g_clickDownMs;
 
         // Chrome 层：壁纸已经上屏，再把"桌面之上"的那一层合成上去（预乘 alpha，空白处透明）
-        if (nativeShell || chrome::TestBadge()) {
+        if (chrome::Visible()) {
             chrome::Draw(g.renderer, g.width, g.height, g.time);
             if (chrome::TestBadge() && g.time > 9.0f) g.running = false;   // 自检模式自动退出
         }
