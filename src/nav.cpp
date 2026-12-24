@@ -262,7 +262,7 @@ const UINT kMsgIconDone = WM_APP + 7;
 const int kRailX = 12, kRailY = 16, kRailW = 58, kRailPadX = 10;
 const int kRowH = 44, kRowPitch = 48, kIconSide = 38;
 const int kGridX0 = 160, kTileW = 104, kTileH = 112, kIcon = 62;
-const int kSearchH = 44, kSearchY = 42;
+const int kSearchH = 44, kSearchY = 68;
 const int kGrip = 18;
 const int kDefW = 800, kDefH = 520;
 
@@ -1812,6 +1812,7 @@ void ResetSizeAndCenter() {
 }
 
 void HandleClick(int x, int y) {
+    const bool wasMenu = g_engineMenu;
     if (g_engineMenu) {
         int item = EngineItemAt(x, y);
         if (item >= 0) {
@@ -1831,7 +1832,8 @@ void HandleClick(int x, int y) {
     if (h.close) { Close(); return; }
     if (h.pin) { TogglePin(); return; }
     if (h.searchIcon) {
-        g_engineMenu = !g_engineMenu;
+        // 菜单展开时点引擎图标：上面已关闭菜单，不再重新打开；未展开时则打开
+        g_engineMenu = !wasMenu;
         g_hotEngine = -1;
         RefreshNav();
         return;
@@ -1924,6 +1926,8 @@ LRESULT CALLBACK NavWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         SetFocus(h);
         int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         Hit ht = HitTest(x, y);
+        // 搜索引擎下拉菜单展开时，点在菜单内不启动窗口拖动，交给 WM_LBUTTONUP 的 HandleClick 选引擎
+        if (g_engineMenu && EnginePanelAt(x, y)) return 0;
         if (ht.grip) {
             g_resizing = true;
             g_rsW = g_w; g_rsH = g_h;
@@ -1932,7 +1936,7 @@ LRESULT CALLBACK NavWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             RefreshNav();
             return 0;
         }
-        if (ht.side < 0 && ht.tile < 0 && !ht.close && !ht.pin && !ht.search && !ht.sideAdd) {
+        if (ht.side < 0 && ht.tile < 0 && !ht.close && !ht.pin && !ht.search && !ht.searchIcon && !ht.sideAdd) {
             // 空白处按住拖动窗口
             g_dragging = true;
             g_dragWin.x = g_wx; g_dragWin.y = g_wy;

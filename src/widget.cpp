@@ -1140,7 +1140,7 @@ void PaintShot(Graphics& g, St& s, int w, int h) {
 
     std::wstring msg = (!s.shotMsg.empty() && GetTickCount() < s.shotMsgUntil)
                            ? s.shotMsg
-                           : (L"保存到 " + ShotDirLabel() + L" 并复制到剪贴板");
+                           : L"截取后复制到剪贴板，可直接粘贴到输入框";
     TextIn(g, msg, RectF(16.0f, 164.0f, (float)w - 32.0f, 16.0f), 11.5f,
            (!s.shotMsg.empty() && GetTickCount() < s.shotMsgUntil) ? Color(230, 42, 112, 232)
                                                                    : Color(190, 72, 88, 122),
@@ -1707,6 +1707,7 @@ struct ShotSelState {
     std::vector<ShotAnno> annos;
     int hoverBtn = -1;
     int pressedBtn = -1;
+    bool autoPaste = false;         // 点 ✅ 完成后自动粘贴到截图前的当前输入框
     std::wstring toast;
     DWORD toastUntil = 0;
 } g_shotSel;
@@ -1770,6 +1771,8 @@ void DimScreenRect(HDC dc, int x, int y, int w, int h) {
 
 HBITMAP CropShot(int x, int y, int w, int h);
 void DeliverShot(St* s, HBITMAP bmp, int w, int h);
+void DeliverShotClipboard(St* s, HBITMAP bmp, int w, int h);
+void CopyShotToClipboard(HBITMAP bmp, int w, int h);
 HBITMAP BuildShotResult();
 
 const int kShotToolCount = 10;   // 0矩形 1椭圆 2箭头 3画笔 4马赛克 5文字 6撤销 7保存 8取消 9完成
@@ -2246,13 +2249,16 @@ void ShotFinishOverlay(HWND h, bool saveOnly) {
     const int cw = x1 - x0, ch = y1 - y0;
     if (cw < 3 || ch < 3) return;
     HBITMAP out = BuildShotResult();
-    if (out) DeliverShot(&g_w[kShot], out, cw, ch);
     if (saveOnly) {
+        if (out) DeliverShot(&g_w[kShot], out, cw, ch);
         g_shotSel.toast = ShotSavedHint();
         g_shotSel.toastUntil = GetTickCount() + 1800;
         SetTimer(h, 1, 200, nullptr);
         InvalidateRect(h, nullptr, FALSE);
     } else {
+        // ✅ 完成：不保存文件、不弹另存为，只复制到剪贴板并直接粘贴到截图前的当前输入框
+        if (out) DeliverShotClipboard(&g_w[kShot], out, cw, ch);
+        g_shotSel.autoPaste = true;
         g_shotSel.done = true;
         DestroyWindow(h);
     }
@@ -2708,8 +2714,51 @@ void DeliverShot(St* s, HBITMAP bmp, int w, int h) {
     DeleteObject(bmp);
 }
 
+// 只复制到剪贴板，不保存文件也不弹另存为（截图 ✅ 完成 / 全屏截图）
+void DeliverShotClipboard(St* s, HBITMAP bmp, int w, int h) {
+    if (!bmp || w <= 0 || h <= 0) { if (bmp) DeleteObject(bmp); return; }
+    CopyShotToClipboard(bmp, w, h);
+    DeleteObject(bmp);
+    if (s) {
+        s->shotMsg = L"已复制到剪贴板，可直接粘贴";
+        s->shotMsgUntil = GetTickCount() + 4000;
+        if (s->hwnd) {
+            SetTimer(s->hwnd, kTimerShotMsg, 4200, nullptr);
+            InvalidateRect(s->hwnd, nullptr, FALSE);
+        }
+    }
+}
+
+// 把剪贴板里的截图直接粘贴到截图前的当前输入框（目标不是本进程窗口时才粘贴）
+void SendPasteToWindow(HWND target) {
+    if (!target || !IsWindow(target)) return;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(target, &pid);
+    if (!pid || pid == GetCurrentProcessId()) return;
+    wchar_t cls[64] = {};
+    GetClassNameW(target, cls, 63);
+    if (!lstrcmpiW(cls, L"Progman") || !lstrcmpiW(cls, L"WorkerW") || !lstrcmpiW(cls, L"SHELLDLL_DefView")) return;
+    if (GetForegroundWindow() != target) {
+        HWND fg = GetForegroundWindow();
+        DWORD tf = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+        DWORD tm = GetCurrentThreadId();
+        const bool att = (tf && tf != tm && AttachThreadInput(tm, tf, TRUE));
+        SetForegroundWindow(target);
+        if (att) AttachThreadInput(tm, tf, FALSE);
+        Sleep(70);
+    }
+    if (GetForegroundWindow() != target) return;   // 没抢到前台就不乱粘贴
+    INPUT in[4] = {};
+    in[0].type = INPUT_KEYBOARD; in[0].ki.wVk = VK_CONTROL;
+    in[1].type = INPUT_KEYBOARD; in[1].ki.wVk = 'V';
+    in[2].type = INPUT_KEYBOARD; in[2].ki.wVk = 'V'; in[2].ki.dwFlags = KEYEVENTF_KEYUP;
+    in[3].type = INPUT_KEYBOARD; in[3].ki.wVk = VK_CONTROL; in[3].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(4, in, sizeof(INPUT));
+}
+
 void DoScreenshot(St& s, bool fullScreen) {
     if (!g_gdi) return;
+    HWND pasteTarget = GetForegroundWindow();
     const bool hideSelf = s.hwnd && IsWindowVisible(s.hwnd);
     if (hideSelf) ShowWindow(s.hwnd, SW_HIDE);
     Sleep(90);
@@ -2738,6 +2787,7 @@ void DoScreenshot(St& s, bool fullScreen) {
     }
     HBITMAP crop = nullptr;
     int cw = 0, ch = 0;
+    bool autoPaste = g_shotSel.autoPaste;
     if (captured && fullScreen) {
         cw = g_shotW;
         ch = g_shotH;
@@ -2749,7 +2799,11 @@ void DoScreenshot(St& s, bool fullScreen) {
         ShowWindow(s.hwnd, SW_SHOW);
         PlaceDesktopLayerWindow(s.hwnd);
     }
-    if (crop) DeliverShot(&s, crop, cw, ch);
+    if (crop) {
+        DeliverShotClipboard(&s, crop, cw, ch);
+        autoPaste = true;
+    }
+    if (autoPaste) SendPasteToWindow(pasteTarget);
     if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
 }
 
