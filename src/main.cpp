@@ -10983,7 +10983,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             LogA("shot: save dir remembered");
         });
         nav::Init(inst, wdir);
-        if (g.cfg.featNav && nav::IsPinned()) { nav::Open(); LogA("nav auto open (pinned)"); }
+        if (g.cfg.featNav && nav::IsPinned()) LogA("nav: pinned state kept, not auto-opened at startup");
         LogA("widgets init ok");
     }
     if (!g.cfg.featWallpaper) {
