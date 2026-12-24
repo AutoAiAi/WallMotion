@@ -3883,7 +3883,7 @@ static const DynDef kDyn[] = {
 };
 static const int kDynCount = (int)(sizeof(kDyn) / sizeof(kDyn[0]));
 
-enum { LC_DESKTOP = 0, LC_IMAGE, LC_VIDEO, LC_PICK_IMAGE, LC_PICK_VIDEO, LC_COUNT };
+enum { LC_DESKTOP = 0, LC_IMAGE, LC_VIDEO, LC_COUNT };
 
 struct GLayout {
     float px, py, pw, ph;       // 面板
@@ -3908,6 +3908,7 @@ static DWORD  s_msgUntil = 0;
 
 static std::map<std::wstring, TextLayer> s_texts;
 static std::map<std::wstring, ID3D11ShaderResourceView*> s_texs;
+static std::map<std::wstring, ID3D11ShaderResourceView*> s_videoTexs;
 static std::map<int, ID3D11ShaderResourceView*> s_dynThumb;
 static bool   s_dynThumbTried = false;
 
@@ -3918,6 +3919,8 @@ static bool ModalGuardClicks() { return (LONG)(GetTickCount() - s_modalGuardClic
 static bool ModalGuardEsc()    { return (LONG)(GetTickCount() - s_modalGuardEsc) < 0; }
 
 static void Finish(bool applied);
+void Open();
+static void PickLocalFromTab(bool video);
 
 static bool InRect(float mx, float my, float x, float y, float w, float h)
 {
@@ -4212,6 +4215,56 @@ static ID3D11ShaderResourceView* FileTex(const std::wstring& path)
     return srv;
 }
 
+// 视频壁纸缩略图：解码首帧 → 居中裁切 16:9 → 区域平均缩到 384x216 → 纹理（按路径缓存）
+static ID3D11ShaderResourceView* VideoThumbTex(const std::wstring& path)
+{
+    if (path.empty()) return nullptr;
+    auto it = s_videoTexs.find(path);
+    if (it != s_videoTexs.end()) return it->second;
+    s_videoTexs[path] = nullptr;               // 先占位：失败也不每帧重试
+    VideoPlayer vp;
+    if (!vp.Open(path) || !vp.HasFrame()) return nullptr;
+    const int sw = vp.FrameWidth(), sh = vp.FrameHeight();
+    const BYTE* src = vp.FrameData();
+    if (sw <= 0 || sh <= 0 || !src) return nullptr;
+
+    const int dw = 384, dh = 216;
+    std::vector<BYTE> dst((size_t)dw * dh * 4);
+    const double srcAR = (double)sw / (double)sh, dstAR = (double)dw / (double)dh;
+    int cw = sw, ch = sh, ox = 0, oy = 0;
+    if (srcAR > dstAR) { cw = (int)(sh * dstAR + 0.5); ox = (sw - cw) / 2; }
+    else               { ch = (int)(sw / dstAR + 0.5); oy = (sh - ch) / 2; }
+    if (cw < 1) cw = 1;
+    if (ch < 1) ch = 1;
+    for (int y = 0; y < dh; ++y) {
+        const int y0 = oy + y * ch / dh;
+        int y1 = oy + (y + 1) * ch / dh;
+        if (y1 <= y0) y1 = y0 + 1;
+        if (y1 > oy + ch) y1 = oy + ch;
+        for (int x = 0; x < dw; ++x) {
+            const int x0 = ox + x * cw / dw;
+            int x1 = ox + (x + 1) * cw / dw;
+            if (x1 <= x0) x1 = x0 + 1;
+            if (x1 > ox + cw) x1 = ox + cw;
+            unsigned sr = 0, sg = 0, sb = 0, n = 0;
+            for (int sy = y0; sy < y1; ++sy) {
+                const BYTE* row = src + (size_t)sy * (size_t)sw * 4;
+                for (int sx = x0; sx < x1; ++sx) {
+                    const BYTE* p = row + (size_t)sx * 4;
+                    sb += p[0]; sg += p[1]; sr += p[2]; ++n;
+                }
+            }
+            if (!n) n = 1;
+            BYTE* q = dst.data() + ((size_t)y * dw + x) * 4;
+            q[0] = (BYTE)(sb / n); q[1] = (BYTE)(sg / n);
+            q[2] = (BYTE)(sr / n); q[3] = 255;   // 视频帧 alpha 可能是 0，缩略图统一按不透明绘制
+        }
+    }
+    ID3D11ShaderResourceView* srv = g.renderer.CreateTextureFromBGRA(dst.data(), dw, dh, dw * 4);
+    if (srv) s_videoTexs[path] = srv;
+    return srv;
+}
+
 static void RefreshOnline()
 {
     s_online = onlinephotos::GalleryList();
@@ -4335,6 +4388,45 @@ static bool ApplyOnlineFile(const std::wstring& path)
     return true;
 }
 
+// 本地页卡片当前应展示的图片 / 视频路径（选择后用于缩略图）
+static std::wstring LocalImageThumbPath()
+{
+    const bool imgOpen = g_imageScene && g_imageScene->IsOpen();
+    const bool onlineCur = imgOpen && onlinephotos::IsOnlinePath(g_imageScene->File());
+    if (imgOpen && !onlineCur) return g_imageScene->File();
+    if (!g.cfg.image.empty()) return Utf8ToWide(g.cfg.image);
+    return L"";
+}
+
+static std::wstring LocalVideoThumbPath()
+{
+    if (!g.cfg.video.empty()) {
+        const std::wstring p = Utf8ToWide(g.cfg.video);
+        if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) return p;
+    }
+    if (g_videoScene && g_videoScene->IsOpen()) return g_videoScene->File();
+    return L"";
+}
+
+// 卡片左上角「更换」小按钮（悬停且已选择本地文件时显示）
+static void ReplaceBtnRect(const GLayout& L, int slot, float& x, float& y, float& w, float& h)
+{
+    float cx = 0, cy = 0;
+    CardPos(L, slot, cx, cy);
+    w = 48.0f; h = 22.0f;
+    x = cx + 14.0f; y = cy + 14.0f;
+}
+
+// 点「图片壁纸 / 视频壁纸」选本地文件：先收起选择器弹系统文件框，选完回到本地页直接看缩略图
+static void PickLocalFromTab(bool video)
+{
+    Finish(false);
+    if (video) ChooseVideoAndApply();
+    else       ChooseImageAndApply();
+    Open();
+    s_tab = 2;
+}
+
 static void LocalClick(int kind)
 {
     switch (kind) {
@@ -4362,8 +4454,7 @@ static void LocalClick(int kind)
                 OfferKantuDownload(g.trayHost, p);
             }
         } else {
-            Finish(false);
-            ChooseImageAndApply();
+            PickLocalFromTab(false);
         }
         break;
     case LC_VIDEO:
@@ -4379,17 +4470,8 @@ static void LocalClick(int kind)
             UpdateTrayTip();
             Finish(true);
         } else {
-            Finish(false);
-            ChooseVideoAndApply();
+            PickLocalFromTab(true);
         }
-        break;
-    case LC_PICK_IMAGE:
-        Finish(false);
-        ChooseImageAndApply();
-        break;
-    case LC_PICK_VIDEO:
-        Finish(false);
-        ChooseVideoAndApply();
         break;
     default: break;
     }
@@ -4830,7 +4912,17 @@ void Click(float mx, float my)
         return;
     }
 
-    if (hover >= 0 && hover < LC_COUNT) LocalClick(hover);
+    if (hover >= 0 && hover < LC_COUNT) {
+        if (s_tab == 2 && (hover == LC_IMAGE || hover == LC_VIDEO)) {
+            const std::wstring thumbPath = (hover == LC_IMAGE) ? LocalImageThumbPath() : LocalVideoThumbPath();
+            if (!thumbPath.empty()) {
+                float bx = 0, by = 0, bw = 0, bh = 0;
+                ReplaceBtnRect(L, hover, bx, by, bw, bh);
+                if (InRect(mx, my, bx, by, bw, bh)) { PickLocalFromTab(hover == LC_VIDEO); return; }
+            }
+        }
+        LocalClick(hover);
+    }
 }
 
 void Wheel(int delta)
@@ -5274,12 +5366,11 @@ void Draw(Renderer& r, int W, int H)
         }
         TextAt(r, status, 13, L.cx + 296.0f, btnY + 7.0f, 0.62f);
     } else if (s_tab == 2) {
-        // 本地壁纸 / 图片 / 视频 / 自动壁纸
+        // 本地壁纸 / 图片 / 视频 / 自动壁纸（图片、视频卡片自带「选择本地文件」与缩略图）
         const bool imgOpen = g_imageScene && g_imageScene->IsOpen();
         const bool onlineCur = imgOpen && onlinephotos::IsOnlinePath(g_imageScene->File());
-        std::wstring imgPath;
-        if (imgOpen && !onlineCur) imgPath = g_imageScene->File();
-        else if (!g.cfg.image.empty()) imgPath = Utf8ToWide(g.cfg.image);
+        const std::wstring imgPath = LocalImageThumbPath();
+        const std::wstring vidPath = LocalVideoThumbPath();
 
         for (int i = 0; i < LC_COUNT; ++i) {
             if (i >= L.per) break;
@@ -5299,26 +5390,33 @@ void Draw(Renderer& r, int W, int H)
             }
             case LC_IMAGE:
                 srv = imgPath.empty() ? nullptr : FileTex(imgPath);
-                title = L"图片壁纸"; ph = L"图片";
+                title = L"图片壁纸"; ph = L"点击选择图片…";
                 cur = (g.sceneIndex == 3 && !onlineCur);
                 if (cur) badge = L"使用中";
-                else if (g.cfg.image.empty() && !imgOpen) badge = L"未选择";
+                else if (imgPath.empty()) badge = L"未选择";
                 break;
             case LC_VIDEO:
-                title = L"视频壁纸"; ph = L"视频";
+                srv = vidPath.empty() ? nullptr : VideoThumbTex(vidPath);
+                title = L"视频壁纸"; ph = L"点击选择视频…";
                 cur = (g.sceneIndex == 2);
                 if (cur) badge = L"使用中";
-                else if (g.cfg.video.empty()) badge = L"未选择";
-                break;
-            case LC_PICK_IMAGE:
-                title = L"选择本地图片…"; ph = L"+";
-                break;
-            case LC_PICK_VIDEO:
-                title = L"选择本地视频…"; ph = L"+";
+                else if (vidPath.empty()) badge = L"未选择";
                 break;
             default: break;
             }
             DrawCard(r, L, x, y, srv, title, ph, badge, hover == i, cur);
+            // 已选择本地文件时，悬停卡片左上角显示「更换」按钮（再次点击卡片本身仍是应用已有文件）
+            const bool hasSel = (i == LC_IMAGE && !imgPath.empty()) || (i == LC_VIDEO && !vidPath.empty());
+            if (hover == i && hasSel) {
+                float bx = 0, by = 0, bw = 0, bh = 0;
+                ReplaceBtnRect(L, i, bx, by, bw, bh);
+                const bool bHot = InRect(mx, my, bx, by, bw, bh);
+                r.DrawRoundRect(bx, by, bw, bh, bh * 0.5f,
+                                0.04f, 0.05f, 0.08f, bHot ? 0.92f : 0.74f,
+                                0.04f, 0.05f, 0.08f, bHot ? 0.92f : 0.74f,
+                                1.0f, 1, 1, 1, bHot ? 0.60f : 0.26f);
+                TextCenterAt(r, L"更换", 12, bx + bw * 0.5f, by + bh * 0.5f, 0.98f, true);
+            }
         }
     } else {
         DrawLogoTab(r, L, mx, my);
@@ -5334,7 +5432,7 @@ void Draw(Renderer& r, int W, int H)
         else
             TextAt(r, L"点击卡片设为壁纸 · 悬停卡片可点「▶ 预览」实时看动画 · 点右上角「—」最小化", 13, L.cx, hintY, 0.55f);
     } else if (s_tab == 2) {
-        TextAt(r, L"点击卡片直接切换 · 右上角可开关自动壁纸（每 30 秒换一张联网美图） · 选择本地文件会弹出系统文件选择框", 13, L.cx, hintY, 0.55f);
+        TextAt(r, L"点击卡片直接切换 · 图片/视频壁纸首次点击选择本地文件，悬停左上角可「更换」 · 右上角可开关自动壁纸", 13, L.cx, hintY, 0.55f);
     } else {
         TextAt(r, L"文字和图片可单独或同时使用，将组合显示在壁纸上 · 修改立即保存生效 · 全部留空则不显示 LOGO", 13, L.cx, hintY, 0.55f);
     }
