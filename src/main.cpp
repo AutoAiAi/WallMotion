@@ -397,6 +397,7 @@ static bool IsShellDesktopWindow(HWND h)
 // 之前那套「沉底再逐格往上顶」的循环其实每步都是原地不动，Win+D 把 Progman 顶到前面后就再也回不来。
 static bool SinkAboveDesktop()
 {
+    if (!g.cfg.featWallpaper) return false;   // 壁纸已关闭：窗口处于隐藏态，别把它重新显出来
     if (g.cfg.nativeDesk) {
         if (!FindTopByClass(L"Progman")) return false;
         PlaceAboveProgman();
@@ -537,6 +538,7 @@ static void NotifyResize(int w, int h)
 
 static void EnterOverlay()
 {
+    if (!g.cfg.featWallpaper) return;   // 壁纸已关闭：保持窗口隐藏，桌面由 Chrome 透明层上的整理界面接管
     if (g.embedded) {
         SetParent(g.hwnd, nullptr);
         g.embedded = false;
@@ -7078,10 +7080,16 @@ static bool CursorOverWallpaper(App& a)
 // Chrome 层（独立透明合成层）只在「桌面分层」模式才需要：那是唯一会在它上面画启动台整屏面板、
 // 并靠窗口区域接管栅栏标题/搜索框点击的模式。自绘覆盖层模式全部由壁纸窗口自己画、自己收消息，
 // Chrome 层必须隐藏（它是一张 1920x1080 的顶层窗口，显示着就会参与命中测试，把任务栏点击吃掉）。
+static bool TidyOnChromeOverlay()
+{
+    return !g.cfg.featWallpaper && g.cfg.featTidy && !g.icons.NativeDesktop() && chrome::Hwnd() != nullptr;
+}
+
 static void SyncChromeLayer()
 {
     if (!chrome::Hwnd()) return;
-    const bool want = (g.icons.NativeDesktop() && g.cfg.featTidy) || chrome::TestBadge() || wpgal::IsOpen();
+    const bool want = (g.icons.NativeDesktop() && g.cfg.featTidy) || TidyOnChromeOverlay() ||
+                      chrome::TestBadge() || wpgal::IsOpen();
     if (chrome::Visible() == want) return;
     chrome::SetVisible(want);
     if (want) MarkNotFullscreenApp(chrome::Hwnd());
@@ -7119,6 +7127,15 @@ static void UpdateChromeHotRects()
     }
     // 桌面整理已关闭（或壁纸已关闭）：不拦截任何桌面点击，全部交给 explorer 原生桌面
     if (!g.cfg.featTidy) { chrome::CommitHotRects(); InterlockedExchange(&g_rmbEatByFence, 0); return; }
+    // 关闭动态壁纸后的自绘桌面（RDI 覆盖模式）：系统壁纸透出，我们的图标/栅栏/Dock 全部画在
+    // Chrome 透明层上，因此整屏桌面区域都由 Chrome 层接管，点击再交给主循环按自绘桌面处理。
+    if (TidyOnChromeOverlay()) {
+        RECT full = { 0, 0, g.width, g.height };
+        chrome::SetHotRect(full, true);
+        chrome::CommitHotRects();
+        InterlockedExchange(&g_rmbEatByFence, 0);
+        return;
+    }
     if (g.cfg.nativeDesk && g.icons.Style() == 0) {
     // 图标隐藏期间框也不可见：别再把框标题/缩放角设成热区，否则恢复显示时会被误拦
     if (!g.icons.IconsHidden()) {
@@ -7206,11 +7223,26 @@ static void ChromeLayerDraw(Renderer& r, int w, int h)
     if (wpgal::IsOpen()) { wpgal::Draw(r, w, h); return; }
     // 只搬"整屏级"的元素：启动台是整屏面板，留在壁纸层会被真图标压穿
     if (!g.icons.LaunchpadOpen()) {
-        // 动态壁纸关闭时：桌面整理仍然独立可用，整理框/搜索框画在 Chrome 透明层上（透出系统桌面背景）
+        // 动态壁纸关闭时：桌面整理仍然独立可用，整理框/图标画在 Chrome 透明层上（透出系统桌面背景）
+        if (TidyOnChromeOverlay()) {
+            g.icons.Draw(r, w, h);
+            if (g.icons.SearchBoxOn()) g.icons.DrawSearchBox(r, w, h);
+            g.icons.RefreshRunningApps(r.Device());
+            g.icons.DrawDock(r, w, h);
+            return;
+        }
         if (!g.cfg.featWallpaper && g.cfg.featTidy && g.icons.NativeDesktop() && !g.icons.IconsHidden()) {
             g.icons.Draw(r, w, h);
             if (g.icons.SearchBoxOn()) g.icons.DrawSearchBox(r, w, h);
         }
+        return;
+    }
+    if (TidyOnChromeOverlay()) {
+        g.icons.Draw(r, w, h);
+        if (g.icons.SearchBoxOn()) g.icons.DrawSearchBox(r, w, h);
+        g.icons.RefreshRunningApps(r.Device());
+        g.icons.DrawDock(r, w, h);
+        g.icons.DrawLaunchpad(r, w, h);
         return;
     }
     // 真图标在这层下面，先用近乎不透明的暗底压住，再叠启动台面板
@@ -7281,7 +7313,9 @@ static void GuardRealDesktopIconList()
     HWND lv = FindDesktopListView();
     if (!lv) return;
     const bool overlay = !g.icons.NativeDesktop();   // 自绘覆盖层（Windows 自绘 / macOS 风格）
-    const bool wantHide = (overlay && g.icons.TidyOn()) || g.icons.IconsHidden();
+    const bool wantHide = (overlay && g.icons.TidyOn() &&
+                           (g.cfg.featWallpaper || chrome::Hwnd() != nullptr)) ||
+                          g.icons.IconsHidden();
     if (wantHide) {
         if (IsWindowVisible(lv)) {
             ShowWindow(lv, SW_HIDE);
@@ -7810,7 +7844,9 @@ static void FeatureWallpaperSet(bool on)
     } else {
         if (g_peek) TogglePeek(false);
         if (g.hwnd) ShowWindow(g.hwnd, SW_HIDE);
-        RestoreRealDesktopIconList();
+        // 自绘桌面覆盖模式：栅栏/图标会改画到 Chrome 透明层（系统壁纸透出），真实图标列表保持隐藏，
+        // 否则会同时露出 explorer 图标和我们的自绘图标两套。其它模式恢复 explorer 原生图标。
+        if (!TidyOnChromeOverlay()) RestoreRealDesktopIconList();
     }
     LogA(on ? "feature: wallpaper ON" : "feature: wallpaper OFF");
     WakeUi();
@@ -10952,8 +10988,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     }
     if (!g.cfg.featWallpaper) {
         if (g.hwnd) ShowWindow(g.hwnd, SW_HIDE);
-        RestoreRealDesktopIconList();
-        LogA("feature: wallpaper OFF at startup (native desktop)");
+        if (!TidyOnChromeOverlay()) RestoreRealDesktopIconList();
+        LogA(TidyOnChromeOverlay() ? "feature: wallpaper OFF at startup (tidy on chrome overlay)"
+                                   : "feature: wallpaper OFF at startup (native desktop)");
     }
     LogA("ready");
 
