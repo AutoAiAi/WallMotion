@@ -24,6 +24,8 @@ void SetFloating(bool on); // 弹窗打开时抬到普通窗口最前（不置�
 // 每帧由主循环喂进来（Dock 面板、菜单栏、搜索框胶囊、启动台），喂完必须调 CommitHotRects()：
 // 它把热区并集设成窗口区域（SetWindowRgn），区域外不参与命中测试 → 跨进程也能真正穿透。
 void SetHotRect(const RECT& r, bool on);
+// 热区里要挖掉的“洞”：这些矩形不归 Chrome 层接收（例如盖在桌面上的小组件/便签/网址导航窗口）
+void SetHotExcludeRect(const RECT& r);
 void ClearHotRects();
 void CommitHotRects();
 bool HitTest(int x, int y);

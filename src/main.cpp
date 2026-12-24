@@ -7316,6 +7316,27 @@ static void UpdateChromeHotRects()
     if (TidyOnChromeOverlay()) {
         RECT full = { 0, 0, g.width, g.height };
         chrome::SetHotRect(full, true);
+        // Chrome 是全屏透明层，会把上面的小组件/便签/网址导航的点击全部吃掉：
+        // 把这些可见的桌面层窗口从热区里挖掉，让鼠标/键盘正常落到它们自己的窗口上。
+        EnumWindows([](HWND h, LPARAM) -> BOOL {
+            if (!IsWindowVisible(h)) return TRUE;
+            wchar_t cls[64] = {};
+            if (!GetClassNameW(h, cls, 64)) return TRUE;
+            if (wcscmp(cls, L"WmDesktopWidget") && wcscmp(cls, L"WmDesktopNav") &&
+                wcscmp(cls, L"WmNoteEditHost"))
+                return TRUE;
+            DWORD pid = 0;
+            GetWindowThreadProcessId(h, &pid);
+            if (pid != GetCurrentProcessId()) return TRUE;
+            RECT r = {};
+            if (!GetWindowRect(h, &r)) return TRUE;
+            if (r.left < 0) r.left = 0;
+            if (r.top < 0) r.top = 0;
+            if (r.right > g.width) r.right = g.width;
+            if (r.bottom > g.height) r.bottom = g.height;
+            chrome::SetHotExcludeRect(r);
+            return TRUE;
+        }, 0);
         chrome::CommitHotRects();
         InterlockedExchange(&g_rmbEatByFence, 0);
         return;
@@ -11234,6 +11255,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
                 offPrev = nowOff;
                 if (odt > 0.25f) odt = 0.25f;
                 if (TidyOnChromeOverlay() && ChromeUnderDesktopShell()) PlaceDesktopLayerWindow(chrome::Hwnd());
+                PollKeys();                                       // 关闭壁纸分支也要刷新鼠标按键/键盘状态，否则无法点击选中/框选/移动图标
                 Frame(odt, false);                                // 只跑鼠标/整理框交互逻辑，不出壁纸帧
                 if (chrome::Visible()) chrome::Draw(g.renderer, g.width, g.height, g.time);
             } else {

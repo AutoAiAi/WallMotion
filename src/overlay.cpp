@@ -25,8 +25,12 @@ static bool      g_popup = false;     // 弹窗打开：放到普通窗口层最
 static int       g_w = 0, g_h = 0;
 static RECT      g_pend[96] = {};     // 本帧喂进来的热区（CommitHotRects 前）
 static int       g_pendN = 0;
+static RECT      g_pendExcl[32] = {}; // 本帧热区里要挖掉的洞（小组件/便签/网址导航窗口）
+static int       g_pendExclN = 0;
 static RECT      g_hot[96] = {};      // 已生效的热区（= 窗口区域）
 static int       g_hotN = 0;
+static RECT      g_hotExcl[32] = {};
+static int       g_hotExclN = 0;
 static bool      g_regionReady = false;   // 是否已经给窗口设过区域（没设过时系统按整个窗口矩形参与命中）
 static TextLayer g_label;
 
@@ -195,9 +199,16 @@ void SetHotRect(const RECT& r, bool on)
     if (g_pendN < 96) g_pend[g_pendN++] = r;
 }
 
+void SetHotExcludeRect(const RECT& r)
+{
+    if (r.right <= r.left || r.bottom <= r.top) return;
+    if (g_pendExclN < 32) g_pendExcl[g_pendExclN++] = r;
+}
+
 void ClearHotRects()
 {
     g_pendN = 0;
+    g_pendExclN = 0;
 }
 
 // 把本帧热区落成真正的点击范围：窗口区域 = 热区并集。
@@ -208,13 +219,17 @@ void ClearHotRects()
 void CommitHotRects()
 {
     // 第一次提交必须落一次区域（哪怕空热区）：没设过区域时系统把整张窗口当命中范围
-    bool same = g_regionReady && (g_pendN == g_hotN);
+    bool same = g_regionReady && (g_pendN == g_hotN) && (g_pendExclN == g_hotExclN);
     for (int i = 0; same && i < g_pendN; ++i)
         if (!EqualRect(&g_pend[i], &g_hot[i])) same = false;
+    for (int i = 0; same && i < g_pendExclN; ++i)
+        if (!EqualRect(&g_pendExcl[i], &g_hotExcl[i])) same = false;
     if (same) return;
     g_regionReady = true;
     g_hotN = g_pendN;
     for (int i = 0; i < g_hotN; ++i) g_hot[i] = g_pend[i];
+    g_hotExclN = g_pendExclN;
+    for (int i = 0; i < g_hotExclN; ++i) g_hotExcl[i] = g_pendExcl[i];
     if (!g_wnd) return;
     // 空并集 → 空区域（整个窗口不接收任何鼠标）；成功后系统接管 HRGN，不用 Delete
     HRGN total = CreateRectRgn(0, 0, 0, 0);
@@ -223,16 +238,27 @@ void CommitHotRects()
         CombineRgn(total, total, one, RGN_OR);
         DeleteObject(one);
     }
+    for (int i = 0; i < g_hotExclN; ++i) {
+        HRGN hole = CreateRectRgnIndirect(&g_hotExcl[i]);
+        CombineRgn(total, total, hole, RGN_DIFF);
+        DeleteObject(hole);
+    }
     SetWindowRgn(g_wnd, total, TRUE);
 }
 
 bool HitTest(int x, int y)
 {
+    bool inHot = false;
     for (int i = 0; i < g_hotN; ++i) {
         if (x >= g_hot[i].left && x < g_hot[i].right &&
-            y >= g_hot[i].top  && y < g_hot[i].bottom) return true;
+            y >= g_hot[i].top  && y < g_hot[i].bottom) { inHot = true; break; }
     }
-    return false;
+    if (!inHot) return false;
+    for (int i = 0; i < g_hotExclN; ++i) {
+        if (x >= g_hotExcl[i].left && x < g_hotExcl[i].right &&
+            y >= g_hotExcl[i].top  && y < g_hotExcl[i].bottom) return false;
+    }
+    return true;
 }
 
 void SetTestBadge(bool on) { g_test = on; g_topmost = on; }
