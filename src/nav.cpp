@@ -226,6 +226,27 @@ bool g_browserMax = false;   // 内嵌浏览器上次是否最大化（记住选
 bool g_hotPin = false;
 bool g_hotSideAdd = false;
 
+// 搜索框可切换的搜索引擎（点左上角圆形图标弹出列表）
+struct SearchEngine {
+    const wchar_t* name;
+    const wchar_t* glyph;
+    const wchar_t* home;
+    const wchar_t* query;
+    int r, g, b;
+};
+static const SearchEngine kSearchEngines[] = {
+    { L"百度", L"百",  L"https://www.baidu.com",      L"https://www.baidu.com/s?wd=",       41, 103, 255 },
+    { L"必应", L"必",  L"https://cn.bing.com",        L"https://cn.bing.com/search?q=",      0, 114, 196 },
+    { L"谷歌", L"G",   L"https://www.google.com",     L"https://www.google.com/search?q=",  66, 133, 244 },
+    { L"搜狗", L"搜",  L"https://www.sogou.com",      L"https://www.sogou.com/web?query=", 255, 102,   0 },
+    { L"360",  L"360", L"https://www.so.com",         L"https://www.so.com/s?q=",           28, 156,  88 },
+};
+static const int kSearchEngineCount = (int)(sizeof(kSearchEngines) / sizeof(kSearchEngines[0]));
+int g_engine = 0;              // 当前搜索引擎下标
+bool g_engineMenu = false;     // 下拉列表是否展开
+bool g_hotSearchIcon = false;  // 鼠标在搜索框左侧引擎按钮上
+int g_hotEngine = -1;          // 下拉列表内悬停项
+
 // 网站图标（favicon）：后台线程下载到 navicons 缓存目录，主线程解码缓存并重绘
 CRITICAL_SECTION g_icCs;
 bool g_icCsInit = false;
@@ -238,10 +259,10 @@ volatile LONG g_icStop = 0;
 const UINT kMsgIconDone = WM_APP + 7;
 
 // ---------------------------------------------------------------- 布局（桌面组件风格窗口：可拖动、可缩放、记住位置）
-const int kRailX = 12, kRailY = 16, kRailW = 124, kRailPadX = 10;
-const int kRowH = 38, kRowPitch = 42, kIconSide = 32;
-const int kGridX0 = 144, kTileW = 104, kTileH = 112, kIcon = 62;
-const int kSearchH = 44, kSearchY = 22;
+const int kRailX = 12, kRailY = 16, kRailW = 76, kRailPadX = 19;
+const int kRowH = 44, kRowPitch = 48, kIconSide = 38;
+const int kGridX0 = 176, kTileW = 104, kTileH = 112, kIcon = 62;
+const int kSearchH = 44, kSearchY = 42;
 const int kGrip = 18;
 const int kDefW = 800, kDefH = 520;
 
@@ -279,10 +300,15 @@ int SearchX() {
     return kGridX0 + (g_w - 18 - kGridX0 - SearchW()) / 2;
 }
 
+// 侧栏顶部 Logo 区域占位（Logo 方块 + 分隔线下面的间距）
+int SideTop() { return kRailY + 14 + kIconSide + 24; }
+
 float SidePitch() {
     int n = (int)g_cats.size();
     if (n < 1) n = 1;
-    float p = (float)(g_h - 32 - 16) / (float)n;
+    // 顶部留给 Logo，底部留给「+ 新建分类」
+    float avail = (float)(g_h - kRailY - SideTop() - 58);
+    float p = avail / (float)n;
     if (p > (float)kRowPitch) p = (float)kRowPitch;
     if (p < 30.0f) p = 30.0f;
     return p;
@@ -302,9 +328,11 @@ int GridRows() {
 
 int SideStart() {
     int n = (int)g_cats.size();
-    float avail = (float)(g_h - 32) - n * SidePitch();
-    int s = kRailY + (int)(avail / 2.0f);
-    if (s < kRailY + 6) s = kRailY + 6;
+    int top = SideTop();
+    int bottom = g_h - kRailY - 58;
+    float avail = (float)(bottom - top) - n * SidePitch();
+    int s = top + (int)(avail / 2.0f);
+    if (s < top) s = top;
     return s;
 }
 
@@ -314,20 +342,21 @@ bool SideAddRect(RECT& r) {
     int n = (int)g_cats.size();
     float pitch = SidePitch();
     float bottom = (float)SideStart() + n * pitch;
-    float cy = bottom + 19.0f;
-    if (cy + 16.0f > (float)(g_h - kRailY + 8)) return false;
-    r.left = kRailX + kRailPadX;
-    r.right = r.left + kIconSide;
-    r.top = (LONG)(cy - kIconSide / 2.0f);
-    r.bottom = r.top + kIconSide;
+    float cy = bottom + 24.0f;
+    if (cy + 18.0f > (float)(g_h - kRailY + 8)) return false;
+    r.left = kRailX + (kRailW - 34) / 2;
+    r.right = r.left + 34;
+    r.top = (LONG)(cy - 17.0f);
+    r.bottom = r.top + 34;
     return true;
 }
 
 int GridY0() {
     int rows = GridRows();
-    int avail = g_h - 74 - rows * kTileH;
-    int y = 74 + avail / 2;
-    if (y < 84) y = 84;
+    int top = kSearchY + kSearchH + 14;   // 搜索框下移后，站点网格跟着让出空间
+    int avail = g_h - top - 20 - rows * kTileH;
+    int y = top + avail / 2;
+    if (y < top + 8) y = top + 8;
     return y;
 }
 
@@ -338,9 +367,39 @@ int MinW() {
 }
 
 int MinH() {
-    int h = 76 + GridRows() * kTileH + 20;
-    if (h < 476) h = 476;   // 侧栏 10 项分类至少需要的高度
+    int h = kSearchY + kSearchH + 34 + GridRows() * kTileH;
+    if (h < 496) h = 496;   // 侧栏 10 项分类 + 顶部 Logo 至少需要的高度
     return h;
+}
+
+// 搜索引擎下拉列表：紧贴搜索框左下角
+int EngineMenuW() { return 156; }
+int EngineItemH() { return 38; }
+int EngineMenuX() { return SearchX(); }
+int EngineMenuY() { return kSearchY + kSearchH + 8; }
+int EngineMenuH() { return kSearchEngineCount * EngineItemH() + 12; }
+bool EnginePanelAt(int x, int y) {
+    return x >= EngineMenuX() && x < EngineMenuX() + EngineMenuW() &&
+           y >= EngineMenuY() && y < EngineMenuY() + EngineMenuH();
+}
+int EngineItemAt(int x, int y) {
+    if (!EnginePanelAt(x, y)) return -1;
+    int rel = y - (EngineMenuY() + 6);
+    if (rel < 0) return -1;
+    int i = rel / EngineItemH();
+    if (i < 0 || i >= kSearchEngineCount) return -1;
+    return i;
+}
+std::wstring EngineIniPath() { return g_cfgDir + L"\\nav_search.ini"; }
+void LoadSearchEngine() {
+    int e = GetPrivateProfileIntW(L"search", L"engine", 0, EngineIniPath().c_str());
+    if (e < 0 || e >= kSearchEngineCount) e = 0;
+    g_engine = e;
+}
+void SaveSearchEngine() {
+    wchar_t buf[16] = {};
+    swprintf_s(buf, L"%d", g_engine);
+    WritePrivateProfileStringW(L"search", L"engine", buf, EngineIniPath().c_str());
 }
 
 struct Hit {
@@ -350,6 +409,7 @@ struct Hit {
     bool close = false;
     bool pin = false;
     bool search = false;
+    bool searchIcon = false;
     bool grip = false;
 };
 
@@ -365,12 +425,16 @@ Hit HitTest(int x, int y) {
         if (dx * dx + dy * dy <= 20 * 20) { h.pin = true; return h; }
     }
     int sx = SearchX();
-    if (x >= sx && x < sx + SearchW() && y >= kSearchY && y < kSearchY + kSearchH) { h.search = true; return h; }
+    if (x >= sx && x < sx + SearchW() && y >= kSearchY && y < kSearchY + kSearchH) {
+        if (x < sx + 52) h.searchIcon = true;
+        else h.search = true;
+        return h;
+    }
     int ss = SideStart();
     float pitch = SidePitch();
     for (int i = 0; i < (int)g_cats.size(); ++i) {
         int top = ss + (int)(i * pitch);
-        if (x >= kRailX && x <= kRailX + kRailW && y >= top && y < top + kRowH) { h.side = i; return h; }
+        if (x >= kRailX && x <= kRailX + kRailW + 76 && y >= top && y < top + kRowH) { h.side = i; return h; }
     }
     {
         RECT ar;
@@ -667,52 +731,83 @@ void PaintNav(Graphics& g) {
     StrokeRound(g, 0.5f, 0.5f, (float)g_w - 1.0f, (float)g_h - 1.0f, rad, C(72, 48, 62, 96), 1.0f);
     StrokeRound(g, 1.5f, 1.5f, (float)g_w - 3.0f, (float)g_h - 3.0f, rad - 1.0f, C(160, 255, 255, 255), 1.0f);
 
-    // 2. 左侧分类栏：图标 + 右侧文字标签
+    // 2. 左侧分类栏：深色半透明圆角栏，白色图标 + 图标右侧白色文字（参考图样式）
     float railH = (float)(g_h - 32);
-    FillRound(g, (float)kRailX, (float)kRailY, (float)kRailW, railH, 20, C(50, 118, 142, 214));
-    StrokeRound(g, kRailX + 0.5f, kRailY + 0.5f, kRailW - 1.0f, railH - 1.0f, 20, C(84, 255, 255, 255));
+    FillRound(g, (float)kRailX, (float)kRailY, (float)kRailW, railH, 24, C(172, 34, 40, 52));
+    // 顶部柔光，让深色栏不死板
+    {
+        float bx0 = (float)kRailX, by0 = (float)kRailY;
+        LinearGradientBrush railSheen(PointF(bx0, by0), PointF(bx0 + kRailW, by0 + 180.0f),
+                                      C(42, 255, 255, 255), C(0, 255, 255, 255));
+        GraphicsPath rp;
+        RoundPath(rp, (float)kRailX, (float)kRailY, (float)kRailW, 200.0f, 24);
+        g.SetClip(&rp);
+        g.FillRectangle(&railSheen, bx0, by0, (float)kRailW, 200.0f);
+        g.ResetClip();
+    }
+    StrokeRound(g, kRailX + 0.5f, kRailY + 0.5f, kRailW - 1.0f, railH - 1.0f, 24, C(54, 255, 255, 255));
+    // 顶部 Logo（白色圆角方块 + 蓝色 “3A”）
+    {
+        const float lx = (float)(kRailX + kRailPadX) + 1.0f;
+        const float ly = (float)kRailY + 14.0f;
+        const float ls = (float)kIconSide;
+        DrawGlow(g, lx + ls * 0.5f, ly + ls * 0.5f, 30.0f, C(80, 70, 110, 255));
+        FillRoundGrad(g, lx, ly, ls, ls, 12, C(255, 255, 255, 255), C(228, 240, 255, 255));
+        StrokeRound(g, lx + 0.5f, ly + 0.5f, ls - 1.0f, ls - 1.0f, 12, C(160, 255, 255, 255));
+        TextIn(g, L"3A", RectF(lx, ly - 1.0f, ls, ls), 15.0f, C(255, 44, 104, 224),
+               FontStyleBold, 1, 1);
+        Pen dv(C(44, 255, 255, 255), 1.0f);
+        float dvy = ly + ls + 11.0f;
+        g.DrawLine(&dv, (float)(kRailX + 16), dvy, (float)(kRailX + kRailW - 16), dvy);
+    }
     int ss = SideStart();
     float pitch = SidePitch();
     for (int i = 0; i < (int)g_cats.size(); ++i) {
         int top = ss + (int)(i * pitch);
         bool act = (i == g_cat), hov = (i == g_hotSide);
-        float bx = kRailX + kRailPadX;
+        float bx = (float)(kRailX + kRailPadX);
         float by = top + (kRowH - kIconSide) / 2.0f;
-        if (act)
-            FillRound(g, kRailX + 4.0f, (float)top + 2.0f, kRailW - 8.0f, kRowH - 4.0f, 12, C(70, 255, 255, 255));
-        else if (hov)
-            FillRound(g, kRailX + 4.0f, (float)top + 2.0f, kRailW - 8.0f, kRowH - 4.0f, 12, C(38, 255, 255, 255));
+        // 图标底：默认很淡，悬停/选中为浅灰圆角方块（像参考图里的图标胶囊）
         if (act) {
-            DrawGlow(g, bx + kIconSide / 2.0f, by + kIconSide / 2.0f, 26, C(96, 116, 156, 255));
-            FillRoundGrad(g, bx, by, (float)kIconSide, (float)kIconSide, 10, C(255, 255, 255, 255), C(232, 240, 255, 255));
-            StrokeRound(g, bx + 0.5f, by + 0.5f, kIconSide - 1.0f, kIconSide - 1.0f, 10, C(150, 255, 255, 255));
+            DrawGlow(g, bx + kIconSide * 0.5f, by + kIconSide * 0.5f, 26, C(56, 200, 220, 255));
+            FillRoundGrad(g, bx, by, (float)kIconSide, (float)kIconSide, 12,
+                          C(84, 255, 255, 255), C(58, 228, 236, 246));
+            StrokeRound(g, bx + 0.5f, by + 0.5f, kIconSide - 1.0f, kIconSide - 1.0f, 12, C(90, 255, 255, 255));
         } else if (hov) {
-            FillRound(g, bx, by, (float)kIconSide, (float)kIconSide, 10, C(84, 255, 255, 255));
+            FillRound(g, bx, by, (float)kIconSide, (float)kIconSide, 12, C(66, 255, 255, 255));
         } else {
-            FillRound(g, bx, by, (float)kIconSide, (float)kIconSide, 10, C(50, 255, 255, 255));
+            FillRound(g, bx, by, (float)kIconSide, (float)kIconSide, 12, C(26, 255, 255, 255));
         }
-        Color ic = act ? C(255, 40, 96, 214) : (hov ? C(255, 58, 74, 106) : C(212, 72, 88, 116));
-        DrawCatIcon(g, g_cats[i].icon, bx + kIconSide / 2.0f, by + kIconSide / 2.0f, 19.0f, ic);
-        // 分类文字：图标右侧（选中加粗，过长自动省略）
-        const float tx = bx + kIconSide + 8.0f;
-        const float tw = (float)(kRailX + kRailW - 8) - tx;
+        Color ic = (act || hov) ? C(255, 255, 255, 255) : C(224, 240, 246, 252);
+        DrawCatIcon(g, g_cats[i].icon, bx + kIconSide * 0.5f, by + kIconSide * 0.5f, 22.5f, ic);
+        // 分类文字：深色框外面（框内只放图标），选中为蓝色加粗
+        const float tx = bx + kIconSide + 10.0f;
+        const float tw = 72.0f;
         if (tw > 8.0f) {
-            Color tc = act ? C(255, 28, 76, 168) : (hov ? C(255, 42, 58, 88) : C(218, 66, 82, 108));
-            TextIn(g, g_cats[i].name, RectF(tx, (float)top, tw, (float)kRowH), 12.5f, tc,
-                   act ? FontStyleBold : FontStyleRegular, 0, 1);
+            Color tc = act ? C(255, 34, 100, 214) : (hov ? C(255, 22, 34, 58) : C(250, 40, 54, 82));
+            FontStyle fs = act ? FontStyleBold : FontStyleRegular;
+            // 文字在图标框外：加一圈很淡的白色描边，透出深色桌面背景时也清晰
+            Color halo(190, 255, 255, 255);
+            TextIn(g, g_cats[i].name, RectF(tx - 1.0f, (float)top, tw, (float)kRowH), 15.0f, halo, fs, 0, 1);
+            TextIn(g, g_cats[i].name, RectF(tx + 1.0f, (float)top, tw, (float)kRowH), 15.0f, halo, fs, 0, 1);
+            TextIn(g, g_cats[i].name, RectF(tx, (float)top - 1.0f, tw, (float)kRowH), 15.0f, halo, fs, 0, 1);
+            TextIn(g, g_cats[i].name, RectF(tx, (float)top + 1.0f, tw, (float)kRowH), 15.0f, halo, fs, 0, 1);
+            TextIn(g, g_cats[i].name, RectF(tx, (float)top, tw, (float)kRowH), 15.0f, tc, fs, 0, 1);
         }
     }
-    // 侧栏底部「+ 新建分类」
+    // 侧栏底部「+ 新建分类」：圆形描边加号
     {
         RECT ar;
         if (SideAddRect(ar)) {
             float cx = (ar.left + ar.right) / 2.0f, cy = (ar.top + ar.bottom) / 2.0f;
-            if (g_hotSideAdd) FillRound(g, (float)ar.left, (float)ar.top, (float)kIconSide, (float)kIconSide, 10, C(84, 255, 255, 255));
-            Pen pp(g_hotSideAdd ? C(235, 56, 100, 190) : C(180, 90, 108, 138), 2.0f);
+            FillCircle(g, cx, cy, 17.0f, g_hotSideAdd ? C(80, 255, 255, 255) : C(24, 255, 255, 255));
+            Pen ring(g_hotSideAdd ? C(235, 255, 255, 255) : C(150, 232, 240, 248), 1.4f);
+            g.DrawEllipse(&ring, cx - 16.3f, cy - 16.3f, 32.6f, 32.6f);
+            Pen pp(g_hotSideAdd ? C(255, 255, 255, 255) : C(220, 240, 246, 252), 2.0f);
             pp.SetStartCap(LineCapRound);
             pp.SetEndCap(LineCapRound);
-            g.DrawLine(&pp, cx - 6.5f, cy, cx + 6.5f, cy);
-            g.DrawLine(&pp, cx, cy - 6.5f, cx, cy + 6.5f);
+            g.DrawLine(&pp, cx - 6.0f, cy, cx + 6.0f, cy);
+            g.DrawLine(&pp, cx, cy - 6.0f, cx, cy + 6.0f);
         }
     }
 
@@ -756,8 +851,20 @@ void PaintNav(Graphics& g) {
         FillRoundGrad(g, sx, sy, (float)sw, (float)kSearchH, kSearchH / 2.0f, C(255, 255, 255, 252), C(244, 247, 252, 252));
         StrokeRound(g, sx + 0.5f, sy + 0.5f, (float)sw - 1.0f, (float)kSearchH - 1.0f, kSearchH / 2.0f,
                     g_hotSearch ? C(255, 110, 150, 226) : C(150, 150, 172, 200), 1.2f);
-        FillCircleGrad(g, sx + 28, sy + kSearchH / 2.0f, 14, C(255, 84, 140, 255), C(255, 30, 86, 224));
-        TextIn(g, L"百", RectF(sx + 14, sy + kSearchH / 2.0f - 11.0f, 28, 22), 13.0f, C(255, 255, 255, 255), FontStyleBold, 1, 1);
+        const SearchEngine& eng = kSearchEngines[g_engine];
+        FillCircleGrad(g, sx + 28, sy + kSearchH / 2.0f, 14,
+                       C(255, eng.r + 30, eng.g + 30, eng.b + 20), C(255, eng.r, eng.g, eng.b));
+        const float gpx = (wcslen(eng.glyph) >= 3) ? 9.0f : 13.0f;
+        TextIn(g, eng.glyph, RectF(sx + 14, sy + kSearchH / 2.0f - 11.0f, 28, 22), gpx,
+               C(255, 255, 255, 255), FontStyleBold, 1, 1);
+        // 小三角提示可切换搜索引擎
+        {
+            Pen cp(C(g_hotSearchIcon || g_engineMenu ? 255 : 175, 90, 104, 128), 1.6f);
+            cp.SetStartCap(LineCapRound);
+            cp.SetEndCap(LineCapRound);
+            g.DrawLine(&cp, sx + 43.0f, sy + kSearchH / 2.0f - 2.0f, sx + 46.5f, sy + kSearchH / 2.0f + 1.8f);
+            g.DrawLine(&cp, sx + 50.0f, sy + kSearchH / 2.0f - 2.0f, sx + 46.5f, sy + kSearchH / 2.0f + 1.8f);
+        }
     }
 
     // 5. 站点网格
@@ -828,6 +935,35 @@ void PaintNav(Graphics& g) {
                 TextIn(g, L"添加", RectF((float)tx, (float)ty + 74, (float)kTileW, 22), 13.5f,
                        hov ? C(255, 30, 84, 198) : C(255, 76, 90, 122), FontStyleRegular, 1, 0);
             }
+        }
+    }
+
+    // 5.5 搜索引擎下拉列表（点搜索框左侧圆形图标展开）
+    if (g_engineMenu) {
+        const float mx0 = (float)EngineMenuX(), my0 = (float)EngineMenuY();
+        const float mw = (float)EngineMenuW(), mh = (float)EngineMenuH();
+        // 阴影 + 白底圆角卡片
+        FillRound(g, mx0, my0 + 4.0f, mw, mh, 16, C(46, 20, 34, 60));
+        FillRoundGrad(g, mx0, my0, mw, mh, 16, C(252, 255, 255, 255), C(248, 246, 251, 255));
+        StrokeRound(g, mx0 + 0.5f, my0 + 0.5f, mw - 1.0f, mh - 1.0f, 16, C(190, 160, 172, 210), 1.0f);
+        for (int i = 0; i < kSearchEngineCount; ++i) {
+            const SearchEngine& e = kSearchEngines[i];
+            float iy = my0 + 6.0f + i * (float)EngineItemH();
+            const bool cur = (i == g_engine), hov = (i == g_hotEngine);
+            if (cur || hov)
+                FillRound(g, mx0 + 6.0f, iy + 2.0f, mw - 12.0f, (float)EngineItemH() - 4.0f, 11,
+                          cur ? C(58, 86, 156, 244) : C(40, 90, 104, 132));
+            float cy = iy + EngineItemH() * 0.5f;
+            FillCircleGrad(g, mx0 + 27.0f, cy, 12.0f,
+                           C(255, e.r + 34, e.g + 34, e.b + 24), C(255, e.r, e.g, e.b));
+            const float gpx = wcslen(e.glyph) >= 3 ? 8.0f : 11.0f;
+            TextIn(g, e.glyph, RectF(mx0 + 15.0f, cy - 10.0f, 24.0f, 20.0f), gpx,
+                   C(255, 255, 255, 255), FontStyleBold, 1, 1);
+            TextIn(g, e.name, RectF(mx0 + 48.0f, iy, 70.0f, (float)EngineItemH()), 14.0f,
+                   cur ? C(255, 36, 96, 214) : C(240, 40, 54, 82), cur ? FontStyleBold : FontStyleRegular, 0, 1);
+            if (cur)
+                TextIn(g, L"✓", RectF(mx0 + mw - 36.0f, iy, 24.0f, (float)EngineItemH()), 13.0f,
+                       C(255, 36, 96, 214), FontStyleBold, 1, 1);
         }
     }
 
@@ -1181,7 +1317,8 @@ void DoSearch() {
     wchar_t buf[512] = {0};
     if (g_search) GetWindowTextW(g_search, buf, 512);
     std::wstring q = Trim(buf);
-    std::wstring url = q.empty() ? L"https://www.baidu.com" : (L"https://www.baidu.com/s?wd=" + UrlEncodeUtf8(q));
+    const SearchEngine& eng = kSearchEngines[g_engine];
+    std::wstring url = q.empty() ? std::wstring(eng.home) : (std::wstring(eng.query) + UrlEncodeUtf8(q));
     if (g_search) SetWindowTextW(g_search, L"");
     OpenUrlOrEmbedded(url);
 }
@@ -1542,7 +1679,8 @@ LRESULT CALLBACK SearchProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (msg == WM_PAINT) {
         LRESULT r = CallWindowProcW(g_searchOldProc, h, msg, wp, lp);
-        DrawCueEdit(h, L"输入搜索内容，回车搜索");
+        // 聚焦时只显示光标，不再叠画占位文字（否则会在窄条里被压扁）
+        if (GetFocus() != h) DrawCueEdit(h, L"输入搜索内容，回车搜索");
         return r;
     }
     if (msg == WM_CHAR && (wp == L'\r' || wp == L'\n')) return 0;
@@ -1590,17 +1728,19 @@ void LayoutSearch() {
 
 // ---------------------------------------------------------------- 主窗口
 void UpdateHover(int x, int y) {
-    Hit h = HitTest(x, y);
+    Hit h = (g_engineMenu && EnginePanelAt(x, y)) ? Hit{} : HitTest(x, y);
+    int ei = g_engineMenu ? EngineItemAt(x, y) : -1;
     bool changed = (h.side != g_hotSide) || (h.tile != g_hotTile) || (h.close != g_hotClose) || (h.pin != g_hotPin) ||
-                   (h.search != g_hotSearch) || (h.grip != g_hotGrip) || (h.sideAdd != g_hotSideAdd);
-    g_hotSide = h.side; g_hotTile = h.tile; g_hotClose = h.close; g_hotPin = h.pin; g_hotSearch = h.search; g_hotGrip = h.grip;
-    g_hotSideAdd = h.sideAdd;
+                   (h.search != g_hotSearch) || (h.searchIcon != g_hotSearchIcon) || (h.grip != g_hotGrip) ||
+                   (h.sideAdd != g_hotSideAdd) || (ei != g_hotEngine);
+    g_hotSide = h.side; g_hotTile = h.tile; g_hotClose = h.close; g_hotPin = h.pin; g_hotSearch = h.search;
+    g_hotSearchIcon = h.searchIcon; g_hotGrip = h.grip; g_hotSideAdd = h.sideAdd; g_hotEngine = ei;
     if (changed) RefreshNav();
 }
 
 void ClearHover() {
-    if (g_hotSide != -1 || g_hotTile != -1 || g_hotClose || g_hotPin || g_hotSearch || g_hotGrip || g_hotSideAdd) {
-        g_hotSide = g_hotTile = -1; g_hotClose = g_hotPin = g_hotSearch = g_hotGrip = g_hotSideAdd = false;
+    if (g_hotSide != -1 || g_hotTile != -1 || g_hotClose || g_hotPin || g_hotSearch || g_hotSearchIcon || g_hotGrip || g_hotSideAdd || g_hotEngine != -1) {
+        g_hotSide = g_hotTile = g_hotEngine = -1; g_hotClose = g_hotPin = g_hotSearch = g_hotSearchIcon = g_hotGrip = g_hotSideAdd = false;
         RefreshNav();
     }
 }
@@ -1686,9 +1826,30 @@ void ResetSizeAndCenter() {
 }
 
 void HandleClick(int x, int y) {
+    if (g_engineMenu) {
+        int item = EngineItemAt(x, y);
+        if (item >= 0) {
+            g_engine = item;
+            SaveSearchEngine();
+            g_engineMenu = false;
+            g_hotEngine = -1;
+            RefreshNav();
+            if (g_search) { InvalidateRect(g_search, nullptr, TRUE); UpdateWindow(g_search); }
+            return;
+        }
+        if (EnginePanelAt(x, y)) return;   // 点下拉面板空白处：不关闭也不穿透
+        g_engineMenu = false;              // 点别处：收起列表，再继续处理这次点击
+        RefreshNav();
+    }
     Hit h = HitTest(x, y);
     if (h.close) { Close(); return; }
     if (h.pin) { TogglePin(); return; }
+    if (h.searchIcon) {
+        g_engineMenu = !g_engineMenu;
+        g_hotEngine = -1;
+        RefreshNav();
+        return;
+    }
     if (h.search) { if (g_search) SetFocus(g_search); return; }
     if (h.sideAdd) { OpenCatDialog(-1); return; }
     if (h.side >= 0) {
@@ -1952,6 +2113,7 @@ void Init(HINSTANCE inst, const std::wstring& cfgDir) {
     g_inst = inst;
     g_cfgDir = cfgDir;
     g_iniPath = cfgDir + L"\\nav.ini";
+    LoadSearchEngine();
     GdiplusStartupInput si;
     if (GdiplusStartup(&g_gdiToken, &si, nullptr) == Ok) g_gdiReady = true;
     g_editFont = CreateFontW(-18, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0,
@@ -2034,7 +2196,8 @@ void Open() {
         if (g_search) SetFocus(g_search);
     }
     g_tracking = false;
-    g_hotSide = g_hotTile = -1; g_hotClose = g_hotSearch = g_hotPin = g_hotGrip = false;
+    g_hotSide = g_hotTile = -1; g_hotClose = g_hotSearch = g_hotSearchIcon = g_hotPin = g_hotGrip = false;
+    g_engineMenu = false; g_hotEngine = -1;
     g_dragging = g_resizing = false;
 }
 
