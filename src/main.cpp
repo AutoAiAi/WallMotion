@@ -2538,16 +2538,20 @@ static DWORD WINAPI MenuThreadProc(LPVOID param)
         g_menuHostHwnd = host;
         SetTimer(host, 1, 40, nullptr);
         InterlockedExchange(&g_trayMenuOpen, 1);
-        const UINT flags = TPM_RIGHTBUTTON | (upward ? TPM_BOTTOMALIGN : TPM_TOPALIGN);
-        TrackPopupMenu(menu, flags, pt.x, pt.y, 0, host, nullptr);
+        const UINT flags = TPM_RETURNCMD | TPM_RIGHTBUTTON | (upward ? TPM_BOTTOMALIGN : TPM_TOPALIGN);
+        cmd = (int)TrackPopupMenu(menu, flags, pt.x, pt.y, 0, host, nullptr);
         InterlockedExchange(&g_trayMenuOpen, 0);
         KillTimer(host, 1);
         PostMessageW(host, WM_NULL, 0, 0);
         g_menuHostHwnd = nullptr;
         g_menuRectSrc = nullptr;
-        cmd = g_pendingTrayCmd;
-        g_pendingTrayCmd = 0;
-        DestroyMenu(menu);
+        if (cmd <= 0) { cmd = g_pendingTrayCmd; g_pendingTrayCmd = 0; }
+        // 功能开关行文字区点击：映射为原功能入口（子菜单项由 TrackPopupMenu 直接返回其命令 ID）
+        if (cmd > 0 && job->kind == 0) {
+            if (cmd == IDM_FEAT_WALLPAPER)      cmd = IDM_WP_GALLERY;
+            else if (cmd == IDM_FEAT_TRANSFER)  cmd = IDM_TRANSFER;
+            else if (cmd == IDM_FEAT_NAV)       cmd = IDM_NAV;
+        }
         DestroyMenu(menu);
         DestroyWindow(host);
     }
