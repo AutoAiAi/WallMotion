@@ -1,10 +1,12 @@
 // navbrowser.cpp —— 网址导航内嵌浏览器：用系统自带 Edge WebView2 在面板内直接打开网页
-// 顶部工具栏：返回导航 / 后退 / 前进 / 刷新 / 地址 / 最小化 / 最大化·还原
+// 顶部工具栏：返回导航 / 后退 / 前进 / 刷新 / 下载 / 默认浏览器打开 / 地址 / 最小化 / 最大化·还原
 #include <windows.h>
 #include <windowsx.h>
 #include <objbase.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <string>
+#include <vector>
 #include "WebView2.h"
 #include "navbrowser.h"
 
@@ -21,10 +23,12 @@ bool g_maximized = false;
 RECT g_normalRect = {0, 0, 0, 0};   // 未最大化时的窗口矩形（跟随网址导航面板）
 std::wstring g_url;
 std::wstring g_display;
-int g_hot = 0;               // 0无 1后退 2前进 3刷新 4返回导航 5最小化 6最大化/还原
+std::vector<std::wstring> g_downloads;   // 已完成的下载文件（最新在后）
+int g_hot = 0;               // 0无 1后退 2前进 3刷新 4返回导航 5最小化 6最大化/还原 8下载 9默认浏览器打开
 bool g_tracking = false;
 HFONT g_uiFont = nullptr;
 HFONT g_iconFont = nullptr;
+HFONT g_badgeFont = nullptr;
 HMODULE g_loader = nullptr;
 void (*g_maxCb)(bool) = nullptr;   // 最大化状态变化回调（交给网址导航写配置）
 
@@ -34,6 +38,7 @@ const int kBar = 46;
 void EnsureFonts() {
     if (!g_uiFont) g_uiFont = CreateFontW(-14, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft YaHei UI");
     if (!g_iconFont) g_iconFont = CreateFontW(-15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe MDL2 Assets");
+    if (!g_badgeFont) g_badgeFont = CreateFontW(-11, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
 }
 
 // 把宿主窗口放到 owner 的正上方（仍在最底层，不盖住普通窗口）/ 未固定时置顶
@@ -173,6 +178,125 @@ struct NewWindowHandler : ICoreWebView2NewWindowRequestedEventHandler {
     }
 };
 
+void AddDownloadPath(const std::wstring& path) {
+    if (path.empty()) return;
+    for (const auto& p : g_downloads) {
+        if (_wcsicmp(p.c_str(), path.c_str()) == 0) return;
+    }
+    g_downloads.push_back(path);
+    if (g_h) {
+        RECT r = {0, 0, 4096, kBar};
+        InvalidateRect(g_h, &r, FALSE);
+    }
+}
+
+// 下载开始：保留 WebView2 默认保存到系统“下载”目录，接管默认界面并监听完成状态
+struct DownloadStartingHandler : ICoreWebView2DownloadStartingEventHandler {
+    LONG ref = 1;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (riid == IID_IUnknown || riid == IID_ICoreWebView2DownloadStartingEventHandler) { *ppv = this; AddRef(); return S_OK; }
+        *ppv = nullptr; return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&ref); }
+    ULONG STDMETHODCALLTYPE Release() override { LONG r = InterlockedDecrement(&ref); if (!r) delete this; return (ULONG)r; }
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2* sender, ICoreWebView2DownloadStartingEventArgs* args) override;
+};
+
+struct DownloadStateHandler : ICoreWebView2StateChangedEventHandler {
+    LONG ref = 1;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (riid == IID_IUnknown || riid == IID_ICoreWebView2StateChangedEventHandler) { *ppv = this; AddRef(); return S_OK; }
+        *ppv = nullptr; return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&ref); }
+    ULONG STDMETHODCALLTYPE Release() override { LONG r = InterlockedDecrement(&ref); if (!r) delete this; return (ULONG)r; }
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2DownloadOperation* op, IUnknown*) override {
+        if (!op) return S_OK;
+        COREWEBVIEW2_DOWNLOAD_STATE st = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+        if (SUCCEEDED(op->get_State(&st)) && st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED) {
+            LPWSTR path = nullptr;
+            if (SUCCEEDED(op->get_ResultFilePath(&path)) && path) {
+                AddDownloadPath(path);
+                CoTaskMemFree(path);
+            }
+        }
+        return S_OK;
+    }
+};
+
+HRESULT STDMETHODCALLTYPE DownloadStartingHandler::Invoke(ICoreWebView2*, ICoreWebView2DownloadStartingEventArgs* args) {
+    if (!args) return S_OK;
+    ICoreWebView2DownloadOperation* op = nullptr;
+    if (SUCCEEDED(args->get_DownloadOperation(&op)) && op) {
+        EventRegistrationToken tok = {};
+        auto* sh = new DownloadStateHandler();
+        op->add_StateChanged(sh, &tok);
+        sh->Release();
+        op->Release();
+    }
+    args->put_Handled(TRUE);
+    return S_OK;
+}
+
+void OpenDownloadsFolder() {
+    wchar_t user[MAX_PATH] = {};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_PROFILE, nullptr, 0, user))) {
+        std::wstring dl = std::wstring(user) + L"\\Downloads";
+        ShellExecuteW(nullptr, L"open", dl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+}
+
+void OpenDownloadsFolderOrFile() {
+    if (!g_downloads.empty()) {
+        std::wstring last = g_downloads.back();
+        std::wstring arg = L"/select,\"" + last + L"\"";
+        if ((intptr_t)ShellExecuteW(nullptr, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL) > 32) return;
+    }
+    OpenDownloadsFolder();
+}
+
+void ShowDownloadsMenu() {
+    if (g_downloads.empty()) { OpenDownloadsFolder(); return; }
+    HMENU menu = CreatePopupMenu();
+    if (!menu) { OpenDownloadsFolderOrFile(); return; }
+    const int kMaxItems = 12;
+    int shown = 0;
+    for (int i = (int)g_downloads.size() - 1; i >= 0 && shown < kMaxItems; --i, ++shown) {
+        std::wstring p = g_downloads[i];
+        size_t slash = p.find_last_of(L"\\/");
+        std::wstring name = (slash == std::wstring::npos) ? p : p.substr(slash + 1);
+        if (name.size() > 48) name = name.substr(0, 45) + L"...";
+        AppendMenuW(menu, MF_STRING, (UINT_PTR)(shown + 1), name.c_str());
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, 1000, L"打开下载文件夹");
+    POINT pt;
+    GetCursorPos(&pt);
+    if (g_h) SetForegroundWindow(g_h);
+    int cmd = (int)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y + 4, 0, g_h, nullptr);
+    DestroyMenu(menu);
+    if (cmd == 1000) {
+        OpenDownloadsFolder();
+    } else if (cmd > 0) {
+        int idx = (int)g_downloads.size() - cmd;
+        if (idx >= 0 && idx < (int)g_downloads.size()) {
+            ShellExecuteW(nullptr, L"open", g_downloads[idx].c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+    }
+}
+
+void OpenInDefaultBrowser() {
+    std::wstring url = g_url;
+    if (g_web) {
+        LPWSTR s = nullptr;
+        if (SUCCEEDED(g_web->get_Source(&s)) && s) {
+            url = s;
+            CoTaskMemFree(s);
+        }
+    }
+    if (!url.empty()) ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
 HRESULT STDMETHODCALLTYPE CtrlHandler::Invoke(HRESULT hr, ICoreWebView2Controller* controller) {
     if (FAILED(hr) || !controller) { FailOpen(); return S_OK; }
     controller->AddRef();
@@ -196,6 +320,13 @@ HRESULT STDMETHODCALLTYPE CtrlHandler::Invoke(HRESULT hr, ICoreWebView2Controlle
         auto* h3 = new NewWindowHandler();
         g_web->add_NewWindowRequested(h3, &tok);
         h3->Release();
+        ICoreWebView2_4* web4 = nullptr;
+        if (SUCCEEDED(g_web->QueryInterface(IID_ICoreWebView2_4, (void**)&web4)) && web4) {
+            auto* h4 = new DownloadStartingHandler();
+            web4->add_DownloadStarting(h4, &tok);
+            h4->Release();
+            web4->Release();
+        }
     }
     RECT rc = {};
     if (g_h) GetClientRect(g_h, &rc);
@@ -217,6 +348,31 @@ HRESULT STDMETHODCALLTYPE EnvHandler::Invoke(HRESULT hr, ICoreWebView2Environmen
 }
 
 // ---------------------------------------------------------------- 工具栏绘制
+// 计算工具栏里“下载 / 默认浏览器打开”按钮与地址区的位置（窄窗口用紧凑图标）
+struct BarLayout {
+    bool compact = false;
+    RECT dl = {};
+    RECT ext = {};
+    int addrL = 0;
+    int addrR = 0;
+};
+
+BarLayout GetBarLayout(int w) {
+    BarLayout L;
+    L.compact = (w < 720);
+    if (L.compact) {
+        L.dl = {244, 8, 276, 38};
+        L.ext = {280, 8, 312, 38};
+        L.addrL = 320;
+    } else {
+        L.dl = {244, 8, 316, 38};
+        L.ext = {322, 8, 454, 38};
+        L.addrL = 464;
+    }
+    L.addrR = w - 134;
+    return L;
+}
+
 void DrawToolbar(HDC dc, int w) {
     EnsureFonts();
     RECT area = {0, 0, w, kBar};
@@ -263,9 +419,74 @@ void DrawToolbar(HDC dc, int w) {
         SelectObject(dc, oi);
     }
 
+    BarLayout L = GetBarLayout(w);
+    auto DrawPillBg = [&](const RECT& r, int hot) {
+        bool on = (g_hot == hot);
+        HBRUSH b = CreateSolidBrush(on ? RGB(232, 238, 249) : RGB(240, 243, 249));
+        HPEN p = CreatePen(PS_SOLID, 1, on ? RGB(120, 150, 226) : RGB(214, 221, 234));
+        HGDIOBJ obb = SelectObject(dc, b), opp = SelectObject(dc, p);
+        RoundRect(dc, r.left, r.top, r.right, r.bottom, 12, 12);
+        SelectObject(dc, obb); SelectObject(dc, opp);
+        DeleteObject(b); DeleteObject(p);
+    };
+
+    // 下载按钮（显示已下载数量，点击列出下载文件）
+    DrawPillBg(L.dl, 8);
+    {
+        RECT ri = {L.dl.left + 6, 8, L.dl.left + 28, 38};
+        if (L.compact) ri = L.dl;
+        SetTextColor(dc, g_hot == 8 ? RGB(44, 86, 190) : RGB(74, 88, 114));
+        HGDIOBJ oi = SelectObject(dc, g_iconFont);
+        DrawTextW(dc, L"\xE896", -1, &ri, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(dc, oi);
+        if (!L.compact) {
+            RECT rtxt = {L.dl.left + 28, 8, L.dl.right - 4, 38};
+            SetTextColor(dc, g_hot == 8 ? RGB(44, 86, 190) : RGB(66, 80, 106));
+            HGDIOBJ ou = SelectObject(dc, g_uiFont);
+            DrawTextW(dc, L"下载", -1, &rtxt, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            SelectObject(dc, ou);
+        }
+        if (!g_downloads.empty()) {
+            int n = (int)g_downloads.size();
+            wchar_t num[16] = {};
+            if (n > 99) wcscpy_s(num, L"99+");
+            else swprintf_s(num, L"%d", n);
+            int cx = L.dl.right - 8, cy = L.dl.top + 7, rr = 7;
+            HBRUSH bd = CreateSolidBrush(RGB(48, 122, 248));
+            HPEN pn = CreatePen(PS_SOLID, 1, RGB(48, 122, 248));
+            HGDIOBJ ob2 = SelectObject(dc, bd), op2 = SelectObject(dc, pn);
+            Ellipse(dc, cx - rr, cy - rr, cx + rr + 1, cy + rr + 1);
+            SelectObject(dc, ob2); SelectObject(dc, op2);
+            DeleteObject(bd); DeleteObject(pn);
+            RECT rn = {cx - rr, cy - rr, cx + rr + 1, cy + rr + 1};
+            SetTextColor(dc, RGB(255, 255, 255));
+            HGDIOBJ on = SelectObject(dc, g_badgeFont);
+            DrawTextW(dc, num, -1, &rn, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            SelectObject(dc, on);
+        }
+    }
+
+    // 用默认浏览器打开按钮
+    DrawPillBg(L.ext, 9);
+    {
+        RECT ri = {L.ext.left + 6, 8, L.ext.left + 26, 38};
+        if (L.compact) ri = L.ext;
+        SetTextColor(dc, g_hot == 9 ? RGB(44, 86, 190) : RGB(74, 88, 114));
+        HGDIOBJ oi = SelectObject(dc, g_iconFont);
+        DrawTextW(dc, L"\xE8A7", -1, &ri, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(dc, oi);
+        if (!L.compact) {
+            RECT rtxt = {L.ext.left + 25, 8, L.ext.right - 4, 38};
+            SetTextColor(dc, g_hot == 9 ? RGB(44, 86, 190) : RGB(66, 80, 106));
+            HGDIOBJ ou = SelectObject(dc, g_uiFont);
+            DrawTextW(dc, L"默认浏览器打开", -1, &rtxt, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            SelectObject(dc, ou);
+        }
+    }
+
     // 地址/标题文本
-    if (w > 420) {
-        RECT ta = {250, 8, w - 136, 38};
+    if (L.addrR - L.addrL > 30) {
+        RECT ta = {L.addrL, 8, L.addrR, 38};
         SetTextColor(dc, RGB(110, 122, 146));
         HGDIOBJ ou = SelectObject(dc, g_uiFont);
         DrawTextW(dc, g_display.c_str(), -1, &ta, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -299,6 +520,9 @@ int BtnAt(int x, int y, int w) {
     if (x >= 136 && x < 168) return 1;
     if (x >= 172 && x < 204) return 2;
     if (x >= 208 && x < 240) return 3;
+    BarLayout L = GetBarLayout(w);
+    if (x >= L.dl.left && x < L.dl.right && y >= 8 && y < 38) return 8;
+    if (x >= L.ext.left && x < L.ext.right && y >= 8 && y < 38) return 9;
     if (x >= w - 126 && x < w - 94) return 5;
     if (x >= w - 86 && x < w - 54) return 6;
     if (x >= w - 46 && x < w - 14) return 7;
@@ -377,6 +601,10 @@ LRESULT CALLBACK BrowserWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_web) g_web->GoForward();
         } else if (btn == 3) {
             if (g_web) g_web->Reload();
+        } else if (btn == 8) {
+            ShowDownloadsMenu();
+        } else if (btn == 9) {
+            OpenInDefaultBrowser();
         } else if (btn == 5) {
             // 最小化：最大化时先还原为面板大小；否则收起网页回到网址导航
             if (g_maximized) {
@@ -534,6 +762,8 @@ void Shutdown() {
     g_owner = nullptr;
     if (g_uiFont) { DeleteObject(g_uiFont); g_uiFont = nullptr; }
     if (g_iconFont) { DeleteObject(g_iconFont); g_iconFont = nullptr; }
+    if (g_badgeFont) { DeleteObject(g_badgeFont); g_badgeFont = nullptr; }
+    g_downloads.clear();
     if (g_loader) { FreeLibrary(g_loader); g_loader = nullptr; }
 }
 
