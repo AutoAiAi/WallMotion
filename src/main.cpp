@@ -621,7 +621,8 @@ enum {
     IDM_NAV = 1055, IDM_WIDGET_SHOT = 1056, IDM_WP_SPACE = 1057, IDM_WP_WOLF = 1058,
     IDM_RECORDER = 1060,
     IDM_FEAT_WALLPAPER = 1070, IDM_FEAT_TRANSFER = 1071, IDM_FEAT_TIDY = 1072,
-    IDM_FEAT_PET = 1073, IDM_FEAT_WIDGETS = 1074, IDM_FEAT_NAV = 1075
+    IDM_FEAT_PET = 1073, IDM_FEAT_WIDGETS = 1074, IDM_FEAT_NAV = 1075,
+    IDM_TIDY_PANEL = 1080, IDM_PET_PANEL = 1081, IDM_WIDGETS_PANEL = 1082, IDM_PAUSE_PANEL = 1083
 };
 
 static HICON CreateFishIcon(int S)
@@ -1993,7 +1994,7 @@ static void OfferKantuDownload(HWND owner, const std::wstring& path)
 static void ChooseVideoAndApply();
 static void ChooseImageAndApply();
 static std::wstring ImageDisplayName();
-namespace wpgal { void Open(); }
+namespace wpgal { void Open(); void OpenFeature(int page); }
 
 // ---------------------------------------------------------------- 弹出菜单（独立线程，不阻塞主循环）
 // TrackPopupMenu 是模态的：以前直接在主循环里弹菜单，菜单开着期间壁纸动画、图标拖拽、搜索热键全部停住，
@@ -2054,9 +2055,9 @@ struct FeatRowDef { int id; const wchar_t* label; bool hasSub; };
 static const FeatRowDef kFeatRows[] = {
     { IDM_FEAT_WALLPAPER, L"动态壁纸",  false },
     { IDM_FEAT_TRANSFER,  L"文件互传…", false },
-    { IDM_FEAT_TIDY,      L"桌面整理",  true  },
-    { IDM_FEAT_PET,       L"桌面宠物",  true  },
-    { IDM_FEAT_WIDGETS,   L"小组件",    true  },
+    { IDM_FEAT_TIDY,      L"桌面整理",  false },
+    { IDM_FEAT_PET,       L"桌面宠物",  false },
+    { IDM_FEAT_WIDGETS,   L"小组件",    false },
     { IDM_FEAT_NAV,       L"网址导航",  false },
 };
 static const FeatRowDef* FindFeatRow(UINT id)
@@ -2165,26 +2166,20 @@ static HMENU BuildTrayMenu()
     HMENU m = CreatePopupMenu();
 
     // 六个功能开关直接嵌在各自功能行左侧（自绘胶囊开关）：
-    //  • 已开启且带二级分类的行 = 真正的原生弹出子菜单（鼠标悬停自动展开二级分类）
+    //  • 点击文字区统一打开桌面弹窗（动态壁纸 / 桌面整理 / 桌面宠物 / 小组件 / 文件互传 / 网址导航）
     //  • 已关闭的行 = 置灰不可点（只能通过左侧胶囊开关重新开启）
     for (int i = 0; i < 6; ++i) {
         if (i == 2) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);   // 文件互传 与 桌面整理 之间分隔条
         const FeatRowDef& fr = kFeatRows[i];
-        const bool on = FeatRowOn((UINT)fr.id);
-        if (fr.hasSub && on) {
-            HMENU sub = (fr.id == IDM_FEAT_TIDY) ? BuildTidySubMenu()
-                      : (fr.id == IDM_FEAT_PET) ? BuildPetSubMenu() : BuildWidgetSubMenu();
-            AppendMenuW(m, MF_POPUP | MF_OWNERDRAW, (UINT_PTR)sub, (LPCWSTR)&fr);
-        } else {
-            AppendMenuW(m, MF_OWNERDRAW, (UINT_PTR)fr.id, (LPCWSTR)&fr);   // 保持可绘制；关闭态由自绘置灰 + 钩子拦截点击
-        }
+        AppendMenuW(m, MF_OWNERDRAW, (UINT_PTR)fr.id, (LPCWSTR)&fr);   // 保持可绘制；关闭态由自绘置灰 + 钩子拦截点击
     }
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     // 两个主选项：点一下整套界面（图标布局 / Dock / 菜单栏 / 任务栏 / 默认壁纸）一次到位
     AppendMenuW(m, MF_STRING | (!macMode ? MF_CHECKED : 0), IDM_MODE_WIN, L"Windows 桌面");
     AppendMenuW(m, MF_STRING | (macMode ? MF_CHECKED : 0),  IDM_MODE_MAC, L"macOS 桌面");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING | (g.paused ? MF_CHECKED : 0) | noWp, IDM_PAUSE, L"暂停壁纸动画");
+    AppendMenuW(m, MF_STRING | (g.paused ? MF_CHECKED : 0) | noWp, IDM_PAUSE,
+                g.paused ? L"播放壁纸动画…" : L"暂停壁纸动画…");
     AppendMenuW(m, MF_STRING | noTidy, IDM_LAUNCHPAD, L"Launchpad 全屏面板");
     AppendMenuW(m, MF_STRING | (IsAutoStartEnabled() ? MF_CHECKED : 0), IDM_AUTOSTART, L"开机启动");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
@@ -2453,6 +2448,9 @@ static LRESULT CALLBACK MenuHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 if (id == IDM_FEAT_WALLPAPER)      g_pendingTrayCmd = IDM_WP_GALLERY;
                 else if (id == IDM_FEAT_TRANSFER)  g_pendingTrayCmd = IDM_TRANSFER;
                 else if (id == IDM_FEAT_NAV)       g_pendingTrayCmd = IDM_NAV;
+                else if (id == IDM_FEAT_TIDY)      g_pendingTrayCmd = IDM_TIDY_PANEL;
+                else if (id == IDM_FEAT_PET)       g_pendingTrayCmd = IDM_PET_PANEL;
+                else if (id == IDM_FEAT_WIDGETS)   g_pendingTrayCmd = IDM_WIDGETS_PANEL;
             }
         } else if (id > 0) {
             g_pendingTrayCmd = (int)id;
@@ -2541,11 +2539,15 @@ static DWORD WINAPI MenuThreadProc(LPVOID param)
         g_menuHostHwnd = nullptr;
         g_menuRectSrc = nullptr;
         if (cmd <= 0) { cmd = g_pendingTrayCmd; g_pendingTrayCmd = 0; }
-        // 功能开关行文字区点击：映射为原功能入口（子菜单项由 TrackPopupMenu 直接返回其命令 ID）
+        // 功能开关行文字区点击：映射为原功能入口 / 桌面弹窗页面
         if (cmd > 0 && job->kind == 0) {
             if (cmd == IDM_FEAT_WALLPAPER)      cmd = IDM_WP_GALLERY;
             else if (cmd == IDM_FEAT_TRANSFER)  cmd = IDM_TRANSFER;
             else if (cmd == IDM_FEAT_NAV)       cmd = IDM_NAV;
+            else if (cmd == IDM_FEAT_TIDY)      cmd = IDM_TIDY_PANEL;
+            else if (cmd == IDM_FEAT_PET)       cmd = IDM_PET_PANEL;
+            else if (cmd == IDM_FEAT_WIDGETS)   cmd = IDM_WIDGETS_PANEL;
+            else if (cmd == IDM_PAUSE)          cmd = IDM_PAUSE_PANEL;
         }
         DestroyMenu(menu);
         DestroyWindow(host);
@@ -3873,6 +3875,9 @@ static void ChooseImageAndApply()
 //   · 在线壁纸：从必应每日壁纸历史下载缩略图列表（最多 15 张），点击卡片 = 后台下载原图并设为壁纸
 //   · 本地壁纸：本机壁纸 / 图片壁纸 / 视频壁纸 / 选择本地文件 / 自动壁纸开关
 //   · 壁纸 LOGO：设置文字 / 图片 Logo，九宫格位置与大小；画在壁纸之上、图标之下
+static bool TidyRealDesktopIcons();
+static void ApplyDesktopIconsHidden(bool hide);
+
 namespace wpgal {
 
 struct DynDef { int scene; const wchar_t* name; };
@@ -3893,6 +3898,7 @@ struct GLayout {
 };
 
 static bool   s_open = false;
+static int    s_page = 0;            // 0 壁纸选择器；1 桌面整理；2 桌面宠物；3 小组件；4 暂停/播放动画
 static int    s_tab = 0;
 static bool   s_preview = false;
 static int    s_previewScene = -1;
@@ -4338,12 +4344,14 @@ static void Finish(bool applied)
     }
     LogA(applied ? "wallgallery: applied & closed" : "wallgallery: closed (cancel)");
     s_open = false;
+    s_page = 0;
     s_preview = false;
     s_previewScene = -1;
     s_minimized = false;
     s_dlFile.clear();
     s_msg.clear();
     ReleaseTextCache();
+    nav::SetModalOpen(false);
 }
 
 // 退出全屏实时预览，回到选择器列表（不改配置）
@@ -4679,6 +4687,565 @@ static void DrawCard(Renderer& r, const GLayout& L, float x, float y,
     }
 }
 
+// ---------------------------------------------------------------- 功能弹窗页面（桌面整理 / 桌面宠物 / 小组件 / 暂停与播放）
+static const wchar_t* PageTitleText(int page)
+{
+    switch (page) {
+    case 1: return L"桌面整理";
+    case 2: return L"桌面宠物";
+    case 3: return L"小组件";
+    case 4: return L"壁纸动画";
+    default: return L"壁纸";
+    }
+}
+
+static const wchar_t* PageSubtitleText(int page)
+{
+    switch (page) {
+    case 1: return L"桌面格子、图标归类与搜索框";
+    case 2: return L"橘猫桌面宠物状态与互动";
+    case 3: return L"小组件开关、截图与屏幕录像";
+    case 4: return L"暂停或继续动态壁纸";
+    default: return L"";
+    }
+}
+
+static const wchar_t* PageChipTitleText(int page)
+{
+    switch (page) {
+    case 1: return L"桌面整理";
+    case 2: return L"桌面宠物";
+    case 3: return L"小组件";
+    case 4: return L"壁纸动画";
+    default: return L"壁纸选择器";
+    }
+}
+
+static const wchar_t* PageChipGlyphText(int page)
+{
+    switch (page) {
+    case 1: return L"整";
+    case 2: return L"宠";
+    case 3: return L"件";
+    case 4: return L"播";
+    default: return L"壁";
+    }
+}
+
+static const wchar_t* PageHintText(int page)
+{
+    switch (page) {
+    case 1: return L"点击卡片执行操作 · 开关即时生效 · Esc 或右上角 × 关闭";
+    case 2: return L"点击卡片启动 / 前置或退出桌面宠物 · Esc 或右上角 × 关闭";
+    case 3: return L"点击卡片开关小组件或执行动作 · 修改立即保存 · Esc 或右上角 × 关闭";
+    case 4: return L"点击卡片切换动画状态 · Esc 或右上角 × 关闭";
+    default: return L"";
+    }
+}
+
+static const float kTidyTilesOff = 26.0f, kTidyTileH = 118.0f;
+static const float kTidyRulesOff = 190.0f, kTidyRuleH = 72.0f;
+static const float kTidyTogglesOff = 308.0f, kTidyToggleH = 72.0f;
+static const float kTidyBtnsOff = 428.0f, kTidyBtnH = 42.0f;
+static const float kPetStatusOff = 2.0f, kPetStatusH = 128.0f;
+static const float kPetActionsOff = 150.0f, kPetActionH = 108.0f;
+static const float kPetInfoOff = 302.0f, kPetInfoH = 118.0f;
+static const float kWidgetCardsOff = 26.0f, kWidgetCardH = 148.0f;
+static const float kWidgetActionsOff = 220.0f, kWidgetActionH = 112.0f;
+static const float kPauseCardsOff = 128.0f, kPauseCardH = 280.0f, kPauseCardW = 440.0f, kPauseGap = 28.0f;
+
+static void GridCellRect(const GLayout& L, float top, int cols, int idx, float h,
+                         float& x, float& y, float& w)
+{
+    const float gap = L.gap;
+    w = (L.cw - gap * (float)(cols - 1)) / (float)cols;
+    x = L.cx + (float)(idx % cols) * (w + gap);
+    y = top + (float)(idx / cols) * (h + gap);
+}
+
+static void DrawTileBg(Renderer& r, float x, float y, float w, float h, bool hot,
+                       bool current, bool enabled, float rad = 14.0f)
+{
+    const float a1 = !enabled ? 0.04f : (current ? 0.18f : (hot ? 0.16f : 0.07f));
+    const float a2 = !enabled ? 0.02f : (current ? 0.12f : (hot ? 0.10f : 0.04f));
+    const float br = current ? 0.55f : 1.0f;
+    const float bg = current ? 0.82f : 1.0f;
+    const float ba = !enabled ? 0.08f : (current ? 0.95f : (hot ? 0.34f : 0.12f));
+    r.DrawRoundRect(x, y, w, h, rad, 1, 1, 1, a1, 1, 1, 1, a2,
+                    current ? 2.0f : 1.0f, br, bg, 1.0f, ba);
+}
+
+static void DrawGlyphSquare(Renderer& r, float x, float y, float s, const std::wstring& glyph,
+                            bool enabled = true, int tone = 0)
+{
+    const float a = enabled ? 0.94f : 0.36f;
+    if (tone == 1)
+        r.DrawRoundRect(x, y, s, s, s * 0.28f, 0.20f, 0.62f, 0.46f, a, 0.12f, 0.46f, 0.36f, a);
+    else if (tone == 2)
+        r.DrawRoundRect(x, y, s, s, s * 0.28f, 0.62f, 0.42f, 0.88f, a, 0.44f, 0.28f, 0.70f, a);
+    else
+        r.DrawRoundRect(x, y, s, s, s * 0.28f, 0.34f, 0.54f, 0.95f, a, 0.16f, 0.30f, 0.78f, a);
+    TextCenterAt(r, glyph, (int)(s * 0.48f), x + s * 0.5f, y + s * 0.5f, enabled ? 0.98f : 0.5f, true);
+}
+
+static void DrawTogglePill(Renderer& r, float x, float y, bool on, bool enabled = true)
+{
+    const float w = 54.0f, h = 26.0f;
+    const float a = enabled ? 1.0f : 0.45f;
+    if (on)
+        r.DrawRoundRect(x, y, w, h, h * 0.5f,
+                        0.30f, 0.70f, 0.44f, a, 0.18f, 0.54f, 0.34f, a,
+                        1.0f, 0.55f, 0.95f, 0.78f, 0.45f * a);
+    else
+        r.DrawRoundRect(x, y, w, h, h * 0.5f,
+                        1, 1, 1, 0.14f * a, 1, 1, 1, 0.14f * a,
+                        1.0f, 1, 1, 1, 0.20f * a);
+    const float kx = on ? (x + w - 13.0f) : (x + 13.0f);
+    r.DrawRoundRect(kx - 9.0f, y + h * 0.5f - 9.0f, 18.0f, 18.0f, 9.0f,
+                    1, 1, 1, 0.96f * a, 0.86f, 0.89f, 0.93f, 0.96f * a);
+}
+
+static void DrawWideActionTile(Renderer& r, float x, float y, float w, float h,
+                               const std::wstring& glyph, const std::wstring& title,
+                               const std::wstring& desc, bool hot, bool enabled = true)
+{
+    DrawTileBg(r, x, y, w, h, hot, false, enabled);
+    const float gs = 34.0f;
+    DrawGlyphSquare(r, x + 12.0f, y + (h - gs) * 0.5f, gs, glyph, enabled, 0);
+    const float ty = y + (h - 45.0f) * 0.5f;
+    TextAt(r, title, 15, x + 56.0f, ty, enabled ? (hot ? 1.0f : 0.92f) : 0.38f, true);
+    TextAt(r, Cut(desc, 26), 12, x + 56.0f, ty + 23.0f, enabled ? 0.58f : 0.28f);
+    TextAt(r, L"›", 19, x + w - 24.0f, y + h * 0.5f - 13.0f, enabled ? (hot ? 0.95f : 0.42f) : 0.20f);
+}
+
+static void DrawWideToggleTile(Renderer& r, float x, float y, float w, float h,
+                               const std::wstring& glyph, const std::wstring& title,
+                               const std::wstring& desc, bool on, bool hot, bool enabled = true)
+{
+    DrawTileBg(r, x, y, w, h, hot, false, enabled);
+    const float gs = 34.0f;
+    DrawGlyphSquare(r, x + 12.0f, y + (h - gs) * 0.5f, gs, glyph, enabled, 1);
+    const float ty = y + (h - 45.0f) * 0.5f;
+    TextAt(r, title, 15, x + 56.0f, ty, enabled ? (hot ? 1.0f : 0.92f) : 0.38f, true);
+    TextAt(r, Cut(desc, 20), 12, x + 56.0f, ty + 23.0f, enabled ? 0.58f : 0.28f);
+    DrawTogglePill(r, x + w - 16.0f - 54.0f, y + (h - 26.0f) * 0.5f, on, enabled);
+}
+
+// ---- 桌面整理页
+static void DrawTidyPage(Renderer& r, const GLayout& L, float mx, float my)
+{
+    struct TDef { const wchar_t* glyph; const wchar_t* title; const wchar_t* desc; };
+    static const TDef kTiles[] = {
+        { L"＋", L"新建桌面格子", L"在桌面圈出一块区域，把图标归拢进来" },
+        { L"夹", L"新建文件夹抽屉", L"映射已有文件夹，在桌面直接查看内容" },
+        { L"整", L"整理桌面图标", L"按格子规则自动整理一次桌面图标" },
+        { L"刷", L"刷新桌面图标", L"重新扫描桌面图标并刷新格子内容" },
+    };
+    TextAt(r, L"常用操作", 13, L.cx, L.cy, 0.66f, true);
+    for (int i = 0; i < 4; ++i) {
+        float x = 0, y = 0, w = 0;
+        GridCellRect(L, L.cy + kTidyTilesOff, 4, i, kTidyTileH, x, y, w);
+        const bool hot = InRect(mx, my, x, y, w, kTidyTileH);
+        DrawTileBg(r, x, y, w, kTidyTileH, hot, false, true);
+        DrawGlyphSquare(r, x + 16.0f, y + 14.0f, 40.0f, kTiles[i].glyph, true, i % 3);
+        TextAt(r, kTiles[i].title, 16, x + 68.0f, y + 22.0f, hot ? 1.0f : 0.92f, true);
+        TextAt(r, Cut(kTiles[i].desc, 18), 12, x + 16.0f, y + 74.0f, 0.58f);
+    }
+
+    TextAt(r, L"自动归类", 13, L.cx, L.cy + 164.0f, 0.66f, true);
+    struct RDef { const wchar_t* glyph; const wchar_t* title; const wchar_t* desc; };
+    static const RDef kRules[] = {
+        { L"规", L"自动归类规则…", L"按名称 / 扩展名 / 来源，把新图标自动放进对应格子" },
+        { L"管", L"管理自动归类规则…", L"查看、修改或删除已有的自动归类规则" },
+    };
+    for (int i = 0; i < 2; ++i) {
+        float x = 0, y = 0, w = 0;
+        GridCellRect(L, L.cy + kTidyRulesOff, 2, i, kTidyRuleH, x, y, w);
+        DrawWideActionTile(r, x, y, w, kTidyRuleH, kRules[i].glyph, kRules[i].title, kRules[i].desc,
+                           InRect(mx, my, x, y, w, kTidyRuleH));
+    }
+
+    TextAt(r, L"桌面显示", 13, L.cx, L.cy + 284.0f, 0.66f, true);
+    struct GDef { const wchar_t* glyph; const wchar_t* title; const wchar_t* desc; };
+    static const GDef kToggles[] = {
+        { L"隐", L"隐藏桌面图标", L"隐藏 Windows 原生桌面图标，只保留格子与壁纸" },
+        { L"搜", L"桌面搜索框", L"在桌面显示搜索框，快速搜索本地文件与云文件" },
+    };
+    const bool tgOn[2] = { g.icons.IconsHidden(), g.icons.SearchBoxOn() };
+    for (int i = 0; i < 2; ++i) {
+        float x = 0, y = 0, w = 0;
+        GridCellRect(L, L.cy + kTidyTogglesOff, 2, i, kTidyToggleH, x, y, w);
+        DrawWideToggleTile(r, x, y, w, kTidyToggleH, kToggles[i].glyph, kToggles[i].title,
+                           kToggles[i].desc, tgOn[i], InRect(mx, my, x, y, w, kTidyToggleH));
+    }
+
+    TextAt(r, L"桌面搜索框调节", 13, L.cx, L.cy + 406.0f, 0.66f, true);
+    {
+        const float by = L.cy + kTidyBtnsOff;
+        float bx = L.cx;
+        DrawPillBtn(r, bx, by, 120.0f, kTidyBtnH, L"位置复位", 14, InRect(mx, my, bx, by, 120.0f, kTidyBtnH), true);
+        bx += 132.0f;
+        DrawPillBtn(r, bx, by, 96.0f, kTidyBtnH, L"放大", 14, InRect(mx, my, bx, by, 96.0f, kTidyBtnH), true);
+        bx += 108.0f;
+        DrawPillBtn(r, bx, by, 96.0f, kTidyBtnH, L"缩小", 14, InRect(mx, my, bx, by, 96.0f, kTidyBtnH), true);
+        bx += 108.0f;
+        DrawPillBtn(r, bx, by, 132.0f, kTidyBtnH, L"本地搜索", 14, InRect(mx, my, bx, by, 132.0f, kTidyBtnH), true);
+        TextAt(r, L"搜索框可拖动、可缩放；本地搜索支持按文件名快速查找", 12, bx + 150.0f, by + 13.0f, 0.50f);
+    }
+}
+
+static bool TidyHandAt(const GLayout& L, float mx, float my)
+{
+    float x = 0, y = 0, w = 0;
+    for (int i = 0; i < 4; ++i) {
+        GridCellRect(L, L.cy + kTidyTilesOff, 4, i, kTidyTileH, x, y, w);
+        if (InRect(mx, my, x, y, w, kTidyTileH)) return true;
+    }
+    for (int i = 0; i < 2; ++i) {
+        GridCellRect(L, L.cy + kTidyRulesOff, 2, i, kTidyRuleH, x, y, w);
+        if (InRect(mx, my, x, y, w, kTidyRuleH)) return true;
+    }
+    for (int i = 0; i < 2; ++i) {
+        GridCellRect(L, L.cy + kTidyTogglesOff, 2, i, kTidyToggleH, x, y, w);
+        if (InRect(mx, my, x, y, w, kTidyToggleH)) return true;
+    }
+    const float by = L.cy + kTidyBtnsOff;
+    float bx = L.cx;
+    if (InRect(mx, my, bx, by, 120.0f, kTidyBtnH)) return true;
+    bx += 132.0f;
+    if (InRect(mx, my, bx, by, 96.0f, kTidyBtnH)) return true;
+    bx += 108.0f;
+    if (InRect(mx, my, bx, by, 96.0f, kTidyBtnH)) return true;
+    bx += 108.0f;
+    if (InRect(mx, my, bx, by, 132.0f, kTidyBtnH)) return true;
+    return false;
+}
+
+static void TidyClick(const GLayout& L, float mx, float my)
+{
+    float x = 0, y = 0, w = 0;
+    for (int i = 0; i < 4; ++i) {
+        GridCellRect(L, L.cy + kTidyTilesOff, 4, i, kTidyTileH, x, y, w);
+        if (!InRect(mx, my, x, y, w, kTidyTileH)) continue;
+        const POINT mp = g.mousePos;
+        switch (i) {
+        case 0:
+            Finish(false);
+            g.icons.AddFenceAt((float)mp.x + 40.0f, (float)mp.y + 40.0f);
+            break;
+        case 1:
+            Finish(false);
+            AddPortalByPicker((float)mp.x + 40.0f, (float)mp.y + 40.0f, -1);
+            break;
+        case 2:
+            g.icons.Organize(); g.icons.ReflowLoose(); g.icons.SaveMap(); TidyRealDesktopIcons();
+            SetMsg(L"已整理桌面图标");
+            break;
+        default:
+            g.icons.Refresh(g.renderer.Device(), g.width, g.height);
+            SetMsg(L"已重新扫描桌面图标");
+            break;
+        }
+        return;
+    }
+    for (int i = 0; i < 2; ++i) {
+        GridCellRect(L, L.cy + kTidyRulesOff, 2, i, kTidyRuleH, x, y, w);
+        if (!InRect(mx, my, x, y, w, kTidyRuleH)) continue;
+        Finish(false);
+        if (i == 0) AddRuleByDialog(g.trayHost, std::wstring());
+        else        ManageRulesDialog(g.trayHost);
+        return;
+    }
+    for (int i = 0; i < 2; ++i) {
+        GridCellRect(L, L.cy + kTidyTogglesOff, 2, i, kTidyToggleH, x, y, w);
+        if (!InRect(mx, my, x, y, w, kTidyToggleH)) continue;
+        if (i == 0) {
+            ApplyDesktopIconsHidden(!g.icons.IconsHidden());
+            SetMsg(g.icons.IconsHidden() ? L"已隐藏桌面图标" : L"已显示桌面图标");
+        } else {
+            g.icons.SetSearchBoxOn(!g.icons.SearchBoxOn());
+            SetMsg(g.icons.SearchBoxOn() ? L"桌面搜索框已开启" : L"桌面搜索框已关闭");
+        }
+        return;
+    }
+    const float by = L.cy + kTidyBtnsOff;
+    float bx = L.cx;
+    if (InRect(mx, my, bx, by, 120.0f, kTidyBtnH)) { g.icons.ResetSearchBoxPos(); SetMsg(L"搜索框位置已复位"); return; }
+    bx += 132.0f;
+    if (InRect(mx, my, bx, by, 96.0f, kTidyBtnH)) { g.icons.NudgeSearchBoxSize(32.0f, 4.0f); SetMsg(L"搜索框已放大"); return; }
+    bx += 108.0f;
+    if (InRect(mx, my, bx, by, 96.0f, kTidyBtnH)) { g.icons.NudgeSearchBoxSize(-32.0f, -4.0f); SetMsg(L"搜索框已缩小"); return; }
+    bx += 108.0f;
+    if (InRect(mx, my, bx, by, 132.0f, kTidyBtnH)) { Finish(false); dwsearch::OpenWindow(g.inst, nullptr); return; }
+}
+
+// ---- 桌面宠物页
+static void DrawPetPage(Renderer& r, const GLayout& L, float mx, float my)
+{
+    (void)mx; (void)my;
+    const bool running = pet::IsRunning();
+    const float sx = L.cx, sy = L.cy + kPetStatusOff, sw = L.cw, sh = kPetStatusH;
+    DrawTileBg(r, sx, sy, sw, sh, false, false, true, 16.0f);
+    DrawGlyphSquare(r, sx + 22.0f, sy + 26.0f, 76.0f, L"宠", true, 1);
+    TextAt(r, L"橘猫桌面宠物", 22, sx + 120.0f, sy + 24.0f, 0.98f, true);
+    TextAt(r, running ? L"运行中 · 它会跟着你打字、移动鼠标，还会陪你看视频"
+                      : L"未启动 · 点击下方「启动桌面宠物」把它叫出来",
+           14, sx + 120.0f, sy + 62.0f, 0.70f);
+    {
+        const float pw = 96.0f, ph = 32.0f;
+        const float px = sx + sw - pw - 24.0f, py = sy + 26.0f;
+        if (running)
+            r.DrawRoundRect(px, py, pw, ph, ph * 0.5f, 0.20f, 0.62f, 0.42f, 0.82f, 0.12f, 0.46f, 0.32f, 0.86f,
+                            1.0f, 0.55f, 0.95f, 0.78f, 0.45f);
+        else
+            r.DrawRoundRect(px, py, pw, ph, ph * 0.5f, 1, 1, 1, 0.10f, 1, 1, 1, 0.10f,
+                            1.0f, 1, 1, 1, 0.18f);
+        TextCenterAt(r, running ? L"运行中" : L"未启动", 13, px + pw * 0.5f, py + ph * 0.5f, 0.95f, true);
+    }
+
+    {
+        float x = 0, y = 0, w = 0;
+        GridCellRect(L, L.cy + kPetActionsOff, 2, 0, kPetActionH, x, y, w);
+        DrawWideActionTile(r, x, y, w, kPetActionH, running ? L"前" : L"启",
+                           running ? L"前置桌面宠物" : L"启动桌面宠物",
+                           running ? L"把宠物窗口提到最前，和它互动" : L"启动橘猫宠物，让它出现在桌面上",
+                           InRect(mx, my, x, y, w, kPetActionH));
+        GridCellRect(L, L.cy + kPetActionsOff, 2, 1, kPetActionH, x, y, w);
+        DrawWideActionTile(r, x, y, w, kPetActionH, L"退", L"退出桌面宠物",
+                           running ? L"关闭宠物窗口，下次可在本面板重新启动" : L"宠物当前未运行",
+                           InRect(mx, my, x, y, w, kPetActionH), running);
+    }
+
+    TextAt(r, L"宠物互动", 13, L.cx, L.cy + 278.0f, 0.66f, true);
+    struct PDef { const wchar_t* glyph; const wchar_t* title; const wchar_t* desc; };
+    static const PDef kInfo[] = {
+        { L"键", L"键盘同步", L"你打字时它也会趴在桌上敲键盘" },
+        { L"鼠", L"鼠标同步", L"你移动鼠标它也会跟着推鼠标" },
+        { L"影", L"陪看视频", L"你打开视频时它还会吃爆米花陪你看" },
+    };
+    for (int i = 0; i < 3; ++i) {
+        float x = 0, y = 0, w = 0;
+        GridCellRect(L, L.cy + kPetInfoOff, 3, i, kPetInfoH, x, y, w);
+        DrawTileBg(r, x, y, w, kPetInfoH, false, false, true);
+        DrawGlyphSquare(r, x + 16.0f, y + 14.0f, 40.0f, kInfo[i].glyph, true, i % 2 ? 2 : 0);
+        TextAt(r, kInfo[i].title, 16, x + 68.0f, y + 22.0f, 0.92f, true);
+        TextAt(r, Cut(kInfo[i].desc, 22), 12, x + 16.0f, y + 74.0f, 0.58f);
+    }
+}
+
+static bool PetHandAt(const GLayout& L, float mx, float my)
+{
+    float x = 0, y = 0, w = 0;
+    GridCellRect(L, L.cy + kPetActionsOff, 2, 0, kPetActionH, x, y, w);
+    if (InRect(mx, my, x, y, w, kPetActionH)) return true;
+    GridCellRect(L, L.cy + kPetActionsOff, 2, 1, kPetActionH, x, y, w);
+    if (InRect(mx, my, x, y, w, kPetActionH) && pet::IsRunning()) return true;
+    return false;
+}
+
+static void PetClick(const GLayout& L, float mx, float my)
+{
+    float x = 0, y = 0, w = 0;
+    GridCellRect(L, L.cy + kPetActionsOff, 2, 0, kPetActionH, x, y, w);
+    if (InRect(mx, my, x, y, w, kPetActionH)) {
+        const bool wasRunning = pet::IsRunning();
+        StartDesktopPet();
+        SetMsg(wasRunning ? L"已前置桌面宠物" : (pet::IsRunning() ? L"桌面宠物已启动" : L"桌面宠物启动失败"));
+        return;
+    }
+    GridCellRect(L, L.cy + kPetActionsOff, 2, 1, kPetActionH, x, y, w);
+    if (InRect(mx, my, x, y, w, kPetActionH)) {
+        if (pet::IsRunning()) { StopDesktopPet(); SetMsg(L"桌面宠物已退出"); }
+        else SetMsg(L"宠物当前未运行");
+    }
+}
+
+// ---- 小组件页
+static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
+{
+    struct WDef { int id; const wchar_t* glyph; const wchar_t* title; const wchar_t* desc; };
+    static const WDef kW[] = {
+        { widgets::kWeather,    L"天", L"天气",   L"显示当前天气、温度与未来趋势" },
+        { widgets::kCalendar,   L"历", L"日历",   L"桌面月历，快速查看日期与节假日" },
+        { widgets::kCalculator, L"算", L"计算器", L"随手计算，支持键盘输入与常用运算" },
+        { widgets::kNote,       L"记", L"便签",   L"桌面便签，随手记录待办与想法" },
+    };
+    TextAt(r, L"小组件开关", 13, L.cx, L.cy, 0.66f, true);
+    for (int i = 0; i < 4; ++i) {
+        float x = 0, y = 0, w = 0;
+        GridCellRect(L, L.cy + kWidgetCardsOff, 4, i, kWidgetCardH, x, y, w);
+        const bool on = widgets::IsEnabled(kW[i].id);
+        const bool hot = InRect(mx, my, x, y, w, kWidgetCardH);
+        DrawTileBg(r, x, y, w, kWidgetCardH, hot, on, true);
+        DrawGlyphSquare(r, x + 16.0f, y + 14.0f, 40.0f, kW[i].glyph, true, i % 3);
+        TextAt(r, kW[i].title, 16, x + 68.0f, y + 22.0f, hot ? 1.0f : 0.92f, true);
+        TextAt(r, Cut(kW[i].desc, 18), 12, x + 16.0f, y + 74.0f, 0.58f);
+        DrawTogglePill(r, x + 16.0f, y + kWidgetCardH - 42.0f, on, true);
+        TextAt(r, on ? L"已开启" : L"已关闭", 12, x + 80.0f, y + kWidgetCardH - 36.0f,
+               on ? 0.78f : 0.48f, true);
+    }
+
+    TextAt(r, L"工具与动作", 13, L.cx, L.cy + 194.0f, 0.66f, true);
+    {
+        float x = 0, y = 0, w = 0;
+        GridCellRect(L, L.cy + kWidgetActionsOff, 3, 0, kWidgetActionH, x, y, w);
+        DrawWideActionTile(r, x, y, w, kWidgetActionH, L"便", L"新建便签",
+                           L"在桌面新建一张便签，随手记录想法",
+                           InRect(mx, my, x, y, w, kWidgetActionH));
+
+        GridCellRect(L, L.cy + kWidgetActionsOff, 3, 1, kWidgetActionH, x, y, w);
+        const bool shotOn = widgets::IsEnabled(widgets::kShot);
+        DrawWideToggleTile(r, x, y, w, kWidgetActionH, L"截", L"截图",
+                           (L"快捷键 " + widgets::ShotHotkey() + L" · 保存位置可选").c_str(),
+                           shotOn, InRect(mx, my, x, y, w, kWidgetActionH));
+
+        GridCellRect(L, L.cy + kWidgetActionsOff, 3, 2, kWidgetActionH, x, y, w);
+        DrawWideActionTile(r, x, y, w, kWidgetActionH, L"录", L"屏幕录像",
+                           L"录制桌面或窗口 · 首次使用按需下载组件",
+                           InRect(mx, my, x, y, w, kWidgetActionH));
+    }
+
+    {
+        const float ty = L.cy + 352.0f;
+        DrawTileBg(r, L.cx, ty, L.cw, 56.0f, false, false, true);
+        TextAt(r, L"提示", 13, L.cx + 18.0f, ty + 18.0f, 0.70f, true);
+        TextAt(r, L"关闭「小组件」开关会隐藏桌面上的全部小组件；重新开启会恢复上次的组件组合。", 13,
+               L.cx + 70.0f, ty + 18.0f, 0.58f);
+    }
+}
+
+static bool WidgetsHandAt(const GLayout& L, float mx, float my)
+{
+    float x = 0, y = 0, w = 0;
+    for (int i = 0; i < 4; ++i) {
+        GridCellRect(L, L.cy + kWidgetCardsOff, 4, i, kWidgetCardH, x, y, w);
+        if (InRect(mx, my, x, y, w, kWidgetCardH)) return true;
+    }
+    for (int i = 0; i < 3; ++i) {
+        GridCellRect(L, L.cy + kWidgetActionsOff, 3, i, kWidgetActionH, x, y, w);
+        if (InRect(mx, my, x, y, w, kWidgetActionH)) return true;
+    }
+    return false;
+}
+
+static void WidgetsClick(const GLayout& L, float mx, float my)
+{
+    float x = 0, y = 0, w = 0;
+    static const int kW[] = { widgets::kWeather, widgets::kCalendar, widgets::kCalculator, widgets::kNote };
+    static const wchar_t* kNames[] = { L"天气", L"日历", L"计算器", L"便签" };
+    for (int i = 0; i < 4; ++i) {
+        GridCellRect(L, L.cy + kWidgetCardsOff, 4, i, kWidgetCardH, x, y, w);
+        if (!InRect(mx, my, x, y, w, kWidgetCardH)) continue;
+        if (!g.cfg.featWidgets) return;
+        widgets::Toggle(kW[i]);
+        SetMsg(std::wstring(kNames[i]) + (widgets::IsEnabled(kW[i]) ? L"小组件已开启" : L"小组件已关闭"));
+        return;
+    }
+    for (int i = 0; i < 3; ++i) {
+        GridCellRect(L, L.cy + kWidgetActionsOff, 3, i, kWidgetActionH, x, y, w);
+        if (!InRect(mx, my, x, y, w, kWidgetActionH)) continue;
+        if (!g.cfg.featWidgets) return;
+        if (i == 0) {
+            Finish(false);
+            widgets::AddNote();
+        } else if (i == 1) {
+            widgets::Toggle(widgets::kShot);
+            SetMsg(widgets::IsEnabled(widgets::kShot) ? L"截图已开启，快捷键 " + widgets::ShotHotkey()
+                                                      : L"截图已关闭");
+        } else {
+            const std::wstring shotDir = Utf8ToWide(g.cfg.shotDir);
+            Finish(false);
+            components::OpenScreenRecorder(g.trayHost, shotDir);
+        }
+        return;
+    }
+}
+
+// ---- 暂停 / 播放动画页
+static void PauseCardRect(const GLayout& L, int i, float& x, float& y)
+{
+    const float total = kPauseCardW * 2.0f + kPauseGap;
+    const float x0 = L.px + (L.pw - total) * 0.5f;
+    x = x0 + (float)i * (kPauseCardW + kPauseGap);
+    y = L.cy + kPauseCardsOff;
+}
+
+static void DrawPausePage(Renderer& r, const GLayout& L, float mx, float my)
+{
+    static const wchar_t* kGlyph[2] = { L"停", L"播" };
+    static const wchar_t* kTitle[2] = { L"暂停动画", L"播放动画" };
+    static const wchar_t* kDesc[2] = {
+        L"停在当前画面，停止动画刷新，更省电",
+        L"继续播放动态壁纸，让画面动起来",
+    };
+    const bool curState[2] = { g.paused, !g.paused };
+    for (int i = 0; i < 2; ++i) {
+        float x = 0, y = 0;
+        PauseCardRect(L, i, x, y);
+        const bool hot = InRect(mx, my, x, y, kPauseCardW, kPauseCardH);
+        DrawTileBg(r, x, y, kPauseCardW, kPauseCardH, hot, curState[i], true, 18.0f);
+        DrawGlyphSquare(r, x + (kPauseCardW - 76.0f) * 0.5f, y + 38.0f, 76.0f, kGlyph[i], true, i == 0 ? 2 : 1);
+        TextCenter(r, kTitle[i], 24, x + kPauseCardW * 0.5f, y + 136.0f, hot ? 1.0f : 0.92f);
+        TextCenter(r, kDesc[i], 14, x + kPauseCardW * 0.5f, y + 174.0f, 0.62f);
+        {
+            const std::wstring label = curState[i] ? L"当前状态" : (i == 0 ? L"点击暂停" : L"点击播放");
+            const float pw = 116.0f, ph = 34.0f;
+            const float px = x + (kPauseCardW - pw) * 0.5f, py = y + kPauseCardH - 58.0f;
+            if (curState[i])
+                r.DrawRoundRect(px, py, pw, ph, ph * 0.5f, 0.20f, 0.62f, 0.42f, 0.82f, 0.12f, 0.46f, 0.32f, 0.86f,
+                                1.0f, 0.55f, 0.95f, 0.78f, 0.45f);
+            else
+                r.DrawRoundRect(px, py, pw, ph, ph * 0.5f, 1, 1, 1, hot ? 0.20f : 0.10f, 1, 1, 1, hot ? 0.20f : 0.10f,
+                                1.0f, 1, 1, 1, hot ? 0.36f : 0.18f);
+            TextCenterAt(r, label, 13, px + pw * 0.5f, py + ph * 0.5f, 0.95f, true);
+        }
+    }
+}
+
+static bool PauseHandAt(const GLayout& L, float mx, float my)
+{
+    for (int i = 0; i < 2; ++i) {
+        float x = 0, y = 0;
+        PauseCardRect(L, i, x, y);
+        if (InRect(mx, my, x, y, kPauseCardW, kPauseCardH)) return true;
+    }
+    return false;
+}
+
+static void PauseClick(const GLayout& L, float mx, float my)
+{
+    for (int i = 0; i < 2; ++i) {
+        float x = 0, y = 0;
+        PauseCardRect(L, i, x, y);
+        if (!InRect(mx, my, x, y, kPauseCardW, kPauseCardH)) continue;
+        g.paused = (i == 0);
+        Finish(false);
+        return;
+    }
+}
+
+static bool FeatureHandAt(const GLayout& L, float mx, float my)
+{
+    switch (s_page) {
+    case 1: return TidyHandAt(L, mx, my);
+    case 2: return PetHandAt(L, mx, my);
+    case 3: return WidgetsHandAt(L, mx, my);
+    case 4: return PauseHandAt(L, mx, my);
+    default: return false;
+    }
+}
+
+static void FeatureClick(const GLayout& L, float mx, float my)
+{
+    switch (s_page) {
+    case 1: TidyClick(L, mx, my); break;
+    case 2: PetClick(L, mx, my); break;
+    case 3: WidgetsClick(L, mx, my); break;
+    case 4: PauseClick(L, mx, my); break;
+    default: break;
+    }
+}
+
 static void DrawPreview(Renderer& r, int W, int H);
 
 // ---------------------------------------------------------------- 公开接口
@@ -4689,15 +5256,21 @@ void Open()
     if (s_open) {
         // 已打开但处于最小化：再点一次入口（托盘/顶栏）就展开
         if (s_minimized) { s_minimized = false; LogA("wallgallery: restored from minimized"); }
+        if (s_page != 0) {
+            s_page = 0; s_tab = 0; s_preview = false; s_msg.clear(); s_msgUntil = 0;
+            LogA("wallgallery: switch to wallpaper page");
+        }
         return;
     }
     if (!g.renderer.Ready()) return;
     if (g.icons.LaunchpadOpen()) g.icons.CloseLaunchpad();
     s_open = true;
+    s_page = 0;
     s_tab = 0;
     s_preview = false;
     s_previewScene = -1;
     s_minimized = false;
+    nav::SetModalOpen(true);
     s_savedScene = g.sceneIndex;
     s_savedCfg = g.cfg;
     s_onlinePage = 0;
@@ -4708,6 +5281,32 @@ void Open()
     RefreshOnline();
     onlinephotos::GalleryPrefetch(false);
     LogA("wallgallery: open");
+}
+
+// 打开功能桌面弹窗（1 桌面整理 / 2 桌面宠物 / 3 小组件 / 4 暂停与播放动画），沿用壁纸选择器的毛玻璃弹窗风格
+void OpenFeature(int page)
+{
+    if (page < 1 || page > 4) page = 1;
+    if (!g.renderer.Ready()) return;
+    if (g.icons.LaunchpadOpen()) g.icons.CloseLaunchpad();
+    if (!s_open) {
+        s_open = true;
+        s_savedScene = g.sceneIndex;
+        s_savedCfg = g.cfg;
+        s_onlinePage = 0;
+        s_onlineTick = 0;
+        s_dlFile.clear();
+        EnsureDynamicThumbs();
+    }
+    s_page = page;
+    s_tab = 0;
+    s_preview = false;
+    s_previewScene = -1;
+    s_minimized = false;
+    nav::SetModalOpen(true);
+    s_msg.clear();
+    s_msgUntil = 0;
+    LogA("featurepanel: open");
 }
 
 void Esc()
@@ -4812,8 +5411,8 @@ void Click(float mx, float my)
         return;
     }
 
-    // 标题栏「自动壁纸」开关（所有标签页都可用）
-    if (AutoBtnFits(L)) {
+    // 标题栏「自动壁纸」开关（仅壁纸选择器页可用）
+    if (s_page == 0 && AutoBtnFits(L)) {
         float abx = 0, aby = 0;
         AutoBtnRect(L, abx, aby);
         if (InRect(mx, my, abx, aby, kAutoBtnW, kAutoBtnH)) {
@@ -4823,21 +5422,25 @@ void Click(float mx, float my)
         }
     }
 
-    for (int i = 0; i < kTabCount; ++i) {
-        float tx = 0, ty = 0;
-        TabRect(L, i, tx, ty);
-        if (InRect(mx, my, tx, ty, kTabW, kTabH)) {
-            if (s_tab != i) {
-                s_tab = i;
-                s_msg.clear();
-                if (i == 1) { s_onlineTick = 0; onlinephotos::GalleryPrefetch(false); }
+    if (s_page == 0) {
+        for (int i = 0; i < kTabCount; ++i) {
+            float tx = 0, ty = 0;
+            TabRect(L, i, tx, ty);
+            if (InRect(mx, my, tx, ty, kTabW, kTabH)) {
+                if (s_tab != i) {
+                    s_tab = i;
+                    s_msg.clear();
+                    if (i == 1) { s_onlineTick = 0; onlinephotos::GalleryPrefetch(false); }
+                }
+                return;
             }
-            return;
         }
     }
 
     // 点面板外（桌面空白处）不隐藏选择器：保持面板展开，也不把这次点击传给下面的图标/桌面
     if (mx < L.px || mx > L.px + L.pw || my < L.py || my > L.py + L.ph) return;
+
+    if (s_page != 0) { FeatureClick(L, mx, my); return; }
 
     if (s_tab == 3) { LogoTabClick(L, mx, my); return; }
 
@@ -4927,7 +5530,7 @@ void Click(float mx, float my)
 
 void Wheel(int delta)
 {
-    if (!s_open || s_preview || s_minimized || s_tab != 1 || delta == 0) return;
+    if (!s_open || s_preview || s_minimized || s_page != 0 || s_tab != 1 || delta == 0) return;
     if (s_onlineTick == 0) RefreshOnline();
     const GLayout L = CalcLayout(g.width, g.height);
     const int pages = OnlinePages(L);
@@ -4946,18 +5549,21 @@ bool HandAt(float mx, float my)
     }
     const GLayout L = CalcLayout(g.width, g.height);
     if (mx < L.px || mx > L.px + L.pw || my < L.py || my > L.py + L.ph) return false;
+    {
+        float clx = 0, cly = 0;
+        CloseRect(L, clx, cly);
+        if (InRect(mx, my, clx, cly, 34.0f, 34.0f)) return true;
+        float mnx = 0, mny = 0;
+        MinimizeRect(L, mnx, mny);
+        if (InRect(mx, my, mnx, mny, 34.0f, 34.0f)) return true;
+    }
+    if (s_page != 0) return FeatureHandAt(L, mx, my);
     if (HitCard(L, mx, my) >= 0) return true;
     for (int i = 0; i < kTabCount; ++i) {
         float tx = 0, ty = 0;
         TabRect(L, i, tx, ty);
         if (InRect(mx, my, tx, ty, kTabW, kTabH)) return true;
     }
-    float clx = 0, cly = 0;
-    CloseRect(L, clx, cly);
-    if (InRect(mx, my, clx, cly, 34.0f, 34.0f)) return true;
-    float mnx = 0, mny = 0;
-    MinimizeRect(L, mnx, mny);
-    if (InRect(mx, my, mnx, mny, 34.0f, 34.0f)) return true;
     if (AutoBtnFits(L)) {
         float abx = 0, aby = 0;
         AutoBtnRect(L, abx, aby);
@@ -4992,8 +5598,8 @@ static void DrawChip(Renderer& r, int W, int H)
     r.DrawRoundRect(cx + 16.0f, cy + 13.0f, 30.0f, 30.0f, 10.0f,
                     0.35f, 0.55f, 0.95f, 0.95f,
                     0.16f, 0.30f, 0.78f, 0.95f);
-    TextCenterAt(r, L"壁", 15, cx + 31.0f, cy + 28.0f, 0.98f, true);
-    TextAt(r, L"壁纸选择器", 16, cx + 58.0f, cy + 9.0f, 0.95f, true);
+    TextCenterAt(r, PageChipGlyphText(s_page), 15, cx + 31.0f, cy + 28.0f, 0.98f, true);
+    TextAt(r, PageChipTitleText(s_page), 16, cx + 58.0f, cy + 9.0f, 0.95f, true);
     TextAt(r, L"已最小化 · 点击展开", 12, cx + 58.0f, cy + 33.0f, 0.64f);
     // 关闭
     r.DrawRoundRect(cx + cw - 46.0f, cy + 12.0f, 32.0f, 32.0f, 16.0f,
@@ -5205,21 +5811,25 @@ void Draw(Renderer& r, int W, int H)
                         1.0f, 1.0f, 1.0f, 1.0f, 0.24f);
     }
 
-    // 标题
-    TextAt(r, L"壁纸", 22, L.px + 28.0f, L.py + 17.0f, 0.98f, true);
+    // 标题 + 副标题
+    TextAt(r, PageTitleText(s_page), 22, L.px + 28.0f, L.py + 17.0f, 0.98f, true);
+    if (s_page != 0)
+        TextAt(r, PageSubtitleText(s_page), 13, L.px + 148.0f, L.py + 27.0f, 0.56f);
 
-    // 标签页
-    for (int i = 0; i < kTabCount; ++i) {
-        float tx = 0, ty = 0;
-        TabRect(L, i, tx, ty);
-        const bool cur = (s_tab == i);
-        const bool hot = InRect(mx, my, tx, ty, kTabW, kTabH);
-        const float ba = cur ? 0.18f : (hot ? 0.10f : 0.0f);
-        if (ba > 0.0f)
-            r.DrawRoundRect(tx, ty, kTabW, kTabH, 17.0f, 1, 1, 1, ba, 1, 1, 1, ba,
-                            cur ? 1.0f : 0.0f, 1, 1, 1, cur ? 0.22f : 0.0f);
-        TextCenterAt(r, kTabNames[i], 15, tx + kTabW * 0.5f, ty + kTabH * 0.5f,
-                     cur ? 0.98f : (hot ? 0.85f : 0.60f), cur);
+    // 标签页（仅壁纸选择器页）
+    if (s_page == 0) {
+        for (int i = 0; i < kTabCount; ++i) {
+            float tx = 0, ty = 0;
+            TabRect(L, i, tx, ty);
+            const bool cur = (s_tab == i);
+            const bool hot = InRect(mx, my, tx, ty, kTabW, kTabH);
+            const float ba = cur ? 0.18f : (hot ? 0.10f : 0.0f);
+            if (ba > 0.0f)
+                r.DrawRoundRect(tx, ty, kTabW, kTabH, 17.0f, 1, 1, 1, ba, 1, 1, 1, ba,
+                                cur ? 1.0f : 0.0f, 1, 1, 1, cur ? 0.22f : 0.0f);
+            TextCenterAt(r, kTabNames[i], 15, tx + kTabW * 0.5f, ty + kTabH * 0.5f,
+                         cur ? 0.98f : (hot ? 0.85f : 0.60f), cur);
+        }
     }
 
     // 最小化按钮
@@ -5237,8 +5847,8 @@ void Draw(Renderer& r, int W, int H)
     r.DrawRoundRect(clx, cly, 34.0f, 34.0f, 17.0f, 1, 1, 1, clHot ? 0.20f : 0.08f, 1, 1, 1, clHot ? 0.20f : 0.08f);
     TextCenterAt(r, L"×", 20, clx + 17.0f, cly + 17.0f, clHot ? 1.0f : 0.82f);
 
-    // 标题栏「自动壁纸」开关（最小化按钮左边；开启时绿色高亮 + 状态点）
-    if (AutoBtnFits(L)) {
+    // 标题栏「自动壁纸」开关（仅壁纸选择器页；最小化按钮左边；开启时绿色高亮 + 状态点）
+    if (s_page == 0 && AutoBtnFits(L)) {
         float abx = 0, aby = 0;
         AutoBtnRect(L, abx, aby);
         const bool autoOn = g.cfg.autoWallpaper;
@@ -5265,6 +5875,22 @@ void Draw(Renderer& r, int W, int H)
         if (TextLayer* t = GetText(r, label, 14, autoOn))
             r.DrawText(*t, abx + 34.0f, aby + (kAutoBtnH - (float)t->h) * 0.5f,
                        aHot ? 1.0f : (autoOn ? 0.98f : 0.76f));
+    }
+
+    if (s_page != 0) {
+        switch (s_page) {
+        case 1: DrawTidyPage(r, L, mx, my); break;
+        case 2: DrawPetPage(r, L, mx, my); break;
+        case 3: DrawWidgetsPage(r, L, mx, my); break;
+        case 4: DrawPausePage(r, L, mx, my); break;
+        default: break;
+        }
+        const float hintY = L.py + L.ph - 28.0f;
+        if (!s_msg.empty() && GetTickCount() < s_msgUntil)
+            TextCenter(r, s_msg, 14, L.px + L.pw * 0.5f, hintY, 0.92f);
+        else
+            TextAt(r, PageHintText(s_page), 13, L.cx, hintY, 0.55f);
+        return;
     }
 
     if (s_tab == 0) {
@@ -5977,6 +6603,10 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_FEAT_NAV:       FeatureNavSet(!g.cfg.featNav); break;
         case IDM_WP_GALLERY:   if (!g.cfg.featWallpaper) FeatureWallpaperSet(true); wpgal::Open(); break;
         case IDM_TRANSFER:     if (!g.cfg.featTransfer) FeatureTransferSet(true); OpenTransferPanel(); break;
+        case IDM_TIDY_PANEL:    if (!g.cfg.featTidy) FeatureTidySet(true); wpgal::OpenFeature(1); break;
+        case IDM_PET_PANEL:     if (!g.cfg.featPet) FeaturePetSet(true); wpgal::OpenFeature(2); break;
+        case IDM_WIDGETS_PANEL: if (!g.cfg.featWidgets) FeatureWidgetsSet(true); wpgal::OpenFeature(3); break;
+        case IDM_PAUSE_PANEL:   if (!g.cfg.featWallpaper) FeatureWallpaperSet(true); wpgal::OpenFeature(4); break;
         case IDM_DENS_UP:      SetDensity(g.cfg.density + 0.15f); break;
         case IDM_DENS_DOWN:    SetDensity(g.cfg.density - 0.15f); break;
         case IDM_DENS_RESET:   SetDensity(1.0f); break;

@@ -230,8 +230,8 @@ float MeasureW(Graphics& g, const std::wstring& s, float px, int style) {
 // 白色毛玻璃卡片底：乳白半透明底（透出 DWM 模糊）+ 斜向高光 + 淡彩柔光 + 玻璃描边
 void DrawCardBase(Graphics& g, int w, int h, const Color& top, const Color& bot, const Color& accent, float rad) {
     LinearGradientBrush lg(PointF(0, 0), PointF((float)w, (float)h),
-                           Color(104, top.GetR(), top.GetG(), top.GetB()),
-                           Color(60, bot.GetR(), bot.GetG(), bot.GetB()));
+                           Color(152, top.GetR(), top.GetG(), top.GetB()),
+                           Color(108, bot.GetR(), bot.GetG(), bot.GetB()));
     g.FillRectangle(&lg, 0, 0, w, h);
     // 玻璃斜向反光（左上更亮）
     LinearGradientBrush sheen(PointF(0, 0), PointF((float)w, (float)h),

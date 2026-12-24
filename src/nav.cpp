@@ -238,9 +238,9 @@ volatile LONG g_icStop = 0;
 const UINT kMsgIconDone = WM_APP + 7;
 
 // ---------------------------------------------------------------- 布局（桌面组件风格窗口：可拖动、可缩放、记住位置）
-const int kRailX = 12, kRailY = 16, kRailW = 48;
+const int kRailX = 12, kRailY = 16, kRailW = 124, kRailPadX = 10;
 const int kRowH = 38, kRowPitch = 42, kIconSide = 32;
-const int kGridX0 = 80, kTileW = 104, kTileH = 112, kIcon = 62;
+const int kGridX0 = 144, kTileW = 104, kTileH = 112, kIcon = 62;
 const int kSearchH = 44, kSearchY = 22;
 const int kGrip = 18;
 const int kDefW = 800, kDefH = 520;
@@ -316,7 +316,7 @@ bool SideAddRect(RECT& r) {
     float bottom = (float)SideStart() + n * pitch;
     float cy = bottom + 19.0f;
     if (cy + 16.0f > (float)(g_h - kRailY + 8)) return false;
-    r.left = kRailX + (kRailW - kIconSide) / 2;
+    r.left = kRailX + kRailPadX;
     r.right = r.left + kIconSide;
     r.top = (LONG)(cy - kIconSide / 2.0f);
     r.bottom = r.top + kIconSide;
@@ -667,7 +667,7 @@ void PaintNav(Graphics& g) {
     StrokeRound(g, 0.5f, 0.5f, (float)g_w - 1.0f, (float)g_h - 1.0f, rad, C(72, 48, 62, 96), 1.0f);
     StrokeRound(g, 1.5f, 1.5f, (float)g_w - 3.0f, (float)g_h - 3.0f, rad - 1.0f, C(160, 255, 255, 255), 1.0f);
 
-    // 2. 左侧图标分类栏（仅图标，无文字）
+    // 2. 左侧分类栏：图标 + 右侧文字标签
     float railH = (float)(g_h - 32);
     FillRound(g, (float)kRailX, (float)kRailY, (float)kRailW, railH, 20, C(50, 118, 142, 214));
     StrokeRound(g, kRailX + 0.5f, kRailY + 0.5f, kRailW - 1.0f, railH - 1.0f, 20, C(84, 255, 255, 255));
@@ -676,8 +676,12 @@ void PaintNav(Graphics& g) {
     for (int i = 0; i < (int)g_cats.size(); ++i) {
         int top = ss + (int)(i * pitch);
         bool act = (i == g_cat), hov = (i == g_hotSide);
-        float bx = kRailX + (kRailW - kIconSide) / 2.0f;
+        float bx = kRailX + kRailPadX;
         float by = top + (kRowH - kIconSide) / 2.0f;
+        if (act)
+            FillRound(g, kRailX + 4.0f, (float)top + 2.0f, kRailW - 8.0f, kRowH - 4.0f, 12, C(70, 255, 255, 255));
+        else if (hov)
+            FillRound(g, kRailX + 4.0f, (float)top + 2.0f, kRailW - 8.0f, kRowH - 4.0f, 12, C(38, 255, 255, 255));
         if (act) {
             DrawGlow(g, bx + kIconSide / 2.0f, by + kIconSide / 2.0f, 26, C(96, 116, 156, 255));
             FillRoundGrad(g, bx, by, (float)kIconSide, (float)kIconSide, 10, C(255, 255, 255, 255), C(232, 240, 255, 255));
@@ -689,6 +693,14 @@ void PaintNav(Graphics& g) {
         }
         Color ic = act ? C(255, 40, 96, 214) : (hov ? C(255, 58, 74, 106) : C(212, 72, 88, 116));
         DrawCatIcon(g, g_cats[i].icon, bx + kIconSide / 2.0f, by + kIconSide / 2.0f, 19.0f, ic);
+        // 分类文字：图标右侧（选中加粗，过长自动省略）
+        const float tx = bx + kIconSide + 8.0f;
+        const float tw = (float)(kRailX + kRailW - 8) - tx;
+        if (tw > 8.0f) {
+            Color tc = act ? C(255, 28, 76, 168) : (hov ? C(255, 42, 58, 88) : C(218, 66, 82, 108));
+            TextIn(g, g_cats[i].name, RectF(tx, (float)top, tw, (float)kRowH), 12.5f, tc,
+                   act ? FontStyleBold : FontStyleRegular, 0, 1);
+        }
     }
     // 侧栏底部「+ 新建分类」
     {
@@ -1482,6 +1494,7 @@ void OpenCatDialog(int idx) {
 // ---------------------------------------------------------------- 搜索框 EDIT 宿主（独立非分层弹窗，内含子 EDIT：ULW 父窗口会盖住子控件）
 const wchar_t* kSearchHostClass = L"WmNavSearchHost";
 HWND g_searchHost = nullptr;
+bool g_searchSuppressed = false;   // 打开桌面弹窗（壁纸选择器/功能面板）时临时隐藏桌面搜索框
 
 LRESULT CALLBACK SearchHostProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
@@ -1553,6 +1566,7 @@ void CreateSearchEdit() {
 
 void LayoutSearch() {
     if (!g_searchHost || !g_search || !g_hwnd) return;
+    if (g_searchSuppressed) { ShowWindow(g_searchHost, SW_HIDE); return; }
     int sw = SearchW();
     int cx = SearchX() + 52;
     int cy = kSearchY + 6;
@@ -2043,6 +2057,21 @@ bool IsOpen() {
 
 bool IsPinned() {
     return g_pinned;
+}
+
+// 桌面弹窗（壁纸选择器 / 桌面整理 / 桌面宠物 / 小组件 / 暂停动画）打开期间隐藏桌面搜索框，关闭后按原状态恢复
+void SetModalOpen(bool modal) {
+    static bool wasVisible = false;
+    if (!g_searchHost) return;
+    if (modal) {
+        if (!g_searchSuppressed) wasVisible = IsWindowVisible(g_searchHost) != FALSE;
+        g_searchSuppressed = true;
+        ShowWindow(g_searchHost, SW_HIDE);
+    } else {
+        if (!g_searchSuppressed) return;
+        g_searchSuppressed = false;
+        if (wasVisible) LayoutSearch();
+    }
 }
 
 void EnsureLayer() {
