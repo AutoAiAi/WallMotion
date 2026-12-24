@@ -5114,7 +5114,7 @@ static const float kPetActionsOff = 150.0f, kPetActionH = 108.0f;
 static const float kPetSkinOff = 302.0f, kPetSkinH = 118.0f;
 static const float kWidgetCardsOff = 26.0f, kWidgetCardH = 200.0f;
 static const float kWidgetActionsOff = 254.0f, kWidgetActionH = 80.0f, kWidgetActionGap = 10.0f;
-static const int   kWidgetActionCount = 5;
+static const int   kWidgetActionCount = 6;
 static const float kPauseCardsOff = 128.0f, kPauseCardH = 280.0f, kPauseCardW = 440.0f, kPauseGap = 28.0f;
 
 static void GridCellRect(const GLayout& L, float top, int cols, int idx, float h,
@@ -5579,13 +5579,13 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
     }
 }
 
-// 小组件「工具与动作」两行布局：第一行 3 个（新建便签 / 截图 / 屏幕录像），第二行 2 个（卸载插件 / 驱动安装）
+// 小组件「工具与动作」两行三列：第一行 新建便签 / 截图 / 屏幕录像，第二行 卸载插件 / 驱动安装 / 定时关机
 static void WidgetActionRect(const GLayout& L, int idx, float& x, float& y, float& w)
 {
     if (idx < 3) {
         GridCellRect(L, L.cy + kWidgetActionsOff, 3, idx, kWidgetActionH, x, y, w);
     } else {
-        GridCellRect(L, L.cy + kWidgetActionsOff + kWidgetActionH + kWidgetActionGap, 2, idx - 3,
+        GridCellRect(L, L.cy + kWidgetActionsOff + kWidgetActionH + kWidgetActionGap, 3, idx - 3,
                      kWidgetActionH, x, y, w);
     }
 }
@@ -5644,6 +5644,11 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
         DrawWideActionTile(r, x, y, w, kWidgetActionH, L"驱", L"驱动安装",
                            L"检测缺失/异常驱动 · 在线更新或本地安装",
                            InRect(mx, my, x, y, w, kWidgetActionH));
+
+        WidgetActionRect(L, 5, x, y, w);
+        DrawWideActionTile(r, x, y, w, kWidgetActionH, L"时", L"定时关机",
+                           L"延时或到点自动关机 · 可随时取消",
+                           InRect(mx, my, x, y, w, kWidgetActionH));
     }
 
     {
@@ -5700,9 +5705,12 @@ static void WidgetsClick(const GLayout& L, float mx, float my)
         } else if (i == 3) {
             Finish(false);
             components::OpenUninstaller(g.trayHost);
-        } else {
+        } else if (i == 4) {
             Finish(false);
             components::OpenDriverInstaller(g.trayHost);
+        } else {
+            Finish(false);
+            components::OpenShutdownScheduler(g.trayHost);
         }
         return;
     }

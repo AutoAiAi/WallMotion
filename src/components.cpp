@@ -8,6 +8,7 @@
 #include <cfgmgr32.h>
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -66,7 +67,7 @@ std::wstring FileBaseName(const std::wstring& p) {
     return pos == std::wstring::npos ? p : p.substr(pos + 1);
 }
 
-HFONT g_uiFont = nullptr, g_uiBold = nullptr, g_uiTitle = nullptr, g_uiSmall = nullptr;
+HFONT g_uiFont = nullptr, g_uiBold = nullptr, g_uiTitle = nullptr, g_uiSmall = nullptr, g_uiBig = nullptr;
 HBRUSH g_whiteBrush = nullptr;
 
 void EnsureUiFonts() {
@@ -83,6 +84,7 @@ void EnsureUiFonts() {
     g_uiBold = mk(10, FW_SEMIBOLD);
     g_uiTitle = mk(15, FW_BOLD);
     g_uiSmall = mk(8, FW_NORMAL);
+    g_uiBig = mk(22, FW_BOLD);
     g_whiteBrush = CreateSolidBrush(RGB(255, 255, 255));
 }
 
@@ -951,6 +953,412 @@ LRESULT CALLBACK DriverProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+// ================================================================ 定时关机
+const wchar_t* kSClass = L"WmShutdownWnd";
+HWND g_sHwnd = nullptr;
+HWND g_sTitle = nullptr, g_sSub = nullptr, g_sNote = nullptr, g_sMsg = nullptr;
+HWND g_sLblMin = nullptr, g_sLblMinUnit = nullptr, g_sLblTime = nullptr, g_sLblTimeHint = nullptr;
+HWND g_sMinEdit = nullptr, g_sTimeEdit = nullptr;
+HWND g_sBtnMin = nullptr, g_sBtnTime = nullptr, g_sBtnCancel = nullptr;
+HWND g_sBtnQuick[4] = {};
+long long g_sAt = 0;   // 定时关机 Unix 时间戳（0 = 未设置）
+
+enum {
+    IDS_TITLE = 1201, IDS_SUB, IDS_NOTE, IDS_MSG,
+    IDS_LBL_MIN, IDS_LBL_MIN_UNIT, IDS_LBL_TIME, IDS_LBL_TIME_HINT,
+    IDS_MIN_EDIT, IDS_TIME_EDIT, IDS_BTN_MIN, IDS_BTN_TIME, IDS_BTN_CANCEL,
+    IDS_QUICK_BASE = 1220
+};
+
+long long NowUnix() {
+    FILETIME ft = {};
+    GetSystemTimeAsFileTime(&ft);
+    ULARGE_INTEGER u = {};
+    u.LowPart = ft.dwLowDateTime;
+    u.HighPart = ft.dwHighDateTime;
+    return (long long)((u.QuadPart - 116444736000000000ULL) / 10000000ULL);
+}
+
+std::wstring FormatLocalUnix(long long at) {
+    const unsigned long long ticks = (unsigned long long)at * 10000000ULL + 116444736000000000ULL;
+    FILETIME ft = {};
+    ft.dwLowDateTime = (DWORD)(ticks & 0xFFFFFFFFULL);
+    ft.dwHighDateTime = (DWORD)(ticks >> 32);
+    FILETIME lf = {};
+    FileTimeToLocalFileTime(&ft, &lf);
+    SYSTEMTIME st = {};
+    FileTimeToSystemTime(&lf, &st);
+    wchar_t buf[64] = {};
+    swprintf_s(buf, L"%04d-%02d-%02d %02d:%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
+    return buf;
+}
+
+std::wstring FormatCountdown(long long sec) {
+    if (sec < 0) sec = 0;
+    int hh = (int)(sec / 3600);
+    const int mm = (int)((sec % 3600) / 60);
+    const int ss = (int)(sec % 60);
+    if (hh > 999) hh = 999;
+    wchar_t buf[48] = {};
+    swprintf_s(buf, L"%02d:%02d:%02d", hh, mm, ss);
+    return buf;
+}
+
+std::wstring ShutdownStatePath() {
+    wchar_t base[MAX_PATH] = {};
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, base))) return L"";
+    const std::wstring root = std::wstring(base) + L"\\3A Wall Motion";
+    const std::wstring cfg = root + L"\\config";
+    CreateDirectoryW(root.c_str(), nullptr);
+    CreateDirectoryW(cfg.c_str(), nullptr);
+    return cfg + L"\\shutdown_at.txt";
+}
+
+void SaveShutdownAt(long long at) {
+    const std::wstring path = ShutdownStatePath();
+    if (path.empty()) return;
+    if (at <= 0) {
+        DeleteFileW(path.c_str());
+        return;
+    }
+    const std::string s = std::to_string(at);
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD wr = 0;
+    WriteFile(h, s.data(), (DWORD)s.size(), &wr, nullptr);
+    CloseHandle(h);
+}
+
+long long LoadShutdownAt() {
+    const std::wstring path = ShutdownStatePath();
+    if (path.empty()) return 0;
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    char buf[64] = {};
+    DWORD rd = 0;
+    ReadFile(h, buf, sizeof(buf) - 1, &rd, nullptr);
+    CloseHandle(h);
+    if (rd == 0) return 0;
+    const long long v = _strtoi64(buf, nullptr, 10);
+    return v > 0 ? v : 0;
+}
+
+// 调用系统 shutdown.exe，返回其退出码（0 成功）；CreateProcess 失败时返回 0xFFFFFFFE
+DWORD RunShutdownCmd(const std::wstring& args) {
+    wchar_t sys[MAX_PATH] = {};
+    if (GetSystemDirectoryW(sys, MAX_PATH) == 0) return 0xFFFFFFFE;
+    const std::wstring exe = std::wstring(sys) + L"\\shutdown.exe";
+    std::wstring cmd = L"\"" + exe + L"\" " + args;
+    std::vector<wchar_t> cmdbuf(cmd.begin(), cmd.end());
+    cmdbuf.push_back(0);
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(exe.c_str(), cmdbuf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                        nullptr, nullptr, &si, &pi))
+        return 0xFFFFFFFE;
+    WaitForSingleObject(pi.hProcess, 8000);
+    DWORD code = 0xFFFFFFFF;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return code;
+}
+
+bool ParseIntExact(const std::wstring& s, int& out) {
+    if (s.empty() || s.size() > 5) return false;
+    for (wchar_t c : s) if (c < L'0' || c > L'9') return false;
+    out = (int)wcstol(s.c_str(), nullptr, 10);
+    return true;
+}
+
+void ShutdownRefresh();
+
+void ShutdownApplySeconds(long long sec) {
+    if (sec < 1) return;
+    // 覆盖已有系统关机计划：先撤销旧计划，再提交新计划
+    RunShutdownCmd(L"/a");
+    const std::wstring args = L"/s /f /t " + std::to_wstring(sec) + L" /c \"3A动态桌面：定时关机\"";
+    const DWORD code = RunShutdownCmd(args);
+    if (code == 0) {
+        g_sAt = NowUnix() + sec;
+        SaveShutdownAt(g_sAt);
+        if (g_sMsg) SetWindowTextW(g_sMsg, (L"已设置定时关机：" + FormatLocalUnix(g_sAt)).c_str());
+        ShutdownRefresh();
+        return;
+    }
+    wchar_t msg[256] = {};
+    if (code == 0xFFFFFFFE)
+        swprintf_s(msg, L"设置定时关机失败：无法启动系统关机程序。");
+    else
+        swprintf_s(msg, L"设置定时关机失败（系统返回代码 %lu）。\n请确认当前账户有权限执行关机操作。", (unsigned long)code);
+    MessageBoxW(g_sHwnd, msg, L"定时关机", MB_OK | MB_ICONWARNING);
+}
+
+void ShutdownSetMinutes(int mins) {
+    if (mins < 1 || mins > 10080) {
+        MessageBoxW(g_sHwnd, L"请输入 1–10080 之间的分钟数（最长 7 天）。", L"定时关机", MB_OK | MB_ICONINFORMATION);
+        if (g_sMinEdit) SetFocus(g_sMinEdit);
+        return;
+    }
+    ShutdownApplySeconds((long long)mins * 60);
+}
+
+void ShutdownCustomMinutes() {
+    wchar_t buf[64] = {};
+    if (g_sMinEdit) GetWindowTextW(g_sMinEdit, buf, 64);
+    int mins = 0;
+    if (!ParseIntExact(Trim(buf), mins) || mins < 1 || mins > 10080) {
+        MessageBoxW(g_sHwnd, L"请输入 1–10080 之间的分钟数（最长 7 天）。", L"定时关机", MB_OK | MB_ICONINFORMATION);
+        if (g_sMinEdit) { SetFocus(g_sMinEdit); SendMessageW(g_sMinEdit, EM_SETSEL, 0, -1); }
+        return;
+    }
+    ShutdownApplySeconds((long long)mins * 60);
+}
+
+void ShutdownSetAtClock() {
+    wchar_t buf[64] = {};
+    if (g_sTimeEdit) GetWindowTextW(g_sTimeEdit, buf, 64);
+    std::wstring s = Trim(buf);
+    for (auto& ch : s) if (ch == L'：') ch = L':';
+    const size_t pos = s.find(L':');
+    int h = -1, m = -1;
+    if (pos == std::wstring::npos || s.find(L':', pos + 1) != std::wstring::npos ||
+        !ParseIntExact(Trim(s.substr(0, pos)), h) || !ParseIntExact(Trim(s.substr(pos + 1)), m) ||
+        h < 0 || h > 23 || m < 0 || m > 59) {
+        MessageBoxW(g_sHwnd, L"请输入正确的时间，格式为 时:分（24 小时制），例如 23:30。",
+                    L"定时关机", MB_OK | MB_ICONINFORMATION);
+        if (g_sTimeEdit) { SetFocus(g_sTimeEdit); SendMessageW(g_sTimeEdit, EM_SETSEL, 0, -1); }
+        return;
+    }
+    SYSTEMTIME now = {};
+    GetLocalTime(&now);
+    SYSTEMTIME tgt = now;
+    tgt.wHour = (WORD)h;
+    tgt.wMinute = (WORD)m;
+    tgt.wSecond = 0;
+    tgt.wMilliseconds = 0;
+    FILETIME fn = {}, ft = {};
+    SystemTimeToFileTime(&now, &fn);
+    SystemTimeToFileTime(&tgt, &ft);
+    ULARGE_INTEGER un = {}, ut = {};
+    un.LowPart = fn.dwLowDateTime; un.HighPart = fn.dwHighDateTime;
+    ut.LowPart = ft.dwLowDateTime; ut.HighPart = ft.dwHighDateTime;
+    long long diff = (long long)((ut.QuadPart - un.QuadPart) / 10000000ULL);
+    if (diff < 1) diff += 86400;   // 该时刻今天已过，顺延到明天
+    ShutdownApplySeconds(diff);
+}
+
+void ShutdownCancel() {
+    const bool had = g_sAt > 0;
+    const DWORD code = RunShutdownCmd(L"/a");
+    g_sAt = 0;
+    SaveShutdownAt(0);
+    if (g_sMsg) {
+        if (had) SetWindowTextW(g_sMsg, L"已取消定时关机");
+        else SetWindowTextW(g_sMsg, code == 0 ? L"已取消系统关机计划" : L"当前没有正在进行的定时关机");
+    }
+    ShutdownRefresh();
+}
+
+void ShutdownRefresh() {
+    if (!g_sHwnd) return;
+    const long long now = NowUnix();
+    if (g_sAt > 0 && g_sAt <= now) {
+        g_sAt = 0;
+        SaveShutdownAt(0);
+        if (g_sMsg) SetWindowTextW(g_sMsg, L"关机时间已到，Windows 正在执行关机。");
+    }
+    RECT rc = {};
+    GetClientRect(g_sHwnd, &rc);
+    RECT card = { 24, 74, std::max(240, (int)rc.right - 24), 170 };
+    InvalidateRect(g_sHwnd, &card, FALSE);
+}
+
+void ShutdownLayout(HWND hwnd) {
+    RECT rc = {};
+    GetClientRect(hwnd, &rc);
+    const int W = rc.right, H = rc.bottom;
+    const int m = 24, inner = std::max(360, W - m * 2);
+    MoveWindow(g_sTitle, m, 14, 320, 28, TRUE);
+    MoveWindow(g_sSub, m + 1, 44, inner, 18, TRUE);
+
+    const int qy = 184, qh = 34, gap = 10;
+    const int qw = (inner - gap * 3) / 4;
+    for (int i = 0; i < 4; ++i)
+        MoveWindow(g_sBtnQuick[i], m + i * (qw + gap), qy, qw, qh, TRUE);
+
+    const int ry1 = 238;
+    MoveWindow(g_sLblMin, m, ry1 + 5, 84, 18, TRUE);
+    MoveWindow(g_sMinEdit, m + 88, ry1, 90, 26, TRUE);
+    MoveWindow(g_sLblMinUnit, m + 186, ry1 + 5, 96, 18, TRUE);
+    MoveWindow(g_sBtnMin, W - m - 136, ry1 - 2, 136, 30, TRUE);
+
+    const int ry2 = 282;
+    MoveWindow(g_sLblTime, m, ry2 + 5, 84, 18, TRUE);
+    MoveWindow(g_sTimeEdit, m + 88, ry2, 90, 26, TRUE);
+    MoveWindow(g_sLblTimeHint, m + 186, ry2 + 5, 190, 18, TRUE);
+    MoveWindow(g_sBtnTime, W - m - 156, ry2 - 2, 156, 30, TRUE);
+
+    MoveWindow(g_sNote, m, 324, inner, 22, TRUE);
+
+    const int by = H - 56;
+    MoveWindow(g_sBtnCancel, m, by, 160, 36, TRUE);
+    MoveWindow(g_sMsg, m + 176, by + 8, std::max(80, W - m - (m + 176)), 22, TRUE);
+}
+
+void ShutdownPaint(HWND hwnd) {
+    PAINTSTRUCT ps = {};
+    HDC dc = BeginPaint(hwnd, &ps);
+    RECT rc = {};
+    GetClientRect(hwnd, &rc);
+    RECT card = { 24, 74, std::max(240, (int)rc.right - 24), 170 };
+    HBRUSH bg = CreateSolidBrush(RGB(243, 246, 251));
+    HPEN pen = CreatePen(PS_SOLID, 1, RGB(224, 231, 242));
+    HGDIOBJ oldBrush = SelectObject(dc, bg);
+    HGDIOBJ oldPen = SelectObject(dc, pen);
+    RoundRect(dc, card.left, card.top, card.right, card.bottom, 14, 14);
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+    DeleteObject(bg);
+    DeleteObject(pen);
+
+    const long long now = NowUnix();
+    const bool active = g_sAt > now;
+    SetBkMode(dc, TRANSPARENT);
+
+    HGDIOBJ oldFont = SelectObject(dc, g_uiTitle ? g_uiTitle : g_uiFont);
+    SetTextColor(dc, RGB(24, 28, 36));
+    RECT tr = { card.left + 20, card.top + 10, std::max((int)card.left + 120, (int)card.right - 230), card.top + 44 };
+    const wchar_t* st = active ? L"定时关机已设置" : L"尚未设置定时关机";
+    DrawTextW(dc, st, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    SelectObject(dc, g_uiBig ? g_uiBig : g_uiTitle);
+    SetTextColor(dc, active ? RGB(37, 99, 235) : RGB(142, 150, 162));
+    RECT cr = { std::max((int)card.left + 120, (int)card.right - 260), card.top + 6, card.right - 20, card.top + 50 };
+    std::wstring cd = active ? FormatCountdown(g_sAt - now) : L"未开始";
+    DrawTextW(dc, cd.c_str(), -1, &cr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+    SelectObject(dc, g_uiSmall ? g_uiSmall : g_uiFont);
+    SetTextColor(dc, RGB(100, 108, 122));
+    RECT dr = { card.left + 20, card.top + 54, card.right - 20, card.top + 84 };
+    std::wstring detail = active
+        ? (L"将在 " + FormatLocalUnix(g_sAt) + L" 自动关机 · 由 Windows 系统执行")
+        : std::wstring(L"选择下方延时或指定时刻，即可开始倒计时");
+    DrawTextW(dc, detail.c_str(), -1, &dr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    SelectObject(dc, oldFont);
+    EndPaint(hwnd, &ps);
+}
+
+LRESULT CALLBACK ShutdownProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_CREATE: {
+        g_sHwnd = hwnd;
+        EnsureUiFonts();
+        g_sTitle = CreateWindowW(L"STATIC", L"定时关机", WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, hwnd, (HMENU)IDS_TITLE, nullptr, nullptr);
+        g_sSub = CreateWindowW(L"STATIC", L"延时或指定时刻自动关闭电脑 · 可随时取消", WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, hwnd, (HMENU)IDS_SUB, nullptr, nullptr);
+
+        static const wchar_t* kQuickLabels[4] = { L"15 分钟", L"30 分钟", L"1 小时", L"2 小时" };
+        for (int i = 0; i < 4; ++i)
+            g_sBtnQuick[i] = CreateWindowW(L"BUTTON", kQuickLabels[i], WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                            0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)(IDS_QUICK_BASE + i), nullptr, nullptr);
+
+        g_sLblMin = CreateWindowW(L"STATIC", L"自定义延时", WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, hwnd, (HMENU)IDS_LBL_MIN, nullptr, nullptr);
+        g_sMinEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"30", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_NUMBER,
+                                      0, 0, 0, 0, hwnd, (HMENU)IDS_MIN_EDIT, nullptr, nullptr);
+        g_sLblMinUnit = CreateWindowW(L"STATIC", L"分钟后关机", WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, hwnd, (HMENU)IDS_LBL_MIN_UNIT, nullptr, nullptr);
+        g_sBtnMin = CreateWindowW(L"BUTTON", L"开始倒计时", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd, (HMENU)IDS_BTN_MIN, nullptr, nullptr);
+
+        g_sLblTime = CreateWindowW(L"STATIC", L"指定时刻", WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, hwnd, (HMENU)IDS_LBL_TIME, nullptr, nullptr);
+        g_sTimeEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                                      0, 0, 0, 0, hwnd, (HMENU)IDS_TIME_EDIT, nullptr, nullptr);
+        SendMessageW(g_sTimeEdit, EM_SETCUEBANNER, TRUE, (LPARAM)L"23:30");
+        g_sLblTimeHint = CreateWindowW(L"STATIC", L"24 小时制，例如 23:30", WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, hwnd, (HMENU)IDS_LBL_TIME_HINT, nullptr, nullptr);
+        g_sBtnTime = CreateWindowW(L"BUTTON", L"定时到点关机", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd, (HMENU)IDS_BTN_TIME, nullptr, nullptr);
+
+        g_sNote = CreateWindowW(L"STATIC", L"到点后由 Windows 自动关机；重新设置时间会覆盖已有计划。", WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, hwnd, (HMENU)IDS_NOTE, nullptr, nullptr);
+        g_sBtnCancel = CreateWindowW(L"BUTTON", L"取消定时关机", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd, (HMENU)IDS_BTN_CANCEL, nullptr, nullptr);
+        g_sMsg = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_RIGHT | SS_CENTERIMAGE, 0, 0, 0, 0, hwnd, (HMENU)IDS_MSG, nullptr, nullptr);
+
+        SetFont(g_sTitle, g_uiTitle);
+        SetFont(g_sSub, g_uiSmall);
+        SetFont(g_sNote, g_uiSmall);
+        SetFont(g_sMsg, g_uiSmall);
+        SetFont(g_sLblMin, g_uiFont);
+        SetFont(g_sLblMinUnit, g_uiFont);
+        SetFont(g_sLblTime, g_uiFont);
+        SetFont(g_sLblTimeHint, g_uiSmall);
+        SetFont(g_sMinEdit, g_uiFont);
+        SetFont(g_sTimeEdit, g_uiFont);
+        for (HWND b : { g_sBtnMin, g_sBtnTime, g_sBtnCancel }) SetFont(b, g_uiFont);
+        for (HWND b : g_sBtnQuick) SetFont(b, g_uiFont);
+
+        g_sAt = LoadShutdownAt();
+        if (g_sAt > 0 && g_sAt <= NowUnix()) {
+            g_sAt = 0;
+            SaveShutdownAt(0);
+        }
+        ShutdownLayout(hwnd);
+        SetTimer(hwnd, 1, 500, nullptr);
+        return 0;
+    }
+    case WM_SIZE:
+        if (wp != SIZE_MINIMIZED) ShutdownLayout(hwnd);
+        return 0;
+    case WM_GETMINMAXINFO: {
+        auto* mmi = (MINMAXINFO*)lp;
+        mmi->ptMinTrackSize.x = 580;
+        mmi->ptMinTrackSize.y = 470;
+        return 0;
+    }
+    case WM_ERASEBKGND: {
+        RECT rc = {};
+        GetClientRect(hwnd, &rc);
+        FillRect((HDC)wp, &rc, g_whiteBrush ? g_whiteBrush : (HBRUSH)GetStockObject(WHITE_BRUSH));
+        return 1;
+    }
+    case WM_PAINT:
+        ShutdownPaint(hwnd);
+        return 0;
+    case WM_CTLCOLORSTATIC: {
+        HDC dc = (HDC)wp;
+        SetBkMode(dc, TRANSPARENT);
+        const int id = GetDlgCtrlID((HWND)lp);
+        const bool gray = (id == IDS_SUB || id == IDS_NOTE || id == IDS_MSG || id == IDS_LBL_TIME_HINT);
+        SetTextColor(dc, gray ? RGB(108, 112, 122) : RGB(24, 28, 36));
+        return (LRESULT)(g_whiteBrush ? g_whiteBrush : GetStockObject(WHITE_BRUSH));
+    }
+    case WM_TIMER:
+        if (wp == 1) ShutdownRefresh();
+        return 0;
+    case WM_COMMAND: {
+        const int id = LOWORD(wp);
+        if (HIWORD(wp) == BN_CLICKED) {
+            static const int kQuickMins[4] = { 15, 30, 60, 120 };
+            if (id >= IDS_QUICK_BASE && id < IDS_QUICK_BASE + 4) {
+                const int mins = kQuickMins[id - IDS_QUICK_BASE];
+                if (g_sMinEdit) SetWindowTextW(g_sMinEdit, std::to_wstring(mins).c_str());
+                ShutdownSetMinutes(mins);
+            } else if (id == IDS_BTN_MIN) {
+                ShutdownCustomMinutes();
+            } else if (id == IDS_BTN_TIME) {
+                ShutdownSetAtClock();
+            } else if (id == IDS_BTN_CANCEL) {
+                ShutdownCancel();
+            }
+        }
+        return 0;
+    }
+    case WM_DESTROY:
+        KillTimer(hwnd, 1);
+        if (g_sHwnd == hwnd) g_sHwnd = nullptr;
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
 bool EnsureWindowClass(const wchar_t* cls, WNDPROC proc, int bg) {
     WNDCLASSEXW wc = {};
     wc.cbSize = sizeof(wc);
@@ -1000,6 +1408,10 @@ void OpenDriverInstaller(HWND owner) {
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_LISTVIEW_CLASSES };
     InitCommonControlsEx(&icc);
     OpenToolWindow(owner, kDClass, DriverProc, L"3A动态桌面 · 驱动安装", 980, 640, g_dHwnd);
+}
+
+void OpenShutdownScheduler(HWND owner) {
+    OpenToolWindow(owner, kSClass, ShutdownProc, L"3A动态桌面 · 定时关机", 620, 500, g_sHwnd);
 }
 
 } // namespace components

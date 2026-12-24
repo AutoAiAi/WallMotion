@@ -15,4 +15,7 @@ void OpenUninstaller(HWND owner);
 // 小组件工具：驱动安装（设备驱动扫描 / Windows Update 驱动更新 / 本地 inf 安装）
 void OpenDriverInstaller(HWND owner);
 
+// 小组件工具：定时关机（延时或指定时刻自动关机 / 取消定时）
+void OpenShutdownScheduler(HWND owner);
+
 } // namespace components
