@@ -624,6 +624,7 @@ enum {
     IDM_RECORDER = 1060,
     IDM_FEAT_WALLPAPER = 1070, IDM_FEAT_TRANSFER = 1071, IDM_FEAT_TIDY = 1072,
     IDM_FEAT_PET = 1073, IDM_FEAT_WIDGETS = 1074, IDM_FEAT_NAV = 1075,
+    IDM_MODE_ROW = 1090,
     IDM_TIDY_PANEL = 1080, IDM_PET_PANEL = 1081, IDM_WIDGETS_PANEL = 1082, IDM_PAUSE_PANEL = 1083
 };
 
@@ -2044,7 +2045,6 @@ static void StopDesktopPet()
 // 打开「文件互传」面板：启动本地服务并用默认浏览器打开展示二维码的页面
 static void OpenTransferPanel()
 {
-    if (!g.cfg.featTransfer) return;
     std::wstring terr;
     if (!transfer::OpenPanel(&terr)) {
         ShowMessageAsync(L"文件互传启动失败：" + (terr.empty() ? std::wstring(L"未知错误") : terr),
@@ -2053,15 +2053,17 @@ static void OpenTransferPanel()
 }
 
 // ---- 功能开关行（自绘菜单项：胶囊开关 + 标签；开关区点击 = 启用/停用，文字区点击 = 打开对应面板/子菜单）
-struct FeatRowDef { int id; const wchar_t* label; bool hasSub; };
+struct FeatRowDef { int id; const wchar_t* label; bool hasSub; bool hasSwitch; };
 static const FeatRowDef kFeatRows[] = {
-    { IDM_FEAT_WALLPAPER, L"动态壁纸",  false },
-    { IDM_FEAT_TRANSFER,  L"文件互传…", false },
-    { IDM_FEAT_TIDY,      L"桌面整理",  false },
-    { IDM_FEAT_PET,       L"桌面宠物",  false },
-    { IDM_FEAT_WIDGETS,   L"小组件",    false },
-    { IDM_FEAT_NAV,       L"网址导航",  false },
+    { IDM_FEAT_WALLPAPER, L"动态壁纸",  false, true  },
+    { IDM_FEAT_TIDY,      L"桌面整理",  false, true  },
+    { IDM_FEAT_PET,       L"桌面宠物",  false, true  },
+    { IDM_FEAT_WIDGETS,   L"小组件",    false, true  },
+    { IDM_FEAT_NAV,       L"网址导航",  false, true  },
+    { IDM_FEAT_TRANSFER,  L"文件互传…", false, false },   // 无开关，点击直接打开文件互传
 };
+// 托盘菜单顶部的桌面模式图标行（Windows / macOS 横排）
+static const int g_modeRowTag = 0;
 static const FeatRowDef* FindFeatRow(UINT id)
 {
     for (const FeatRowDef& r : kFeatRows) if ((UINT)r.id == id) return &r;
@@ -2077,7 +2079,7 @@ static bool FeatRowOn(UINT id)
 {
     switch (id) {
     case IDM_FEAT_WALLPAPER: return g.cfg.featWallpaper;
-    case IDM_FEAT_TRANSFER:  return g.cfg.featTransfer;
+    case IDM_FEAT_TRANSFER:  return true;   // 文件互传改为直接入口，不再提供开关
     case IDM_FEAT_TIDY:      return g.cfg.featTidy;
     case IDM_FEAT_PET:       return g.cfg.featPet;
     case IDM_FEAT_WIDGETS:   return g.cfg.featWidgets;
@@ -2170,15 +2172,14 @@ static HMENU BuildTrayMenu()
     // 六个功能开关直接嵌在各自功能行左侧（自绘胶囊开关）：
     //  • 点击文字区统一打开桌面弹窗（动态壁纸 / 桌面整理 / 桌面宠物 / 小组件 / 文件互传 / 网址导航）
     //  • 已关闭的行 = 置灰不可点（只能通过左侧胶囊开关重新开启）
-    for (int i = 0; i < 6; ++i) {
-        if (i == 2) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);   // 文件互传 与 桌面整理 之间分隔条
+    for (int i = 0; i < (int)(sizeof(kFeatRows) / sizeof(kFeatRows[0])); ++i) {
         const FeatRowDef& fr = kFeatRows[i];
         AppendMenuW(m, MF_OWNERDRAW, (UINT_PTR)fr.id, (LPCWSTR)&fr);   // 保持可绘制；关闭态由自绘置灰 + 钩子拦截点击
     }
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    // 两个主选项：点一下整套界面（图标布局 / Dock / 菜单栏 / 任务栏 / 默认壁纸）一次到位
-    AppendMenuW(m, MF_STRING | (!macMode ? MF_CHECKED : 0), IDM_MODE_WIN, L"Windows 桌面");
-    AppendMenuW(m, MF_STRING | (macMode ? MF_CHECKED : 0),  IDM_MODE_MAC, L"macOS 桌面");
+    // 两个主选项改用图标横排：一张自绘菜单行里并排画出 Windows / macOS 两个桌面模式图标
+    AppendMenuW(m, MF_OWNERDRAW, IDM_MODE_ROW, (LPCWSTR)&g_modeRowTag);
+    (void)macMode;
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | (g.paused ? MF_CHECKED : 0) | noWp, IDM_PAUSE,
                 g.paused ? L"播放壁纸动画…" : L"暂停壁纸动画…");
@@ -2293,9 +2294,10 @@ static BOOL CALLBACK MenuHitProc(HWND w, LPARAM lp)
     return TRUE;
 }
 
-// 自绘功能开关行：左侧胶囊开关（ON 绿 / OFF 灰）+ 标签 + 子菜单箭头
+// 自绘功能开关行：左侧胶囊开关（ON 绿 / OFF 灰）+ 标签 + 子菜单箭头；无开关的行直接从左起写标签
 static HFONT g_featRowFont = nullptr;
 static HFONT g_featPillFont = nullptr;
+static HFONT g_modeFont = nullptr;
 static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
 {
     HDC dc = di->hDC;
@@ -2315,50 +2317,161 @@ static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
 
     SetBkMode(dc, TRANSPARENT);
-    const int pw = 46, ph = 22;
-    const int px = r.left + 14;
-    const int py = r.top + (r.bottom - r.top - ph) / 2;
+    RECT lr;
+    if (fr.hasSwitch) {
+        const int pw = 46, ph = 22;
+        const int px = r.left + 14;
+        const int py = r.top + (r.bottom - r.top - ph) / 2;
 
-    // 胶囊底
-    HBRUSH tb = CreateSolidBrush(on ? RGB(158, 204, 42) : RGB(104, 108, 108));
-    HPEN   tp = CreatePen(PS_SOLID, 1, on ? RGB(124, 170, 24) : RGB(78, 82, 82));
-    HGDIOBJ ob = SelectObject(dc, tb), op = SelectObject(dc, tp);
-    RoundRect(dc, px, py, px + pw, py + ph, ph, ph);
-    SelectObject(dc, ob); SelectObject(dc, op);
-    DeleteObject(tb); DeleteObject(tp);
+        // 胶囊底
+        HBRUSH tb = CreateSolidBrush(on ? RGB(158, 204, 42) : RGB(104, 108, 108));
+        HPEN   tp = CreatePen(PS_SOLID, 1, on ? RGB(124, 170, 24) : RGB(78, 82, 82));
+        HGDIOBJ ob = SelectObject(dc, tb), op = SelectObject(dc, tp);
+        RoundRect(dc, px, py, px + pw, py + ph, ph, ph);
+        SelectObject(dc, ob); SelectObject(dc, op);
+        DeleteObject(tb); DeleteObject(tp);
 
-    // ON / OFF 字样
-    HGDIOBJ of = SelectObject(dc, g_featPillFont);
-    RECT tr = { px, py, px + pw, py + ph };
-    if (on) {
-        SetTextColor(dc, RGB(250, 255, 226));
-        tr.left += 7; tr.right -= 18;
-        DrawTextW(dc, L"ON", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        // ON / OFF 字样
+        HGDIOBJ of = SelectObject(dc, g_featPillFont);
+        RECT tr = { px, py, px + pw, py + ph };
+        if (on) {
+            SetTextColor(dc, RGB(250, 255, 226));
+            tr.left += 7; tr.right -= 18;
+            DrawTextW(dc, L"ON", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        } else {
+            SetTextColor(dc, RGB(206, 209, 209));
+            tr.left += 18; tr.right -= 6;
+            DrawTextW(dc, L"OFF", -1, &tr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        }
+
+        // 圆形滑块
+        const int kr = 8;
+        const int kx = on ? (px + pw - kr - 3) : (px + kr + 3);
+        const int ky = py + ph / 2;
+        HBRUSH kb = CreateSolidBrush(RGB(238, 240, 234));
+        HPEN   kp = CreatePen(PS_SOLID, 2, on ? RGB(86, 120, 16) : RGB(54, 58, 58));
+        HGDIOBJ ob2 = SelectObject(dc, kb), op2 = SelectObject(dc, kp);
+        Ellipse(dc, kx - kr, ky - kr, kx + kr, ky + kr);
+        SelectObject(dc, ob2); SelectObject(dc, op2);
+        DeleteObject(kb); DeleteObject(kp);
+
+        // 标签（功能关闭时变灰，表示分类不可用）
+        SelectObject(dc, g_featRowFont);
+        SetTextColor(dc, !on ? RGB(166, 169, 176) : (sel ? RGB(16, 20, 28) : RGB(32, 36, 46)));
+        lr = { px + pw + 12, r.top, r.right - (fr.hasSub ? 28 : 8), r.bottom };
+        DrawTextW(dc, fr.label, -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(dc, of);
     } else {
-        SetTextColor(dc, RGB(206, 209, 209));
-        tr.left += 18; tr.right -= 6;
-        DrawTextW(dc, L"OFF", -1, &tr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(dc, g_featRowFont);
+        SetTextColor(dc, sel ? RGB(16, 20, 28) : RGB(32, 36, 46));
+        lr = { r.left + 16, r.top, r.right - 8, r.bottom };
+        DrawTextW(dc, fr.label, -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     }
+}
 
-    // 圆形滑块
-    const int kr = 8;
-    const int kx = on ? (px + pw - kr - 3) : (px + kr + 3);
-    const int ky = py + ph / 2;
-    HBRUSH kb = CreateSolidBrush(RGB(238, 240, 234));
-    HPEN   kp = CreatePen(PS_SOLID, 2, on ? RGB(86, 120, 16) : RGB(54, 58, 58));
-    HGDIOBJ ob2 = SelectObject(dc, kb), op2 = SelectObject(dc, kp);
-    Ellipse(dc, kx - kr, ky - kr, kx + kr, ky + kr);
-    SelectObject(dc, ob2); SelectObject(dc, op2);
-    DeleteObject(kb); DeleteObject(kp);
+static bool IsMacDesktopMode()
+{
+    return macbar::Visible() && g.icons.Style() == 1 && g.icons.DockOn();
+}
 
-    // 标签（功能关闭时变灰，表示分类不可用）
-    SelectObject(dc, g_featRowFont);
-    SetTextColor(dc, !on ? RGB(166, 169, 176) : (sel ? RGB(16, 20, 28) : RGB(32, 36, 46)));
-    RECT lr = { px + pw + 12, r.top, r.right - (fr.hasSub ? 28 : 8), r.bottom };
-    DrawTextW(dc, fr.label, -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+// 桌面模式横排图标行：左边 Windows（四格蓝窗）、右边 macOS（Finder 笑脸），选中项高亮
+static void DrawModeMenuRow(const DRAWITEMSTRUCT* di)
+{
+    HDC dc = di->hDC;
+    RECT r = di->rcItem;
+    const bool sel = (di->itemState & ODS_SELECTED) != 0;
+    const bool mac = IsMacDesktopMode();
+    HBRUSH bg = CreateSolidBrush(RGB(250, 250, 251));
+    FillRect(dc, &r, bg);
+    DeleteObject(bg);
+    if (!g_modeFont)
+        g_modeFont = CreateFontW(-12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+    SetBkMode(dc, TRANSPARENT);
 
-    // 子菜单箭头由系统原生绘制（MF_POPUP），不再自绘“›”，避免两个箭头重叠
-    SelectObject(dc, of);
+    const int gap = 8, pad = 8, top = r.top + 6;
+    const int tw = (r.right - r.left - pad * 2 - gap) / 2;
+    const int th = (r.bottom - r.top) - 12;
+    for (int i = 0; i < 2; ++i) {
+        const bool active = (i == 1) ? mac : !mac;
+        RECT t = { r.left + pad + i * (tw + gap), top, r.left + pad + i * (tw + gap) + tw, top + th };
+        const COLORREF fill = active ? RGB(229, 240, 255) : (sel ? RGB(242, 245, 250) : RGB(246, 247, 249));
+        const COLORREF edge = active ? RGB(72, 132, 238) : (sel ? RGB(206, 214, 227) : RGB(232, 235, 240));
+        HBRUSH tb = CreateSolidBrush(fill);
+        HPEN tp = CreatePen(PS_SOLID, active ? 2 : 1, edge);
+        HGDIOBJ ob = SelectObject(dc, tb), op = SelectObject(dc, tp);
+        RoundRect(dc, t.left, t.top, t.right, t.bottom, 10, 10);
+        SelectObject(dc, ob); SelectObject(dc, op);
+        DeleteObject(tb); DeleteObject(tp);
+
+        const int cx = (t.left + t.right) / 2;
+        const int iy = t.top + 9;
+        if (i == 0) {
+            // Windows：四格蓝窗
+            const int s = 11, g = 3;
+            const int x0 = cx - s - g / 2, y0 = iy;
+            HBRUSH wb = CreateSolidBrush(RGB(0, 120, 215));
+            HGDIOBJ owb = SelectObject(dc, wb);
+            HPEN wp = CreatePen(PS_SOLID, 1, RGB(0, 120, 215));
+            HGDIOBJ owp = SelectObject(dc, wp);
+            RECT q1 = { x0, y0, x0 + s, y0 + s };
+            RECT q2 = { x0 + s + g, y0, x0 + 2 * s + g, y0 + s };
+            RECT q3 = { x0, y0 + s + g, x0 + s, y0 + 2 * s + g };
+            RECT q4 = { x0 + s + g, y0 + s + g, x0 + 2 * s + g, y0 + 2 * s + g };
+            FillRect(dc, &q1, wb);
+            FillRect(dc, &q2, wb);
+            FillRect(dc, &q3, wb);
+            FillRect(dc, &q4, wb);
+            SelectObject(dc, owb); SelectObject(dc, owp);
+            DeleteObject(wb); DeleteObject(wp);
+        } else {
+            // macOS：Finder 蓝底笑脸
+            const int s = 27;
+            const int x0 = cx - s / 2, y0 = iy;
+            HBRUSH fb = CreateSolidBrush(RGB(64, 156, 255));
+            HPEN fp = CreatePen(PS_SOLID, 1, RGB(38, 130, 230));
+            HGDIOBJ ofb = SelectObject(dc, fb), ofp = SelectObject(dc, fp);
+            RoundRect(dc, x0, y0, x0 + s, y0 + s, 7, 7);
+            SelectObject(dc, ofb); SelectObject(dc, ofp);
+            DeleteObject(fb); DeleteObject(fp);
+            HBRUSH eb = CreateSolidBrush(RGB(24, 66, 124));
+            HGDIOBJ oeb = SelectObject(dc, eb);
+            HPEN ep = CreatePen(PS_SOLID, 1, RGB(24, 66, 124));
+            HGDIOBJ oep = SelectObject(dc, ep);
+            Ellipse(dc, cx - 7, y0 + 8, cx - 4, y0 + 11);
+            Ellipse(dc, cx + 4, y0 + 8, cx + 7, y0 + 11);
+            SelectObject(dc, oeb); SelectObject(dc, oep);
+            DeleteObject(eb); DeleteObject(ep);
+            // 白色微笑（折线拟弧）
+            POINT smile[7];
+            for (int k = 0; k < 7; ++k) {
+                double u = (double)k / 6.0 * 2.0 - 1.0;
+                smile[k].x = cx + (LONG)(u * 8.0);
+                smile[k].y = y0 + 16 + (LONG)(u * u * 5.0);
+            }
+            HPEN sp = CreatePen(PS_SOLID, 2, RGB(240, 248, 255));
+            HGDIOBJ osp = SelectObject(dc, sp);
+            Polyline(dc, smile, 7);
+            SelectObject(dc, osp);
+            DeleteObject(sp);
+        }
+
+        SelectObject(dc, g_modeFont);
+        SetTextColor(dc, active ? RGB(24, 70, 150) : RGB(45, 50, 60));
+        RECT tr = { t.left + 2, t.bottom - 24, t.right - 2, t.bottom - 4 };
+        DrawTextW(dc, i == 0 ? L"Windows 桌面" : L"macOS 桌面", -1, &tr,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+    // 选中项右上角小勾
+    const int ci = mac ? 1 : 0;
+    const int cx = r.left + pad + ci * (tw + gap) + tw - 11;
+    const int cy = top + 11;
+    HPEN ckp = CreatePen(PS_SOLID, 2, RGB(40, 120, 235));
+    HGDIOBJ ockp = SelectObject(dc, ckp);
+    POINT chk[3] = { { cx - 4, cy }, { cx - 1, cy + 3 }, { cx + 4, cy - 4 } };
+    Polyline(dc, chk, 3);
+    SelectObject(dc, ockp);
+    DeleteObject(ckp);
 }
 
 // 菜单打开期间（WM_TIMER 运行时）缓存的每个功能行屏幕矩形：供关闭后判断点击是否落在左侧开关区
@@ -2370,6 +2483,8 @@ static RECT  g_featRowRect[6] = {};
 static bool  g_featRowRectOk[6] = {};
 static RECT  g_trayMenuRect = {};
 static bool  g_trayMenuRectOk = false;
+static RECT  g_modeRowRect = {};
+static volatile LONG g_modeRowRectOk = 0;
 
 static BOOL CALLBACK FindOwnPopupProc(HWND w, LPARAM lp)
 {
@@ -2391,8 +2506,8 @@ static void CaptureTrayMenuRects()
     RECT mr = {};
     if (GetWindowRect(pop, &mr)) { g_trayMenuRect = mr; g_trayMenuRectOk = true; }
     if (!g_trayMenuRectOk) return;
-    // 六个功能行在菜单顶部纵向排列：行高 38，第 2 行后有 1 个 10px 分隔条
-    static const int kRowOff[6] = { 3, 41, 89, 127, 165, 203 };
+    // 六个功能行在菜单顶部纵向排列：行高 38，无内部分隔条
+    static const int kRowOff[6] = { 3, 41, 79, 117, 155, 193 };
     bool gotAll = g_menuRectSrc != nullptr;
     for (int i = 0; i < 6; ++i) {
         RECT r = {};
@@ -2405,6 +2520,15 @@ static void CaptureTrayMenuRects()
         }
         g_featRowRect[i] = r;
         g_featRowRectOk[i] = true;
+    }
+    InterlockedExchange(&g_modeRowRectOk, 0);
+    {
+        RECT mr2 = {};
+        if (gotAll && GetMenuItemRect(pop, g_menuRectSrc, IDM_MODE_ROW, &mr2) &&
+            mr2.right > mr2.left && mr2.bottom > mr2.top) {
+            g_modeRowRect = mr2;
+            InterlockedExchange(&g_modeRowRectOk, 1);
+        }
     }
 }
 
@@ -2425,6 +2549,11 @@ static LRESULT CALLBACK MenuHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (msg == WM_MEASUREITEM) {
         MEASUREITEMSTRUCT* mi = (MEASUREITEMSTRUCT*)lp;
+        if (mi && mi->itemData == (UINT_PTR)&g_modeRowTag) {
+            mi->itemWidth = 248;
+            mi->itemHeight = 78;
+            return TRUE;
+        }
         const FeatRowDef* fr = mi ? FindFeatRowByData(mi->itemData) : nullptr;
         if (fr) {
             mi->itemWidth = 248;
@@ -2436,6 +2565,7 @@ static LRESULT CALLBACK MenuHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     if (msg == WM_DRAWITEM) {
         DRAWITEMSTRUCT* di = (DRAWITEMSTRUCT*)lp;
         if (di) {
+            if (di->itemData == (UINT_PTR)&g_modeRowTag) { DrawModeMenuRow(di); return TRUE; }
             const FeatRowDef* fr = FindFeatRowByData(di->itemData);
             if (fr) { DrawFeatMenuRow(di, *fr); return TRUE; }
         }
@@ -2454,6 +2584,9 @@ static LRESULT CALLBACK MenuHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 else if (id == IDM_FEAT_PET)       g_pendingTrayCmd = IDM_PET_PANEL;
                 else if (id == IDM_FEAT_WIDGETS)   g_pendingTrayCmd = IDM_WIDGETS_PANEL;
             }
+        } else if (id == IDM_MODE_ROW) {
+            // 键盘回车选中图标行：切换到另一个桌面模式
+            g_pendingTrayCmd = IsMacDesktopMode() ? IDM_MODE_WIN : IDM_MODE_MAC;
         } else if (id > 0) {
             g_pendingTrayCmd = (int)id;
         }
@@ -2527,6 +2660,7 @@ static DWORD WINAPI MenuThreadProc(LPVOID param)
         SetWindowLongPtrW(host, GWLP_USERDATA, (LONG_PTR)&st);
         SetForegroundWindow(host);
         for (int i = 0; i < 6; ++i) { g_featRowRectOk[i] = false; g_featRowRect[i] = {}; }
+        InterlockedExchange(&g_modeRowRectOk, 0);
         g_trayMenuRectOk = false;
         g_menuRectSrc = menu;
         g_pendingTrayCmd = 0;
@@ -2541,6 +2675,7 @@ static DWORD WINAPI MenuThreadProc(LPVOID param)
         g_menuHostHwnd = nullptr;
         g_menuRectSrc = nullptr;
         if (cmd <= 0) { cmd = g_pendingTrayCmd; g_pendingTrayCmd = 0; }
+        if (cmd == IDM_MODE_ROW) cmd = IsMacDesktopMode() ? IDM_MODE_WIN : IDM_MODE_MAC;
         // 功能开关行文字区点击：映射为原功能入口 / 桌面弹窗页面
         if (cmd > 0 && job->kind == 0) {
             if (cmd == IDM_FEAT_WALLPAPER)      cmd = IDM_WP_GALLERY;
@@ -7293,7 +7428,9 @@ static void HideRealDesktopIconListNow()
 static void RestoreRealDesktopIconList()
 {
     if (HWND lv = FindDesktopListView()) {
-        if (!IsWindowVisible(lv)) ShowWindow(lv, SW_SHOW);
+        ShowWindow(lv, SW_SHOW);
+        // 通知 explorer 重绘原生桌面图标，退出后无需刷新桌面就能看到图标回来
+        InvalidateRect(lv, nullptr, TRUE);
     }
     g_realLvHiddenByUs = false;
 }
@@ -8072,14 +8209,21 @@ static bool HitTrayFeatureRow(POINT pt, UINT* outId, bool* isPill)
     }, (LPARAM)&ctx);
     if (!ctx.ok) return false;
     const RECT wr = ctx.found;
-    static const int kRowOff[6] = { 3, 41, 89, 127, 165, 203 };
+    static const int kRowOff[6] = { 3, 41, 79, 117, 155, 193 };
     for (int i = 0; i < 6; ++i) {
         const int top = wr.top + kRowOff[i];
         if (pt.y >= top && pt.y < top + 38 && pt.x >= wr.left + 2 && pt.x < wr.right - 2) {
             if (outId) *outId = (UINT)kFeatRows[i].id;
-            if (isPill) *isPill = (pt.x >= wr.left + 8 && pt.x < wr.left + 78);
+            if (isPill)
+                *isPill = kFeatRows[i].hasSwitch && pt.x >= wr.left + 8 && pt.x < wr.left + 78;
             return true;
         }
+    }
+    // 桌面模式图标行：左半 = Windows 桌面，右半 = macOS 桌面
+    if (InterlockedCompareExchange(&g_modeRowRectOk, 0, 0) && PtInRect(&g_modeRowRect, pt)) {
+        if (outId) *outId = (pt.x < (g_modeRowRect.left + g_modeRowRect.right) / 2) ? IDM_MODE_WIN : IDM_MODE_MAC;
+        if (isPill) *isPill = true;   // 复用胶囊分支：吞掉点击、发命令并关闭菜单
+        return true;
     }
     return false;
 }
@@ -10807,6 +10951,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     RepairTxtShellNew();
     g.cfgPath = UserCfgFile(L"wallpaper.ini");
     LoadConfig(g.cfgPath, g.cfg);
+    g.cfg.featTransfer = true;   // 文件互传已取消开关，始终可用
     // 退出/异常退出时兜底：把被覆盖层隐藏的 explorer 真实桌面图标列表恢复显示
     std::atexit(RestoreRealDesktopIconList);
     SetUnhandledExceptionFilter(CrashRestoreDesktopIconsFilter);
@@ -11263,6 +11408,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     g.scenes.clear();
     g.renderer.Shutdown();
     if (g.hwnd) DestroyWindow(g.hwnd);
+    if (g.icons.IconsHidden()) g.icons.SetIconsHidden(false);
     RestoreRealDesktopIconList();     // 退出时把 explorer 真实桌面图标列表还回去（无条件，避免残留隐藏）
     if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); }
     UnregisterClassW(kClassName, inst);

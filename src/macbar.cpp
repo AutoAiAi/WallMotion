@@ -152,8 +152,29 @@ static void HideTaskbars()
 // HKCU\...\Explorer\StuckRects3。不擦掉的话，explorer 重启或打开「任务栏设置」之后，
 // 用户的 Windows 任务栏就一直是自动隐藏的——鼠标一离开就往下缩，看着就是「任务栏老跳动」。
 static bool g_touchedAutoHide = false;
+static bool g_origAutoHide = false;          // 启动前用户原本的任务栏自动隐藏状态（退出时还原）
+static bool g_origAutoHideCaptured = false;
 
-static void ClearAutoHideFlagInRegistry()
+static bool ReadAutoHideFlagInRegistry()
+{
+    HKEY k = nullptr;
+    bool on = false;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StuckRects3",
+            0, KEY_READ, &k) == ERROR_SUCCESS) {
+        DWORD type = 0, size = 0;
+        if (RegQueryValueExW(k, L"Settings", nullptr, &type, nullptr, &size) == ERROR_SUCCESS &&
+            type == REG_BINARY && size >= 12) {
+            std::vector<BYTE> buf(size);
+            if (RegQueryValueExW(k, L"Settings", nullptr, &type, buf.data(), &size) == ERROR_SUCCESS)
+                on = (buf[8] & 0x01) != 0;
+        }
+        RegCloseKey(k);
+    }
+    return on;
+}
+
+static void SetAutoHideFlagInRegistry(bool on)
 {
     HKEY k = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER,
@@ -167,12 +188,17 @@ static void ClearAutoHideFlagInRegistry()
         RegCloseKey(k);
         return;
     }
-    if (buf[8] & 0x01) {                     // bit0 = 自动隐藏
-        buf[8] = (BYTE)(buf[8] & ~0x01);
+    const bool cur = (buf[8] & 0x01) != 0;
+    if (cur != on) {
+        buf[8] = on ? (BYTE)(buf[8] | 0x01) : (BYTE)(buf[8] & ~0x01);
         RegSetValueExW(k, L"Settings", 0, REG_BINARY, buf.data(), size);
-        LogLine("tray: taskbar auto-hide flag cleared");
     }
     RegCloseKey(k);
+}
+
+static void ClearAutoHideFlagInRegistry()
+{
+    SetAutoHideFlagInRegistry(false);
 }
 
 void ApplyTaskbar(bool hide)
@@ -3061,6 +3087,9 @@ bool Init(HINSTANCE inst, Callback cb)
     LoadFlag();
     // 每次启动先把上次留在注册表里的「自动隐藏」擦掉：那是我们藏任务栏时开的，
     // 留着的话用户一开「任务栏设置」/explorer 重启，任务栏就变成自动隐藏——看着像点一下就跳一下。
+    // 但先记住用户原始设置，退出时按原样还原（原本开着的自动隐藏在退出后要恢复）。
+    g_origAutoHide = ReadAutoHideFlagInRegistry();
+    g_origAutoHideCaptured = true;
     ClearAutoHideFlagInRegistry();
     CreateBarWindow();
     if (!g_wnd) return false;
@@ -3087,6 +3116,19 @@ void Shutdown()
 {
     ApplyTaskbar(false);         // 退出时一定把任务栏还回去（不改用户的选择）
     RestoreWorkArea();
+    // 还原本用户启动前的任务栏自动隐藏设置（原本开着的退出后恢复自动隐藏）
+    if (g_origAutoHideCaptured && g_origAutoHide) {
+        HWND tb = FindTaskbar();
+        if (tb) {
+            APPBARDATA abd = {};
+            abd.cbSize = sizeof(abd);
+            abd.hWnd   = tb;
+            abd.lParam = ABS_AUTOHIDE | ABS_ALWAYSONTOP;
+            SHAppBarMessage(ABM_SETSTATE, &abd);
+        }
+        SetAutoHideFlagInRegistry(true);
+    }
+    g_origAutoHideCaptured = false;
     if (g_menuHost) { DestroyWindow(g_menuHost); g_menuHost = nullptr; }
     if (g_trayMsgWnd) { DestroyWindow(g_trayMsgWnd); g_trayMsgWnd = nullptr; }
     if (g_wnd) {
