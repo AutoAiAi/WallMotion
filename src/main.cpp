@@ -6116,16 +6116,14 @@ static void ShutdownTray()
 
 // ---------------------------------------------------------------- 主循环
 
-// 光标是否真的落在壁纸/桌面上（被其它窗口挡住时不响应，避免误触发图标）
-static bool CursorOverWallpaper(App& a)
+// 指定屏幕坐标处的顶层窗口是否属于「壁纸 / 桌面 / 我们的桌面层」
+static bool PointOnDesktopSurface(POINT p)
 {
-    POINT p = {};
-    GetCursorPos(&p);
     HWND h = WindowFromPoint(p);
     if (!h) return true;
     HWND root = GetAncestor(h, GA_ROOT);
     if (!root) root = h;
-    if (root == a.hwnd) return true;
+    if (root == g.hwnd) return true;
     wchar_t cls[64] = {};
     GetClassNameW(root, cls, 64);
     // 只认顶层窗口类名：桌面壳（Progman / WorkerW 等）、我们的 Chrome 层；以及极少数把
@@ -6136,6 +6134,15 @@ static bool CursorOverWallpaper(App& a)
         !wcscmp(cls, L"DynamicWallpaperWnd") || !wcscmp(cls, L"WallMotionChrome"))
         return true;
     return false;
+}
+
+// 光标是否真的落在壁纸/桌面上（被其它窗口挡住时不响应，避免误触发图标/格子菜单）
+static bool CursorOverWallpaper(App& a)
+{
+    (void)a;
+    POINT p = {};
+    GetCursorPos(&p);
+    return PointOnDesktopSurface(p);
 }
 
 // Chrome 层（独立透明合成层）只在「桌面分层」模式才需要：那是唯一会在它上面画启动台整屏面板、
@@ -6213,14 +6220,18 @@ static void UpdateChromeHotRects()
 
     // 光标落在热区上时，把它当成"在壁纸上"：桌面分层模式下窗口本体在图标层之下，
     // 命中测试永远命中不到我们，栅栏标题就拖不动了；热区是我们唯一还能拿到的交互面。
-    if (chrome::Visible() && chrome::HitTest(g.mousePos.x, g.mousePos.y))
+    // 注意：别的软件窗口盖住格子时不算，否则右键/点击会穿透到格子（应该交给盖在上面的软件）。
+    POINT cursorPt = {};
+    GetCursorPos(&cursorPt);
+    const bool overDesk = PointOnDesktopSurface(cursorPt);
+    if (overDesk && chrome::Visible() && chrome::HitTest(g.mousePos.x, g.mousePos.y))
         g.overWallpaper = true;
 
     // 真桌面分层下，格子「内容区空白」（非标题热区、非真图标）的右键会穿透到 explorer 弹系统桌面菜单，
     // 同时主循环又弹本程序的格子菜单，两份叠加。这里算好标志交给低级鼠标钩子吞掉 explorer 那份。
     // 只吞「格子矩形内 + 不在真图标上」的右键：真图标上仍要 explorer 原生文件菜单，桌面空白仍是原生桌面菜单。
     bool eat = false;
-    if (g.cfg.nativeDesk && g.icons.Style() == 0 && !g.icons.IconsHidden()) {
+    if (overDesk && g.cfg.nativeDesk && g.icons.Style() == 0 && !g.icons.IconsHidden()) {
         const float fx = (float)g.mousePos.x, fy = (float)g.mousePos.y;
         const int fi = g.icons.FenceAt(fx, fy);
         if (fi >= 0) {
@@ -7153,7 +7164,10 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
             WakeUi();
             // 光标在整理框内空白（非真图标）时吞掉右键：explorer 因此不弹系统桌面菜单，
             // 主循环只弹本程序格子菜单一份，不再两份叠加。真图标 / 桌面空白不吞，保持原生菜单。
-            if (wp != WM_MBUTTONDOWN && InterlockedCompareExchange(&g_rmbEatByFence, 0, 0)) {
+            // 必须同时确认右键点处的顶层窗口确实是桌面/壁纸：如果格子被别的软件窗口盖住，
+            // 右键属于上面的软件，绝不能吞掉或弹格子菜单（钩子线程里直接用 WindowFromPoint 判断，避免用过期标志）。
+            if (wp != WM_MBUTTONDOWN && PointOnDesktopSurface(ms->pt) &&
+                InterlockedCompareExchange(&g_rmbEatByFence, 0, 0)) {
                 if (wp == WM_RBUTTONDOWN) {
                     InterlockedExchange(&g_rmbFenceX, ms->pt.x);
                     InterlockedExchange(&g_rmbFenceY, ms->pt.y);
@@ -7682,8 +7696,8 @@ static void Frame(float dt, bool renderFrame)
             if (g.icons.SearchBoxResizeHitTest(hx, hy, &rmode)) applyResizeCursor(rmode);
             else if (g.icons.SearchBoxHitTest(hx, hy)) SetCursor(curHand);
         }
-        else if (g.icons.FenceCornerAt(hx, hy) >= 0)  SetCursor(curSize);
-        else if (g.icons.FenceTitleAt(hx, hy) >= 0)   SetCursor(curMove);
+        else if (g.overWallpaper && g.icons.FenceCornerAt(hx, hy) >= 0)  SetCursor(curSize);
+        else if (g.overWallpaper && g.icons.FenceTitleAt(hx, hy) >= 0)   SetCursor(curMove);
     }
     g.mouseClicked = g.mouseDown && !g.mousePrev;
     if (InterlockedExchange(&g_hookClicks, 0) > 0) {
@@ -7786,7 +7800,7 @@ static void Frame(float dt, bool renderFrame)
                 g.icons.SetSearchBoxFocus(false);   // 点到搜索框外面：退出编辑并清空
 
 
-            if (g.icons.DockArea(px, py)) {
+            if (g.overWallpaper && g.icons.DockArea(px, py)) {
                 // Dock：点图标启动；按住图标可左右拖动排序、往上拖出即从 Dock 移除
                 const int slot = g.icons.DockSlotHit(px, py);
                 if (slot == -2)      g.icons.OpenLaunchpad();
@@ -8161,7 +8175,9 @@ static void Frame(float dt, bool renderFrame)
     // 面板展开时右键落在面板外：先关掉面板，再把这次右键交给桌面原生菜单（否则右键像没反应）
     // 真桌面分层下，格子空白处的右键被低级钩子吞掉并记到这里，只弹本程序的一份格子菜单。
     if (InterlockedExchange(&g_rmbFenceClick, 0)) {
-        const int f = g.icons.FenceAt((float)g_rmbFenceX, (float)g_rmbFenceY);
+        POINT cp = {};
+        GetCursorPos(&cp);
+        const int f = PointOnDesktopSurface(cp) ? g.icons.FenceAt((float)cp.x, (float)cp.y) : -1;
         if (f >= 0 && !g.icons.LaunchpadOpen()) ShowFenceMenu(f);
     }
     if (g.overWallpaper && !g.icons.LaunchpadOpen() &&
