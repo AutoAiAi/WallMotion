@@ -3417,6 +3417,23 @@ void SetEnabled(int id, bool on) {
     SaveIni();
 }
 
+void GetPreview(int id, Preview& out) {
+    if (id == kWeather) {
+        const St& s = g_w[kWeather];
+        out.weatherOk = s.wHave || s.wd.ok;
+        out.city = !s.wd.city.empty() ? s.wd.city : (s.wManual && !s.wCity.empty() ? s.wCity : L"当前位置");
+        out.cond = out.weatherOk ? WeatherDesc(s.wd.code) : L"";
+        out.temp = (int)(s.wd.temp >= 0 ? s.wd.temp + 0.5 : s.wd.temp - 0.5);
+        out.code = s.wd.code;
+        out.hum = s.wd.hum;
+        out.wind = s.wd.wind;
+    } else if (id == kCalculator) {
+        const St& s = g_w[kCalculator];
+        out.calcExpr = s.expr;
+        out.calcResult = s.result;
+    }
+}
+
 void AddNote() {
     DoAddNote();
 }

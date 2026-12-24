@@ -4247,6 +4247,42 @@ static void TextAt(Renderer& r, const std::wstring& text, int px, float x, float
     if (TextLayer* t = GetText(r, text, px, bold)) r.DrawText(*t, x, y, alpha);
 }
 
+// 彩色文字（用于小组件样式预览里的浅色卡片：深色字）
+static TextLayer* GetTextTint(Renderer& r, const std::wstring& text, int px, bool bold, int tr, int tg, int tb)
+{
+    if (text.empty() || !r.Device()) return nullptr;
+    wchar_t suffix[64] = {};
+    swprintf_s(suffix, L"#%d#%d#c%d_%d_%d", px, bold ? 1 : 0, tr, tg, tb);
+    const std::wstring key = text + suffix;
+    auto it = s_texts.find(key);
+    if (it == s_texts.end()) {
+        TextLayer tl;
+        if (!tl.Build(r.Device(), text.c_str(), px, 1200, 0, tr / 255.0f, tg / 255.0f, tb / 255.0f, bold, false)) return nullptr;
+        it = s_texts.emplace(key, tl).first;
+    }
+    return &it->second;
+}
+
+static void TextAtTint(Renderer& r, const std::wstring& text, int px, float x, float y, float alpha,
+                       int tr, int tg, int tb, bool bold = false)
+{
+    if (TextLayer* t = GetTextTint(r, text, px, bold, tr, tg, tb)) r.DrawText(*t, x, y, alpha);
+}
+
+static void TextRightTint(Renderer& r, const std::wstring& text, int px, float rightX, float y, float alpha,
+                          int tr, int tg, int tb, bool bold = false)
+{
+    if (TextLayer* t = GetTextTint(r, text, px, bold, tr, tg, tb))
+        r.DrawText(*t, rightX - (float)t->w, y, alpha);
+}
+
+static void TextCenterTint(Renderer& r, const std::wstring& text, int px, float cx, float cy, float alpha,
+                           int tr, int tg, int tb, bool bold = false)
+{
+    if (TextLayer* t = GetTextTint(r, text, px, bold, tr, tg, tb))
+        r.DrawText(*t, cx - (float)t->w * 0.5f, cy - (float)t->h * 0.5f, alpha);
+}
+
 static void TextCenterAt(Renderer& r, const std::wstring& text, int px, float centerX, float centerY, float alpha, bool bold = false)
 {
     if (TextLayer* t = GetText(r, text, px, bold))
@@ -4407,7 +4443,7 @@ static void Finish(bool applied)
     s_msg.clear();
     ReleaseTextCache();
     nav::SetModalOpen(false);
-    chrome::SetTopmost(false);
+    chrome::SetFloating(false);
 }
 
 // 退出全屏实时预览，回到选择器列表（不改配置）
@@ -4806,8 +4842,8 @@ static const float kTidyBtnsOff = 428.0f, kTidyBtnH = 42.0f;
 static const float kPetStatusOff = 2.0f, kPetStatusH = 128.0f;
 static const float kPetActionsOff = 150.0f, kPetActionH = 108.0f;
 static const float kPetInfoOff = 302.0f, kPetInfoH = 118.0f;
-static const float kWidgetCardsOff = 26.0f, kWidgetCardH = 148.0f;
-static const float kWidgetActionsOff = 220.0f, kWidgetActionH = 112.0f;
+static const float kWidgetCardsOff = 26.0f, kWidgetCardH = 200.0f;
+static const float kWidgetActionsOff = 260.0f, kWidgetActionH = 96.0f;
 static const float kPauseCardsOff = 128.0f, kPauseCardH = 280.0f, kPauseCardW = 440.0f, kPauseGap = 28.0f;
 
 static void GridCellRect(const GLayout& L, float top, int cols, int idx, float h,
@@ -5117,14 +5153,142 @@ static void PetClick(const GLayout& L, float mx, float my)
 }
 
 // ---- 小组件页
+// ---- 小组件面板里的「小组件样式」缩略预览（按桌面上真实小组件的外观绘制）
+static void MiniCircle(Renderer& r, float cx, float cy, float rad, float cr, float cg, float cb, float ca)
+{
+    r.DrawRoundRect(cx - rad, cy - rad, rad * 2.0f, rad * 2.0f, rad, cr, cg, cb, ca);
+}
+
+static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, float h, bool on)
+{
+    const float dim = on ? 1.0f : 0.72f;
+    if (id == widgets::kWeather) {
+        // 浅蓝白渐变卡片 + 蓝色点缀（对应桌面天气小组件）
+        r.DrawRoundRect(x, y, w, h, 12.0f,
+                        0.99f, 0.995f, 1.0f, 0.97f * dim, 0.86f, 0.92f, 1.0f, 0.97f * dim,
+                        1.0f, 1.0f, 1.0f, 0.30f, 0.45f);
+        widgets::Preview pv;
+        widgets::GetPreview(widgets::kWeather, pv);
+        MiniCircle(r, x + 13.0f, y + 12.0f, 2.6f, 0.16f, 0.44f, 0.91f, 0.92f * dim);
+        TextAtTint(r, L"天气", 10, x + 20.0f, y + 5.0f, 0.88f * dim, 36, 76, 172, false);
+        TextRightTint(r, Cut(pv.city.empty() ? L"当前位置" : pv.city, 6), 10, x + w - 10.0f, y + 5.0f,
+                      0.80f * dim, 40, 56, 88, true);
+        const std::wstring tempStr = pv.weatherOk ? (std::to_wstring(pv.temp) + L"°") : L"—°";
+        TextAtTint(r, tempStr, 24, x + 11.0f, y + 17.0f, 0.95f * dim, 24, 34, 56, true);
+        TextAtTint(r, pv.weatherOk ? Cut(pv.cond, 5) : L"实时天气", 10, x + 12.0f, y + 51.0f,
+                   0.82f * dim, 48, 62, 92, true);
+        // 太阳 + 云朵图标
+        const float ix = x + w - 38.0f, iy = y + 46.0f;
+        MiniCircle(r, ix + 10.0f, iy - 8.0f, 8.5f, 1.0f, 0.84f, 0.48f, 0.92f * dim);
+        r.DrawRoundRect(ix - 17.0f, iy + 2.0f, 34.0f, 14.0f, 7.0f, 0.76f, 0.83f, 0.93f, 0.95f * dim);
+        MiniCircle(r, ix - 8.0f, iy + 3.0f, 8.5f, 0.82f, 0.88f, 0.96f, 0.96f * dim);
+        MiniCircle(r, ix + 3.0f, iy - 2.0f, 10.5f, 0.88f, 0.92f, 0.98f, 0.96f * dim);
+        MiniCircle(r, ix + 12.0f, iy + 4.0f, 7.0f, 0.80f, 0.87f, 0.95f, 0.95f * dim);
+        wchar_t info[64] = {};
+        if (pv.weatherOk) swprintf_s(info, L"湿度 %d%%  ·  风速 %.0f km/h", pv.hum, pv.wind);
+        else wcscpy_s(info, _countof(info), L"开启后显示实时天气");
+        TextAtTint(r, info, 10, x + 12.0f, y + 73.0f, 0.78f * dim, 52, 68, 100, false);
+    } else if (id == widgets::kCalendar) {
+        // 米白 → 暖桃色卡片 + 月历格子
+        r.DrawRoundRect(x, y, w, h, 12.0f,
+                        1.0f, 0.995f, 0.98f, 0.97f * dim, 1.0f, 0.88f, 0.80f, 0.97f * dim,
+                        1.0f, 1.0f, 1.0f, 0.30f, 0.45f);
+        SYSTEMTIME st = {};
+        GetLocalTime(&st);
+        wchar_t mb[24] = {};
+        swprintf_s(mb, L"%d月", (int)st.wMonth);
+        TextAtTint(r, mb, 15, x + 10.0f, y + 5.0f, 0.95f * dim, 70, 42, 28, true);
+        wchar_t yb[16] = {};
+        swprintf_s(yb, L"%d", (int)st.wYear);
+        TextRightTint(r, yb, 10, x + w - 10.0f, y + 8.0f, 0.72f * dim, 120, 76, 56, true);
+        SYSTEMTIME f = {};
+        f.wYear = st.wYear; f.wMonth = st.wMonth; f.wDay = 1;
+        FILETIME ft = {}, lf = {};
+        SystemTimeToFileTime(&f, &ft);
+        SYSTEMTIME out = {};
+        FileTimeToSystemTime(&ft, &out);
+        const int first = ((int)out.wDayOfWeek + 6) % 7;
+        static const int md[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+        int days = md[st.wMonth - 1];
+        if (st.wMonth == 2 && ((st.wYear % 4 == 0 && st.wYear % 100 != 0) || st.wYear % 400 == 0)) days = 29;
+        const float x0 = x + 8.0f, cw = (w - 16.0f) / 7.0f, rowH = 12.8f, y0 = y + 30.0f;
+        for (int d = 1; d <= days; ++d) {
+            const int idx = first + d - 1;
+            const int row = idx / 7, col = idx % 7;
+            if (row > 4) break;
+            const float ccx = x0 + col * cw + cw * 0.5f;
+            const float ccy = y0 + row * rowH + rowH * 0.5f;
+            const bool today = (d == st.wDay);
+            if (today)
+                MiniCircle(r, ccx, ccy, 6.6f, 0.96f, 0.55f, 0.34f, 0.96f * dim);
+            wchar_t db[8] = {};
+            swprintf_s(db, L"%d", d);
+            if (today) TextCenterTint(r, db, 8, ccx + 0.5f, ccy + 0.5f, 0.98f * dim, 255, 255, 255, true);
+            else TextCenterTint(r, db, 8, ccx + 0.5f, ccy + 0.5f, 0.80f * dim, 88, 62, 46, false);
+        }
+    } else if (id == widgets::kCalculator) {
+        // 浅紫白渐变卡片 + 显示屏 + 按键网格
+        r.DrawRoundRect(x, y, w, h, 12.0f,
+                        0.995f, 0.995f, 1.0f, 0.97f * dim, 0.94f, 0.955f, 1.0f, 0.97f * dim,
+                        1.0f, 1.0f, 1.0f, 0.30f, 0.45f);
+        r.DrawRoundRect(x + 10.0f, y + 8.0f, w - 20.0f, 24.0f, 7.0f,
+                        0.93f, 0.965f, 1.0f, 0.96f * dim, 0.85f, 0.90f, 0.99f, 0.96f * dim,
+                        0.35f, 0.45f, 0.62f, 0.35f, 0.5f);
+        widgets::Preview pv;
+        widgets::GetPreview(widgets::kCalculator, pv);
+        std::wstring disp = !pv.calcResult.empty() ? (L"= " + pv.calcResult) : (pv.calcExpr.empty() ? L"0" : pv.calcExpr);
+        if (disp.size() > 12) disp = disp.substr(disp.size() - 12);
+        TextRightTint(r, disp, 12, x + w - 16.0f, y + 11.5f, 0.95f * dim, 36, 54, 96, true);
+        static const wchar_t* kLab[16] = { L"C", L"←", L"%", L"÷", L"7", L"8", L"9", L"×",
+                                           L"4", L"5", L"6", L"−", L"1", L"2", L"3", L"+" };
+        const float gx = x + 8.0f, gy = y + 38.0f, gww = w - 16.0f, gch = h - 38.0f - 6.0f;
+        const float kg = 3.0f, kw = (gww - 3.0f * kg) / 4.0f, kh = (gch - 3.0f * kg) / 4.0f;
+        for (int rr = 0; rr < 4; ++rr) for (int cc = 0; cc < 4; ++cc) {
+            const int idx = rr * 4 + cc;
+            const std::wstring lbl = kLab[idx];
+            const bool isOp = (cc == 3 && rr >= 1), isEq = (lbl == L"+"), isFunc = (rr == 0);
+            float kx = gx + cc * (kw + kg), ky = gy + rr * (kh + kg);
+            if (isEq)
+                r.DrawRoundRect(kx, ky, kw, kh, 4.0f, 0.50f, 0.68f, 1.0f, 0.96f * dim, 0.36f, 0.52f, 0.96f, 0.96f * dim);
+            else if (isOp)
+                r.DrawRoundRect(kx, ky, kw, kh, 4.0f, 0.38f, 0.56f, 0.94f, 0.94f * dim, 0.30f, 0.46f, 0.86f, 0.94f * dim);
+            else if (isFunc)
+                r.DrawRoundRect(kx, ky, kw, kh, 4.0f, 1.0f, 0.90f, 0.91f, 0.94f * dim, 1.0f, 0.82f, 0.85f, 0.94f * dim);
+            else
+                r.DrawRoundRect(kx, ky, kw, kh, 4.0f, 0.995f, 1.0f, 1.0f, 0.93f * dim, 0.93f, 0.95f, 0.99f, 0.93f * dim,
+                                0.3f, 0.5f, 0.72f, 0.28f, 0.5f);
+            const float tcx = kx + kw * 0.5f, tcy = ky + kh * 0.5f + 0.5f;
+            if (isOp)
+                TextCenterTint(r, lbl, 8, tcx + 0.5f, tcy + 0.5f, 0.96f * dim, 255, 255, 255, true);
+            else if (isFunc)
+                TextCenterTint(r, lbl, 8, tcx + 0.5f, tcy + 0.5f, 0.86f * dim, 154, 62, 72, true);
+            else
+                TextCenterTint(r, lbl, 8, tcx + 0.5f, tcy + 0.5f, 0.88f * dim, 38, 52, 84, false);
+        }
+    } else {
+        // 便签：暖黄纸面 + 浅蓝灰书写区
+        r.DrawRoundRect(x, y, w, h, 12.0f,
+                        1.0f, 0.985f, 0.88f, 0.97f * dim, 0.995f, 0.94f, 0.76f, 0.97f * dim,
+                        1.0f, 1.0f, 1.0f, 0.30f, 0.45f);
+        MiniCircle(r, x + 13.0f, y + 12.0f, 2.6f, 0.90f, 0.62f, 0.20f, 0.92f * dim);
+        TextAtTint(r, L"便签", 10, x + 20.0f, y + 5.0f, 0.88f * dim, 112, 76, 28, false);
+        r.DrawRoundRect(x + 10.0f, y + 24.0f, w - 20.0f, h - 34.0f, 8.0f,
+                        0.93f, 0.945f, 0.97f, 0.96f * dim, 0.91f, 0.93f, 0.96f, 0.96f * dim,
+                        0.4f, 0.55f, 0.68f, 0.35f, 0.5f);
+        TextAtTint(r, L"随手记录待办与想法…", 10, x + 17.0f, y + 32.0f, 0.72f * dim, 96, 108, 132, false);
+        TextAtTint(r, L"· 明天 10:00 开会", 10, x + 17.0f, y + 50.0f, 0.62f * dim, 104, 116, 140, false);
+        TextAtTint(r, L"· 记得买牛奶", 10, x + 17.0f, y + 68.0f, 0.62f * dim, 104, 116, 140, false);
+    }
+}
+
 static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
 {
-    struct WDef { int id; const wchar_t* glyph; const wchar_t* title; const wchar_t* desc; };
+    struct WDef { int id; const wchar_t* glyph; const wchar_t* title; };
     static const WDef kW[] = {
-        { widgets::kWeather,    L"天", L"天气",   L"显示当前天气、温度与未来趋势" },
-        { widgets::kCalendar,   L"历", L"日历",   L"桌面月历，快速查看日期与节假日" },
-        { widgets::kCalculator, L"算", L"计算器", L"随手计算，支持键盘输入与常用运算" },
-        { widgets::kNote,       L"记", L"便签",   L"桌面便签，随手记录待办与想法" },
+        { widgets::kWeather,    L"天", L"天气" },
+        { widgets::kCalendar,   L"历", L"日历" },
+        { widgets::kCalculator, L"算", L"计算器" },
+        { widgets::kNote,       L"记", L"便签" },
     };
     TextAt(r, L"小组件开关", 13, L.cx, L.cy, 0.66f, true);
     for (int i = 0; i < 4; ++i) {
@@ -5133,15 +5297,17 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
         const bool on = widgets::IsEnabled(kW[i].id);
         const bool hot = InRect(mx, my, x, y, w, kWidgetCardH);
         DrawTileBg(r, x, y, w, kWidgetCardH, hot, on, true);
-        DrawGlyphSquare(r, x + 16.0f, y + 14.0f, 40.0f, kW[i].glyph, true, i % 3);
-        TextAt(r, kW[i].title, 16, x + 68.0f, y + 22.0f, hot ? 1.0f : 0.92f, true);
-        TextAt(r, Cut(kW[i].desc, 18), 12, x + 16.0f, y + 74.0f, 0.58f);
-        DrawTogglePill(r, x + 16.0f, y + kWidgetCardH - 42.0f, on, true);
-        TextAt(r, on ? L"已开启" : L"已关闭", 12, x + 80.0f, y + kWidgetCardH - 36.0f,
+        // 上半部分：真实小组件样式缩略预览
+        DrawWidgetPreview(r, kW[i].id, x + 14.0f, y + 14.0f, w - 28.0f, 100.0f, on);
+        // 下半部分：名称 + 开关
+        DrawGlyphSquare(r, x + 16.0f, y + 124.0f, 28.0f, kW[i].glyph, true, i % 3);
+        TextAt(r, kW[i].title, 15, x + 52.0f, y + 129.0f, hot ? 1.0f : 0.92f, true);
+        DrawTogglePill(r, x + 16.0f, y + 161.0f, on, true);
+        TextAt(r, on ? L"已开启" : L"已关闭", 12, x + 80.0f, y + 166.0f,
                on ? 0.78f : 0.48f, true);
     }
 
-    TextAt(r, L"工具与动作", 13, L.cx, L.cy + 194.0f, 0.66f, true);
+    TextAt(r, L"工具与动作", 13, L.cx, L.cy + 236.0f, 0.66f, true);
     {
         float x = 0, y = 0, w = 0;
         GridCellRect(L, L.cy + kWidgetActionsOff, 3, 0, kWidgetActionH, x, y, w);
@@ -5162,7 +5328,7 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
     }
 
     {
-        const float ty = L.cy + 352.0f;
+        const float ty = L.cy + 376.0f;
         DrawTileBg(r, L.cx, ty, L.cw, 56.0f, false, false, true);
         TextAt(r, L"提示", 13, L.cx + 18.0f, ty + 18.0f, 0.70f, true);
         TextAt(r, L"关闭「小组件」开关会隐藏桌面上的全部小组件；重新开启会恢复上次的组件组合。", 13,
@@ -5329,11 +5495,12 @@ void Open()
 {
     if (s_open) {
         // 已打开但处于最小化：再点一次入口（托盘/顶栏）就展开
-        if (s_minimized) { s_minimized = false; chrome::SetTopmost(true); LogA("wallgallery: restored from minimized"); }
+        if (s_minimized) { s_minimized = false; chrome::SetFloating(true); LogA("wallgallery: restored from minimized"); }
         if (s_page != 0) {
             s_page = 0; s_tab = 0; s_preview = false; s_msg.clear(); s_msgUntil = 0;
             LogA("wallgallery: switch to wallpaper page");
         }
+        chrome::SetFloating(true);   // 再点一次入口：把窗口重新抬到普通窗口最前
         return;
     }
     if (!g.renderer.Ready()) return;
@@ -5346,7 +5513,7 @@ void Open()
     s_previewScene = -1;
     s_minimized = false;
     nav::SetModalOpen(true);
-    chrome::SetTopmost(true);
+    chrome::SetFloating(true);
     s_savedScene = g.sceneIndex;
     s_savedCfg = g.cfg;
     s_onlinePage = 0;
@@ -5381,7 +5548,7 @@ void OpenFeature(int page)
     s_previewScene = -1;
     s_minimized = false;
     nav::SetModalOpen(true);
-    chrome::SetTopmost(true);
+    chrome::SetFloating(true);
     s_msg.clear();
     s_msgUntil = 0;
     LogA("featurepanel: open");
@@ -5496,7 +5663,7 @@ void Click(float mx, float my)
         if (InRect(mx, my, cx + cw - 46.0f, cy + 12.0f, 32.0f, 32.0f)) { Finish(false); return; }
         if (InRect(mx, my, cx, cy, cw, ch)) {
             s_minimized = false;
-            chrome::SetTopmost(true);
+            chrome::SetFloating(true);
             s_msg.clear();
             LogA("wallgallery: restored from minimized");
         }
@@ -5521,7 +5688,7 @@ void Click(float mx, float my)
     MinimizeRect(L, mnx, mny);
     if (InRect(mx, my, mnx, mny, 34.0f, 34.0f)) {
         s_minimized = true;
-        chrome::SetTopmost(false);
+        chrome::SetFloating(false);
         s_msg.clear();
         LogA("wallgallery: minimized");
         return;
@@ -8542,7 +8709,10 @@ static void Frame(float dt, bool renderFrame)
         wpOnPanel = wpgal::PanelRect(pr) && PtInRect(&pr, p);
     }
     if (wpPanel && wpOnPanel) {
-        if (g.mouseClicked) wpgal::Click((float)g.mousePos.x, (float)g.mousePos.y);
+        if (g.mouseClicked) {
+            chrome::SetFloating(true);   // 点弹窗本身时把它抬回最前（普通窗口行为）
+            wpgal::Click((float)g.mousePos.x, (float)g.mousePos.y);
+        }
         g.dragIdx = -1;
         g.fenceIdx = -1;
         g.dockSlot = -1;

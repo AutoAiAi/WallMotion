@@ -21,6 +21,7 @@ static bool      g_on    = false;
 static DrawHook  g_hook  = nullptr;
 static bool      g_test  = false;
 static bool      g_topmost = false;
+static bool      g_popup = false;     // 弹窗打开：放到普通窗口层最前（不置顶，点别的窗口会被盖住）
 static int       g_w = 0, g_h = 0;
 static RECT      g_pend[96] = {};     // 本帧喂进来的热区（CommitHotRects 前）
 static int       g_pendN = 0;
@@ -47,7 +48,7 @@ static HWND IconHost()
 static void ApplyZOrder()
 {
     if (!g_wnd) return;
-    HWND after = g_topmost ? HWND_TOPMOST : IconHost();
+    HWND after = g_topmost ? HWND_TOPMOST : (g_popup ? HWND_TOP : IconHost());
     if (!after) after = HWND_BOTTOM;
     // 只有逻辑上可见（SetVisible(true)）才真的显示；隐藏态下重新排 z 序不要顺手把窗口显出来
     SetWindowPos(g_wnd, after, 0, 0, 0, 0,
@@ -156,10 +157,17 @@ void SetVisible(bool on)
 bool Visible() { return g_on && g_wnd != nullptr; }
 HWND Hwnd() { return g_wnd; }
 void ReapplyZOrder() { ApplyZOrder(); }
-void SetTopmost(bool on)
+// 打开弹窗时把 Chrome 层抬到普通窗口层最前（不是置顶：点了别的窗口，那个窗口会正常盖到它上面）
+void SetFloating(bool on)
 {
-    if (g_topmost == on) return;
-    g_topmost = on;
+    if (on) {
+        g_popup = true;
+        if (g_wnd && g_on)
+            SetWindowPos(g_wnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        return;
+    }
+    if (!g_popup) return;
+    g_popup = false;
     ApplyZOrder();
 }
 

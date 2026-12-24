@@ -23,6 +23,19 @@ bool IsEnabled(int id);
 void SetEnabled(int id, bool on);
 inline void Toggle(int id) { SetEnabled(id, !IsEnabled(id)); }
 
+// 弹出面板里的「小组件样式」预览：取当前实时数据用于绘制缩略卡片
+struct Preview {
+    bool weatherOk = false;
+    std::wstring city;
+    std::wstring cond;
+    int temp = 0;
+    int code = 0;
+    int hum = 0;
+    double wind = 0.0;
+    std::wstring calcExpr, calcResult;
+};
+void GetPreview(int id, Preview& out);
+
 // 新建一个便签（编号顺延，内容存到 note2.txt / note3.txt ...）
 void AddNote();
 
