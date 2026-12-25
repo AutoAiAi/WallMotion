@@ -1673,11 +1673,21 @@ bool DesktopIcons::Refresh(ID3D11Device* dev, int screenW, int screenH)
     const bool ok = RefreshBegin(dev, screenW, screenH);
     // 手动刷新 = 用户明确要求「排一遍」：散放图标按排序规则重新排齐（新追加到末尾的文件也排进位置）。
     // 平时桌面文件变化走的是 RefreshBegin（不重排，新文件只追加在图标最后），只有这里才整体重排。
-    if (ok && m_style == 0 && !m_native) {
-        m_appendNewLayout = false;
-        if (m_autoArrange || m_autoLoose) ReflowLoose();
-        LayoutFences();
-        SaveMap();
+    // 不管自动排列开关当前是什么状态，手动点刷新图标 / F5 / 右键刷新都重排一次（自动排列勾着时按名称等排序键排）。
+    if (ok && m_style == 0) {
+        if (!m_native) {
+            m_appendNewLayout = false;
+            ReflowLoose();
+            LayoutFences();
+            SaveMap();
+        } else {
+            ReflowLoose();
+            LayoutFences();
+            SaveMap();
+            m_layoutDirty = true;       // 真桌面：让主循环把真图标重新摆一遍
+        }
+    } else if (ok && m_style == 1) {
+        ArrangeMacAll();
     }
     while (Pending()) TextureStep(dev, 8);
     return ok;
@@ -3045,7 +3055,11 @@ void DesktopIcons::AutoArrangeAll()
     const bool saved = m_autoArrange;
     m_autoArrange = true;
     for (auto& fn : m_fences) fn.scroll = 0;         // 自动排列后内容回到顶部
-    LayoutFences();                                  // 格子内按排序键排齐；内部会调用 ReflowLoose 排齐散放图标
+    // 自绘桌面模式下 LayoutFences 末尾只走 ArrangeLoose（不挪已有散放图标），
+    // 所以这里必须显式 ReflowLoose：把桌面散放图标也按排序键一起排齐（对齐 Windows「自动排列图标」）。
+    m_appendNewLayout = false;
+    ReflowLoose();
+    LayoutFences();                                  // 格子内按排序键排齐；真桌面模式内部也会再排散放图标
     m_autoArrange = saved;
     char dbg[96];
     sprintf(dbg, "auto arrange n=%d fences=%d", (int)m_items.size(), (int)m_fences.size());

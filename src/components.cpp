@@ -411,6 +411,7 @@ int g_uDragStartY = 0, g_uDragStartScroll = 0;
 std::wstring g_uToast;
 ULONGLONG g_uToastUntil = 0;
 ULONGLONG g_uRefreshAt = 0;
+std::wstring g_uAppxUnResult;     // 后台 Remove-AppxPackage 结果（空 = 成功）
 
 struct URegion { RECT r; int id, param; };
 std::vector<URegion> g_uHot;
@@ -519,27 +520,120 @@ std::wstring UStripCommaPath(const std::wstring& raw, int& idx) {
     return p;
 }
 
-std::wstring UCmdExe(const std::wstring& cmd) {
-    const std::wstring c = Trim(cmd);
-    if (c.empty()) return L"";
-    std::wstring exe;
+// 只去首尾空白（保留命令行里的引号）
+std::wstring UTrimSpace(const std::wstring& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && (s[a] == L' ' || s[a] == L'\t' || s[a] == L'\r' || s[a] == L'\n')) ++a;
+    while (b > a && (s[b - 1] == L' ' || s[b - 1] == L'\t' || s[b - 1] == L'\r' || s[b - 1] == L'\n')) --b;
+    return s.substr(a, b - a);
+}
+
+std::wstring UExpandEnv(const std::wstring& s) {
+    if (s.find(L'%') == std::wstring::npos) return s;
+    wchar_t buf[4096] = {};
+    const DWORD n = ExpandEnvironmentStringsW(s.c_str(), buf, 4096);
+    if (n == 0 || n > 4096) return s;
+    return std::wstring(buf);
+}
+
+bool UIsFile(const std::wstring& p) {
+    if (p.empty()) return false;
+    const DWORD a = GetFileAttributesW(p.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+std::wstring USysDir(bool wow64) {
+    wchar_t w[MAX_PATH] = {};
+    GetWindowsDirectoryW(w, MAX_PATH);
+    return std::wstring(w) + (wow64 ? L"\\SysWOW64" : L"\\System32");
+}
+
+// 解析注册表登记的卸载命令行，兼容各种真实写法：
+//   "C:\Program Files\App\unins000.exe" /SILENT      带引号 + 参数
+//   C:\Program Files (x86)\360\360zip\UnInstaller.exe  路径含空格但没加引号（本机 360/火绒/网易云/迅雷/WPS 都是这样）
+//   %ProgramFiles%\App\unins.exe                      环境变量
+//   MsiExec.exe /I{GUID} / RunDll32 x.dll,Entry / cmd /c ...   纯命令名 → 到系统目录解析成完整路径
+// bits=32 时优先用 SysWOW64 下的系统工具（32 位卸载 DLL 需要 32 位 rundll32）。
+void UParseUninstallCmd(const std::wstring& raw, int bits, std::wstring& exe, std::wstring& args) {
+    exe.clear();
+    args.clear();
+    std::wstring c = UTrimSpace(UExpandEnv(raw));
+    if (c.empty()) return;
     if (c[0] == L'"') {
         const size_t e = c.find(L'"', 1);
-        exe = (e != std::wstring::npos) ? c.substr(1, e - 1) : c;
+        if (e == std::wstring::npos) exe = UTrimSpace(c.substr(1));
+        else { exe = UTrimSpace(c.substr(1, e - 1)); args = UTrimSpace(c.substr(e + 1)); }
     } else {
-        const size_t sp = c.find(L' ');
-        exe = (sp == std::wstring::npos) ? c : c.substr(0, sp);
+        // 从后往前找「磁盘上存在的最长前缀」当 exe（处理没加引号、路径里带空格的登记）
+        bool matched = false;
+        for (size_t i = c.size(); i-- > 0; ) {
+            if (c[i] != L' ') continue;
+            const std::wstring cand = UTrimSpace(c.substr(0, i));
+            if (cand.empty()) continue;
+            if (UIsFile(cand)) { exe = cand; args = UTrimSpace(c.substr(i + 1)); matched = true; break; }
+        }
+        if (!matched) {
+            if (UIsFile(c)) {
+                exe = c;
+            } else {
+                const size_t sp = c.find(L' ');
+                exe = (sp == std::wstring::npos) ? c : UTrimSpace(c.substr(0, sp));
+                args = (sp == std::wstring::npos) ? L"" : UTrimSpace(c.substr(sp + 1));
+            }
+        }
     }
-    exe = Trim(exe);
-    if (exe.empty()) return L"";
-    wchar_t ex[MAX_PATH * 2] = {};
-    if (ExpandEnvironmentStringsW(exe.c_str(), ex, MAX_PATH * 2) > 0) exe = ex;
-    if (exe.find(L'\\') == std::wstring::npos && exe.find(L':') == std::wstring::npos) {
-        wchar_t sys[MAX_PATH] = {};
-        GetSystemDirectoryW(sys, MAX_PATH);
-        const std::wstring sysFull = std::wstring(sys) + L"\\" + exe;
-        if (PathExists(sysFull)) return sysFull;
+    if (exe.size() >= 2 && exe.front() == L'"' && exe.back() == L'"') exe = exe.substr(1, exe.size() - 2);
+    if (exe.empty()) return;
+    // 纯命令名（没有路径分隔符）：到系统目录里解析
+    if (exe.find_first_of(L"\\/:") == std::wstring::npos) {
+        const std::wstring wd = USysDir(false);
+        const std::wstring wdParent = wd.substr(0, wd.size() - (wcslen(L"\\System32")));
+        const std::wstring kw = LowerStr(exe);
+        if (kw.find(L"msiexec") != std::wstring::npos) {
+            exe = USysDir(false) + L"\\msiexec.exe";
+        } else {
+            const std::wstring cands[2] = { exe, exe + L".exe" };
+            bool hit = false;
+            auto probe = [&](const std::wstring& dir) {
+                for (const auto& nm : cands) {
+                    const std::wstring full = dir + L"\\" + nm;
+                    if (UIsFile(full)) { exe = full; hit = true; return; }
+                }
+            };
+            if (bits == 32) probe(wdParent + L"\\SysWOW64");
+            if (!hit) probe(USysDir(false));
+            if (!hit) probe(wdParent);
+        }
     }
+    const std::wstring base = LowerStr(FileBaseName(exe));
+    if (base.find(L"msiexec") != std::wstring::npos) {
+        exe = USysDir(false) + L"\\msiexec.exe";
+        // msiexec /I{GUID} 是修复/修改入口，卸载要改成 /X{GUID}
+        std::wstring a = UTrimSpace(args);
+        if (a.empty()) {
+            args = L"/X";
+        } else {
+            size_t p = 0;
+            while (p < a.size() && a[p] == L' ') ++p;
+            if (p + 1 < a.size() && (a[p] == L'/' || a[p] == L'-') && (a[p + 1] == L'i' || a[p + 1] == L'I'))
+                a.replace(p, 2, L"/X");
+            args = a;
+        }
+    } else if (base.size() > 4 && base.substr(base.size() - 4) == L".msi") {
+        args = L"/X " + WinQuoteArg(exe);
+        exe = USysDir(false) + L"\\msiexec.exe";
+    } else if (base.size() > 4 && (base.substr(base.size() - 4) == L".bat" || base.substr(base.size() - 4) == L".cmd")) {
+        // 批处理卸载器：runas 对 .bat 不生效，交给 cmd.exe
+        std::wstring inner = WinQuoteArg(exe);
+        if (!args.empty()) inner += L" " + args;
+        exe = USysDir(false) + L"\\cmd.exe";
+        args = L"/c \"" + inner + L"\"";
+    }
+}
+
+std::wstring UCmdExe(const std::wstring& cmd, int bits = 64) {
+    std::wstring exe, args;
+    UParseUninstallCmd(cmd, bits, exe, args);
     return exe;
 }
 
@@ -619,8 +713,8 @@ void ScanUninstallKey(HKEY root, const wchar_t* base, REGSAM view) {
         a.publisher = Trim(a.publisher);
         a.version = Trim(a.version);
         a.installLoc = Trim(a.installLoc);
-        a.uninstall = Trim(a.uninstall);
-        a.quietUninstall = Trim(a.quietUninstall);
+        a.uninstall = UTrimSpace(a.uninstall);
+        a.quietUninstall = UTrimSpace(a.quietUninstall);
         a.iconPath = Trim(a.iconPath);
         a.regRoot = root;
         a.regSub = full;
@@ -643,7 +737,7 @@ void ScanUninstallKey(HKEY root, const wchar_t* base, REGSAM view) {
             const bool hasLoc = !a.installLoc.empty() && PathExists(a.installLoc);
             bool cmdOk = false;
             if (hasCmd) {
-                const std::wstring exe = UCmdExe(a.uninstall.empty() ? a.quietUninstall : a.uninstall);
+                const std::wstring exe = UCmdExe(a.uninstall.empty() ? a.quietUninstall : a.uninstall, a.bits);
                 cmdOk = a.isMsi || (!exe.empty() && PathExists(exe));
             }
             // 分类：系统组件 → 残留项（没有卸载命令或卸载程序已不存在、也没有安装目录）→ 桌面软件
@@ -803,47 +897,66 @@ void UninstallerScan() {
 }
 
 // ---------------------------------------------------------------- 卸载 / 清理
-bool RunUninstallCommand(HWND owner, std::wstring cmd) {
-    cmd = Trim(cmd);
-    if (cmd.empty()) return false;
+enum { U_RUN_OK = 0, U_RUN_CANCELLED = 1, U_RUN_FAILED = 2 };
+
+std::wstring UErrCodeText(DWORD e) {
+    switch (e) {
+    case 2: case 3: return L"找不到卸载程序";
+    case 5: return L"拒绝访问";
+    case 740: return L"需要管理员权限";
+    case 1155: return L"没有关联的打开方式";
+    case 193: case 216: return L"不是有效的程序";
+    default: break;
+    }
+    wchar_t b[64] = {};
+    swprintf_s(b, L"错误码 %lu", (unsigned long)e);
+    return b;
+}
+
+int RunUninstallCommand(HWND owner, const std::wstring& rawCmd, int bits, DWORD* errOut) {
+    if (errOut) *errOut = 0;
     std::wstring exe, args;
-    if (cmd[0] == L'"') {
-        const size_t e = cmd.find(L'"', 1);
-        if (e != std::wstring::npos) { exe = cmd.substr(1, e - 1); args = Trim(cmd.substr(e + 1)); }
-        else { exe = cmd; }
-    } else {
-        const size_t sp = cmd.find(L' ');
-        if (sp == std::wstring::npos) exe = cmd;
-        else { exe = cmd.substr(0, sp); args = Trim(cmd.substr(sp + 1)); }
-    }
-    if (exe.empty()) return false;
-    // msiexec /I{GUID} 是修复/修改入口，卸载应改为 /X{GUID}
-    if (LowerStr(FileBaseName(exe)).find(L"msiexec") != std::wstring::npos) {
-        std::wstring low = LowerStr(args);
-        const size_t p = low.find(L"/i");
-        if (p != std::wstring::npos) args.replace(p, 2, L"/X");
-        else if (args.empty()) args = L"/X";
-        exe = L"msiexec.exe";
-    }
+    UParseUninstallCmd(rawCmd, bits, exe, args);
+    if (exe.empty()) { if (errOut) *errOut = 2; return U_RUN_FAILED; }
+    std::wstring dir;
+    const size_t sl = exe.find_last_of(L"\\/");
+    if (sl != std::wstring::npos) dir = exe.substr(0, sl);
     SHELLEXECUTEINFOW sei = {};
     sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
     sei.hwnd = owner;
     sei.lpVerb = L"runas";
     sei.lpFile = exe.c_str();
     sei.lpParameters = args.empty() ? nullptr : args.c_str();
+    sei.lpDirectory = dir.empty() ? nullptr : dir.c_str();
     sei.nShow = SW_SHOWNORMAL;
-    if (ShellExecuteExW(&sei)) return true;
-    if (GetLastError() == ERROR_CANCELLED) return false;
-    HINSTANCE hr = ShellExecuteW(owner, L"open", exe.c_str(), args.empty() ? nullptr : args.c_str(), nullptr, SW_SHOWNORMAL);
-    return (INT_PTR)hr > 32;
+    if (ShellExecuteExW(&sei)) { if (sei.hProcess) CloseHandle(sei.hProcess); return U_RUN_OK; }
+    const DWORD e1 = GetLastError();
+    if (e1 == ERROR_CANCELLED) return U_RUN_CANCELLED;
+    // 个别老卸载器不支持 runas 动词：退回普通方式再试一次
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+    sei.hProcess = nullptr;
+    sei.lpVerb = L"open";
+    if (ShellExecuteExW(&sei)) { if (sei.hProcess) CloseHandle(sei.hProcess); return U_RUN_OK; }
+    const DWORD e2 = GetLastError();
+    if (errOut) *errOut = e2 ? e2 : e1;
+    return U_RUN_FAILED;
 }
 
-struct UAppxUnJob { HWND hwnd; std::wstring script; };
+struct UAppxUnJob { HWND hwnd; std::wstring script, out; };
 
 DWORD WINAPI UAppxUninstallThread(LPVOID param) {
     auto* j = (UAppxUnJob*)param;
+    DeleteFileW(j->out.c_str());
     const std::wstring ps = DPowerShellExe();
     DRunHidden(L"\"" + ps + L"\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + j->script + L"\"", 180000);
+    std::wstring res = Trim(WholeFile(j->out));
+    const size_t nl = res.find_first_of(L"\r\n");
+    if (nl != std::wstring::npos) res = res.substr(0, nl);
+    if (res.size() > 200) res = res.substr(0, 200) + L"…";
+    if (res == L"OK") res.clear();
+    else if (res.empty()) res = L"系统没能执行移除命令（可能被策略或权限拦截）";
+    g_uAppxUnResult = res;
     if (j->hwnd) PostMessageW(j->hwnd, WM_APP + 22, 0, 0);
     delete j;
     return 0;
@@ -851,14 +964,24 @@ DWORD WINAPI UAppxUninstallThread(LPVOID param) {
 
 void UStartAppxUninstall(const std::vector<std::wstring>& fulls) {
     if (fulls.empty()) return;
+    const std::wstring out = TempFilePath(L"wm_uninst_appx_remove.txt");
+    DeleteFileW(out.c_str());
     std::wstring s;
-    s += L"$ErrorActionPreference='SilentlyContinue'\r\n";
-    for (const auto& f : fulls) s += L"Get-AppxPackage -Package '" + PsEscape(f) + L"' | Remove-AppxPackage\r\n";
+    s += L"$ErrorActionPreference='Stop'\r\n";
+    s += L"$out='" + PsEscape(out) + L"'\r\n";
+    s += L"$errs = New-Object System.Collections.ArrayList\r\n";
+    for (const auto& f : fulls) {
+        // Remove-AppxPackage 的 -Package 参数要传 PackageFullName
+        s += L"try { Remove-AppxPackage -Package '" + PsEscape(f) + L"' -ErrorAction Stop } catch { [void]$errs.Add($_.Exception.Message) }\r\n";
+    }
+    s += L"if ($errs.Count -eq 0) { 'OK' | Out-File -LiteralPath $out -Encoding utf8 } else { ($errs | Select-Object -Unique) | Out-File -LiteralPath $out -Encoding utf8 }\r\n";
     const std::wstring script = TempFilePath(L"wm_uninst_appx_remove.ps1");
     if (!WriteUtf8Bom(script, s)) return;
+    g_uAppxUnResult.clear();
     auto* j = new UAppxUnJob();
     j->hwnd = g_uHwnd;
     j->script = script;
+    j->out = out;
     HANDLE th = CreateThread(nullptr, 0, UAppxUninstallThread, j, 0, nullptr);
     if (th) CloseHandle(th);
     else delete j;
@@ -905,23 +1028,23 @@ void UninstallerDoUninstall() {
     }
     if (MessageBoxW(g_uHwnd, msg.c_str(), L"卸载软件", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
 
-    std::vector<std::wstring> appxFulls;
+    std::vector<std::wstring> appxFulls, failed;
     int launched = 0, regCleaned = 0;
-    bool cancelled = false;
     for (int ai : targets) {
         UApp& a = g_uApps[(size_t)ai];
         a.checked = false;
         if (a.isAppx) { appxFulls.push_back(a.appxFull); continue; }
-        const std::wstring cmd = a.uninstall.empty() ? a.quietUninstall : a.uninstall;
-        if (!cmd.empty() && !cancelled) {
-            if (RunUninstallCommand(g_uHwnd, cmd)) { ++launched; continue; }
-            cancelled = true;
+        const std::wstring cmd = !a.uninstall.empty() ? a.uninstall : a.quietUninstall;
+        // 残留项 / 没有卸载命令：清理注册表登记
+        if (a.cat == 3 || cmd.empty()) {
+            if (a.regRoot && RegDeleteTreeW(a.regRoot, a.regSub.c_str()) == ERROR_SUCCESS) ++regCleaned;
             continue;
         }
-        // 没有卸载命令：清理注册表登记（残留项 / 无卸载程序的系统组件）
-        if (cmd.empty() && a.regRoot) {
-            if (RegDeleteTreeW(a.regRoot, a.regSub.c_str()) == ERROR_SUCCESS) ++regCleaned;
-        }
+        DWORD err = 0;
+        const int r = RunUninstallCommand(g_uHwnd, cmd, a.bits, &err);
+        if (r == U_RUN_OK) { ++launched; continue; }
+        if (r == U_RUN_CANCELLED) break;      // 用户取消了 UAC：后面的不再弹
+        failed.push_back(L"· " + a.name + L"（" + UErrCodeText(err) + L"）");
     }
     if (!appxFulls.empty()) UStartAppxUninstall(appxFulls);
     if (launched > 0 || regCleaned > 0 || !appxFulls.empty()) {
@@ -931,6 +1054,13 @@ void UninstallerDoUninstall() {
         if (!appxFulls.empty()) m += (m.empty() ? L"" : L"，") + std::wstring(L"正在移除 ") + std::to_wstring(appxFulls.size()) + L" 个商店应用";
         UToast(m + L"，完成后会自动刷新");
         g_uRefreshAt = GetTickCount64() + 2500;
+    }
+    if (!failed.empty()) {
+        std::wstring fm = L"以下软件的卸载程序没能启动：\n\n";
+        for (size_t i = 0; i < failed.size() && i < 8; ++i) fm += failed[i] + L"\n";
+        if (failed.size() > 8) fm += L"… 等共 " + std::to_wstring(failed.size()) + L" 个\n";
+        fm += L"\n请选中该软件，点工具栏「复制卸载命令」，粘贴到「运行」里手动卸载。";
+        MessageBoxW(g_uHwnd, fm.c_str(), L"卸载失败", MB_OK | MB_ICONWARNING);
     }
 }
 
@@ -945,13 +1075,13 @@ std::wstring UFindExe(const UApp& a) {
         if (PathExists(cand) && LowerStr(cand).find(L".exe") != std::wstring::npos) return cand;
     }
     if (!a.uninstall.empty()) {
-        const std::wstring e = UCmdExe(a.uninstall);
+        const std::wstring e = UCmdExe(a.uninstall, a.bits);
         if (PathExists(e) && LowerStr(FileBaseName(e)).find(L"unins") == std::wstring::npos) return e;
     }
     // 安装目录里找主程序（排除卸载器/安装器/更新器，取体积最大的 exe）
     std::wstring dir = a.installLoc;
     if (dir.empty() && !a.uninstall.empty()) {
-        const std::wstring e = UCmdExe(a.uninstall);
+        const std::wstring e = UCmdExe(a.uninstall, a.bits);
         const size_t p = e.find_last_of(L"\\/");
         if (p != std::wstring::npos) dir = e.substr(0, p);
     }
@@ -1609,7 +1739,12 @@ LRESULT CALLBACK UninstallerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_APP + 22:
-        UToast(L"商店应用移除完成");
+        if (g_uAppxUnResult.empty()) {
+            UToast(L"商店应用移除完成");
+        } else {
+            MessageBoxW(hwnd, (L"移除商店应用时出错：\n\n" + g_uAppxUnResult).c_str(), L"卸载失败",
+                        MB_OK | MB_ICONWARNING);
+        }
         g_uRefreshAt = GetTickCount64() + 600;
         return 0;
     case WM_SIZE: {
@@ -2984,54 +3119,376 @@ bool DStartInstallTitles(const std::vector<std::wstring>& titles) {
     }
     std::wstring s;
     s += L"$ErrorActionPreference='Stop'\r\n";
+    s += L"$ProgressPreference='SilentlyContinue'\r\n";
     s += L"$log='" + PsEscape(log) + L"'\r\n";
     s += L"$prog='" + PsEscape(DProgPath()) + L"'\r\n";
     s += L"$stop='" + PsEscape(DStopPath()) + L"'\r\n";
+    s += L"$dlDir='" + PsEscape(DDownloadRoot()) + L"'\r\n";
+    s += L"$conns=8\r\n";
     s += L"$titles = @(Get-Content -LiteralPath '" + PsEscape(tfile) + L"' -Encoding UTF8 | Where-Object { $_ -ne '' })\r\n";
-    s += L"function W($m) { $m | Out-File -FilePath $log -Append -Encoding utf8 }\r\n";
-    s += L"'START' | Out-File -FilePath $log -Encoding utf8\r\n";
-    s += L"$total = 0; $baseline = 0; $job = $null\r\n";
-    s += L"$dlDir = Join-Path $env:WINDIR 'SoftwareDistribution\\Download'\r\n";
-    s += L"try {\r\n";
-    s += L"  W 'STAGE SEARCH 0 0'\r\n";
-    s += L"  $ses = New-Object -ComObject Microsoft.Update.Session\r\n";
-    s += L"  $se = $ses.CreateUpdateSearcher()\r\n";
-    s += L"  try { $se.ServerSelection = 2 } catch {}\r\n";
-    s += L"  $r = $se.Search(\"Type='Driver' AND IsInstalled=0\")\r\n";
-    s += L"  $coll = New-Object -ComObject Microsoft.Update.UpdateColl\r\n";
-    s += L"  foreach ($u in $r.Updates) { if ($titles -contains [string]$u.Title) { [void]$coll.Add($u) } }\r\n";
-    s += L"  if ($coll.Count -eq 0) { W 'ERROR 未找到可安装的驱动更新（可能已安装）' }\r\n";
-    s += L"  else {\r\n";
-    s += L"    foreach ($u in $coll) { try { $total += [int64]$u.MaxDownloadSize } catch {} }\r\n";
-    s += L"    W ('STAGE DOWNLOAD 0 ' + [string]$total)\r\n";
-    s += L"    ('DL|0|' + [string]$total) | Out-File -FilePath $prog -Encoding ascii -Force\r\n";
-    s += L"    try { foreach ($f in (Get-ChildItem -LiteralPath $dlDir -Recurse -File -ErrorAction SilentlyContinue)) { $baseline += $f.Length } } catch {}\r\n";
-    // 后台 runspace 每 500ms 统计 Windows Update 下载目录的新增体积，写入进度文件
-    s += L"    $job = [powershell]::Create()\r\n";
-    s += L"    [void]$job.AddScript({\r\n";
-    s += L"      param($p, $s, $b, $t, $dir)\r\n";
-    s += L"      while (-not (Test-Path -LiteralPath $s)) {\r\n";
-    s += L"        $cur = 0\r\n";
-    s += L"        try { foreach ($f in (Get-ChildItem -LiteralPath $dir -Recurse -File -ErrorAction SilentlyContinue)) { $cur += $f.Length } } catch {}\r\n";
-    s += L"        $got = $cur - $b\r\n";
-    s += L"        if ($got -lt 0) { $got = 0 }\r\n";
-    s += L"        if ($t -gt 0 -and $got -gt $t) { $got = $t }\r\n";
-    s += L"        ('DL|' + [string]$got + '|' + [string]$t) | Out-File -FilePath $p -Encoding ascii -Force\r\n";
-    s += L"        Start-Sleep -Milliseconds 500\r\n";
-    s += L"      }\r\n";
-    s += L"    }).AddArgument($prog).AddArgument($stop).AddArgument([int64]$baseline).AddArgument([int64]$total).AddArgument($dlDir)\r\n";
-    s += L"    [void]$job.BeginInvoke()\r\n";
-    s += L"    $dl = $ses.CreateUpdateDownloader(); $dl.Updates = $coll; [void]$dl.Download()\r\n";
-    s += L"    $doneTotal = $total; if ($doneTotal -le 0) { $doneTotal = 1 }\r\n";
-    s += L"    ('DL|' + [string]$doneTotal + '|' + [string]$doneTotal) | Out-File -FilePath $prog -Encoding ascii -Force\r\n";
-    s += L"    W ('STAGE INSTALL ' + [string]$doneTotal + ' ' + [string]$doneTotal)\r\n";
-    s += L"    $inst = $ses.CreateUpdateInstaller(); $inst.Updates = $coll\r\n";
-    s += L"    $ir = $inst.Install()\r\n";
-    s += L"    ('DONE ' + [string]$ir.ResultCode + ' ' + [string]$ir.RebootRequired + ' ' + [string]$coll.Count) | Out-File -FilePath $log -Append -Encoding utf8\r\n";
-    s += L"  }\r\n";
-    s += L"} catch { ('ERROR ' + (($_.Exception.Message) -replace '[\\r\\n]',' ')) | Out-File -FilePath $log -Append -Encoding utf8 }\r\n";
-    s += L"finally { try { [System.IO.File]::WriteAllText($stop, 'stop') } catch {}; try { if ($job) { $job.Stop(); $job.Dispose() } } catch {} }\r\n";
-    s += L"'END' | Out-File -FilePath $log -Append -Encoding utf8\r\n";
+    s += LR"PSDL(
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
+function W([string]$m) { $m | Out-File -FilePath $log -Append -Encoding utf8 }
+'START' | Out-File -FilePath $log -Encoding utf8
+$total = 0
+try {
+  W 'STAGE SEARCH 0 0'
+  $ses = New-Object -ComObject Microsoft.Update.Session
+  $se = $ses.CreateUpdateSearcher()
+  try { $se.ServerSelection = 2 } catch {}
+  $r = $se.Search("Type='Driver' AND IsInstalled=0")
+  $coll = New-Object -ComObject Microsoft.Update.UpdateColl
+  $todo = @()
+  foreach ($u in $r.Updates) { if ($titles -contains [string]$u.Title) { [void]$coll.Add($u); $todo += $u } }
+  if ($coll.Count -eq 0) { W 'ERROR 未找到可安装的驱动更新（可能已安装）' }
+  else {
+    foreach ($u in $todo) { try { $total += [int64]$u.MaxDownloadSize } catch {} }
+    if ($total -le 0) { $total = 1 }
+    W ('STAGE DOWNLOAD 0 ' + [string]$total)
+    ('DL|0|' + [string]$total) | Out-File -FilePath $prog -Encoding ascii -Force
+    New-Item -ItemType Directory -Force -Path $dlDir | Out-Null
+
+    # ---- 多连接分段下载 + 断点续传（微软更新目录直链，8 线程 Range 并发） ----
+    $cs = @'
+using System;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Threading;
+
+public static class WmDl {
+    public static bool UseProxy = true;   // 系统没开代理时直连，省掉 WPAD 自动探测的几秒延迟
+    static void WriteProg(string prog, long got, long total) {
+        try { File.WriteAllText(prog, "DL|" + got + "|" + total); } catch { }
+    }
+    static bool Stopped(string stop) {
+        try { return File.Exists(stop); } catch { return false; }
+    }
+    public static string Download(string url, string dest, string state, string prog, string stop, int conns, long baseBytes, long grandTotal) {
+        try {
+            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
+            ServicePointManager.DefaultConnectionLimit = 64;
+        } catch { }
+        string ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
+        long total = 0;
+        bool rangeOk = false;
+        try {
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.UserAgent = ua;
+            if (!UseProxy) req.Proxy = null;
+            req.Timeout = 20000;
+            req.ReadWriteTimeout = 15000;
+            req.AddRange(0, 0);
+            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse()) {
+                if (resp.StatusCode == HttpStatusCode.PartialContent) {
+                    string cr = resp.Headers["Content-Range"];
+                    if (!string.IsNullOrEmpty(cr)) {
+                        int sl = cr.LastIndexOf('/');
+                        long t;
+                        if (sl > 0 && long.TryParse(cr.Substring(sl + 1).Trim(), out t) && t > 0) { total = t; rangeOk = true; }
+                    }
+                } else if (resp.StatusCode == HttpStatusCode.OK) {
+                    total = resp.ContentLength;
+                }
+            }
+        } catch { }
+        if (total <= 0) return "ERR 无法连接下载服务器";
+        string part = dest + ".part";
+        int nseg = rangeOk ? conns : 1;
+        if (nseg < 1) nseg = 1;
+        if (nseg > 16) nseg = 16;
+        long per = (total + nseg - 1) / nseg;
+        if (per < 1048576) {
+            nseg = (int)((total + 1048575) / 1048576);
+            if (nseg < 1) nseg = 1;
+        }
+        per = (total + nseg - 1) / nseg;
+        long[] segStart = new long[nseg];
+        long[] segEnd = new long[nseg];
+        long[] segDone = new long[nseg];
+        long pos = 0;
+        for (int i = 0; i < nseg; ++i) {
+            segStart[i] = pos;
+            long e = pos + per - 1;
+            if (e > total - 1) e = total - 1;
+            segEnd[i] = e;
+            segDone[i] = 0;
+            pos = e + 1;
+        }
+        bool resume = false;
+        try {
+            if (File.Exists(state) && File.Exists(part)) {
+                string[] lines = File.ReadAllLines(state);
+                if (lines.Length >= 2 && lines[0] == url && lines[1] == total.ToString()) {
+                    long flen = new FileInfo(part).Length;
+                    int sn = 0;
+                    if (flen == total && lines.Length >= 3 + nseg && int.TryParse(lines[2], out sn) && sn == nseg) {
+                        resume = true;
+                        for (int i = 0; i < nseg; ++i) {
+                            long d;
+                            long.TryParse(lines[i + 3], out d);
+                            long len = segEnd[i] - segStart[i] + 1;
+                            if (d < 0) d = 0;
+                            if (d > len) d = len;
+                            segDone[i] = d;
+                        }
+                    }
+                }
+            }
+        } catch { }
+        if (!resume) {
+            try { if (File.Exists(part)) File.Delete(part); } catch { }
+            for (int i = 0; i < nseg; ++i) segDone[i] = 0;
+            try { if (File.Exists(dest)) File.Delete(dest); } catch { }
+        }
+        FileStream fs = null;
+        try {
+            fs = new FileStream(part, FileMode.OpenOrCreate, FileAccess.Write, FileShare.ReadWrite);
+            if (fs.Length != total) fs.SetLength(total);
+        } catch (Exception ex) {
+            return "ERR 无法写入临时文件：" + ex.Message;
+        }
+        object lk = new object();
+        string lastErr = "";
+        bool cancelled = false;
+        Thread[] ths = new Thread[nseg];
+        for (int si = 0; si < nseg; ++si) {
+            int idx = si;
+            ths[si] = new Thread(delegate() {
+                long s0 = segStart[idx], e = segEnd[idx];
+                long len = e - s0 + 1;
+                int tries = 0;
+                while (segDone[idx] < len) {
+                    if (Stopped(stop)) { cancelled = true; return; }
+                    long from = s0 + segDone[idx];
+                    bool progressed = false;
+                    try {
+                        HttpWebRequest rq = (HttpWebRequest)WebRequest.Create(url);
+                        rq.UserAgent = ua;
+                        if (!UseProxy) rq.Proxy = null;
+                        rq.Timeout = 20000;
+                        rq.ReadWriteTimeout = 12000;
+                        rq.AddRange(from, e);
+                        using (HttpWebResponse rs = (HttpWebResponse)rq.GetResponse())
+                        using (Stream st = rs.GetResponseStream()) {
+                            byte[] buf = new byte[65536];
+                            int rd;
+                            while ((rd = st.Read(buf, 0, buf.Length)) > 0) {
+                                if (from + rd > e + 1) rd = (int)(e + 1 - from);
+                                if (rd <= 0) break;
+                                lock (lk) {
+                                    fs.Position = from;
+                                    fs.Write(buf, 0, rd);
+                                }
+                                from += rd;
+                                Interlocked.Add(ref segDone[idx], rd);
+                                progressed = true;
+                                if (from > e) break;
+                                if (Stopped(stop)) { cancelled = true; return; }
+                            }
+                        }
+                        if (from > e) return;
+                    } catch (Exception ex) {
+                        lastErr = ex.Message;
+                    }
+                    if (!progressed) {
+                        tries++;
+                        if (tries > 40) return;
+                        Thread.Sleep(700);
+                    } else {
+                        tries = 0;
+                    }
+                }
+            });
+            ths[si].IsBackground = true;
+            ths[si].Start();
+        }
+        DateTime lastState = DateTime.MinValue;
+        while (true) {
+            bool alive = false;
+            for (int i = 0; i < nseg; ++i) { if (ths[i].IsAlive) alive = true; }
+            long got = 0;
+            for (int i = 0; i < nseg; ++i) {
+                long d = segDone[i];
+                long len = segEnd[i] - segStart[i] + 1;
+                if (d > len) d = len;
+                got += d;
+            }
+            WriteProg(prog, baseBytes + got, grandTotal > 0 ? grandTotal : total);
+            if ((DateTime.UtcNow - lastState).TotalMilliseconds > 800 || !alive) {
+                lastState = DateTime.UtcNow;
+                try {
+                    StringBuilder sb = new StringBuilder();
+                    sb.AppendLine(url);
+                    sb.AppendLine(total.ToString());
+                    sb.AppendLine(nseg.ToString());
+                    for (int i = 0; i < nseg; ++i) sb.AppendLine(segDone[i].ToString());
+                    File.WriteAllText(state, sb.ToString());
+                } catch { }
+            }
+            if (!alive) break;
+            if (Stopped(stop)) { cancelled = true; break; }
+            Thread.Sleep(200);
+        }
+        for (int i = 0; i < nseg; ++i) { try { ths[i].Join(700); } catch { } }
+        bool complete = true;
+        for (int i = 0; i < nseg; ++i) {
+            long len = segEnd[i] - segStart[i] + 1;
+            if (segDone[i] < len) complete = false;
+        }
+        try { fs.Flush(); fs.Close(); } catch { }
+        if (cancelled) return "CANCEL";
+        if (!complete) return "ERR " + (lastErr.Length > 0 ? lastErr : "网络中断");
+        try {
+            if (File.Exists(dest)) File.Delete(dest);
+            File.Move(part, dest);
+            try { File.Delete(state); } catch { }
+        } catch (Exception ex) {
+            return "ERR 保存文件失败：" + ex.Message;
+        }
+        WriteProg(prog, baseBytes + total, grandTotal > 0 ? grandTotal : total);
+        return "OK";
+    }
+}
+'@
+    Add-Type -TypeDefinition $cs -Language CSharp
+    try {
+      $ie = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
+      if ($ie -and [int]$ie.ProxyEnable -eq 0) { [WmDl]::UseProxy = $false }
+    } catch { }
+
+    $UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36'
+    function Test-Url([string]$u) {
+      try {
+        $rq = [System.Net.HttpWebRequest]::Create($u)
+        $rq.AddRange(0, 0); $rq.Timeout = 20000; $rq.UserAgent = $UA
+        $rp = $rq.GetResponse(); $ok = ([int]$rp.StatusCode -eq 206 -or [int]$rp.StatusCode -eq 200); $rp.Close(); return $ok
+      } catch { return $false }
+    }
+    function Resolve-Urls([string]$t, [int64]$wantSize) {
+      try {
+        $se2 = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+        $html = (Invoke-WebRequest -UseBasicParsing -Uri ('https://www.catalog.update.microsoft.com/Search.aspx?q=' + [uri]::EscapeDataString($t)) -WebSession $se2 -UserAgent $UA -TimeoutSec 30).Content
+        $rows = [regex]::Matches($html, '(?s)<tr id="([0-9a-fA-F\-]{36})_R\d+".*?</tr>')
+        $want = ([System.Net.WebUtility]::HtmlDecode($t) -replace '\s+', ' ').Trim()
+        $cands = New-Object System.Collections.ArrayList
+        foreach ($m in $rows) {
+          $row = $m.Value
+          $lm = [regex]::Match($row, '(?s)<a [^>]*goToDetails\("([0-9a-fA-F\-]{36})"\)[^>]*>(.*?)</a>')
+          if (-not $lm.Success) { continue }
+          $rt = ([System.Net.WebUtility]::HtmlDecode(($lm.Groups[2].Value -replace '<[^>]+>', '')) -replace '\s+', ' ').Trim()
+          if ($rt -ieq $want) {
+            $sz = 0
+            $sm = [regex]::Match($row, '_originalSize">(\d+)<')
+            if ($sm.Success) { [void][int64]::TryParse($sm.Groups[1].Value, [ref]$sz) }
+            $diff = [Math]::Abs($sz - $wantSize)
+            if ($row -match 'ARM64') { $diff += 100000000000 }
+            [void]$cands.Add([pscustomobject]@{ G = $lm.Groups[1].Value; D = $diff })
+          }
+        }
+        $k = 0
+        foreach ($c in ($cands | Sort-Object D)) {
+          $k++
+          if ($k -gt 6) { break }
+          $j = '[{"size":0,"updateID":"' + $c.G + '","uidInfo":"' + $c.G + '"}]'
+          $dlHtml = (Invoke-WebRequest -UseBasicParsing -Uri 'https://www.catalog.update.microsoft.com/DownloadDialog.aspx' -Method Post -Body ('updateIDs=' + [uri]::EscapeDataString($j)) -ContentType 'application/x-www-form-urlencoded' -WebSession $se2 -UserAgent $UA -Headers @{ Referer = 'https://www.catalog.update.microsoft.com/Search.aspx' } -TimeoutSec 30).Content
+          $urls = @()
+          foreach ($um in [regex]::Matches($dlHtml, "\.files\[\d+\]\.url\s*=\s*'([^']+)'")) { $urls += $um.Groups[1].Value }
+          foreach ($uu in $urls) { if (Test-Url ([string]$uu)) { return @([string]$uu) } }
+        }
+        return @()
+      } catch { return @() }
+    }
+
+    function Install-Pkg([string]$cab) {
+      $dst = Join-Path $env:TEMP ('wm_drv_pkg_' + [guid]::NewGuid().ToString('N').Substring(0, 10))
+      try {
+        New-Item -ItemType Directory -Force -Path $dst | Out-Null
+        & expand.exe -F:* $cab $dst | Out-Null
+        $inf = Get-ChildItem -LiteralPath $dst -Recurse -Filter '*.inf' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($inf) {
+          $out = (& pnputil.exe /add-driver (Join-Path $dst '*.inf') /subdirs /install 2>&1 | Out-String)
+          $code = $LASTEXITCODE
+          if ($code -eq 0 -or $code -eq 259 -or $code -eq 3010) {
+            if ($code -eq 3010) { $script:reboot = $true }
+            W ('PNP OK ' + [string]$code)
+            return $true
+          }
+          W ('PNP ERR ' + [string]$code + ' ' + (($out -replace '[\r\n]+', ' ') -replace '\s+', ' '))
+          return $false
+        }
+        W 'PKG 未找到 inf'
+        return $false
+      } catch {
+        W ('PKG ERR ' + (($_.Exception.Message) -replace '[\r\n]+', ' '))
+        return $false
+      } finally {
+        try { Remove-Item -LiteralPath $dst -Recurse -Force -ErrorAction SilentlyContinue } catch {}
+      }
+    }
+
+    $base = [int64]0
+    $cancelled = $false
+    $failed = New-Object System.Collections.ArrayList
+    $downloaded = New-Object System.Collections.ArrayList
+    foreach ($u in $todo) {
+      if (Test-Path -LiteralPath $stop) { $cancelled = $true; break }
+      $t = [string]$u.Title
+      $usize = 0; try { $usize = [int64]$u.MaxDownloadSize } catch {}
+      $urls = @(Resolve-Urls $t $usize)
+      $dest = ''
+      if ($urls.Count -gt 0) {
+        $sha = New-Object System.Security.Cryptography.SHA1Managed
+        $hsh = [System.BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($t))).Replace('-', '').ToLower()
+        $dest = Join-Path $dlDir ($hsh + '.cab')
+        $state = $dest + '.state'
+        $res = 'OK'
+        if (-not (Test-Path -LiteralPath $dest)) {
+          $res = [WmDl]::Download([string]$urls[0], $dest, $state, $prog, $stop, $conns, [int64]$base, [int64]$total)
+        }
+        if ($res -eq 'CANCEL') { $cancelled = $true; break }
+        if ($res -ne 'OK') { W ('DL-ERR ' + $t + ' | ' + $res); $dest = '' }
+      } else {
+        W ('CAT-MISS ' + $t)
+      }
+      if ($dest -ne '') { [void]$downloaded.Add(@($dest, $u)) } else { [void]$failed.Add($u) }
+      $base += $usize
+      ('DL|' + [string]$base + '|' + [string]$total) | Out-File -FilePath $prog -Encoding ascii -Force
+    }
+    if ($cancelled) {
+      W 'ERROR 已取消驱动安装'
+    } else {
+      $okCount = 0
+      $reboot = $false
+      if ($downloaded.Count -gt 0) {
+        W ('STAGE INSTALL ' + [string]$total + ' ' + [string]$total)
+        ('DL|' + [string]$total + '|' + [string]$total) | Out-File -FilePath $prog -Encoding ascii -Force
+        foreach ($p in $downloaded) {
+          if (Install-Pkg ([string]$p[0])) { $okCount++ } else { [void]$failed.Add($p[1]) }
+        }
+      }
+      $code = 2
+      if ($failed.Count -gt 0) {
+        # 回退：直链/加速没走通的更新交给 Windows Update 自带通道下载安装
+        $wua = New-Object -ComObject Microsoft.Update.UpdateColl
+        foreach ($u in $failed) { try { [void]$wua.Add($u) } catch {} }
+        if ($wua.Count -gt 0) {
+          $dl = $ses.CreateUpdateDownloader(); $dl.Updates = $wua
+          [void]$dl.Download()
+          $inst = $ses.CreateUpdateInstaller(); $inst.Updates = $wua
+          $ir = $inst.Install()
+          $code = [int]$ir.ResultCode
+          if ([bool]$ir.RebootRequired) { $reboot = $true }
+          $okCount += [int]$ir.InstalledCount
+        }
+      }
+      if ($okCount -eq 0) { $code = 4 } elseif ($failed.Count -gt 0) { $code = 3 }
+      ('DONE ' + [string]$code + ' ' + [string]$reboot + ' ' + [string]$coll.Count) | Out-File -FilePath $log -Append -Encoding utf8
+    }
+  }
+} catch { ('ERROR ' + (($_.Exception.Message) -replace '[\r\n]', ' ')) | Out-File -FilePath $log -Append -Encoding utf8 }
+'END' | Out-File -FilePath $log -Append -Encoding utf8
+)PSDL";
     if (!DLaunchOpScript(L"wm_drv_install.ps1", s)) return false;
     g_dOp = OP_INSTALL;
     g_dOpLog = log;
