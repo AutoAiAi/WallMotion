@@ -23,4 +23,8 @@ void OpenShutdownScheduler(HWND owner);
 void ShowEmbeddedTool(HWND owner, int tool, const RECT& screenRect);
 void HideEmbeddedTools();
 
+// 电脑工具独立进程：以 `--tool-<name>` 启动主程序自身的独立实例（卸载插件 / 驱动安装 / 定时关机）
+bool LaunchToolProcess(const wchar_t* tool);
+int RunStandaloneTool(const std::wstring& tool);
+
 } // namespace components
