@@ -2982,43 +2982,58 @@ float sdTri(float2 p, float2 a, float2 b, float2 c)
     return -sqrt(d.x) * sign(d.y);
 }
 
-// ============================================================ 山崖轮廓
-// q 坐标：原点画面中心，y 向上，1q = 画面高
-float ridgeY(float x)
+// ============================================================ 山崖轮廓（参考图 946×360 逐点复刻）
+// 参考图坐标：x 0..946（左→右）、y 0..360（上→下，向下为正）；岩体 = { y > ridgeRef(x) 且 x < cliffRef(y) }
+static const float2 kRidgePts[49] = {
+    float2(0.0, 357.0), float2(14.0, 355.0), float2(36.0, 355.0), float2(51.0, 357.0), float2(80.0, 354.0),
+    float2(89.0, 351.0), float2(109.0, 352.0), float2(131.0, 347.4), float2(157.0, 346.8), float2(164.0, 343.8),
+    float2(180.0, 341.0), float2(188.0, 334.4), float2(199.0, 335.2), float2(226.0, 325.6), float2(258.0, 318.8),
+    float2(267.0, 312.8), float2(284.0, 311.8), float2(291.0, 307.6), float2(300.0, 297.0), float2(311.0, 288.8),
+    float2(327.0, 287.4), float2(342.0, 281.8), float2(352.0, 283.2), float2(361.0, 287.6), float2(379.0, 274.2),
+    float2(398.0, 267.6), float2(406.0, 269.0), float2(417.0, 277.0), float2(424.0, 278.2), float2(437.0, 268.8),
+    float2(445.0, 268.6), float2(452.0, 264.8), float2(462.0, 255.6), float2(474.0, 239.2), float2(478.0, 238.0),
+    float2(485.0, 240.4), float2(489.0, 239.0), float2(502.0, 225.6), float2(524.0, 212.8), float2(537.0, 208.0),
+    float2(549.0, 208.2), float2(561.0, 211.6), float2(574.0, 207.0), float2(605.0, 191.0), float2(618.0, 191.0),
+    float2(633.0, 188.5), float2(662.0, 189.0), float2(700.0, 187.5), float2(728.0, 189.0),
+};
+static const float2 kCliffPts[17] = {
+    float2(727.0, 188.0), float2(731.0, 193.0), float2(732.0, 202.0), float2(736.0, 209.0), float2(735.0, 234.0),
+    float2(737.0, 253.0), float2(734.0, 259.0), float2(727.0, 266.0), float2(719.0, 279.0), float2(717.0, 286.0),
+    float2(717.0, 295.0), float2(713.0, 304.0), float2(714.0, 319.0), float2(712.0, 337.0), float2(709.0, 345.0),
+    float2(702.0, 353.0), float2(699.0, 359.0),
+};
+
+// 山脊线 y = ridgeRef(x)：控制点取自参考图剪影顶缘（左下角一路爬升到崖顶平台）
+float ridgeRef(float x)
 {
-    float uu = 0.5 + x * 0.5625;                     // 归一化屏幕横向 0..1
-    float base = -0.497
-        + 0.006 * smoothstep(0.040, 0.100, uu)
-        + 0.070 * smoothstep(0.105, 0.195, uu)       // 第一段陡坡
-        + 0.012 * smoothstep(0.215, 0.255, uu)
-        + 0.070 * smoothstep(0.245, 0.305, uu)       // 第二段陡坡（冲上崖顶）
-        + 0.006 * smoothstep(0.315, 0.340, uu);
-    // 嶙峋岩块起伏（崖顶平台附近衰减）
-    float n1 = fbm3(float2(x * 5.2 + 7.0, 2.3)) - 0.5;
-    float n2 = fbm3(float2(x * 13.5, 6.1)) - 0.5;
-    float n3 = sin(x * 30.0 + 0.8) * 0.5 + sin(x * 58.0 + 2.4) * 0.25;
-    float fade = 1.0 - smoothstep(0.345, 0.375, uu);
-    float rough = base + (0.048 * n1 + 0.028 * n2 + 0.010 * n3) * fade;
-    // 狼站立的崖顶小平台：略低于脚底，带细微倾斜与起伏，不呈死直线
-    float plat = smoothstep(-0.278, -0.246, x) * (1.0 - smoothstep(-0.164, -0.130, x));
-    float platY = -0.3340 + 0.0040 * (x + 0.209)
-                         + 0.0018 * (fbm3(float2(x * 58.0, 3.3)) - 0.5)
-                         + 0.0008 * sin(x * 92.0 + 1.1);
-    return lerp(rough, platY, plat);
+    float y = kRidgePts[0].y;
+    for (int i = 0; i < 48; i++)
+    {
+        float2 a = kRidgePts[i], b = kRidgePts[i + 1];
+        if (x >= a.x && x <= b.x)
+        {
+            float t = (x - a.x) / max(b.x - a.x, 1e-4);
+            y = lerp(a.y, b.y, t);
+        }
+    }
+    if (x > kRidgePts[48].x) y = kRidgePts[48].y + (x - kRidgePts[48].x) * 0.04;
+    return y;
 }
-float cliffX(float y)
+// 崖壁右缘 x = cliffRef(y)：崖角 → 悬挑外凸 → 内收 → 崖脚左收
+float cliffRef(float y)
 {
-    float d = saturate((-0.334 - y) / 0.20);
-    // 近垂直崖壁，底部略向左收
-    float shape = -0.148 - 0.038 * d;
-    // 崖顶悬挑 + 中部略收
-    shape += 0.011 * exp(-pow((d - 0.07) / 0.07, 2.0)) - 0.006 * exp(-pow((d - 0.30) / 0.12, 2.0));
-    // 岩石凿痕：阶梯状凹凸 + 细碎
-    float n1 = fbm3(float2(y * 16.0, 2.1)) - 0.5;
-    float n2 = fbm3(float2(y * 42.0, 7.7)) - 0.5;
-    float steps = 0.006 * sin(d * 22.0 + 0.6) * smoothstep(0.0, 0.15, d);
-    shape += 0.024 * n1 + 0.013 * n2 + steps;
-    return shape;
+    float x = kCliffPts[0].x;
+    for (int i = 0; i < 16; i++)
+    {
+        float2 a = kCliffPts[i], b = kCliffPts[i + 1];
+        if (y >= a.y && y <= b.y)
+        {
+            float t = (y - a.y) / max(b.y - a.y, 1e-4);
+            x = lerp(a.x, b.x, t);
+        }
+    }
+    if (y > kCliffPts[16].y) x = kCliffPts[16].x + (y - kCliffPts[16].y) * 0.10;
+    return x;
 }
 
 // ============================================================ 狼剪影 SDF（奔跑骨骼）
@@ -3109,58 +3124,54 @@ float wolfSkelSDF(float2 p, float runAmt, float howl, float ph, float T)
     return d * U;
 }
 
-// 参考图提取的狂啸姿态狼轮廓（脚底中心为原点，单位 U，高 60U）
-static const float2 kWolfPoly[135] = {
-    float2( 33.000,  59.640), float2( 32.280,  59.880), float2( 31.200,  58.800), float2( 29.760,  56.400),
-    float2( 28.080,  54.720), float2( 26.160,  53.760), float2( 23.760,  51.840), float2( 20.880,  48.960),
-    float2( 19.080,  47.520), float2( 18.360,  47.520), float2( 18.240,  46.920), float2( 18.720,  45.720),
-    float2( 19.560,  44.760), float2( 20.760,  44.040), float2( 20.640,  42.480), float2( 19.200,  40.080),
-    float2( 17.280,  38.280), float2( 14.880,  37.080), float2( 10.560,  36.600), float2(  4.320,  36.840),
-    float2( -1.200,  36.000), float2( -6.000,  34.080), float2( -9.480,  32.040), float2(-11.640,  29.880),
-    float2(-13.920,  26.280), float2(-16.320,  21.240), float2(-18.600,  17.280), float2(-20.760,  14.400),
-    float2(-24.480,  11.040), float2(-29.760,   7.200), float2(-31.080,   5.040), float2(-28.440,   4.560),
-    float2(-25.080,   5.280), float2(-21.000,   7.200), float2(-18.000,  10.560), float2(-16.080,  15.360),
-    float2(-14.640,  18.240), float2(-13.680,  19.200), float2(-13.560,  17.640), float2(-14.280,  13.560),
-    float2(-15.000,  10.920), float2(-15.720,   9.720), float2(-16.080,   8.040), float2(-16.080,   5.880),
-    float2(-16.680,   3.600), float2(-17.880,   1.200), float2(-17.520,   0.000), float2(-15.600,   0.000),
-    float2(-14.760,   0.840), float2(-15.000,   2.520), float2(-14.640,   4.560), float2(-13.680,   6.960),
-    float2(-11.880,   9.840), float2( -9.240,  13.200), float2( -7.200,  15.120), float2( -5.760,  15.600),
-    float2( -4.680,  15.720), float2( -3.960,  15.480), float2( -3.300,  14.600), float2( -2.600,  13.200),
-    float2( -2.300,  11.200), float2( -2.800,   9.200), float2( -3.900,   7.000), float2( -5.000,   4.800),
-    float2( -5.600,   2.800), float2( -5.900,   1.200), float2( -6.400,   0.000), float2(-10.300,   0.000),
-    float2(-10.600,   1.100), float2(-10.200,   2.800), float2( -9.300,   4.900), float2( -8.300,   7.200),
-    float2( -7.500,   9.500), float2( -6.800,  11.600), float2( -5.900,  13.400), float2( -4.800,  14.700),
-    float2( -3.200,  15.500), float2(  0.600,  15.900), float2(  4.600,  15.900), float2(  8.800,  15.700),
-    float2( 12.600,  15.400), float2( 15.200,  15.050), float2( 15.300,  13.500), float2( 15.300,  11.400),
-    float2( 15.400,   9.200), float2( 15.600,   7.000), float2( 15.700,   4.800), float2( 15.700,   2.600),
-    float2( 15.800,   0.900), float2( 16.100,   0.000), float2( 18.200,   0.000), float2( 18.550,   1.000),
-    float2( 18.600,   3.000), float2( 18.700,   5.400), float2( 18.800,   7.800), float2( 18.800,  10.000),
-    float2( 18.700,  12.000), float2( 18.500,  13.800), float2( 18.300,  15.000), float2( 19.800,  14.950),
-    float2( 21.300,  14.600), float2( 21.550,  13.000), float2( 21.600,  10.800), float2( 21.650,   8.600),
-    float2( 21.750,   6.200), float2( 21.850,   3.800), float2( 21.900,   1.600), float2( 21.950,   0.000),
-    float2( 24.100,   0.000), float2( 24.350,   1.200), float2( 24.300,   3.200), float2( 24.200,   5.600),
-    float2( 24.150,   8.000), float2( 24.100,  10.200), float2( 24.200,  12.200), float2( 24.480,  13.920),
-    float2( 25.920,  17.760), float2( 27.480,  20.640), float2( 29.160,  22.560), float2( 30.240,  24.600),
-    float2( 30.720,  26.760), float2( 30.840,  29.040), float2( 30.600,  31.440), float2( 31.320,  35.400),
-    float2( 33.000,  40.920), float2( 34.920,  45.600), float2( 37.080,  49.440), float2( 37.080,  50.760),
-    float2( 34.920,  49.560), float2( 33.480,  49.080), float2( 32.760,  49.320), float2( 32.880,  50.760),
-    float2( 33.840,  53.400), float2( 34.080,  55.920), float2( 33.600,  58.320),
+// 参考图 1:1 逐点提取的狂啸姿态狼轮廓（120 点）：原点 = 参考图像素 (694, 188) 脚底基线，单位 U = 2.05 参考像素，高 60U
+static const float2 kWolfPoly[120] = {
+    float2(-36.10,   4.39), float2(-33.17,   6.83), float2(-28.29,   9.27), float2(-27.80,  10.24),
+    float2(-26.83,  10.24), float2(-23.90,  13.17), float2(-23.90,  14.15), float2(-21.46,  16.10),
+    float2(-20.98,  18.05), float2(-19.02,  20.00), float2(-18.54,  22.93), float2(-16.59,  25.37),
+    float2(-16.10,  27.32), float2(-10.73,  33.17), float2( -8.78,  33.66), float2( -8.29,  34.63),
+    float2( -5.37,  34.63), float2( -2.93,  35.61), float2( -0.98,  37.07), float2( 10.73,  36.10),
+    float2( 13.66,  38.05), float2( 15.12,  38.05), float2( 18.54,  42.44), float2( 18.54,  43.41),
+    float2( 16.59,  43.90), float2( 16.59,  44.88), float2( 15.12,  45.85), float2( 15.12,  47.32),
+    float2( 17.56,  47.80), float2( 16.59,  48.78), float2( 17.07,  49.76), float2( 20.49,  49.76),
+    float2( 20.98,  51.71), float2( 22.44,  53.17), float2( 25.37,  53.66), float2( 28.29,  57.07),
+    float2( 29.27,  60.00), float2( 30.24,  60.00), float2( 32.20,  57.56), float2( 32.20,  53.66),
+    float2( 30.73,  51.71), float2( 30.24,  48.78), float2( 31.71,  48.78), float2( 35.12,  51.71),
+    float2( 36.10,  51.22), float2( 36.10,  50.24), float2( 34.63,  49.27), float2( 33.17,  46.34),
+    float2( 33.17,  44.88), float2( 32.20,  43.90), float2( 32.20,  40.98), float2( 30.73,  39.02),
+    float2( 30.73,  36.10), float2( 28.29,  32.20), float2( 28.78,  26.83), float2( 27.80,  22.93),
+    float2( 26.83,  20.98), float2( 24.39,  19.02), float2( 21.95,  11.71), float2( 20.49,   9.76),
+    float2( 19.51,   9.76), float2( 19.51,   8.78), float2( 18.05,   7.32), float2( 16.59,   2.93),
+    float2( 16.59,  -0.49), float2( 13.17,   0.00), float2( 14.15,   0.49), float2( 13.66,   3.41),
+    float2( 15.61,   5.85), float2( 15.61,   7.80), float2( 17.07,   9.27), float2( 17.56,  12.20),
+    float2( 16.59,  12.20), float2( 14.15,   8.78), float2( 13.66,   5.85), float2( 11.71,   2.93),
+    float2( 11.71,   0.00), float2(  4.39,   0.49), float2(  8.29,   0.49), float2(  8.78,   2.93),
+    float2( 10.73,   4.88), float2( 10.73,   8.29), float2( 11.71,   8.78), float2( 13.17,  11.71),
+    float2( 14.15,  17.56), float2( 11.22,  16.59), float2(  5.37,  17.07), float2(  3.41,  15.61),
+    float2(  1.95,  15.61), float2(  0.98,  12.68), float2( -5.37,   7.80), float2( -5.37,   2.44),
+    float2( -3.90,   0.49), float2( -6.83,   0.00), float2( -8.29,   1.95), float2( -8.29,   3.90),
+    float2( -9.27,   4.39), float2( -9.27,  12.20), float2( -5.85,  15.12), float2(-10.24,  14.15),
+    float2(-12.20,  10.73), float2(-14.63,   8.78), float2(-16.59,   2.93), float2(-19.02,   3.41),
+    float2(-18.05,   6.34), float2(-18.54,   9.27), float2(-17.07,  11.71), float2(-17.07,  15.12),
+    float2(-14.15,  20.49), float2(-15.12,  20.49), float2(-15.12,  19.51), float2(-16.10,  19.02),
+    float2(-17.56,  16.10), float2(-18.05,  12.68), float2(-20.00,   9.76), float2(-20.00,   8.29),
+    float2(-21.46,   6.83), float2(-23.41,   6.34), float2(-24.88,   4.88), float2(-30.73,   3.41),
 };
 
 float sdWolfPoly(float2 p)
 {
     // 包围盒外快速返回，避免每像素遍历全部轮廓边
-    if (p.x < -40.0 || p.x > 46.0 || p.y < -8.0 || p.y > 68.0)
+    if (p.x < -40.0 || p.x > 40.0 || p.y < -4.0 || p.y > 63.0)
     {
-        float2 qq = max(max(float2(-40.0 - p.x, p.x - 46.0), float2(-8.0 - p.y, p.y - 68.0)), 0.0);
+        float2 qq = max(max(float2(-40.0 - p.x, p.x - 40.0), float2(-4.0 - p.y, p.y - 63.0)), 0.0);
         return 50.0 + length(qq);
     }
     float d = 1e9;
     float s = 1.0;
-    for (int i = 0; i < 135; i++)
+    for (int i = 0; i < 120; i++)
     {
         float2 a = kWolfPoly[i];
-        float2 b = kWolfPoly[(i + 1) % 135];
+        float2 b = kWolfPoly[(i + 1) % 120];
         float2 e = b - a, w = p - a;
         float2 bq = w - e * saturate(dot(w, e) / max(dot(e, e), 1e-6));
         d = min(d, dot(bq, bq));
@@ -3182,6 +3193,10 @@ float4 PSMain(FSOut i) : SV_Target
 
     // 相机极缓慢呼吸漂移
     q += float2(0.003 * sin(T * 0.10), 0.002 * cos(T * 0.12));
+
+    // 参考图坐标（946×360）：按屏宽 1:1 适配、底部对齐 → 狼与山的比例、相对位置与参考图完全一致
+    float asp = W / H;
+    float2 rp = float2(946.0 * (q.x / asp + 0.5), 360.0 - 946.0 * (q.y + 0.5) / asp);
 
     float2 Moon = float2(0.549, 0.348);
     float rM = length(q - Moon);
@@ -3261,13 +3276,13 @@ float4 PSMain(FSOut i) : SV_Target
     float wisp = fbm4(float2(q.x * 8.0 + mt * 0.8, q.y * 1.15 - mt * 0.30) + 11.0);
     // 纵向包络：越往下越亮
     float vEnv = smoothstep(0.16, -0.40, q.y);
-    // 横向包络：亮核在狼身右侧（q.x≈-0.04），左侧散得更宽、右侧收得更快
+    // 横向包络：亮核移到崖壁右侧（q.x≈0.52），让崖壁/狼以亮雾为背景
     float side = smoothstep(-0.02, 0.20, q.x);
     float sig = lerp(0.42, 0.46, side);
     float floorH = lerp(0.30, 0.12, side);
-    float hEnv = floorH + 0.76 * exp(-pow((q.x + 0.04) / sig, 2.0));
+    float hEnv = floorH + 0.76 * exp(-pow((q.x - 0.52) / sig, 2.0));
     // 主光幕：从底部亮核向上冲出的柔和竖幕（并入纹理调制，不额外抬高整体亮度）
-    float beam = exp(-pow((q.x - 0.11 - 0.03 * sin(T * 0.055)) / 0.22, 2.0))
+    float beam = exp(-pow((q.x - 0.64 - 0.03 * sin(T * 0.055)) / 0.22, 2.0))
                * smoothstep(-0.34, -0.16, q.y) * (1.0 - smoothstep(-0.02, 0.16, q.y));
     float rayX = q.x + 0.045 * sin(q.y * 5.2 + 0.7) + 0.02 * sin(q.y * 11.0);
     float rayPat = fbm4(float2(rayX * 5.6 + mt * 0.4, q.y * 0.85 - mt * 0.25) + 21.0);
@@ -3284,12 +3299,10 @@ float4 PSMain(FSOut i) : SV_Target
     col += float3(0.035, 0.260, 0.260) * (pow(saturate(mistAmt * 0.80), 3.0) * 0.14);
 
     // ---------- 狼剪影：始终立于崖顶对月狂啸（已取消奔跑登顶动画，直接狂啸） ----------
-    float wx = -0.208;
-    float wy = ridgeY(wx) + 0.0008;
-
-    // 平滑后的高密度轮廓（脚底中心为原点，单位 U，高 60U）
-    const float U = 0.00220;
-    float2 lp = q - float2(wx, wy);
+    // 脚底基线：参考图 (694, 188)（崖顶平台），局部单位 U = 2.05 参考像素，高 60U
+    float2 rp0 = float2(694.0, ridgeRef(694.0) + 0.4);
+    float U = 2.05 * asp / 946.0;                                     // 1U 对应的 q 长度（按屏宽缩放）
+    float2 lp = float2(rp.x - rp0.x, rp0.y - rp.y) * (asp / 946.0);   // q 单位，y 向上
     float2 pU = lp / U;
 
     // 呼吸起伏 + 啸叫时头颈微仰
@@ -3313,8 +3326,9 @@ float4 PSMain(FSOut i) : SV_Target
         sdWolfPoly(pU + float2(epsU, 0.0)) - sdWolfPoly(pU - float2(epsU, 0.0)),
         sdWolfPoly(pU + float2(0.0, epsU)) - sdWolfPoly(pU - float2(0.0, epsU)));
     float2 wN = normalize(wg + float2(1e-5, 1e-5));
-    float2 wolfCenter = float2(wx, wy) + U * float2(4.0, 38.0);
-    float2 toMoon = normalize(Moon - wolfCenter);
+    float2 wolfCenter = rp0 + float2(4.0, -38.0) * 2.05;              // 参考图坐标
+    float2 MoonRP = float2(946.0 * (Moon.x / asp + 0.5), 360.0 - 946.0 * (Moon.y + 0.5) / asp);
+    float2 toMoon = normalize(MoonRP - wolfCenter);
     float ndl = saturate(dot(wN, toMoon));
     float inDepth = max(-wd, 0.0);
     float edgeSoft = smoothstep(0.0, 0.028, inDepth);
@@ -3331,7 +3345,8 @@ float4 PSMain(FSOut i) : SV_Target
 
     // 狂啸嘴边多层哈气，随夜风向右上飘散
     {
-        float2 m0 = float2(wx, wy) + U * float2(34.5, 50.5);
+        float2 m0rp = rp0 + float2(34.5, -50.5) * 2.05;               // 嘴尖（参考图坐标）
+        float2 m0 = float2((m0rp.x / 946.0 - 0.5) * asp, (360.0 - m0rp.y) * asp / 946.0 - 0.5);
         float2 wind = float2(0.060, 0.042);
         float puffSum = 0.0;
         for (int k = 0; k < 3; k++)
@@ -3350,12 +3365,14 @@ float4 PSMain(FSOut i) : SV_Target
     }
 
     // ---------- 山崖剪影（压在狼脚之下绘制，暗蓝岩体 + 岩面层次 + 顶部月光） ----------
-    float ry = ridgeY(q.x);
-    float cx = cliffX(q.y);
+    float ryRef = ridgeRef(rp.x);                                    // 山脊线（参考图 y）
+    float cxRef = cliffRef(rp.y);                                    // 崖壁右缘（参考图 x）
+    float ry = (360.0 - ryRef) * asp / 946.0 - 0.5;                  // 同一轮廓换算到 q 坐标（y 向上）
+    float cx = (cxRef / 946.0 - 0.5) * asp;
     float aaR = max(fwidth(ry) * 0.85, 1e-4);
     float aaC = max(fwidth(cx) * 0.85, 1e-4);
     float rock = smoothstep(ry + aaR, ry - aaR, q.y) * smoothstep(cx + aaC, cx - aaC, q.x);
-    float slope = (ridgeY(q.x + 0.004) - ridgeY(q.x - 0.004)) / 0.008;
+    float slope = (ridgeRef(rp.x - 2.0) - ridgeRef(rp.x + 2.0)) / 4.0;   // 沿 +x 上坡为正
     float litFace = saturate(0.46 + 0.20 * slope);
     float strata = fbm4(float2(q.x * 7.0, q.y * 22.0));
     float ridgeTex = 1.0 - abs(fbm4(float2(q.x * 5.5 + 2.0, q.y * 15.0)) - 0.5) * 2.0;
@@ -3371,7 +3388,8 @@ float4 PSMain(FSOut i) : SV_Target
     float topEdge  = exp(-max(ry - q.y, 0.0) / 0.011) * (1.0 - smoothstep(cx - 0.03, cx, q.x));
     float wallEdge = exp(-max(q.x - cx, 0.0) / 0.009) * smoothstep(ry + 0.02, ry - 0.01, q.y);
     rockCol += float3(0.026, 0.105, 0.185) * (topEdge * (0.14 + 0.20 * litFace) + wallEdge * 0.18);
-    float glow = exp(-pow((q.x + 0.16) / 0.30, 2.0)) * smoothstep(ry - 0.02, ry - 0.22, q.y);
+    float glowX = (724.0 / 946.0 - 0.5) * asp;                       // 崖壁中轴（随屏宽）
+    float glow = exp(-pow((q.x - glowX) / 0.30, 2.0)) * smoothstep(ry - 0.02, ry - 0.22, q.y);
     rockCol += float3(0.003, 0.022, 0.038) * glow;
     col = lerp(col, rockCol, rock);
     // 崖底前景流雾，拉开远近层次
