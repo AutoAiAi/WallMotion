@@ -660,9 +660,9 @@ enum {
     IDM_NAV = 1055, IDM_WIDGET_SHOT = 1056, IDM_WP_SPACE = 1057, IDM_WP_WOLF = 1058,
     IDM_RECORDER = 1060,
     IDM_FEAT_WALLPAPER = 1070, IDM_FEAT_TRANSFER = 1071, IDM_FEAT_TIDY = 1072,
-    IDM_FEAT_PET = 1073, IDM_FEAT_WIDGETS = 1074, IDM_FEAT_NAV = 1075,
+    IDM_FEAT_PET = 1073, IDM_FEAT_WIDGETS = 1074, IDM_FEAT_NAV = 1075, IDM_FEAT_TOOLS = 1076,
     IDM_MODE_ROW = 1090,
-    IDM_TIDY_PANEL = 1080, IDM_PET_PANEL = 1081, IDM_WIDGETS_PANEL = 1082, IDM_PAUSE_PANEL = 1083
+    IDM_TIDY_PANEL = 1080, IDM_PET_PANEL = 1081, IDM_WIDGETS_PANEL = 1082, IDM_PAUSE_PANEL = 1083, IDM_TOOLS_PANEL = 1084
 };
 
 static HICON CreateFishIcon(int S)
@@ -2096,9 +2096,11 @@ static const FeatRowDef kFeatRows[] = {
     { IDM_FEAT_TIDY,      L"桌面整理",  false, true  },
     { IDM_FEAT_PET,       L"桌面宠物",  false, true  },
     { IDM_FEAT_WIDGETS,   L"小组件",    false, true  },
+    { IDM_FEAT_TOOLS,     L"电脑工具",  false, false },   // 无开关：点击打开「电脑工具」二级导航页
     { IDM_FEAT_NAV,       L"网址导航",  false, false },   // 无开关，点击直接打开网址导航
     { IDM_FEAT_TRANSFER,  L"文件互传…", false, false },   // 无开关，点击直接打开文件互传
 };
+static constexpr int kFeatRowCount = (int)(sizeof(kFeatRows) / sizeof(kFeatRows[0]));
 // 托盘暂停动画行：自绘胶囊开关，点击直接切换暂停/播放，不再弹面板
 static const FeatRowDef kPauseRow = { IDM_PAUSE, L"暂停壁纸动画", false, true };
 // 开机启动行：同样用胶囊开关，点击直接切换
@@ -2137,6 +2139,7 @@ static bool FeatRowOn(UINT id)
     case IDM_FEAT_TIDY:      return g.cfg.featTidy;
     case IDM_FEAT_PET:       return g.cfg.featPet;
     case IDM_FEAT_WIDGETS:   return g.cfg.featWidgets;
+    case IDM_FEAT_TOOLS:     return true;   // 电脑工具为常驻入口，无开关
     case IDM_FEAT_NAV:       return true;   // 网址导航改为直接入口，不再提供开关
     case IDM_PAUSE:          return g.paused;
     case IDM_AUTOSTART:      return IsAutoStartEnabled();
@@ -2611,8 +2614,8 @@ static HMENU g_menuRectSrc = nullptr;
 static int   g_pendingTrayCmd = 0;        // 菜单选中命令（宿主窗口收到 WM_COMMAND 后暂存）
 static volatile LONG g_trayMenuOpen = 0;  // 托盘菜单当前是否展开（供低级鼠标钩子识别胶囊点击）
 static HWND  g_menuHostHwnd = nullptr;    // 当前菜单宿主窗口（钩子据此请求关闭菜单）
-static RECT  g_featRowRect[6] = {};
-static bool  g_featRowRectOk[6] = {};
+static RECT  g_featRowRect[kFeatRowCount] = {};
+static bool  g_featRowRectOk[kFeatRowCount] = {};
 static RECT  g_trayMenuRect = {};
 static bool  g_trayMenuRectOk = false;
 static RECT  g_modeRowRect = {};
@@ -2638,10 +2641,10 @@ static void CaptureTrayMenuRects()
     RECT mr = {};
     if (GetWindowRect(pop, &mr)) { g_trayMenuRect = mr; g_trayMenuRectOk = true; }
     if (!g_trayMenuRectOk) return;
-    // 六个功能行在菜单顶部纵向排列：行高 38，无内部分隔条
-    static const int kRowOff[6] = { 3, 41, 79, 117, 155, 193 };
+    // 功能行在菜单顶部纵向排列：行高 38，无内部分隔条
+    static const int kRowOff[kFeatRowCount] = { 3, 41, 79, 117, 155, 193, 231 };
     bool gotAll = g_menuRectSrc != nullptr;
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < kFeatRowCount; ++i) {
         RECT r = {};
         bool ok = gotAll && GetMenuItemRect(pop, g_menuRectSrc, (UINT)kFeatRows[i].id, &r) && r.right > r.left;
         if (!ok) {
@@ -2666,14 +2669,14 @@ static void CaptureTrayMenuRects()
 
 static bool GetFeatRowRect(int idx, RECT& r)
 {
-    if (idx < 0 || idx >= 6 || !g_featRowRectOk[idx]) return false;
+    if (idx < 0 || idx >= kFeatRowCount || !g_featRowRectOk[idx]) return false;
     r = g_featRowRect[idx];
     return true;
 }
 
 static int FeatRowIndex(UINT id)
 {
-    for (int i = 0; i < 6; ++i) if ((UINT)kFeatRows[i].id == id) return i;
+    for (int i = 0; i < kFeatRowCount; ++i) if ((UINT)kFeatRows[i].id == id) return i;
     return -1;
 }
 
@@ -2717,6 +2720,7 @@ static LRESULT CALLBACK MenuHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 else if (id == IDM_FEAT_TIDY)      g_pendingTrayCmd = IDM_TIDY_PANEL;
                 else if (id == IDM_FEAT_PET)       g_pendingTrayCmd = IDM_PET_PANEL;
                 else if (id == IDM_FEAT_WIDGETS)   g_pendingTrayCmd = IDM_WIDGETS_PANEL;
+                else if (id == IDM_FEAT_TOOLS)     g_pendingTrayCmd = IDM_TOOLS_PANEL;
             }
         } else if (id == IDM_MODE_ROW) {
             // 键盘回车选中图标行：切换到另一个桌面模式
@@ -2779,7 +2783,7 @@ static DWORD WINAPI MenuThreadProc(LPVOID param)
         RECT wa = { 0, 0, g.width, g.height };
         if (GetMonitorInfoW(mon, &mi)) wa = mi.rcWork;
         const int menuW = (job->kind == 0) ? 300 : 380;
-        const int menuH = (job->kind == 0) ? 540 : 340;
+        const int menuH = (job->kind == 0) ? 580 : 340;
         if (pt.x + menuW > wa.right) pt.x = wa.right - menuW;
         if (pt.x < wa.left) pt.x = wa.left;
         bool upward = job->fromTop ? false : (pt.y + menuH > wa.bottom);
@@ -2793,7 +2797,7 @@ static DWORD WINAPI MenuThreadProc(LPVOID param)
         MenuHostState st = { false, GetTickCount() };
         SetWindowLongPtrW(host, GWLP_USERDATA, (LONG_PTR)&st);
         SetForegroundWindow(host);
-        for (int i = 0; i < 6; ++i) { g_featRowRectOk[i] = false; g_featRowRect[i] = {}; }
+        for (int i = 0; i < kFeatRowCount; ++i) { g_featRowRectOk[i] = false; g_featRowRect[i] = {}; }
         InterlockedExchange(&g_modeRowRectOk, 0);
         g_trayMenuRectOk = false;
         g_menuRectSrc = menu;
@@ -2818,6 +2822,7 @@ static DWORD WINAPI MenuThreadProc(LPVOID param)
             else if (cmd == IDM_FEAT_TIDY)      cmd = IDM_TIDY_PANEL;
             else if (cmd == IDM_FEAT_PET)       cmd = IDM_PET_PANEL;
             else if (cmd == IDM_FEAT_WIDGETS)   cmd = IDM_WIDGETS_PANEL;
+            else if (cmd == IDM_FEAT_TOOLS)     cmd = IDM_TOOLS_PANEL;
             // IDM_PAUSE 直接交给主线程切换暂停/播放，不再打开暂停面板
         }
         DestroyMenu(menu);
@@ -4168,7 +4173,8 @@ struct GLayout {
 };
 
 static bool   s_open = false;
-static int    s_page = 0;            // 0 壁纸选择器；1 桌面整理；2 桌面宠物；3 小组件；4 暂停/播放动画
+static int    s_page = 0;            // 0 壁纸选择器；1 桌面整理；2 桌面宠物；3 小组件；4 暂停/播放动画；5 电脑工具
+static int    s_tool = 0;            // 电脑工具二级导航当前项：0 新建便签 1 截图 2 屏幕录像 3 卸载插件 4 驱动安装 5 定时关机
 static int    s_tab = 0;
 // 弹窗窗口矩形（屏幕坐标）：像网址导航一样可拖动、可缩放，并记住上次位置和大小
 static int    s_gx = 0, s_gy = 0, s_gw = 1180, s_gh = 760;
@@ -4704,6 +4710,7 @@ static void Finish(bool applied)
         LogA("wallgallery: preview cancelled");
     }
     LogA(applied ? "wallgallery: applied & closed" : "wallgallery: closed (cancel)");
+    components::HideEmbeddedTools();
     s_open = false;
     s_page = 0;
     s_preview = false;
@@ -5057,6 +5064,7 @@ static const wchar_t* PageTitleText(int page)
     case 2: return L"桌面宠物";
     case 3: return L"小组件";
     case 4: return L"壁纸动画";
+    case 5: return L"电脑工具";
     default: return L"壁纸";
     }
 }
@@ -5066,8 +5074,9 @@ static const wchar_t* PageSubtitleText(int page)
     switch (page) {
     case 1: return L"桌面格子、图标归类与搜索框";
     case 2: return L"宠物形象、状态与互动";
-    case 3: return L"小组件开关、系统工具与屏幕录像";
+    case 3: return L"小组件开关、搜索框与桌面组件";
     case 4: return L"暂停或继续动态壁纸";
+    case 5: return L"常用动作与系统工具 · 二级导航";
     default: return L"";
     }
 }
@@ -5079,6 +5088,7 @@ static const wchar_t* PageChipTitleText(int page)
     case 2: return L"桌面宠物";
     case 3: return L"小组件";
     case 4: return L"壁纸动画";
+    case 5: return L"电脑工具";
     default: return L"壁纸选择器";
     }
 }
@@ -5090,6 +5100,7 @@ static const wchar_t* PageChipGlyphText(int page)
     case 2: return L"宠";
     case 3: return L"件";
     case 4: return L"播";
+    case 5: return L"具";
     default: return L"壁";
     }
 }
@@ -5099,8 +5110,9 @@ static const wchar_t* PageHintText(int page)
     switch (page) {
     case 1: return L"点击卡片执行操作 · 开关即时生效 · Esc 或右上角 × 关闭";
     case 2: return L"点击卡片切换宠物形象、启动 / 前置或退出 · Esc 或右上角 × 关闭";
-    case 3: return L"点击卡片开关小组件或执行动作 · 修改立即保存 · Esc 或右上角 × 关闭";
+    case 3: return L"点击卡片开关小组件 · 修改立即保存 · Esc 或右上角 × 关闭";
     case 4: return L"点击卡片切换动画状态 · Esc 或右上角 × 关闭";
+    case 5: return L"左侧选择工具，右侧直接操作 · Esc 或右上角 × 关闭";
     default: return L"";
     }
 }
@@ -5113,8 +5125,6 @@ static const float kPetStatusOff = 2.0f, kPetStatusH = 128.0f;
 static const float kPetActionsOff = 150.0f, kPetActionH = 108.0f;
 static const float kPetSkinOff = 302.0f, kPetSkinH = 118.0f;
 static const float kWidgetCardsOff = 26.0f, kWidgetCardH = 200.0f;
-static const float kWidgetActionsOff = 254.0f, kWidgetActionH = 80.0f, kWidgetActionGap = 10.0f;
-static const int   kWidgetActionCount = 6;
 static const float kPauseCardsOff = 128.0f, kPauseCardH = 280.0f, kPauseCardW = 440.0f, kPauseGap = 28.0f;
 
 static void GridCellRect(const GLayout& L, float top, int cols, int idx, float h,
@@ -5579,15 +5589,13 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
     }
 }
 
-// 小组件「工具与动作」两行三列：第一行 新建便签 / 截图 / 屏幕录像，第二行 卸载插件 / 驱动安装 / 定时关机
-static void WidgetActionRect(const GLayout& L, int idx, float& x, float& y, float& w)
+// 小组件页底部「电脑工具」入口卡片按钮
+static void WidgetsToolsBtnRect(const GLayout& L, float& x, float& y, float& w, float& h)
 {
-    if (idx < 3) {
-        GridCellRect(L, L.cy + kWidgetActionsOff, 3, idx, kWidgetActionH, x, y, w);
-    } else {
-        GridCellRect(L, L.cy + kWidgetActionsOff + kWidgetActionH + kWidgetActionGap, 3, idx - 3,
-                     kWidgetActionH, x, y, w);
-    }
+    const float ty = L.cy + 254.0f;
+    w = 170.0f; h = 42.0f;
+    x = L.cx + L.cw - 18.0f - w;
+    y = ty + 54.0f;
 }
 
 static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
@@ -5616,39 +5624,22 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
                on ? 0.78f : 0.48f, true);
     }
 
-    TextAt(r, L"工具与动作", 13, L.cx, L.cy + 232.0f, 0.66f, true);
+    // 常用动作与系统工具已移至「电脑工具」页（左侧二级导航，面板内直接操作，不再弹独立窗口）
     {
-        float x = 0, y = 0, w = 0;
-        WidgetActionRect(L, 0, x, y, w);
-        DrawWideActionTile(r, x, y, w, kWidgetActionH, L"便", L"新建便签",
-                           L"在桌面新建一张便签，随手记录想法",
-                           InRect(mx, my, x, y, w, kWidgetActionH));
-
-        WidgetActionRect(L, 1, x, y, w);
-        const bool shotOn = widgets::IsEnabled(widgets::kShot);
-        DrawWideToggleTile(r, x, y, w, kWidgetActionH, L"截", L"截图",
-                           (L"快捷键 " + widgets::ShotHotkey() + L" · 保存位置可选").c_str(),
-                           shotOn, InRect(mx, my, x, y, w, kWidgetActionH));
-
-        WidgetActionRect(L, 2, x, y, w);
-        DrawWideActionTile(r, x, y, w, kWidgetActionH, L"录", L"屏幕录像",
-                           L"录制桌面或窗口 · 首次使用按需下载组件",
-                           InRect(mx, my, x, y, w, kWidgetActionH));
-
-        WidgetActionRect(L, 3, x, y, w);
-        DrawWideActionTile(r, x, y, w, kWidgetActionH, L"卸", L"卸载插件",
-                           L"扫描已安装软件 · 一键卸载与清理登记",
-                           InRect(mx, my, x, y, w, kWidgetActionH));
-
-        WidgetActionRect(L, 4, x, y, w);
-        DrawWideActionTile(r, x, y, w, kWidgetActionH, L"驱", L"驱动安装",
-                           L"检测缺失/异常驱动 · 在线更新或本地安装",
-                           InRect(mx, my, x, y, w, kWidgetActionH));
-
-        WidgetActionRect(L, 5, x, y, w);
-        DrawWideActionTile(r, x, y, w, kWidgetActionH, L"时", L"定时关机",
-                           L"延时或到点自动关机 · 可随时取消",
-                           InRect(mx, my, x, y, w, kWidgetActionH));
+        const float ty = L.cy + 254.0f;
+        DrawTileBg(r, L.cx, ty, L.cw, 150.0f, false, false, true, 14.0f);
+        DrawGlyphSquare(r, L.cx + 20.0f, ty + 26.0f, 40.0f, L"具", true, 0);
+        TextAt(r, L"电脑工具", 17, L.cx + 74.0f, ty + 24.0f, 0.95f, true);
+        TextAt(r, L"新建便签、截图、屏幕录像、卸载插件、驱动安装、定时关机", 13, L.cx + 74.0f, ty + 58.0f, 0.62f);
+        TextAt(r, L"已移至电脑工具页 · 二级导航，在面板内直接操作", 12, L.cx + 74.0f, ty + 90.0f, 0.46f);
+        float bx = 0, by = 0, bw = 0, bh = 0;
+        WidgetsToolsBtnRect(L, bx, by, bw, bh);
+        const bool hot = InRect(mx, my, bx, by, bw, bh);
+        r.DrawRoundRect(bx, by, bw, bh, bh * 0.5f,
+                        0.22f, 0.48f, 0.95f, hot ? 0.95f : 0.82f,
+                        0.16f, 0.34f, 0.82f, hot ? 0.96f : 0.86f,
+                        1.0f, 0.55f, 0.75f, 0.98f, hot ? 0.60f : 0.35f);
+        TextCenterAt(r, L"打开电脑工具 ›", 14, bx + bw * 0.5f, by + bh * 0.5f, 1.0f, true);
     }
 
     {
@@ -5667,11 +5658,9 @@ static bool WidgetsHandAt(const GLayout& L, float mx, float my)
         GridCellRect(L, L.cy + kWidgetCardsOff, 4, i, kWidgetCardH, x, y, w);
         if (InRect(mx, my, x, y, w, kWidgetCardH)) return true;
     }
-    for (int i = 0; i < kWidgetActionCount; ++i) {
-        WidgetActionRect(L, i, x, y, w);
-        if (InRect(mx, my, x, y, w, kWidgetActionH)) return true;
-    }
-    return false;
+    float bx = 0, by = 0, bw = 0, bh = 0;
+    WidgetsToolsBtnRect(L, bx, by, bw, bh);
+    return InRect(mx, my, bx, by, bw, bh);
 }
 
 static void WidgetsClick(const GLayout& L, float mx, float my)
@@ -5687,32 +5676,172 @@ static void WidgetsClick(const GLayout& L, float mx, float my)
         SetMsg(std::wstring(kNames[i]) + (widgets::IsEnabled(kW[i]) ? L"小组件已开启" : L"小组件已关闭"));
         return;
     }
-    for (int i = 0; i < kWidgetActionCount; ++i) {
-        WidgetActionRect(L, i, x, y, w);
-        if (!InRect(mx, my, x, y, w, kWidgetActionH)) continue;
-        if (!g.cfg.featWidgets) return;
-        if (i == 0) {
-            Finish(false);
-            widgets::AddNote();
-        } else if (i == 1) {
-            widgets::Toggle(widgets::kShot);
-            SetMsg(widgets::IsEnabled(widgets::kShot) ? L"截图已开启，快捷键 " + widgets::ShotHotkey()
-                                                      : L"截图已关闭");
-        } else if (i == 2) {
-            const std::wstring shotDir = Utf8ToWide(g.cfg.shotDir);
-            Finish(false);
-            components::OpenScreenRecorder(g.trayHost, shotDir);
-        } else if (i == 3) {
-            Finish(false);
-            components::OpenUninstaller(g.trayHost);
-        } else if (i == 4) {
-            Finish(false);
-            components::OpenDriverInstaller(g.trayHost);
-        } else {
-            Finish(false);
-            components::OpenShutdownScheduler(g.trayHost);
+    float bx = 0, by = 0, bw = 0, bh = 0;
+    WidgetsToolsBtnRect(L, bx, by, bw, bh);
+    if (InRect(mx, my, bx, by, bw, bh)) {
+        s_page = 5;
+        s_tool = 0;
+        s_msg.clear();
+        s_msgUntil = 0;
+        LogA("featurepanel: open computer tools page");
+    }
+}
+
+// ---- 电脑工具页（二级导航：左侧工具列表，右侧为工具内容；不再弹出独立窗口）
+struct ToolPageDef { const wchar_t* glyph; const wchar_t* title; const wchar_t* desc; };
+static const ToolPageDef kToolPages[] = {
+    { L"便", L"新建便签", L"在桌面新建一张便签，随手记录想法" },
+    { L"截", L"截图",     L"使用截图快捷键框选区域，复制或标注" },
+    { L"录", L"屏幕录像", L"录制桌面或窗口，使用内置录像组件" },
+    { L"卸", L"卸载插件", L"扫描已安装软件，一键卸载并清理登记" },
+    { L"驱", L"驱动安装", L"检测缺失或异常驱动，在线更新或本地安装" },
+    { L"时", L"定时关机", L"延时或指定时刻自动关机，随时可取消" },
+};
+static const int kToolPageCount = 6;
+static const float kToolNavW = 176.0f, kToolNavItemH = 64.0f, kToolNavGap = 9.0f, kToolNavTop = 28.0f;
+
+static void ToolNavRect(const GLayout& L, int idx, float& x, float& y, float& w, float& h)
+{
+    x = L.cx;
+    y = L.cy + kToolNavTop + (float)idx * (kToolNavItemH + kToolNavGap);
+    w = kToolNavW;
+    h = kToolNavItemH;
+}
+
+static void ToolContentRect(const GLayout& L, float& x, float& y, float& w, float& h)
+{
+    x = L.cx + kToolNavW + 14.0f;
+    y = L.cy;
+    w = L.cw - kToolNavW - 14.0f;
+    h = L.ch;
+}
+
+static void ToolActionBtnRect(const GLayout& L, float& x, float& y, float& w, float& h)
+{
+    float cx = 0, cy = 0, cw = 0, ch = 0;
+    ToolContentRect(L, cx, cy, cw, ch);
+    w = 240.0f;
+    h = 46.0f;
+    x = cx + (cw - w) * 0.5f;
+    y = cy + ch - 96.0f;
+}
+
+// 同步内嵌工具窗口：当前停在电脑工具页的 卸载插件 / 驱动安装 / 定时关机 时，把工具窗口嵌入右侧内容区
+static void SyncEmbeddedTools()
+{
+    if (!s_open || s_minimized || s_preview || s_page != 5 || s_tool < 3 || s_tool >= kToolPageCount) {
+        components::HideEmbeddedTools();
+        return;
+    }
+    const GLayout L = CalcLayout(g.width, g.height);
+    float x = 0, y = 0, w = 0, h = 0;
+    ToolContentRect(L, x, y, w, h);
+    RECT r = { (LONG)x, (LONG)y, (LONG)(x + w), (LONG)(y + h) };
+    components::ShowEmbeddedTool(chrome::Hwnd(), s_tool - 3, r);
+}
+
+static void DrawToolsPage(Renderer& r, const GLayout& L, float mx, float my)
+{
+    TextAt(r, L"工具列表", 13, L.cx, L.cy, 0.66f, true);
+    for (int i = 0; i < kToolPageCount; ++i) {
+        float x = 0, y = 0, w = 0, h = 0;
+        ToolNavRect(L, i, x, y, w, h);
+        const bool hot = InRect(mx, my, x, y, w, h);
+        const bool cur = (s_tool == i);
+        DrawTileBg(r, x, y, w, h, hot, cur, true, 12.0f);
+        DrawGlyphSquare(r, x + 12.0f, y + (h - 32.0f) * 0.5f, 32.0f, kToolPages[i].glyph, true, i % 3);
+        TextAt(r, kToolPages[i].title, 14, x + 54.0f, y + 21.0f, cur ? 0.98f : (hot ? 0.92f : 0.78f), cur);
+        TextAt(r, L"›", 17, x + w - 20.0f, y + 20.0f, cur ? 0.85f : 0.38f);
+    }
+
+    float cx = 0, cy = 0, cw = 0, ch = 0;
+    ToolContentRect(L, cx, cy, cw, ch);
+    if (s_tool >= 3) {
+        // 右侧会被内嵌工具窗口覆盖：这里先绘制同尺寸白色圆角底卡，避免圆角边缘漏出深色底
+        r.DrawRoundRect(cx, cy, cw, ch, 16.0f, 0.965f, 0.972f, 0.985f, 0.98f, 0.93f, 0.94f, 0.96f, 0.98f);
+        return;
+    }
+
+    DrawTileBg(r, cx, cy, cw, ch, false, false, true, 16.0f);
+    const ToolPageDef& d = kToolPages[s_tool];
+    const float centerX = cx + cw * 0.5f;
+    DrawGlyphSquare(r, centerX - 36.0f, cy + 48.0f, 72.0f, d.glyph, true, s_tool % 3);
+    TextCenter(r, d.title, 24, centerX, cy + 142.0f, 0.98f, true);
+    TextCenter(r, d.desc, 14, centerX, cy + 188.0f, 0.64f);
+    if (s_tool == 0) {
+        TextCenter(r, L"新便签会直接出现在桌面上，可随时拖动和编辑", 13, centerX, cy + 232.0f, 0.52f);
+    } else if (s_tool == 1) {
+        const bool on = widgets::IsEnabled(widgets::kShot);
+        const std::wstring st = on ? (L"当前状态：已开启 · 快捷键 " + widgets::ShotHotkey())
+                                   : (L"当前状态：已关闭 · 快捷键 " + widgets::ShotHotkey());
+        TextCenter(r, st, 13, centerX, cy + 232.0f, on ? 0.82f : 0.52f, on);
+    } else {
+        TextCenter(r, L"点击下方按钮进入屏幕录像模式，可录制桌面或窗口", 13, centerX, cy + 232.0f, 0.52f);
+    }
+
+    float bx = 0, by = 0, bw = 0, bh = 0;
+    ToolActionBtnRect(L, bx, by, bw, bh);
+    const bool hot = InRect(mx, my, bx, by, bw, bh);
+    const bool shotOn = (s_tool == 1) && widgets::IsEnabled(widgets::kShot);
+    const std::wstring label = s_tool == 0 ? L"＋ 新建便签"
+                             : (s_tool == 1 ? (shotOn ? L"关闭截图" : L"开启截图") : L"启动屏幕录像");
+    if (shotOn) {
+        r.DrawRoundRect(bx, by, bw, bh, bh * 0.5f,
+                        1, 1, 1, hot ? 0.24f : 0.13f, 1, 1, 1, hot ? 0.24f : 0.13f,
+                        1.0f, 1, 1, 1, hot ? 0.42f : 0.22f);
+    } else {
+        r.DrawRoundRect(bx, by, bw, bh, bh * 0.5f,
+                        0.22f, 0.48f, 0.95f, hot ? 0.95f : 0.82f,
+                        0.16f, 0.34f, 0.82f, hot ? 0.96f : 0.86f,
+                        1.0f, 0.55f, 0.75f, 0.98f, hot ? 0.60f : 0.35f);
+    }
+    TextCenterAt(r, label, 15, bx + bw * 0.5f, by + bh * 0.5f, 1.0f, true);
+}
+
+static bool ToolsHandAt(const GLayout& L, float mx, float my)
+{
+    for (int i = 0; i < kToolPageCount; ++i) {
+        float x = 0, y = 0, w = 0, h = 0;
+        ToolNavRect(L, i, x, y, w, h);
+        if (InRect(mx, my, x, y, w, h)) return true;
+    }
+    if (s_tool >= 3) return false;
+    float bx = 0, by = 0, bw = 0, bh = 0;
+    ToolActionBtnRect(L, bx, by, bw, bh);
+    return InRect(mx, my, bx, by, bw, bh);
+}
+
+static void ToolsClick(const GLayout& L, float mx, float my)
+{
+    for (int i = 0; i < kToolPageCount; ++i) {
+        float x = 0, y = 0, w = 0, h = 0;
+        ToolNavRect(L, i, x, y, w, h);
+        if (!InRect(mx, my, x, y, w, h)) continue;
+        if (s_tool != i) {
+            s_tool = i;
+            s_msg.clear();
+            s_msgUntil = 0;
+            LogA("computer tools: switch tool");
         }
         return;
+    }
+    if (s_tool >= 3) return;
+    float bx = 0, by = 0, bw = 0, bh = 0;
+    ToolActionBtnRect(L, bx, by, bw, bh);
+    if (!InRect(mx, my, bx, by, bw, bh)) return;
+    if (s_tool == 0) {
+        if (!g.cfg.featWidgets) { SetMsg(L"请先在「小组件」中开启小组件功能"); return; }
+        widgets::AddNote();
+        SetMsg(L"已新建便签");
+    } else if (s_tool == 1) {
+        if (!g.cfg.featWidgets) { SetMsg(L"请先在「小组件」中开启小组件功能"); return; }
+        widgets::Toggle(widgets::kShot);
+        SetMsg(widgets::IsEnabled(widgets::kShot) ? L"截图已开启，快捷键 " + widgets::ShotHotkey()
+                                                  : L"截图已关闭");
+    } else if (s_tool == 2) {
+        const std::wstring shotDir = Utf8ToWide(g.cfg.shotDir);
+        Finish(false);
+        components::OpenScreenRecorder(g.trayHost, shotDir);
     }
 }
 
@@ -5786,6 +5915,7 @@ static bool FeatureHandAt(const GLayout& L, float mx, float my)
     case 2: return PetHandAt(L, mx, my);
     case 3: return WidgetsHandAt(L, mx, my);
     case 4: return PauseHandAt(L, mx, my);
+    case 5: return ToolsHandAt(L, mx, my);
     default: return false;
     }
 }
@@ -5797,6 +5927,7 @@ static void FeatureClick(const GLayout& L, float mx, float my)
     case 2: PetClick(L, mx, my); break;
     case 3: WidgetsClick(L, mx, my); break;
     case 4: PauseClick(L, mx, my); break;
+    case 5: ToolsClick(L, mx, my); break;
     default: break;
     }
 }
@@ -5831,12 +5962,14 @@ void Open()
         if (s_minimized) { s_minimized = false; chrome::SetFloating(true); LogA("wallgallery: restored from minimized"); }
         if (s_page != 0) {
             s_page = 0; s_tab = 0; s_preview = false; s_msg.clear(); s_msgUntil = 0;
+            components::HideEmbeddedTools();
             LogA("wallgallery: switch to wallpaper page");
         }
         chrome::SetFloating(true);   // 再点一次入口：把窗口重新抬到普通窗口最前
         return;
     }
     if (!g.renderer.Ready()) return;
+    components::HideEmbeddedTools();
     EnsurePanelGeo();
     if (g.icons.LaunchpadOpen()) g.icons.CloseLaunchpad();
     s_open = true;
@@ -5862,8 +5995,9 @@ void Open()
 // 打开功能桌面弹窗（1 桌面整理 / 2 桌面宠物 / 3 小组件 / 4 暂停与播放动画），沿用壁纸选择器的毛玻璃弹窗风格
 void OpenFeature(int page)
 {
-    if (page < 1 || page > 4) page = 1;
+    if (page < 1 || page > 5) page = 1;
     if (!g.renderer.Ready()) return;
+    components::HideEmbeddedTools();
     EnsurePanelGeo();
     if (g.icons.LaunchpadOpen()) g.icons.CloseLaunchpad();
     if (!s_open) {
@@ -5899,6 +6033,7 @@ void UpdateFrame(float dt)
 {
     (void)dt;
     if (!s_open) return;
+    SyncEmbeddedTools();
 
     // 在线原图下载完成：无论当前停在哪个标签页都要处理（点「在线壁纸」卡片下载后切走也不会丢）
     if (!s_dlFile.empty()) {
@@ -6021,6 +6156,7 @@ void Click(float mx, float my)
     MinimizeRect(L, mnx, mny);
     if (InRect(mx, my, mnx, mny, 34.0f, 34.0f)) {
         s_minimized = true;
+        components::HideEmbeddedTools();
         chrome::SetFloating(false);
         s_msg.clear();
         LogA("wallgallery: minimized");
@@ -6516,6 +6652,7 @@ void Draw(Renderer& r, int W, int H)
         case 2: DrawPetPage(r, L, mx, my); break;
         case 3: DrawWidgetsPage(r, L, mx, my); break;
         case 4: DrawPausePage(r, L, mx, my); break;
+        case 5: DrawToolsPage(r, L, mx, my); break;
         default: break;
         }
         const float hintY = L.py + L.ph - 28.0f;
@@ -7239,6 +7376,7 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_TIDY_PANEL:    if (!g.cfg.featTidy) FeatureTidySet(true); wpgal::OpenFeature(1); break;
         case IDM_PET_PANEL:     if (!g.cfg.featPet) FeaturePetSet(true); wpgal::OpenFeature(2); break;
         case IDM_WIDGETS_PANEL: if (!g.cfg.featWidgets) FeatureWidgetsSet(true); wpgal::OpenFeature(3); break;
+        case IDM_TOOLS_PANEL:   wpgal::OpenFeature(5); break;
         case IDM_PAUSE_PANEL:   if (!g.cfg.featWallpaper) FeatureWallpaperSet(true); wpgal::OpenFeature(4); break;
         case IDM_DENS_UP:      SetDensity(g.cfg.density + 0.15f); break;
         case IDM_DENS_DOWN:    SetDensity(g.cfg.density - 0.15f); break;
@@ -8446,8 +8584,8 @@ static bool HitTrayFeatureRow(POINT pt, UINT* outId, bool* isPill)
     }, (LPARAM)&ctx);
     if (!ctx.ok) return false;
     const RECT wr = ctx.found;
-    static const int kRowOff[6] = { 3, 41, 79, 117, 155, 193 };
-    for (int i = 0; i < 6; ++i) {
+    static const int kRowOff[kFeatRowCount] = { 3, 41, 79, 117, 155, 193, 231 };
+    for (int i = 0; i < kFeatRowCount; ++i) {
         const int top = wr.top + kRowOff[i];
         if (pt.y >= top && pt.y < top + 38 && pt.x >= wr.left + 2 && pt.x < wr.right - 2) {
             if (outId) *outId = (UINT)kFeatRows[i].id;

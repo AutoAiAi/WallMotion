@@ -855,9 +855,11 @@ void DriverLayout(HWND hwnd) {
     const int listH = std::max(120, H - listTop - 42);
     MoveWindow(g_dList, 16, listTop, std::max(200, W - 32), listH, TRUE);
     MoveWindow(g_dStatus, 16, H - 30, std::max(120, W - 32), 22, TRUE);
-    const int inner = std::max(460, W - 32 - 24);
-    const int wCls = 140, wSt = 124, wVer = 150, wProv = 130, wDate = 96;
-    ListView_SetColumnWidth(g_dList, 0, std::max(200, inner - wCls - wSt - wVer - wProv - wDate));
+    const bool compact = W < 860;
+    const int inner = std::max(compact ? 320 : 460, W - 32 - 24);
+    const int wCls = compact ? 104 : 140, wSt = compact ? 92 : 124, wVer = compact ? 118 : 150;
+    const int wProv = compact ? 88 : 130, wDate = compact ? 88 : 96;
+    ListView_SetColumnWidth(g_dList, 0, std::max(compact ? 140 : 200, inner - wCls - wSt - wVer - wProv - wDate));
     ListView_SetColumnWidth(g_dList, 1, wCls);
     ListView_SetColumnWidth(g_dList, 2, wSt);
     ListView_SetColumnWidth(g_dList, 3, wVer);
@@ -1373,9 +1375,58 @@ bool EnsureWindowClass(const wchar_t* cls, WNDPROC proc, int bg) {
     return RegisterClassExW(&wc) != 0;
 }
 
+// ---- 内嵌模式（电脑工具页把工具窗口嵌进面板内容区，不显示标题栏/任务栏按钮）
+HWND g_embShown = nullptr;
+HWND g_embRgnHwnd = nullptr;
+int  g_embRgnW = 0, g_embRgnH = 0;
+
+void RestoreFromEmbedded(HWND hw) {
+    if (!hw || !IsWindow(hw)) return;
+    const LONG_PTR st = GetWindowLongPtrW(hw, GWL_STYLE);
+    if (!(st & WS_POPUP)) return;
+    SetWindowLongPtrW(hw, GWL_STYLE, (st & ~WS_POPUP) | WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN);
+    const LONG_PTR ex = GetWindowLongPtrW(hw, GWL_EXSTYLE);
+    SetWindowLongPtrW(hw, GWL_EXSTYLE, (ex & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
+    SetWindowLongPtrW(hw, GWLP_HWNDPARENT, 0);
+    SetWindowRgn(hw, nullptr, TRUE);
+    if (g_embShown == hw) g_embShown = nullptr;
+    if (g_embRgnHwnd == hw) g_embRgnHwnd = nullptr;
+    SetWindowPos(hw, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+void EmbedWindow(HWND hw, HWND owner, const RECT& r) {
+    const int w = std::max(240, (int)(r.right - r.left));
+    const int h = std::max(160, (int)(r.bottom - r.top));
+    const LONG_PTR st = GetWindowLongPtrW(hw, GWL_STYLE);
+    if (!(st & WS_POPUP)) {
+        SetWindowLongPtrW(hw, GWL_STYLE, (st & ~WS_OVERLAPPEDWINDOW) | WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN);
+        const LONG_PTR ex = GetWindowLongPtrW(hw, GWL_EXSTYLE);
+        SetWindowLongPtrW(hw, GWL_EXSTYLE, (ex & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW);
+        SetWindowLongPtrW(hw, GWLP_HWNDPARENT, (LONG_PTR)owner);
+        SetWindowPos(hw, HWND_TOP, r.left, r.top, w, h, SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    } else {
+        RECT wr = {};
+        GetWindowRect(hw, &wr);
+        if (wr.left != r.left || wr.top != r.top || wr.right != r.right || wr.bottom != r.bottom)
+            SetWindowPos(hw, HWND_TOP, r.left, r.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        else if (!IsWindowVisible(hw))
+            ShowWindow(hw, SW_SHOWNOACTIVATE);
+    }
+    if (g_embRgnHwnd != hw || g_embRgnW != w || g_embRgnH != h) {
+        HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, 18, 18);
+        SetWindowRgn(hw, rgn, TRUE);
+        g_embRgnHwnd = hw;
+        g_embRgnW = w;
+        g_embRgnH = h;
+    }
+}
+
 HWND OpenToolWindow(HWND owner, const wchar_t* cls, WNDPROC proc, const wchar_t* title, int w, int h, HWND& existing) {
     if (existing && IsWindow(existing)) {
-        ShowWindow(existing, SW_RESTORE);
+        RestoreFromEmbedded(existing);
+        CenterOnWorkArea(existing, w, h);
+        SetWindowPos(existing, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        ShowWindow(existing, SW_SHOW);
         SetForegroundWindow(existing);
         return existing;
     }
@@ -1412,6 +1463,47 @@ void OpenDriverInstaller(HWND owner) {
 
 void OpenShutdownScheduler(HWND owner) {
     OpenToolWindow(owner, kSClass, ShutdownProc, L"3A动态桌面 · 定时关机", 620, 500, g_sHwnd);
+}
+
+void HideEmbeddedTools() {
+    for (HWND h : { g_uHwnd, g_dHwnd, g_sHwnd }) {
+        if (h && IsWindow(h) && IsWindowVisible(h) && (GetWindowLongPtrW(h, GWL_STYLE) & WS_POPUP))
+            ShowWindow(h, SW_HIDE);
+    }
+    g_embShown = nullptr;
+}
+
+void ShowEmbeddedTool(HWND owner, int tool, const RECT& screenRect) {
+    if (tool < 0 || tool > 2) { HideEmbeddedTools(); return; }
+    const int w = (int)(screenRect.right - screenRect.left);
+    const int h = (int)(screenRect.bottom - screenRect.top);
+    if (w < 120 || h < 100) { HideEmbeddedTools(); return; }
+    INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_LISTVIEW_CLASSES };
+    InitCommonControlsEx(&icc);
+    auto makeEmb = [&](const wchar_t* cls, WNDPROC proc, const wchar_t* title) -> HWND {
+        EnsureWindowClass(cls, proc, COLOR_WINDOW);
+        return CreateWindowExW(WS_EX_TOOLWINDOW, cls, title, WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
+                               screenRect.left, screenRect.top, w, h, owner, nullptr,
+                               GetModuleHandleW(nullptr), nullptr);
+    };
+    HWND target = nullptr;
+    if (tool == 0) {
+        if (!g_uHwnd || !IsWindow(g_uHwnd)) g_uHwnd = makeEmb(kUClass, UninstallerProc, L"卸载插件");
+        target = g_uHwnd;
+    } else if (tool == 1) {
+        if (!g_dHwnd || !IsWindow(g_dHwnd)) g_dHwnd = makeEmb(kDClass, DriverProc, L"驱动安装");
+        target = g_dHwnd;
+    } else {
+        if (!g_sHwnd || !IsWindow(g_sHwnd)) g_sHwnd = makeEmb(kSClass, ShutdownProc, L"定时关机");
+        target = g_sHwnd;
+    }
+    if (!target) return;
+    for (HWND hw : { g_uHwnd, g_dHwnd, g_sHwnd }) {
+        if (hw && hw != target && IsWindow(hw) && IsWindowVisible(hw) && (GetWindowLongPtrW(hw, GWL_STYLE) & WS_POPUP))
+            ShowWindow(hw, SW_HIDE);
+    }
+    EmbedWindow(target, owner, screenRect);
+    g_embShown = target;
 }
 
 } // namespace components

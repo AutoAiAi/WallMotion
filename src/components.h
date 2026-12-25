@@ -18,4 +18,9 @@ void OpenDriverInstaller(HWND owner);
 // 小组件工具：定时关机（延时或指定时刻自动关机 / 取消定时）
 void OpenShutdownScheduler(HWND owner);
 
+// 电脑工具（内嵌模式）：把工具窗口嵌入到指定屏幕区域，tool = 0 卸载插件 / 1 驱动安装 / 2 定时关机
+// owner 传主界面 Chrome 窗口句柄，嵌入窗口作为其 owned window 显示在面板内容区，不显示标题栏和任务栏按钮
+void ShowEmbeddedTool(HWND owner, int tool, const RECT& screenRect);
+void HideEmbeddedTools();
+
 } // namespace components
