@@ -12,6 +12,7 @@
 #include <commoncontrols.h>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -5540,10 +5541,45 @@ void DesktopIcons::ShowItemMenu(int idx)
     DestroyMenu(m);
 }
 
-// ---- 右键系统菜单（后台线程弹出，主渲染循环照常跑）
+// 右键系统菜单跑在「短命子进程」里（--icon-menu，由 ShowShellMenu 拉起）：
+// Win10 上一些老式 shell 扩展会在 IContextMenu 的 QueryContextMenu / TrackPopupMenu / InvokeCommand 里直接崩，
+// 以前菜单跑在主进程的后台线程里，一崩就连带整个桌面一起没了（图标回落成 explorer 原样，用户看到的就是“桌面崩了”）。
+// 放到子进程后：即使某个扩展崩了也只带走这个一次性菜单进程，桌面本体/整理框/小组件不受影响，下次右键照常可用；
+// 崩溃码 + 出错模块记进 wallpaper_log.txt。
 namespace {
 struct IconPopupState { bool prevDown; DWORD startTick; };
 struct IconPopupHitCtx { DWORD pid; POINT pt; bool inside; };
+
+// 菜单宿主窗口的数据：定时关闭状态 + shell 扩展（IContextMenu2/3）回调指针。
+// 许多 shell 扩展（尤其 Win10 上的旧扩展）在构建子菜单/画自绘项时依赖宿主窗口把
+// WM_INITMENUPOPUP / WM_DRAWITEM / WM_MEASUREITEM / WM_MENUSELECT 转发给 IContextMenu2/3::HandleMenuMsg，
+// 不转发轻则子菜单空白，重则扩展内部状态错乱崩溃。
+struct IconMenuHostData {
+    IconPopupState popup;
+    IContextMenu2* cm2;
+    IContextMenu3* cm3;
+};
+
+// 追加一行诊断日志到 exe 同目录 wallpaper_log.txt（子进程也写同一个文件）
+static void MenuDbg(const char* fmt, ...)
+{
+    wchar_t path[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    for (int i = (int)wcslen(path) - 1; i > 0; --i) if (path[i] == L'\\') { path[i + 1] = 0; break; }
+    wcscat_s(path, L"wallpaper_log.txt");
+    FILE* f = nullptr;
+    for (int t = 0; t < 4 && !f; ++t) {
+        f = _wfopen(path, L"ab");
+        if (!f) Sleep(10);
+    }
+    if (!f) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fputc('\n', f);
+    fclose(f);
+}
 
 BOOL CALLBACK IconPopupHitProc(HWND w, LPARAM lp)
 {
@@ -5564,21 +5600,31 @@ BOOL CALLBACK IconPopupHitProc(HWND w, LPARAM lp)
 
 LRESULT CALLBACK IconPopupHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    IconMenuHostData* d = (IconMenuHostData*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     if (msg == WM_TIMER) {
-        IconPopupState* st = (IconPopupState*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-        if (st) {
+        if (d) {
             const bool down = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) ||
                               ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0);
-            if (down && !st->prevDown && GetTickCount() - st->startTick > 300) {
+            if (down && !d->popup.prevDown && GetTickCount() - d->popup.startTick > 300) {
                 POINT cur = {};
                 GetCursorPos(&cur);
                 IconPopupHitCtx c = { GetCurrentProcessId(), cur, false };
                 EnumWindows(IconPopupHitProc, (LPARAM)&c);
                 if (!c.inside) EndMenu();
             }
-            st->prevDown = down;
+            d->popup.prevDown = down;
         }
         return 0;
+    }
+    // 把 shell 扩展关心的菜单消息转给它自己的 IContextMenu3 / IContextMenu2 实现
+    if (d && (msg == WM_INITMENUPOPUP || msg == WM_DRAWITEM || msg == WM_MEASUREITEM ||
+              msg == WM_MENUSELECT)) {
+        LRESULT res = 0;
+        if (d->cm3) {
+            if (SUCCEEDED(d->cm3->HandleMenuMsg2(msg, wp, lp, &res))) return res;
+        } else if (d->cm2 && msg != WM_MENUSELECT) {
+            if (SUCCEEDED(d->cm2->HandleMenuMsg(msg, wp, lp))) return 0;
+        }
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -5594,16 +5640,16 @@ HWND CreateIconPopupHost()
         wc.lpszClassName = L"WallMotionIconMenuHost";
         RegisterClassExW(&wc);
     });
-    return CreateWindowExW(WS_EX_TOOLWINDOW, L"WallMotionIconMenuHost", L"", WS_POPUP,
-                           0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    // 透明（alpha=0）+ 可见：隐藏窗口无法真正拿到前台焦点，键盘（Esc / 方向键 / Enter）会收不到；
+    // 全透明分层窗口点击可穿透，不会挡住桌面
+    HWND h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, L"WallMotionIconMenuHost", L"", WS_POPUP,
+                             0, 0, 2, 2, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (h) {
+        SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA);
+        ShowWindow(h, SW_SHOWNOACTIVATE);
+    }
+    return h;
 }
-
-struct ShellMenuJob {
-    std::vector<std::wstring> paths;
-    int idx = -1;          // 触发菜单的图标下标（点「重命名」时回调主线程用）
-    POINT pt = {};         // 键盘呼出时指定的屏幕坐标
-    bool hasPt = false;
-};
 
 // 把要「剪切 / 复制」的文件路径写进剪贴板：标准 CF_HDROP + "Preferred DropEffect"，
 // 与 Windows 资源管理器互通（桌面 / 文件夹窗口里 Ctrl+V 都能直接粘贴，剪切 = 移动）。
@@ -5654,7 +5700,7 @@ static void MenuWritePathsToClipboard(const std::vector<std::wstring>& paths, bo
 // 优先用 GetCommandString(GCS_VERBW) 取规范动词（cut / copy，跨语言最稳），
 // 拿不到动词时退回按菜单文字判断（排除「复制文件地址」「复制路径」这类同名项）。
 // shell 内置的这两项在部分环境下会显示成灰色不可点，所以这里统一清掉禁用状态，
-// 点击后由我们自己的剪贴板逻辑执行（见 ShellMenuWorker）。
+// 点击后由我们自己的剪贴板逻辑执行（见 RunIconMenu）。
 // 返回找到的菜单文字（用于需要自行插入时的定位），找不到则对应 id 为 0。
 static void PrepareCutCopyItems(IContextMenu* cm, HMENU m, UINT& cutCmd, UINT& copyCmd, bool& hasCut, bool& hasCopy)
 {
@@ -5666,16 +5712,19 @@ static void PrepareCutCopyItems(IContextMenu* cm, HMENU m, UINT& cutCmd, UINT& c
         MENUITEMINFOW mi = {};
         mi.cbSize = sizeof(mi);
         wchar_t txt[128] = {};
-        mi.fMask = MIIM_STRING | MIIM_ID | MIIM_FTYPE;
+        mi.fMask = MIIM_STRING | MIIM_ID | MIIM_FTYPE | MIIM_SUBMENU;
         mi.dwTypeData = txt;
         mi.cch = 127;
         if (!GetMenuItemInfoW(m, i, TRUE, &mi)) continue;
         if (mi.fType & (MFT_SEPARATOR | MFT_OWNERDRAW)) continue;
+        // 子菜单（发送到 / 打开方式 / 共享…）不是可执行命令，别拿它的 id 去问 shell 要动词：
+        // 部分 Win10 旧版 shell 扩展的 GetCommandString 对子菜单 id 会越界读取直接崩
+        if (mi.hSubMenu) continue;
         const UINT id = mi.wID;
-        if (id == 0) continue;
-        wchar_t verb[64] = {};
+        if (id == 0 || id >= 0x5E00) continue;   // 0x5E00+ 是我们自己插入的项
+        wchar_t verb[256] = {};
         std::wstring v;
-        if (SUCCEEDED(cm->GetCommandString((UINT_PTR)(id - 1), GCS_VERBW, nullptr, (LPSTR)verb, 64)) && verb[0])
+        if (SUCCEEDED(cm->GetCommandString((UINT_PTR)(id - 1), GCS_VERBW, nullptr, (LPSTR)verb, 255)) && verb[0])
             v = verb;
         bool isCut = false, isCopy = false;
         if (!v.empty()) {
@@ -5702,15 +5751,16 @@ static UINT FindShellCommandId(IContextMenu* cm, HMENU m, const wchar_t* verbW, 
         MENUITEMINFOW mi = {};
         mi.cbSize = sizeof(mi);
         wchar_t txt[128] = {};
-        mi.fMask = MIIM_STRING | MIIM_ID | MIIM_FTYPE;
+        mi.fMask = MIIM_STRING | MIIM_ID | MIIM_FTYPE | MIIM_SUBMENU;
         mi.dwTypeData = txt;
         mi.cch = 127;
         if (!GetMenuItemInfoW(m, i, TRUE, &mi)) continue;
         if (mi.fType & (MFT_SEPARATOR | MFT_OWNERDRAW)) continue;
+        if (mi.hSubMenu) continue;               // 子菜单项不调 GetCommandString（见 PrepareCutCopyItems 注释）
         const UINT id = mi.wID;
-        if (id == 0) continue;
-        wchar_t verb[64] = {};
-        if (SUCCEEDED(cm->GetCommandString((UINT_PTR)(id - 1), GCS_VERBW, nullptr, (LPSTR)verb, 64)) && verb[0]) {
+        if (id == 0 || id >= 0x5E00) continue;   // 0x5E00+ 是我们自己插入的项
+        wchar_t verb[256] = {};
+        if (SUCCEEDED(cm->GetCommandString((UINT_PTR)(id - 1), GCS_VERBW, nullptr, (LPSTR)verb, 255)) && verb[0]) {
             std::wstring v(verb);
             const size_t semi = v.find(L';');      // 复合动词如 "rename;linkname" 取第一段
             if (semi != std::wstring::npos) v.resize(semi);
@@ -5722,20 +5772,47 @@ static UINT FindShellCommandId(IContextMenu* cm, HMENU m, const wchar_t* verbW, 
     return 0;
 }
 
-DWORD WINAPI ShellMenuWorker(LPVOID param)
+// 子进程里的菜单崩溃兜底：把异常码、出错地址和所属模块 + 偏移写进日志，然后让这个一次性进程正常结束
+static void AppendCrashInfo(const char* what, EXCEPTION_POINTERS* ep)
 {
-    ShellMenuJob* job = (ShellMenuJob*)param;
-    std::vector<std::wstring> paths = std::move(job->paths);
-    const int itemIdx = job->idx;
-    POINT pt = {};
-    const bool hasPt = job->hasPt;
-    if (hasPt) pt = job->pt;
-    delete job;
-    if (paths.empty()) return 0;
-    // Shift+右键 = 扩展菜单（多出「打开方式…」等，和原版桌面一致）
-    const bool extended = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    char buf[640];
+    const DWORD code = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionCode : 0;
+    const void* addr = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionAddress : nullptr;
+    wchar_t mod[MAX_PATH] = L"?";
+    ULONGLONG off = 0;
+    HMODULE hm = nullptr;
+    if (addr && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                   (LPCWSTR)addr, &hm) && hm) {
+        GetModuleFileNameW(hm, mod, MAX_PATH);
+        off = (ULONGLONG)((const BYTE*)addr - (const BYTE*)hm);
+    }
+    char modA[MAX_PATH * 2] = "";
+    WideCharToMultiByte(CP_UTF8, 0, mod, -1, modA, (int)sizeof(modA) - 1, nullptr, nullptr);
+    sprintf_s(buf, sizeof(buf), "%s code=0x%08lX at %p module=%s+0x%llX",
+              what, (unsigned long)code, addr, modA, off);
+    MenuDbg("%s", buf);
+}
 
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+static LONG WINAPI IconMenuCrashFilter(EXCEPTION_POINTERS* ep)
+{
+    AppendCrashInfo("icon menu child crashed:", ep);
+    return EXCEPTION_EXECUTE_HANDLER;      // 结束这个菜单子进程，桌面本体不受影响
+}
+
+// 构建菜单 → 挂好回调 → TrackPopupMenu → 执行命令。host 窗口先建好再传给 GetUIObjectOf / InvokeCommand：
+// shell 扩展（Win10 上尤其多）拿到 nullptr 宿主窗口时没有兜底，某些扩展会直接解引用崩溃。
+static bool RunIconMenu(const std::vector<std::wstring>& paths, int itemIdx, HWND notify,
+                        POINT pt, bool extended)
+{
+    if (paths.empty()) return false;
+    // 必须先把本线程初始化成 STA + OLE：shell 的 IContextMenu 内部（标准命令 / 发送到 / 共享 / 扩展）靠 COM 对象干活，
+    // 没初始化 COM 时 QueryContextMenu 只会给出残缺的几项（实测 31 项掉成 10 项），子菜单也弹不出来
+    const HRESULT hOle = OleInitialize(nullptr);
+    bool coOk = SUCCEEDED(hOle);
+    if (!coOk) coOk = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE));
+    HWND host = CreateIconPopupHost();
+    if (!host) { MenuDbg("icon menu: CreateIconPopupHost failed"); return false; }
 
     // 收集 PIDL。只有同一父文件夹下的多项才能合成一个「多选菜单」——原版桌面右键多选时，
     // 「打开 / 删除 / 剪切 / 复制 / 属性」对整个选区生效；这里对齐同样的语义。
@@ -5776,9 +5853,16 @@ DWORD WINAPI ShellMenuWorker(LPVOID param)
     }
     IContextMenu* cm = nullptr;
     if (parent && !children.empty()) {
-        if (FAILED(parent->GetUIObjectOf(nullptr, (UINT)children.size(), children.data(),
+        if (FAILED(parent->GetUIObjectOf(host, (UINT)children.size(), children.data(),
                                          IID_IContextMenu, nullptr, (void**)&cm)))
             cm = nullptr;
+    }
+    if (!cm) MenuDbg("icon menu: GetUIObjectOf failed (paths=%d children=%d)", (int)paths.size(), (int)children.size());
+
+    IconMenuHostData hd = {};
+    if (cm) {
+        if (FAILED(cm->QueryInterface(IID_IContextMenu3, (void**)&hd.cm3))) hd.cm3 = nullptr;
+        if (!hd.cm3 && FAILED(cm->QueryInterface(IID_IContextMenu2, (void**)&hd.cm2))) hd.cm2 = nullptr;
     }
 
     HMENU m = CreatePopupMenu();
@@ -5825,41 +5909,42 @@ DWORD WINAPI ShellMenuWorker(LPVOID param)
         const bool singleItem = paths.size() == 1 && children.size() == 1;
         const UINT renameCmd = singleItem ? FindShellCommandId(cm, m, L"rename", L"重命名", L"Rena") : 0;
 
-        HWND host = CreateIconPopupHost();
-        UINT cmd = 0;
-        if (host) {
-            if (!hasPt) GetCursorPos(&pt);
-            IconPopupState st = { false, GetTickCount() };
-            SetWindowLongPtrW(host, GWLP_USERDATA, (LONG_PTR)&st);
-            SetForegroundWindow(host);
-            SetTimer(host, 1, 40, nullptr);
-            cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, host, nullptr);
-            KillTimer(host, 1);
-            PostMessageW(host, WM_NULL, 0, 0);
-            SetWindowLongPtrW(host, GWLP_USERDATA, 0);
-            DestroyWindow(host);
+        hd.popup.prevDown = false;
+        hd.popup.startTick = GetTickCount();
+        {
+            char lb[128];
+            sprintf_s(lb, sizeof(lb), "icon menu: paths=%d items=%d cm3=%d", (int)paths.size(), GetMenuItemCount(m), hd.cm3 ? 1 : 0);
+            MenuDbg("%s", lb);
         }
+        SetWindowLongPtrW(host, GWLP_USERDATA, (LONG_PTR)&hd);
+        SetForegroundWindow(host);
+        SetFocus(host);
+        SetTimer(host, 1, 40, nullptr);
+        const UINT cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, host, nullptr);
+        KillTimer(host, 1);
+        PostMessageW(host, WM_NULL, 0, 0);
         if (cmd > 0) {
             bool handled = false;
-            if (!fsPaths.empty() && cutCmd && (UINT)cmd == cutCmd) {
+            if (!fsPaths.empty() && cutCmd && cmd == cutCmd) {
                 MenuWritePathsToClipboard(fsPaths, true);
                 handled = true;
-            } else if (!fsPaths.empty() && copyCmd && (UINT)cmd == copyCmd) {
+            } else if (!fsPaths.empty() && copyCmd && cmd == copyCmd) {
                 MenuWritePathsToClipboard(fsPaths, false);
                 handled = true;
-            } else if (renameCmd && (UINT)cmd == renameCmd) {
+            } else if (renameCmd && cmd == renameCmd) {
                 // 自绘桌面模式下 explorer 的图标列表被隐藏，shell 的「重命名」弹不出输入框：
-                // 改为通知主线程弹本程序的内联重命名框（Enter 确定 / Esc 取消，体验同原版桌面）
+                // 通知主进程弹它自己的内联重命名框（Enter 确定 / Esc 取消，体验同原版桌面）
                 handled = true;
-                if (itemIdx >= 0) DesktopUiRequestRename(itemIdx);
-            } else if (propCmd && (UINT)cmd == propCmd) {
+                if (itemIdx >= 0 && notify && IsWindow(notify))
+                    PostMessageW(notify, WM_APP + 84, (WPARAM)itemIdx, 0);
+            } else if (propCmd && cmd == propCmd) {
                 handled = true;
                 if (children.size() == 1 && !IsNamespacePath(paths[0])) {
                     SHObjectProperties(nullptr, SHOP_FILEPATH, paths[0].c_str(), nullptr);
                 } else {
                     CMINVOKECOMMANDINFOEX ci = {};
                     ci.cbSize = sizeof(ci);
-                    ci.hwnd   = nullptr;
+                    ci.hwnd   = host;
                     ci.lpVerb = MAKEINTRESOURCEA(cmd - 1);
                     ci.nShow  = SW_SHOWNORMAL;
                     ci.fMask  = CMIC_MASK_UNICODE;
@@ -5870,7 +5955,7 @@ DWORD WINAPI ShellMenuWorker(LPVOID param)
             if (!handled) {
                 CMINVOKECOMMANDINFOEX ci = {};
                 ci.cbSize = sizeof(ci);
-                ci.hwnd   = nullptr;
+                ci.hwnd   = host;
                 ci.lpVerb = MAKEINTRESOURCEA(cmd - 1);
                 ci.nShow  = SW_SHOWNORMAL;
                 ci.fMask  = CMIC_MASK_UNICODE;
@@ -5878,19 +5963,85 @@ DWORD WINAPI ShellMenuWorker(LPVOID param)
                 cm->InvokeCommand((LPCMINVOKECOMMANDINFO)&ci);
             }
         }
+        // 宿主窗口要活到 InvokeCommand 返回之后：属性框 / 确认框 / 打开方式等对话框常以它为 owner
+        SetWindowLongPtrW(host, GWLP_USERDATA, 0);
     }
     if (m) DestroyMenu(m);
+    if (hd.cm3) hd.cm3->Release();
+    if (hd.cm2) hd.cm2->Release();
     if (cm) cm->Release();
     if (parent) parent->Release();
     for (PIDLIST_ABSOLUTE d : pidls) if (d) CoTaskMemFree(d);
-    CoUninitialize();
-    return 0;
+    DestroyWindow(host);
+    if (coOk) { if (SUCCEEDED(hOle)) OleUninitialize(); else CoUninitialize(); }
+    return true;
+}
+
+// 命令行参数引用（CommandLineToArgvW 规则）
+static std::wstring QuoteArg(const std::wstring& s)
+{
+    std::wstring out = L"\"";
+    size_t bs = 0;
+    for (const wchar_t c : s) {
+        if (c == L'\\') { ++bs; continue; }
+        if (c == L'"') out.append(bs * 2 + 1, L'\\');
+        else out.append(bs, L'\\');
+        bs = 0;
+        out.push_back(c);
+    }
+    out.append(bs * 2, L'\\');
+    out.push_back(L'"');
+    return out;
+}
+
+// 拉起 --icon-menu 子进程去弹菜单。父进程立即返回，不阻塞主循环。
+static void LaunchIconMenu(const std::vector<std::wstring>& paths, int idx, HWND owner, POINT screenPt)
+{
+    if (paths.empty()) return;
+    wchar_t exe[MAX_PATH * 2] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH * 2);
+    const bool extended = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    wchar_t head[512] = {};
+    swprintf(head, 512, L"\"%ls\" --icon-menu %lu %llu %d %ld %ld %d --",
+             exe, (unsigned long)GetCurrentProcessId(), (unsigned long long)(ULONG_PTR)owner,
+             idx, (long)screenPt.x, (long)screenPt.y, extended ? 1 : 0);
+    std::wstring cmd = head;
+    for (const auto& p : paths) {
+        std::wstring a = L" " + QuoteArg(p);
+        if (cmd.size() + a.size() > 30000) break;     // 命令行上限 32767
+        cmd += a;
+    }
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+    std::wstring cmdbuf = cmd;
+    if (!CreateProcessW(exe, &cmdbuf[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        char b[160];
+        sprintf_s(b, sizeof(b), "icon menu: CreateProcess failed err=%lu", (unsigned long)GetLastError());
+        MenuDbg("%s", b);
+        return;
+    }
+    CloseHandle(pi.hThread);
+    AllowSetForegroundWindow(pi.dwProcessId);   // 允许菜单子进程把宿主窗口设为前台（Esc / 方向键 / 回车才收得到）
+    // 后台等子进程结束：崩溃退出把退出码记进日志（桌面本体不受影响）
+    HANDLE th = CreateThread(nullptr, 0, [](LPVOID p) -> DWORD {
+        HANDLE h = (HANDLE)p;
+        WaitForSingleObject(h, 60000);
+        DWORD code = 0;
+        if (GetExitCodeProcess(h, &code) && code != 0 && code != STILL_ACTIVE) {
+            char b[128];
+            sprintf_s(b, sizeof(b), "icon menu child exited abnormally: exit=0x%08lX", (unsigned long)code);
+            MenuDbg("%s", b);
+        }
+        CloseHandle(h);
+        return 0;
+    }, pi.hProcess, 0, nullptr);
+    if (th) CloseHandle(th); else CloseHandle(pi.hProcess);
 }
 } // namespace
 
 void DesktopIcons::ShowShellMenu(int idx, HWND owner)
 {
-    (void)owner;
     if (idx < 0 || idx >= (int)m_items.size()) return;
     if (m_items[(size_t)idx].path.empty()) return;
     // 右键点在多选中的某一项上：整个菜单对整组选中项生效（打开 / 删除 / 剪切 / 复制 / 属性，与原版桌面一致）
@@ -5898,23 +6049,44 @@ void DesktopIcons::ShowShellMenu(int idx, HWND owner)
     const DeskIcon& hit = m_items[(size_t)idx];
     if (hit.selected && SelectedCount() > 1) paths = SelectedPaths();
     if (paths.empty()) paths.push_back(hit.path);
-    ShellMenuJob* job = new ShellMenuJob{ std::move(paths), idx, {}, false };
-    HANDLE th = CreateThread(nullptr, 0, ShellMenuWorker, job, 0, nullptr);
-    if (th) CloseHandle(th); else delete job;
+    POINT pt = {};
+    GetCursorPos(&pt);
+    LaunchIconMenu(paths, idx, owner, pt);
 }
 
 void DesktopIcons::ShowShellMenuAt(int idx, HWND owner, POINT screenPt)
 {
-    (void)owner;
     if (idx < 0 || idx >= (int)m_items.size()) return;
     if (m_items[(size_t)idx].path.empty()) return;
     std::vector<std::wstring> paths;
     const DeskIcon& hit = m_items[(size_t)idx];
     if (hit.selected && SelectedCount() > 1) paths = SelectedPaths();
     if (paths.empty()) paths.push_back(hit.path);
-    ShellMenuJob* job = new ShellMenuJob{ std::move(paths), idx, screenPt, true };
-    HANDLE th = CreateThread(nullptr, 0, ShellMenuWorker, job, 0, nullptr);
-    if (th) CloseHandle(th); else delete job;
+    LaunchIconMenu(paths, idx, owner, screenPt);
+}
+
+// --icon-menu 子进程入口（主进程 wWinMain 在初始化任何桌面状态之前直接转入）
+int DesktopIcons_RunMenuChild(const wchar_t*)
+{
+    SetUnhandledExceptionFilter(IconMenuCrashFilter);
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) return 2;
+    int dash = -1;
+    for (int i = 1; i < argc; ++i) if (!wcscmp(argv[i], L"--")) { dash = i; break; }
+    // argv: [1]=--icon-menu [2]=parentPid [3]=owner [4]=idx [5]=x [6]=y [7]=flags [8]=-- paths...
+    if (dash < 0 || dash < 8 || argc <= dash + 1) { LocalFree(argv); return 2; }
+    HWND notify = (HWND)(ULONG_PTR)_wcstoui64(argv[3], nullptr, 10);
+    const int itemIdx = _wtoi(argv[4]);
+    POINT pt = {};
+    pt.x = _wtoi(argv[5]);
+    pt.y = _wtoi(argv[6]);
+    const bool extended = (_wtoi(argv[7]) & 1) != 0;
+    std::vector<std::wstring> paths;
+    for (int i = dash + 1; i < argc; ++i) if (argv[i][0]) paths.push_back(argv[i]);
+    LocalFree(argv);
+    const bool ok = RunIconMenu(paths, itemIdx, notify, pt, extended);
+    return ok ? 0 : 1;
 }
 
 // Alt+Enter：打开当前选中项的「属性」。

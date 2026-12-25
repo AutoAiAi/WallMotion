@@ -405,6 +405,8 @@ static bool IsShellDesktopWindow(HWND h)
 // 注意 SetWindowPos(hwnd, X) 的语义是「把 hwnd 插到 X 的正下方」（X 在 z 序里排在 hwnd 前面），
 // 所以想放在桌面壳的正上方，要传「壳上面紧邻的那个窗口」；没有（或紧邻的是 topmost 任务栏）就用 HWND_TOP。
 // 之前那套「沉底再逐格往上顶」的循环其实每步都是原地不动，Win+D 把 Progman 顶到前面后就再也回不来。
+static void FastLiftDesktopLayer();   // 见下方：立刻把小组件 / 网址导航等桌面层窗口插回桌面壳正上方
+
 static bool SinkAboveDesktop()
 {
     if (!g.cfg.featWallpaper) return false;   // 壁纸已关闭：窗口处于隐藏态，别把它重新显出来
@@ -435,6 +437,9 @@ static bool SinkAboveDesktop()
     if (above && (GetWindowLongW(above, GWL_EXSTYLE) & WS_EX_TOPMOST)) above = nullptr;
     SetWindowPos(g.hwnd, above ? above : HWND_TOP, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    // 把壁纸窗口重新插回桌面壳上方时（Win+D / 桌面刷新 / 3s 守护），它可能被插到了小组件、网址导航之上：
+    // 同一步里立刻把它们放回壁纸窗口之上，避免「桌面刷新后小组件被壁纸盖住闪一下」。
+    FastLiftDesktopLayer();
     return true;
 }
 
@@ -532,7 +537,10 @@ static bool KeepWallpaperAboveDesktop()
     if (pid == GetCurrentProcessId()) return false;       // 我们已经在最上面
     if (!IsShellDesktopWindow(at)) return false;          // 被普通应用窗口盖住：不抢
     const bool moved = SinkAboveDesktop();
-    if (moved) MarkNotFullscreenApp(g.hwnd);              // 重新声明非全屏，防止任务栏 topmost 被系统摘掉
+    if (moved) {
+        MarkNotFullscreenApp(g.hwnd);                     // 重新声明非全屏，防止任务栏 topmost 被系统摘掉
+        FastLiftDesktopLayer();                           // 壁纸被抬起后，小组件 / 网址导航同步留在它上面
+    }
     return moved;
 }
 
@@ -7999,8 +8007,28 @@ static void RestoreRealDesktopIconList()
     g_realLvHiddenByUs = false;
 }
 
-static LONG WINAPI CrashRestoreDesktopIconsFilter(EXCEPTION_POINTERS*)
+static LONG WINAPI CrashRestoreDesktopIconsFilter(EXCEPTION_POINTERS* ep)
 {
+    // 先把崩溃现场写进日志（异常码 / 出错地址 / 所属模块+偏移），否则只看到桌面"崩"了却无从定位
+    {
+        char b[640];
+        const DWORD code = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionCode : 0;
+        const void* addr = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionAddress : nullptr;
+        wchar_t mod[MAX_PATH] = L"?";
+        ULONGLONG off = 0;
+        HMODULE hm = nullptr;
+        if (addr && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                       GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                       (LPCWSTR)addr, &hm) && hm) {
+            GetModuleFileNameW(hm, mod, MAX_PATH);
+            off = (ULONGLONG)((const BYTE*)addr - (const BYTE*)hm);
+        }
+        char modA[MAX_PATH * 2] = "";
+        WideCharToMultiByte(CP_UTF8, 0, mod, -1, modA, (int)sizeof(modA) - 1, nullptr, nullptr);
+        sprintf_s(b, sizeof(b), "FATAL crash: code=0x%08lX at %p module=%s+0x%llX",
+                  (unsigned long)code, addr, modA, off);
+        LogA(b);
+    }
     RestoreRealDesktopIconList();
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -8852,6 +8880,11 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
             if (PointOnDesktopRefreshItem(ms->pt)) {
                 InterlockedExchange(&g_softRefreshReq, 2);
                 InterlockedExchange(&g_swallowLbUpAt, (LONG)GetTickCount());
+                // 吞掉「刷新」点击后 explorer 仍会因菜单关闭而激活桌面壳：照常走点击后的桌面层校正，
+                // 否则小组件 / 网址导航会被桌面壳盖住闪一下（等主循环软刷新完才回来）
+                FastLiftDesktopLayer();
+                ScheduleClickLayerLift();
+                InterlockedExchange(&g_layerFixReq, 1);
                 WakeUi();
                 return 1;
             }
@@ -8982,6 +9015,8 @@ static LRESULT CALLBACK RefreshKeyProc(int code, WPARAM wp, LPARAM lp)
                          (GetKeyState(VK_LWIN) & 0x8000) || (GetKeyState(VK_RWIN) & 0x8000);
         if (!mod && k->vkCode == VK_F5 && DesktopOwnsForeground()) {
             InterlockedExchange(&g_softRefreshReq, 1);
+            InterlockedExchange(&g_layerFixReq, 1);
+            FastLiftDesktopLayer();
             return 1;
         }
         if (!mod && k->vkCode == 'E' && DesktopContextMenuOpen()) {
@@ -9016,6 +9051,7 @@ static void SoftDesktopRefresh(const char* why)
     char b[192];
     sprintf(b, "native guard: desktop refresh (%s) intercepted -> soft refresh, positions untouched", why);
     LogA(b);
+    FastLiftDesktopLayer();          // 软刷新全程：小组件 / 网址导航始终保持在桌面壳之上
     HWND lv = FindDesktopListView();
     if (lv) {
         InvalidateRect(lv, nullptr, FALSE);
@@ -11557,6 +11593,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             SetProcessDPIAware();
             return components::RunStandaloneTool(tool);
         }
+    }
+    // 图标右键系统菜单独立子进程：--icon-menu 由主进程在右键时拉起，在一次性子进程里构建并弹出 shell 菜单。
+    // Win10 上旧式 shell 扩展在 IContextMenu 里崩溃时只带走这个子进程，桌面本体不受影响（见 icons.cpp）。
+    if (wcsstr(GetCommandLineW(), L"--icon-menu")) {
+        SetProcessDPIAware();
+        return DesktopIcons_RunMenuChild(wcsstr(GetCommandLineW(), L"--icon-menu") + wcslen(L"--icon-menu"));
     }
     { std::wstring lp = JoinPath(ExeDir(), L"wallpaper_log.txt"); _wremove(lp.c_str()); }
     LogA("boot");

@@ -22,6 +22,9 @@ int SendFilesToRecycleBin(const std::vector<std::wstring>& paths);
 // 由 shell 菜单线程回调主线程弹出本程序的内联重命名框（main.cpp 实现）
 void DesktopUiRequestRename(int idx);
 
+// 图标右键系统菜单独立子进程入口（wWinMain 见到 --icon-menu 时直接转入；见 icons.cpp）
+int DesktopIcons_RunMenuChild(const wchar_t* args);
+
 struct DeskIcon {
     std::wstring name;      // 显示名
     std::wstring path;      // 解析路径
