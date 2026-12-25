@@ -2222,17 +2222,29 @@ static HMENU BuildWidgetSubMenu()
     return widgetMenu;
 }
 
+// 电脑工具二级菜单项：自绘（与一级菜单同字号、前置矢量图标）；「新建便签」已从该菜单移除
+struct ToolMenuRowDef { int id; const wchar_t* label; int icon; };
+static const ToolMenuRowDef kToolRows[] = {
+    { IDM_TOOL_SHOT,      L"截图",     7 },
+    { IDM_TOOL_RECORDER,  L"屏幕录像", 8 },
+    { IDM_TOOL_UNINSTALL, L"卸载插件", 9 },
+    { IDM_TOOL_DRIVER,    L"驱动安装", 10 },
+    { IDM_TOOL_SHUTDOWN,  L"定时关机", 11 },
+};
+static const ToolMenuRowDef* FindToolRowByData(ULONG_PTR d)
+{
+    if (!d) return nullptr;
+    for (const ToolMenuRowDef& r : kToolRows) if ((ULONG_PTR)&r == d) return &r;
+    return nullptr;
+}
+
 static HMENU BuildComputerToolsMenu()
 {
     HMENU m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING, IDM_TOOL_NEWNOTE, L"新建便签");
-    const std::wstring shotItem = L"截图\t" + widgets::ShotHotkey();
-    AppendMenuW(m, MF_STRING, IDM_TOOL_SHOT, shotItem.c_str());
-    AppendMenuW(m, MF_STRING, IDM_TOOL_RECORDER, L"屏幕录像");
-    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, IDM_TOOL_UNINSTALL, L"卸载插件");
-    AppendMenuW(m, MF_STRING, IDM_TOOL_DRIVER, L"驱动安装");
-    AppendMenuW(m, MF_STRING, IDM_TOOL_SHUTDOWN, L"定时关机");
+    for (const ToolMenuRowDef& r : kToolRows) {
+        AppendMenuW(m, MF_OWNERDRAW, (UINT_PTR)r.id, (LPCWSTR)&r);
+        if (r.id == IDM_TOOL_RECORDER) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    }
     return m;
 }
 
@@ -2397,6 +2409,11 @@ static int RowIconId(UINT id)
     case IDM_LAUNCHPAD:     return 3;   // Launchpad：四宫格
     case IDM_ABOUT:         return 4;   // 关于：信息圆
     case IDM_EXIT:          return 5;   // 退出：退出门箭头
+    case IDM_TOOL_SHOT:      return 7;   // 截图：裁剪框
+    case IDM_TOOL_RECORDER:  return 8;   // 屏幕录像：摄像机
+    case IDM_TOOL_UNINSTALL: return 9;   // 卸载插件：垃圾桶
+    case IDM_TOOL_DRIVER:    return 10;  // 驱动安装：芯片
+    case IDM_TOOL_SHUTDOWN:  return 11;  // 定时关机：电源
     default: return 0;
     }
 }
@@ -2463,6 +2480,42 @@ static void DrawRowIcon(HDC dc, int kind, const RECT& r, COLORREF col)
         LineTo(dc, cx + 4, cy - 2);
         MoveToEx(dc, cx, cy + 2, nullptr);
         LineTo(dc, cx, cy + 5);
+    } else if (kind == 7) {
+        // 截图：裁剪框（两条 L 形角线 + 内框）
+        MoveToEx(dc, cx - 7, cy - 3, nullptr); LineTo(dc, cx - 3, cy - 3); LineTo(dc, cx - 3, cy - 7);
+        MoveToEx(dc, cx + 7, cy + 3, nullptr); LineTo(dc, cx + 3, cy + 3); LineTo(dc, cx + 3, cy + 7);
+        MoveToEx(dc, cx - 3, cy - 3, nullptr); LineTo(dc, cx + 3, cy - 3);
+        LineTo(dc, cx + 3, cy + 3); LineTo(dc, cx - 3, cy + 3); LineTo(dc, cx - 3, cy - 3);
+    } else if (kind == 8) {
+        // 屏幕录像：圆角机身 + 镜头三角
+        RoundRect(dc, cx - 7, cy - 4, cx + 2, cy + 4, 2, 2);
+        POINT lens[3] = { { cx + 2, cy }, { cx + 7, cy - 4 }, { cx + 7, cy + 4 } };
+        Polyline(dc, lens, 3);
+        MoveToEx(dc, cx + 7, cy - 4, nullptr); LineTo(dc, cx + 7, cy + 4);
+    } else if (kind == 9) {
+        // 卸载插件：垃圾桶（盖 + 提手 + 桶身 + 两条竖线）
+        MoveToEx(dc, cx - 6, cy - 4, nullptr); LineTo(dc, cx + 6, cy - 4);
+        MoveToEx(dc, cx - 2, cy - 4, nullptr); LineTo(dc, cx - 2, cy - 6);
+        LineTo(dc, cx + 2, cy - 6); LineTo(dc, cx + 2, cy - 4);
+        MoveToEx(dc, cx - 5, cy - 4, nullptr); LineTo(dc, cx - 4, cy + 6);
+        LineTo(dc, cx + 4, cy + 6); LineTo(dc, cx + 5, cy - 4);
+        MoveToEx(dc, cx - 2, cy - 1, nullptr); LineTo(dc, cx - 2, cy + 3);
+        MoveToEx(dc, cx + 2, cy - 1, nullptr); LineTo(dc, cx + 2, cy + 3);
+    } else if (kind == 10) {
+        // 驱动安装：芯片（方框 + 内核 + 四边引脚）
+        Rectangle(dc, cx - 5, cy - 5, cx + 5, cy + 5);
+        Rectangle(dc, cx - 2, cy - 2, cx + 2, cy + 2);
+        for (int k = -3; k <= 3; k += 3) {
+            MoveToEx(dc, cx + k, cy - 5, nullptr); LineTo(dc, cx + k, cy - 8);
+            MoveToEx(dc, cx + k, cy + 5, nullptr); LineTo(dc, cx + k, cy + 8);
+            MoveToEx(dc, cx - 5, cy + k, nullptr); LineTo(dc, cx - 8, cy + k);
+            MoveToEx(dc, cx + 5, cy + k, nullptr); LineTo(dc, cx + 8, cy + k);
+        }
+    } else if (kind == 11) {
+        // 定时关机：电源符号（顶部开口的圆弧 + 竖线）
+        Arc(dc, cx - 6, cy - 4, cx + 6, cy + 8, cx + 4, cy - 2, cx - 4, cy - 2);
+        MoveToEx(dc, cx, cy - 7, nullptr);
+        LineTo(dc, cx, cy + 1);
     }
     DeleteObject(pen);
     RestoreDC(dc, saved);
@@ -2555,6 +2608,36 @@ static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
         LineTo(dc, ax, cy + 4);
         SelectObject(dc, oap);
         DeleteObject(ap);
+    }
+}
+
+// 电脑工具二级菜单自绘行：与一级菜单同一字体（Microsoft YaHei UI -15px）、同样行高，前置矢量图标；截图行右侧显示快捷键
+static void DrawToolMenuRow(const DRAWITEMSTRUCT* di, const ToolMenuRowDef& tr)
+{
+    HDC dc = di->hDC;
+    RECT r = di->rcItem;
+    const bool sel = (di->itemState & ODS_SELECTED) != 0;
+    HBRUSH bb = CreateSolidBrush(sel ? RGB(232, 238, 248) : RGB(250, 250, 251));
+    FillRect(dc, &r, bb);
+    DeleteObject(bb);
+    if (!g_featRowFont)
+        g_featRowFont = CreateFontW(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+    if (!g_modeFont)
+        g_modeFont = CreateFontW(-12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+    SetBkMode(dc, TRANSPARENT);
+    SelectObject(dc, g_featRowFont);
+    SetTextColor(dc, sel ? RGB(16, 20, 28) : RGB(32, 36, 46));
+    DrawRowIcon(dc, tr.icon, r, sel ? RGB(16, 20, 28) : RGB(72, 78, 92));
+    RECT lr = { r.left + 40, r.top, r.right - 12, r.bottom };
+    DrawTextW(dc, tr.label, -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    if (tr.id == IDM_TOOL_SHOT) {
+        const std::wstring hk = widgets::ShotHotkey();
+        SelectObject(dc, g_modeFont);
+        SetTextColor(dc, sel ? RGB(52, 60, 76) : RGB(120, 126, 138));
+        RECT hr = { r.left + 40, r.top, r.right - 14, r.bottom };
+        DrawTextW(dc, hk.c_str(), -1, &hr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     }
 }
 
@@ -2750,6 +2833,11 @@ static LRESULT CALLBACK MenuHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             mi->itemHeight = 38;
             return TRUE;
         }
+        if (mi && FindToolRowByData(mi->itemData)) {
+            mi->itemWidth = 248;
+            mi->itemHeight = 38;
+            return TRUE;
+        }
         return FALSE;
     }
     if (msg == WM_DRAWITEM) {
@@ -2759,6 +2847,7 @@ static LRESULT CALLBACK MenuHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             const FeatRowDef* fr = FindFeatRowByData(di->itemData);
             if (!fr) fr = ExtraSwitchRowByData(di->itemData);
             if (fr) { DrawFeatMenuRow(di, *fr); return TRUE; }
+            if (const ToolMenuRowDef* tr = FindToolRowByData(di->itemData)) { DrawToolMenuRow(di, *tr); return TRUE; }
         }
         return FALSE;
     }
