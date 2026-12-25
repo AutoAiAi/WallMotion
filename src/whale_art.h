@@ -1,20 +1,11 @@
+// whale_art.h —— 蓝发鲸鱼女仆：纯 GDI+ 矢量绘制（不依赖任何位图资源）
+// 逻辑画布 340x310，脚底中心 (170, 297)。所有部件按图层顺序用路径 + 渐变绘制，
+// 姿态参数 Pose 由 pet.cpp 按实时状态与动画配置填充，因此每一个部件都能被动画驱动。
 #pragma once
-// whale_art.h —— 蓝发鲸鱼女仆：纯 GDI+ 矢量角色（不依赖任何位图素材，全部由代码绘制）
-//
-// 坐标系与桌宠逻辑画布一致：340 x 310，角色脚底中心站在 (170, 297)。
-// 角色分为：后发 → 鲸尾 → 腿/鞋 → 女仆裙 → 围裙 → 袖子/手/咖啡杯 → 头部（脸、眼、嘴、刘海、
-// 侧发、女仆发箍、鲸鳍耳、蝴蝶结、呆毛）。所有可动部件都由 Pose 参数驱动，可以任意调节动画。
-//
-// 用法：
-//   whaleart::Pose p; p.t = time; p.amp = 1.0f; ...
-//   whaleart::Draw(g, p);     // g 的坐标系就是 340x310 逻辑画布
-// 动画开关/幅度由调用方（pet.cpp）根据用户在面板里调整的动画配置填进 Pose。
-
 #include <gdiplus.h>
 #include <cmath>
-#include <cstddef>
-#include <vector>
 #include <initializer_list>
+#include <vector>
 
 namespace whaleart {
 
@@ -22,6 +13,7 @@ using namespace Gdiplus;
 
 static const float kCX = 170.0f;
 static const float kBaseY = 297.0f;
+static const float kPi = 3.14159265358979f;
 
 // ---- 可调节的动画姿态（所有字段都由外部按动画配置填好）
 struct Pose {
@@ -55,28 +47,24 @@ inline Color C(int a, int r, int g, int b) {
     return Color((BYTE)a, (BYTE)r, (BYTE)g, (BYTE)b);
 }
 inline float Sat(float v, float a, float b) { return v < a ? a : (v > b ? b : v); }
+inline float Lerp(float a, float b, float k) { return a + (b - a) * k; }
 
 // ---- 路径：通过控制点生成贯穿的样条（闭合时首尾自动衔接）
 typedef std::initializer_list<PointF> Pts;
 
-inline void AddClosed(GraphicsPath& p, Pts pts, float tension = 0.55f) {
+inline void AddClosed(GraphicsPath& p, Pts pts, float tension = 0.5f) {
     std::vector<PointF> v(pts);
     v.push_back(v.front());
     p.AddCurve(v.data(), (INT)v.size(), tension);
     p.CloseFigure();
 }
-inline void AddOpen(GraphicsPath& p, Pts pts, float tension = 0.55f) {
+inline void AddOpen(GraphicsPath& p, Pts pts, float tension = 0.5f) {
     std::vector<PointF> v(pts);
     p.AddCurve(v.data(), (INT)v.size(), tension);
 }
-
-
 inline void FillSolid(Graphics& g, const GraphicsPath& p, Color c) {
     SolidBrush b(c);
     g.FillPath(&b, &p);
-}
-inline void FillSolid(Graphics& g, const GraphicsPath& p, Brush* b) {
-    g.FillPath(b, &p);
 }
 inline void Stroke(Graphics& g, const GraphicsPath& p, Color c, float w) {
     Pen pen(c, w);
@@ -87,7 +75,7 @@ inline void Stroke(Graphics& g, const GraphicsPath& p, Color c, float w) {
 }
 // 临时曲线引用：允许直接写 Stroke(g, Open({...}, 0.5f), color, width)
 struct OpenRef { const PointF* data; int n; float tension; };
-inline OpenRef Open(std::initializer_list<PointF> pts, float tension = 0.55f) {
+inline OpenRef Open(std::initializer_list<PointF> pts, float tension = 0.5f) {
     return OpenRef{ pts.begin(), (int)pts.size(), tension };
 }
 inline void Stroke(Graphics& g, const OpenRef& r, Color c, float w) {
@@ -99,12 +87,11 @@ inline void Stroke(Graphics& g, const OpenRef& r, Color c, float w) {
     pen.SetLineJoin(LineJoinRound);
     g.DrawPath(&pen, &p);
 }
-inline void StrokeSolid(Graphics& g, const GraphicsPath& p, Brush* b, float w) {
-    Pen pen(b, w);
+inline void StrokeStraight(Graphics& g, float x0, float y0, float x1, float y1, Color c, float w) {
+    Pen pen(c, w);
     pen.SetStartCap(LineCapRound);
     pen.SetEndCap(LineCapRound);
-    pen.SetLineJoin(LineJoinRound);
-    g.DrawPath(&pen, &p);
+    g.DrawLine(&pen, x0, y0, x1, y1);
 }
 
 // 垂直渐变填充（y0 顶部色 → y1 底部色）
@@ -113,13 +100,19 @@ inline void FillVGrad(Graphics& g, const GraphicsPath& p, float y0, float y1, Co
     LinearGradientBrush br(PointF(0.0f, y0), PointF(0.0f, y1), c0, c1);
     g.FillPath(&br, &p);
 }
-// 对角渐变（左上 → 右下）
-inline void FillDGrad(Graphics& g, const GraphicsPath& p, float x0, float y0, float x1, float y1,
-                      Color c0, Color c1) {
-    if (x1 <= x0) x1 = x0 + 1.0f;
+// 多段渐变：只取首尾两色做整段渐变，中间色由调用方叠加半透明云层实现（避免分段拼接的接缝）
+inline void FillVGradN(Graphics& g, const GraphicsPath& p, float y0, float y1,
+                       const Color* cols, const float* pos, int n) {
+    (void)pos;
+    if (n <= 0) return;
+    FillVGrad(g, p, y0, y1, cols[0], cols[n - 1]);
+}
+// 在指定纵向区间叠加一层透明渐变（配合已设置的剪切区，用于发尾青色、暗部等）
+inline void OverlayBand(Graphics& g, float y0, float y1, Color c0, Color c1) {
     if (y1 <= y0) y1 = y0 + 1.0f;
-    LinearGradientBrush br(PointF(x0, y0), PointF(x1, y1), c0, c1);
-    g.FillPath(&br, &p);
+    LinearGradientBrush br(PointF(0.0f, y0), PointF(0.0f, y1), c0, c1);
+    br.SetWrapMode(WrapModeTileFlipY);
+    g.FillRectangle(&br, -2000.0f, y0, 5000.0f, y1 - y0);
 }
 inline void FillEllipseC(Graphics& g, float cx, float cy, float rx, float ry, Color c) {
     SolidBrush b(c);
@@ -128,6 +121,23 @@ inline void FillEllipseC(Graphics& g, float cx, float cy, float rx, float ry, Co
 inline void FillEllipseGradC(Graphics& g, float cx, float cy, float rx, float ry, Color cTop, Color cBot) {
     LinearGradientBrush br(PointF(cx, cy - ry), PointF(cx, cy + ry), cTop, cBot);
     g.FillEllipse(&br, cx - rx, cy - ry, rx * 2.0f, ry * 2.0f);
+}
+inline void DrawCircle(Graphics& g, float cx, float cy, float r, Color fill, Color line, float lw) {
+    GraphicsPath p;
+    p.AddEllipse(cx - r, cy - r, r * 2.0f, r * 2.0f);
+    FillSolid(g, p, fill);
+    if (lw > 0.0f) Stroke(g, p, line, lw);
+}
+inline void DrawEllipse(Graphics& g, float cx, float cy, float rx, float ry, float rotDeg,
+                        Color fill, Color line, float lw) {
+    GraphicsState st = g.Save();
+    g.TranslateTransform(cx, cy);
+    if (rotDeg != 0.0f) g.RotateTransform(rotDeg);
+    GraphicsPath p;
+    p.AddEllipse(-rx, -ry, rx * 2.0f, ry * 2.0f);
+    FillSolid(g, p, fill);
+    if (lw > 0.0f) Stroke(g, p, line, lw);
+    g.Restore(st);
 }
 inline void AddRoundRect(GraphicsPath& p, float x, float y, float w, float h, float r) {
     if (r <= 0.0f) { p.AddRectangle(RectF(x, y, w, h)); return; }
@@ -140,731 +150,1083 @@ inline void AddRoundRect(GraphicsPath& p, float x, float y, float w, float h, fl
     p.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
     p.CloseFigure();
 }
-
-
-// 角色配色（蓝发 + 深海蓝女仆装 + 白色蕾丝）
-static const Color kHairTop       = C(255, 56, 76, 134);
-static const Color kHairMid       = C(255, 78, 108, 178);
-static const Color kHairLow       = C(255, 130, 174, 226);
-static const Color kHairTip       = C(255, 168, 208, 240);
-static const Color kHairLine      = C(200, 36, 50, 98);
-static const Color kHairShine     = C(150, 176, 212, 244);
-static const Color kSkinTop       = C(255, 255, 238, 228);
-static const Color kSkinBot       = C(255, 255, 219, 202);
-static const Color kSkinShade     = C(120, 232, 168, 148);
-static const Color kSkinLine      = C(190, 214, 148, 128);
-static const Color kDressTop      = C(255, 58, 70, 112);
-static const Color kDressMid      = C(255, 43, 52, 88);
-static const Color kDressBot      = C(255, 30, 37, 66);
-static const Color kDressLight    = C(255, 84, 102, 152);
-static const Color kApronTop      = C(255, 255, 255, 255);
-static const Color kApronBot      = C(255, 224, 233, 245);
-static const Color kLaceLine      = C(200, 196, 212, 232);
-static const Color kGold          = C(235, 218, 178, 108);
-static const Color kGoldLight     = C(255, 240, 214, 152);
-static const Color kBowTop        = C(255, 112, 172, 236);
-static const Color kBowBot        = C(255, 58, 108, 192);
-static const Color kBowLine       = C(220, 38, 74, 142);
-static const Color kFinTop        = C(255, 62, 84, 138);
-static const Color kFinBot        = C(255, 104, 134, 190);
-static const Color kFinBelly      = C(210, 190, 214, 242);
-static const Color kTailTop       = C(255, 74, 92, 140);
-static const Color kTailBot       = C(255, 140, 166, 206);
-static const Color kTailBelly     = C(150, 196, 216, 240);
-static const Color kWhite         = C(255, 255, 255, 255);
-static const Color kShadow        = C(46, 26, 32, 70);
-
-// ---- 单层绘制 -------------------------------------------------------------
-
-// 后发（大块长发，垂到腰下，发梢渐变成浅蓝）
-static void DrawBackHair(Graphics& g, const Pose& p, float sway) {
-    const float s = sway;
-    GraphicsPath hair;
-    AddClosed(hair, {
-        PointF(170.0f, 46.0f),
-        PointF(205.0f, 50.0f), PointF(236.0f, 68.0f), PointF(252.0f, 98.0f),
-        PointF(261.0f, 130.0f), PointF(269.0f, 162.0f), PointF(279.0f, 192.0f),
-        PointF(288.0f + s * 7.0f, 218.0f), PointF(280.0f + s * 9.0f, 240.0f),
-        PointF(264.0f + s * 5.0f, 252.0f),
-        PointF(258.0f, 234.0f), PointF(248.0f, 214.0f), PointF(232.0f, 236.0f),
-        PointF(200.0f, 246.0f), PointF(170.0f, 248.0f), PointF(140.0f, 246.0f),
-        PointF(108.0f, 236.0f), PointF(92.0f, 214.0f), PointF(82.0f, 234.0f),
-        PointF(76.0f + s * 5.0f, 252.0f),
-        PointF(60.0f + s * 9.0f, 240.0f), PointF(52.0f + s * 7.0f, 218.0f),
-        PointF(61.0f, 192.0f), PointF(71.0f, 162.0f), PointF(79.0f, 130.0f),
-        PointF(88.0f, 98.0f), PointF(104.0f, 68.0f), PointF(135.0f, 50.0f),
-    }, 0.5f);
-    // 发根 → 发梢的渐变（裁剪后叠半透明渐变层，避免出现横向色带）
-    FillVGrad(g, hair, 46.0f, 252.0f, kHairTop, kHairMid);
-    {
-        GraphicsState st = g.Save();
-        g.SetClip(&hair, CombineModeIntersect);
-        LinearGradientBrush tip(PointF(0.0f, 146.0f), PointF(0.0f, 250.0f), C(0, 118, 162, 216), C(236, 160, 202, 240));
-        g.FillRectangle(&tip, 30.0f, 146.0f, 280.0f, 116.0f);
-        g.Restore(st);
-    }
-    Stroke(g, hair, kHairLine, 2.0f);
-    // 发丝走向线
-    {
-        GraphicsPath a; AddOpen(a, { PointF(86.0f, 148.0f), PointF(72.0f, 188.0f), PointF(66.0f + s * 6.0f, 222.0f) }, 0.5f);
-        Stroke(g, a, C(110, 36, 52, 100), 2.0f);
-        GraphicsPath b; AddOpen(b, { PointF(254.0f, 148.0f), PointF(268.0f, 188.0f), PointF(274.0f + s * 6.0f, 222.0f) }, 0.5f);
-        Stroke(g, b, C(110, 36, 52, 100), 2.0f);
-        GraphicsPath c; AddOpen(c, { PointF(96.0f, 214.0f), PointF(86.0f, 230.0f), PointF(78.0f + s * 6.0f, 244.0f) }, 0.5f);
-        Stroke(g, c, C(150, 190, 220, 246), 2.2f);
-        GraphicsPath d; AddOpen(d, { PointF(244.0f, 214.0f), PointF(256.0f, 230.0f), PointF(264.0f + s * 6.0f, 244.0f) }, 0.5f);
-        Stroke(g, d, C(150, 190, 220, 246), 2.2f);
-    }
-}
-
-// 鲸尾（从裙摆右后方伸出，尾鳍向上翘起，随 tail 左右摆动）
-static void DrawTail(Graphics& g, float tail) {
+// 四角星（裙摆金色小星星）
+inline void Star4(Graphics& g, float cx, float cy, float r, Color c, float rotDeg = 0.0f) {
+    const float k = 0.30f;
     GraphicsState st = g.Save();
-    g.TranslateTransform(208.0f, 254.0f);
-    g.RotateTransform(tail * 9.0f);
-    g.TranslateTransform(-208.0f, -254.0f);
-    // 尾柄
-    GraphicsPath stem;
-    AddClosed(stem, {
-        PointF(194.0f, 236.0f), PointF(216.0f, 252.0f), PointF(244.0f, 266.0f),
-        PointF(272.0f, 270.0f), PointF(296.0f, 260.0f), PointF(296.0f, 244.0f),
-        PointF(270.0f, 254.0f), PointF(242.0f, 252.0f), PointF(216.0f, 240.0f),
-        PointF(200.0f, 224.0f),
-    }, 0.5f);
-    FillDGrad(g, stem, 200.0f, 228.0f, 290.0f, 272.0f, C(255, 100, 122, 172), kTailTop);
-    Stroke(g, stem, C(170, 40, 52, 96), 2.0f);
-    // 尾鳍（鲸鱼尾鳍：上叶 + 下叶，中间一个凹口）
-    GraphicsPath fluke;
-    AddClosed(fluke, {
-        PointF(288.0f, 248.0f),
-        PointF(294.0f, 226.0f), PointF(310.0f, 208.0f), PointF(328.0f, 202.0f),
-        PointF(330.0f, 213.0f), PointF(318.0f, 234.0f), PointF(307.0f, 249.0f),
-        PointF(302.0f, 254.0f),
-        PointF(315.0f, 255.0f), PointF(333.0f, 260.0f), PointF(339.0f, 271.0f),
-        PointF(331.0f, 279.0f), PointF(312.0f, 277.0f), PointF(294.0f, 266.0f),
-    }, 0.5f);
-    FillDGrad(g, fluke, 296.0f, 202.0f, 330.0f, 280.0f, kFinTop, kTailBot);
-    Stroke(g, fluke, C(170, 40, 52, 96), 2.0f);
-    // 尾鳍高光
-    GraphicsPath hl; AddOpen(hl, { PointF(300.0f, 228.0f), PointF(312.0f, 214.0f), PointF(324.0f, 209.0f) }, 0.5f);
-    Stroke(g, hl, C(140, 190, 220, 246), 2.4f);
-    GraphicsPath hl2; AddOpen(hl2, { PointF(312.0f, 264.0f), PointF(324.0f, 266.0f), PointF(331.0f, 270.0f) }, 0.5f);
-    Stroke(g, hl2, C(120, 178, 206, 240), 2.0f);
-    // 腹部浅色
-    GraphicsPath belly; AddOpen(belly, { PointF(222.0f, 256.0f), PointF(252.0f, 265.0f), PointF(282.0f, 263.0f) }, 0.5f);
-    Stroke(g, belly, kTailBelly, 3.0f);
+    g.TranslateTransform(cx, cy);
+    g.RotateTransform(rotDeg);
+    GraphicsPath p;
+    const PointF pts[8] = {
+        PointF(0.0f, -r), PointF(r * k, -r * k), PointF(r, 0.0f), PointF(r * k, r * k),
+        PointF(0.0f, r), PointF(-r * k, r * k), PointF(-r, 0.0f), PointF(-r * k, -r * k)
+    };
+    p.AddPolygon(pts, 8);
+    FillSolid(g, p, c);
     g.Restore(st);
 }
 
-// 腿 / 袜子 / 鞋
-static void DrawLegs(Graphics& g, float dx) {
-    for (int side = 0; side < 2; ++side) {
-        const float sx = side == 0 ? 153.0f : 187.0f;
-        const float ox = sx - 170.0f;
-        const float lx = sx + dx * ox * 0.06f;
-        // 袜子
-        GraphicsPath sock; AddRoundRect(sock, lx - 9.0f, 272.0f, 18.0f, 18.0f, 5.0f);
-        FillVGrad(g, sock, 272.0f, 290.0f, kWhite, C(255, 226, 233, 244));
-        Stroke(g, sock, C(150, 176, 190, 214), 1.4f);
-        // 鞋（玛丽珍）
+// ================================================================ 配色（取自原画）
+static const Color kHairDeep   = C(255, 62, 76, 130);
+static const Color kHairTop    = C(255, 74, 88, 146);
+static const Color kHairMid    = C(255, 92, 112, 170);
+static const Color kHairLow    = C(255, 110, 152, 202);
+static const Color kHairTip    = C(255, 146, 203, 236);
+static const Color kHairLine   = C(200, 44, 56, 100);
+static const Color kHairShine  = C(150, 184, 208, 242);
+static const Color kSkinTop    = C(255, 255, 238, 228);
+static const Color kSkinBot    = C(255, 251, 219, 202);
+static const Color kSkinLine   = C(200, 196, 138, 122);
+static const Color kBlush      = C(145, 246, 160, 150);
+static const Color kBlushLine  = C(150, 228, 122, 118);
+static const Color kDressTop   = C(255, 68, 72, 104);
+static const Color kDressMid   = C(255, 55, 58, 88);
+static const Color kDressDark  = C(255, 41, 43, 70);
+static const Color kDressLine  = C(205, 28, 30, 50);
+static const Color kDressLight = C(255, 90, 96, 136);
+static const Color kApronTop   = C(255, 252, 248, 243);
+static const Color kApronBot   = C(255, 236, 228, 224);
+static const Color kLaceFill   = C(255, 250, 247, 244);
+static const Color kLaceLine   = C(200, 186, 182, 198);
+static const Color kApronLine  = C(185, 176, 170, 188);
+static const Color kGold       = C(240, 190, 164, 126);
+static const Color kGoldLight  = C(255, 228, 208, 172);
+static const Color kGoldDark   = C(215, 118, 100, 74);
+static const Color kBowTop     = C(255, 154, 194, 230);
+static const Color kBowBot     = C(255, 96, 142, 192);
+static const Color kBowLine    = C(215, 52, 92, 140);
+static const Color kFinTop     = C(255, 74, 84, 124);
+static const Color kFinBot     = C(255, 44, 50, 82);
+static const Color kFinBelly   = C(245, 186, 186, 208);
+static const Color kFinBellySh = C(225, 146, 148, 176);
+static const Color kFinLine    = C(225, 24, 28, 48);
+static const Color kTailTop    = C(255, 84, 98, 138);
+static const Color kTailMid    = C(255, 70, 82, 116);
+static const Color kTailBot    = C(255, 50, 60, 90);
+static const Color kTailBelly  = C(238, 140, 154, 186);
+static const Color kTailLine   = C(220, 30, 38, 60);
+static const Color kCupTop     = C(255, 253, 249, 244);
+static const Color kCupBot     = C(255, 224, 214, 208);
+static const Color kCupLine    = C(210, 120, 114, 128);
+static const Color kTea        = C(255, 194, 146, 100);
+static const Color kTeaLight   = C(255, 226, 188, 146);
+static const Color kShoe       = C(255, 56, 60, 94);
+static const Color kShoeDark   = C(255, 36, 39, 64);
+static const Color kShoeLine   = C(235, 20, 22, 40);
+static const Color kLash       = C(255, 40, 36, 54);
+static const Color kIrisRim    = C(255, 36, 38, 62);
+static const Color kWhite      = C(255, 255, 255, 255);
+static const Color kWhaleInk   = C(255, 62, 82, 130);
+static const Color kWhaleInkD  = C(255, 44, 60, 104);
+
+inline Color Hs(Color c, int a) { return Color((BYTE)a, c.GetR(), c.GetG(), c.GetB()); }
+
+// ---------------------------------------------------------------- 1. 后发（长发过腰，发梢卷曲，发尾渐变成青色）
+inline void DrawBackHair(Graphics& g, float sway) {
+    auto sx = [&](float x, float y) {
+        const float w = y < 120.0f ? 0.0f : (y - 120.0f) / 136.0f;
+        return x + sway * w * w * 10.5f;
+    };
+    auto P = [&](float x, float y) { return PointF(sx(x, y), y); };
+    GraphicsPath hair;
+    AddClosed(hair, {
+        P(166, 80), P(136, 83), P(114, 92), P(100, 110), P(90, 134), P(83, 158), P(79, 184),
+        P(81, 202), P(88, 214), P(83, 226), P(95, 227), P(99, 238), P(91, 248), P(107, 247),
+        P(115, 254), P(129, 252), P(144, 251), P(166, 251), P(198, 251), P(214, 252), P(228, 253),
+        P(232, 247), P(245, 251), P(257, 248), P(252, 239), P(266, 240), P(274, 232), P(266, 228),
+        P(280, 226), P(286, 214), P(280, 208), P(287, 196), P(287, 182), P(284, 162),
+        P(276, 140), P(264, 120), P(248, 104), P(226, 92), P(198, 83), P(166, 80)
+    }, 0.42f);
+    FillVGrad(g, hair, 82.0f, 248.0f, kHairTop, kHairLow);
+    // 内层暗部：发丝分层
+    GraphicsState cs = g.Save();
+    g.SetClip(&hair);
+    OverlayBand(g, 188.0f, 254.0f, C(0, kHairLow.GetR(), kHairLow.GetG(), kHairLow.GetB()), kHairTip);
+    {
+        GraphicsPath dk;
+        AddClosed(dk, {
+            P(150, 90), P(140, 150), P(138, 200), P(146, 246), P(184, 246), P(190, 200),
+            P(188, 150), P(180, 90)
+        }, 0.5f);
+        FillSolid(g, dk, C(60, 48, 62, 108));
+        // 发梢青色高光
+        GraphicsPath tipL;
+        AddClosed(tipL, {
+            P(96, 196), P(86, 210), P(86, 228), P(98, 238), P(96, 252), P(114, 250), P(118, 230),
+            P(112, 210)
+        }, 0.5f);
+        FillSolid(g, tipL, C(70, 190, 226, 244));
+        GraphicsPath tipR;
+        AddClosed(tipR, {
+            P(286, 190), P(287, 212), P(276, 230), P(262, 240), P(250, 248), P(236, 246), P(240, 226),
+            P(262, 212), P(278, 200)
+        }, 0.5f);
+        FillSolid(g, tipR, C(70, 190, 226, 244));
+    }
+    g.Restore(cs);
+    // 发丝线
+    Stroke(g, Open({ P(104, 108), P(92, 140), P(87, 176), P(88, 208), P(94, 232) }, 0.5f), Hs(kHairLine, 150), 1.3f);
+    Stroke(g, Open({ P(116, 94), P(100, 130), P(94, 168), P(96, 200), P(90, 224) }, 0.5f), Hs(kHairLine, 145), 1.3f);
+    Stroke(g, Open({ P(128, 88), P(112, 130), P(106, 176), P(110, 214), P(102, 244) }, 0.5f), Hs(kHairLine, 135), 1.2f);
+    Stroke(g, Open({ P(150, 84), P(142, 140), P(142, 190), P(148, 240) }, 0.5f), Hs(kHairLine, 95), 1.2f);
+    Stroke(g, Open({ P(184, 84), P(190, 140), P(190, 190), P(184, 240) }, 0.5f), Hs(kHairLine, 95), 1.2f);
+    Stroke(g, Open({ P(214, 88), P(236, 122), P(248, 164), P(252, 204), P(244, 238) }, 0.5f), Hs(kHairLine, 150), 1.3f);
+    Stroke(g, Open({ P(230, 92), P(256, 124), P(270, 162), P(276, 200), P(270, 230) }, 0.5f), Hs(kHairLine, 145), 1.3f);
+    Stroke(g, Open({ P(244, 102), P(270, 128), P(282, 160), P(285, 192), P(278, 220) }, 0.5f), Hs(kHairLine, 135), 1.2f);
+    // 亮发丝
+    Stroke(g, Open({ P(110, 104), P(97, 138), P(91, 172), P(92, 198) }, 0.5f), Hs(kHairShine, 95), 2.4f);
+    Stroke(g, Open({ P(238, 104), P(262, 134), P(274, 166), P(279, 196) }, 0.5f), Hs(kHairShine, 105), 2.6f);
+    Stroke(g, Open({ P(252, 116), P(274, 146), P(284, 178) }, 0.5f), Hs(kHairShine, 70), 2.0f);
+    Stroke(g, Open({ P(124, 100), P(108, 140), P(102, 182), P(104, 216) }, 0.5f), Hs(kHairShine, 60), 2.0f);
+    Stroke(g, Open({ P(212, 98), P(236, 134), P(244, 172), P(244, 204) }, 0.5f), Hs(kHairShine, 75), 2.2f);
+    // 外轮廓
+    Stroke(g, hair, Hs(kHairLine, 205), 1.5f);
+}
+
+// ---------------------------------------------------------------- 2. 鲸鳍耳（背面上缘深蓝、腹面浅灰紫）
+inline void DrawFins(Graphics& g, float finWig) {
+    // ---- 右耳鳍：细长鲸鳍，从发侧向右下方伸出（背面深蓝、腹面灰紫）
+    {
+        GraphicsState st = g.Save();
+        g.TranslateTransform(232.0f, 120.0f);
+        g.RotateTransform(15.0f + finWig * 8.5f);
+        g.ScaleTransform(0.80f, 0.80f);
+        g.TranslateTransform(-232.0f, -120.0f);
+        GraphicsPath fin;
+        AddClosed(fin, {
+            PointF(228, 105), PointF(248, 106), PointF(268, 112), PointF(286, 124), PointF(299, 141),
+            PointF(292, 149), PointF(274, 151), PointF(254, 146), PointF(236, 138), PointF(227, 128)
+        }, 0.5f);
+        FillVGrad(g, fin, 104.0f, 151.0f, C(255, 82, 94, 138), kFinBot);
+        GraphicsState cs = g.Save();
+        g.SetClip(&fin);
+        GraphicsPath belly;
+        AddClosed(belly, {
+            PointF(236, 131), PointF(252, 137), PointF(272, 143), PointF(292, 142), PointF(300, 140),
+            PointF(293, 151), PointF(272, 155), PointF(250, 150), PointF(232, 140)
+        }, 0.45f);
+        FillVGrad(g, belly, 132.0f, 154.0f, kFinBelly, kFinBellySh);
+        // 背部暗面
+        GraphicsPath topShade;
+        AddClosed(topShade, { PointF(228, 104), PointF(270, 108), PointF(300, 136), PointF(282, 126), PointF(262, 116), PointF(238, 112) }, 0.5f);
+        FillSolid(g, topShade, C(70, 38, 46, 80));
+        g.Restore(cs);
+        Stroke(g, fin, kFinLine, 1.6f);
+        Stroke(g, Open({ PointF(240, 111), PointF(262, 114), PointF(282, 124) }, 0.5f), C(140, 150, 174, 214), 2.2f);
+        Stroke(g, Open({ PointF(250, 140), PointF(264, 144), PointF(280, 145) }, 0.5f), C(120, 120, 132, 160), 1.1f);
+        Stroke(g, Open({ PointF(244, 143), PointF(256, 146), PointF(268, 146) }, 0.5f), C(110, 110, 124, 140), 1.0f);
+        g.Restore(st);
+    }
+    // ---- 左耳鳍：略小、对称向左下方伸出
+    {
+        GraphicsState st = g.Save();
+        g.TranslateTransform(102.0f, 123.0f);
+        g.RotateTransform(-11.0f - finWig * 8.5f);
+        g.ScaleTransform(0.78f, 0.78f);
+        g.TranslateTransform(-102.0f, -123.0f);
+        GraphicsPath fin;
+        AddClosed(fin, {
+            PointF(104, 109), PointF(90, 110), PointF(76, 118), PointF(65, 132), PointF(64, 142),
+            PointF(74, 147), PointF(90, 148), PointF(102, 142), PointF(107, 128)
+        }, 0.5f);
+        FillVGrad(g, fin, 108.0f, 148.0f, C(255, 82, 94, 138), kFinBot);
+        GraphicsState cs = g.Save();
+        g.SetClip(&fin);
+        GraphicsPath belly;
+        AddClosed(belly, {
+            PointF(76, 134), PointF(90, 137), PointF(104, 134), PointF(105, 132), PointF(101, 146),
+            PointF(86, 149), PointF(72, 144)
+        }, 0.45f);
+        FillVGrad(g, belly, 136.0f, 151.0f, kFinBelly, kFinBellySh);
+        g.Restore(cs);
+        Stroke(g, fin, kFinLine, 1.5f);
+        Stroke(g, Open({ PointF(102, 113), PointF(86, 115), PointF(73, 126) }, 0.5f), C(140, 150, 174, 210), 2.0f);
+        Stroke(g, Open({ PointF(82, 142), PointF(92, 145), PointF(102, 143) }, 0.5f), C(120, 120, 132, 150), 1.0f);
+        g.Restore(st);
+    }
+}
+// ---------------------------------------------------------------- 3. 鲸尾（从裙后向右后方翘起的大尾鳍）
+inline void DrawTail(Graphics& g, float wag) {
+    GraphicsState st = g.Save();
+    g.TranslateTransform(214.0f, 264.0f);
+    g.RotateTransform(wag * 7.0f);
+    g.TranslateTransform(-214.0f, -264.0f);
+    GraphicsPath tail;
+    AddClosed(tail, {
+        PointF(204, 252), PointF(226, 246), PointF(246, 248), PointF(262, 241), PointF(278, 231),
+        PointF(294, 219), PointF(306, 210), PointF(314, 207), PointF(312, 222), PointF(301, 236),
+        PointF(287, 247), PointF(290, 253), PointF(303, 258), PointF(313, 265), PointF(314, 277),
+        PointF(298, 277), PointF(281, 271), PointF(264, 268), PointF(244, 271), PointF(224, 274),
+        PointF(204, 274)
+    }, 0.5f);
+    FillVGrad(g, tail, 208.0f, 276.0f, kTailTop, kTailBot);
+    GraphicsState cs = g.Save();
+    g.SetClip(&tail);
+    // 腹面浅色带
+    GraphicsPath belly;
+    AddClosed(belly, {
+        PointF(212, 264), PointF(238, 263), PointF(262, 261), PointF(286, 264), PointF(302, 270),
+        PointF(316, 278), PointF(310, 283), PointF(284, 277), PointF(262, 273), PointF(240, 276),
+        PointF(214, 279), PointF(204, 278)
+    }, 0.5f);
+    FillSolid(g, belly, kTailBelly);
+    // 背部高光
+    GraphicsPath hi;
+    AddClosed(hi, {
+        PointF(270, 240), PointF(294, 224), PointF(314, 210), PointF(320, 208), PointF(302, 224),
+        PointF(282, 241)
+    }, 0.5f);
+    FillSolid(g, hi, C(85, 132, 150, 196));
+    // 斑点（鲸皮纹理）
+    static const float dots[7][3] = { {284, 233, 1.5f}, {300, 224, 1.2f}, {311, 216, 0.9f}, {276, 248, 1.4f},
+                                      {296, 250, 1.2f}, {256, 257, 1.2f}, {236, 257, 1.0f} };
+    for (int i = 0; i < 7; ++i) FillEllipseC(g, dots[i][0], dots[i][1], dots[i][2], dots[i][2], C(90, 30, 38, 60));
+    g.Restore(cs);
+    Stroke(g, tail, kTailLine, 1.5f);
+    Stroke(g, Open({ PointF(284, 231), PointF(300, 220), PointF(313, 212) }, 0.5f), kTailBelly, 1.6f);
+    g.Restore(st);
+}
+
+// ---------------------------------------------------------------- 4. 腿：白袜 + 深蓝玛丽珍鞋
+inline void DrawLeg(Graphics& g, float cx, bool right) {
+    // 袜口花边
+    for (int i = -1; i <= 1; ++i)
+        DrawCircle(g, cx + i * 5.4f, 266.5f, 3.3f, kLaceFill, kLaceLine, 1.0f);
+    // 白袜
+    {
+        GraphicsPath sock;
+        AddClosed(sock, {
+            PointF(cx - 8.6f, 268), PointF(cx + 8.6f, 268), PointF(cx + 9.0f, 276), PointF(cx + 9.4f, 284),
+            PointF(cx - 9.4f, 284), PointF(cx - 9.0f, 276)
+        }, 0.35f);
+        FillVGrad(g, sock, 266.0f, 286.0f, C(255, 253, 250, 246), C(255, 226, 219, 228));
+        Stroke(g, sock, kLaceLine, 1.1f);
+        // 袜侧小蝴蝶结
+        const float bx = cx + (right ? 5.2f : -5.2f), by = 275.0f;
+        GraphicsPath b1, b2;
+        b1.AddPolygon((const PointF[]){ PointF(bx - 3.4f, by - 2.2f), PointF(bx + 1.0f, by), PointF(bx - 3.4f, by + 2.2f), PointF(bx - 3.0f, by) }, 4);
+        b2.AddPolygon((const PointF[]){ PointF(bx + 3.4f, by - 2.2f), PointF(bx - 1.0f, by), PointF(bx + 3.4f, by + 2.2f), PointF(bx + 3.0f, by) }, 4);
+        FillSolid(g, b1, kDressMid); FillSolid(g, b2, kDressMid);
+        FillEllipseC(g, bx, by, 1.2f, 1.4f, kDressDark);
+    }
+    // 脚踝露肤（鞋口）
+    FillEllipseC(g, cx, 283.0f, 6.4f, 3.0f, C(255, 249, 224, 208));
+    // 鞋主体
+    {
         GraphicsPath shoe;
         AddClosed(shoe, {
-            PointF(lx - 13.5f, 291.0f), PointF(lx - 11.5f, 284.0f), PointF(lx - 2.0f, 281.0f),
-            PointF(lx + 10.0f, 283.0f), PointF(lx + 14.5f, 290.0f), PointF(lx + 12.5f, 297.0f),
-            PointF(lx - 11.5f, 297.0f),
-        }, 0.5f);
-        FillVGrad(g, shoe, 280.0f, 298.0f, C(255, 62, 74, 116), C(255, 30, 36, 64));
-        Stroke(g, shoe, C(210, 22, 27, 50), 1.6f);
-        // 鞋面亮光
-        GraphicsPath shl; AddOpen(shl, { PointF(lx - 8.0f, 287.0f), PointF(lx - 1.0f, 285.0f), PointF(lx + 5.0f, 286.5f) }, 0.5f);
-        Stroke(g, shl, C(150, 142, 168, 214), 2.0f);
-        // 鞋带 + 金色搭扣
-        GraphicsPath strap; AddOpen(strap, { PointF(lx - 10.0f, 289.0f), PointF(lx, 287.5f), PointF(lx + 10.0f, 289.0f) }, 0.5f);
-        Stroke(g, strap, C(235, 26, 32, 58), 2.2f);
-        FillEllipseC(g, lx + 5.5f, 288.6f, 2.2f, 2.2f, kGoldLight);
-        FillEllipseC(g, lx + 5.5f, 288.6f, 1.0f, 1.0f, C(255, 176, 128, 62));
+            PointF(cx - 11.8f, 291.0f), PointF(cx - 11.2f, 286.2f), PointF(cx - 6.5f, 283.8f),
+            PointF(cx + 6.5f, 283.8f), PointF(cx + 11.2f, 286.2f), PointF(cx + 11.8f, 291.0f),
+            PointF(cx + 8.6f, 297.2f), PointF(cx - 8.6f, 297.2f)
+        }, 0.45f);
+        FillVGrad(g, shoe, 284.0f, 298.0f, C(255, 78, 84, 122), kShoeDark);
+        Stroke(g, shoe, kShoeLine, 1.5f);
+        // 鞋口皮肤（在鞋面上挖出脚背）
+        GraphicsState cs = g.Save();
+        g.SetClip(&shoe);
+        FillEllipseC(g, cx, 283.6f, 6.2f, 2.8f, C(255, 249, 224, 208));
+        Stroke(g, Open({ PointF(cx - 6.2f, 283.6f), PointF(cx, 285.0f), PointF(cx + 6.2f, 283.6f) }, 0.5f), C(150, 150, 120, 110), 1.0f);
+        g.Restore(cs);
+        // 鞋带
+        GraphicsPath strap;
+        AddClosed(strap, {
+            PointF(cx - 10.0f, 283.0f), PointF(cx + 10.0f, 283.0f), PointF(cx + 9.4f, 286.8f), PointF(cx - 9.4f, 286.8f)
+        }, 0.3f);
+        FillSolid(g, strap, kShoe);
+        Stroke(g, strap, kShoeLine, 1.1f);
+        // 金色菱形扣
+        GraphicsPath bk;
+        bk.AddPolygon((const PointF[]){ PointF(cx, 283.2f), PointF(cx + 2.5f, 285.0f), PointF(cx, 286.8f), PointF(cx - 2.5f, 285.0f) }, 4);
+        FillSolid(g, bk, kGold);
+        Stroke(g, bk, kGoldDark, 0.8f);
+        // 鞋头高光
+        FillEllipseC(g, cx - 4.0f, 291.2f, 3.6f, 1.6f, C(90, 160, 180, 224));
+        FillEllipseC(g, cx - 4.4f, 290.8f, 1.6f, 0.7f, C(120, 220, 228, 246));
     }
 }
 
-// 女仆裙（深蓝钟形裙 + 白色蕾丝裙边 + 金色滚边与小蝴蝶结）
-static void DrawDress(Graphics& g, const Pose& p) {
-    const float hemLift = 1.0f + 0.006f * p.amp * (p.breath ? std::sin(p.t * 2.1f) : 0.0f);
-    (void)hemLift;
-    // 裙摆下的白色蕾丝（先画一条连续的波浪衬带，再叠扇贝圆边，最后裙身盖住上半）
+// ---------------------------------------------------------------- 5. 裙子（深蓝 + 白色蕾丝裙边 + 金色蝴蝶结/星星）
+inline void DrawSkirt(Graphics& g) {
+    // 下摆蕾丝小扇贝（先画，裙身盖住上半）
     {
-        GraphicsPath laceBand; AddOpen(laceBand, { PointF(114.0f, 261.0f), PointF(142.0f, 269.0f), PointF(170.0f, 272.0f),
-                                                   PointF(198.0f, 269.0f), PointF(226.0f, 261.0f) }, 0.5f);
-        Pen bandPen(C(255, 250, 252, 255), 13.0f);
-        bandPen.SetStartCap(LineCapRound);
-        bandPen.SetEndCap(LineCapRound);
-        g.DrawPath(&bandPen, &laceBand);
-    }
-    for (int i = 0; i < 15; ++i) {
-        const float u = (float)i / 14.0f;
-        const float x = 114.0f + u * 112.0f;
-        const float dip = std::sin(u * 3.1415926f);
-        const float y = 265.0f + dip * 12.0f;
-        const float r = 7.2f + 1.2f * dip;
-        FillEllipseC(g, x, y, r, r, kWhite);
-        GraphicsPath ring;
-        ring.AddEllipse(x - r, y - r, r * 2.0f, r * 2.0f);
-        Stroke(g, ring, kLaceLine, 1.2f);
+        const PointF hem[7] = { PointF(99, 248), PointF(115, 257), PointF(140, 262.5f), PointF(166, 264),
+                                PointF(192, 262.5f), PointF(217, 257), PointF(233, 248) };
+        // 二次曲线采样
+        auto pt = [&](float u) {
+            const float n = 6.0f, f = u * n;
+            int i = (int)f; if (i >= 6) i = 5;
+            const float k = f - (float)i;
+            const float a = (1 - k) * (1 - k), b = 2 * k * (1 - k), c = k * k;
+            return PointF(a * hem[i].X + b * hem[i + 1].X + c * hem[i + 2].X,
+                          a * hem[i].Y + b * hem[i + 1].Y + c * hem[i + 2].Y);
+        };
+        const int N = 19;
+        for (int i = 0; i <= N; ++i)
+            DrawCircle(g, pt((float)i / (float)N).X, pt((float)i / (float)N).Y + 1.6f, 5.1f, kLaceFill, kLaceLine, 1.0f);
     }
     // 裙身
-    GraphicsPath dress;
-    AddClosed(dress, {
-        PointF(150.0f, 178.0f), PointF(132.0f, 186.0f), PointF(121.0f, 202.0f),
-        PointF(128.0f, 222.0f), PointF(140.0f, 236.0f), PointF(124.0f, 254.0f),
-        PointF(111.0f, 268.0f), PointF(120.0f, 276.0f), PointF(146.0f, 281.0f),
-        PointF(170.0f, 283.5f), PointF(194.0f, 281.0f), PointF(220.0f, 276.0f),
-        PointF(229.0f, 268.0f), PointF(216.0f, 254.0f), PointF(200.0f, 236.0f),
-        PointF(212.0f, 222.0f), PointF(219.0f, 202.0f), PointF(208.0f, 186.0f),
-        PointF(190.0f, 178.0f),
-    }, 0.5f);
-    FillVGrad(g, dress, 178.0f, 285.0f, kDressMid, kDressBot);
-    // 胸前上缘略亮
-    GraphicsPath glow;
-    AddClosed(glow, {
-        PointF(150.0f, 180.0f), PointF(136.0f, 190.0f), PointF(130.0f, 204.0f),
-        PointF(154.0f, 212.0f), PointF(186.0f, 212.0f), PointF(210.0f, 204.0f),
-        PointF(204.0f, 190.0f), PointF(190.0f, 180.0f),
+    GraphicsPath skirt;
+    AddClosed(skirt, {
+        PointF(144, 198), PointF(126, 210), PointF(108, 228), PointF(96, 247), PointF(97, 257),
+        PointF(114, 263.5f), PointF(140, 267.5f), PointF(166, 268.5f), PointF(192, 267.5f), PointF(218, 263.5f),
+        PointF(235, 257), PointF(236, 247), PointF(224, 228), PointF(206, 210), PointF(190, 198)
     }, 0.45f);
-    FillVGrad(g, glow, 178.0f, 212.0f, kDressTop, C(0, 58, 70, 112));
-    Stroke(g, dress, C(220, 20, 25, 48), 2.0f);
-    // 裙摆褶线
-    {
-        GraphicsPath f1; AddOpen(f1, { PointF(142.0f, 238.0f), PointF(128.0f, 256.0f), PointF(118.0f, 270.0f) }, 0.5f);
-        Stroke(g, f1, C(110, 20, 26, 50), 2.0f);
-        GraphicsPath f2; AddOpen(f2, { PointF(198.0f, 238.0f), PointF(212.0f, 256.0f), PointF(222.0f, 270.0f) }, 0.5f);
-        Stroke(g, f2, C(110, 20, 26, 50), 2.0f);
-        GraphicsPath f3; AddOpen(f3, { PointF(170.0f, 242.0f), PointF(170.0f, 262.0f), PointF(170.0f, 280.0f) }, 0.5f);
-        Stroke(g, f3, C(70, 20, 26, 50), 2.0f);
-    }
-    // 金色滚边
-    {
-        GraphicsPath trim; AddOpen(trim, { PointF(118.0f, 267.0f), PointF(144.0f, 276.0f), PointF(170.0f, 278.5f),
-                                   PointF(196.0f, 276.0f), PointF(222.0f, 267.0f) }, 0.5f);
-        Stroke(g, trim, kGold, 2.2f);
-        GraphicsPath trim2; AddOpen(trim2, { PointF(131.0f, 232.0f), PointF(136.0f, 240.0f), PointF(142.0f, 247.0f) }, 0.5f);
-        Stroke(g, trim2, C(180, 218, 178, 108), 1.6f);
-        GraphicsPath trim3; AddOpen(trim3, { PointF(209.0f, 232.0f), PointF(204.0f, 240.0f), PointF(198.0f, 247.0f) }, 0.5f);
-        Stroke(g, trim3, C(180, 218, 178, 108), 1.6f);
-    }
-    // 裙上金色小蝴蝶结（左右各一）
-    for (int side = 0; side < 2; ++side) {
-        const float bx = side == 0 ? 139.0f : 201.0f;
-        const float by = 249.0f;
-        GraphicsPath bw;
-        AddClosed(bw, { PointF(bx - 1.5f, by), PointF(bx - 9.0f, by - 6.0f), PointF(bx - 9.5f, by + 4.0f),
-                        PointF(bx - 1.0f, by + 1.5f) }, 0.4f);
-        FillSolid(g, bw, kGold);
-        GraphicsPath bw2;
-        AddClosed(bw2, { PointF(bx + 1.5f, by), PointF(bx + 9.0f, by - 6.0f), PointF(bx + 9.5f, by + 4.0f),
-                         PointF(bx + 1.0f, by + 1.5f) }, 0.4f);
-        FillSolid(g, bw2, kGold);
-        FillEllipseC(g, bx, by + 0.5f, 2.4f, 2.6f, kGoldLight);
-        // 蝴蝶结飘带
-        Stroke(g, Open({ PointF(bx - 2.0f, by + 2.0f), PointF(bx - 6.0f, by + 10.0f) }, 0.3f), kGold, 2.0f);
-        Stroke(g, Open({ PointF(bx + 2.0f, by + 2.0f), PointF(bx + 6.0f, by + 10.0f) }, 0.3f), kGold, 2.0f);
-    }
-    // 裙上金色小星点
-    for (int i = 0; i < 6; ++i) {
-        static const float px[6] = { 124.0f, 146.0f, 192.0f, 214.0f, 160.0f, 180.0f };
-        static const float py[6] = { 242.0f, 253.0f, 253.0f, 242.0f, 225.0f, 225.0f };
-        FillEllipseC(g, px[i], py[i], 1.2f, 1.2f, C(180, 230, 196, 124));
-    }
+    FillVGrad(g, skirt, 198.0f, 268.0f, kDressTop, kDressDark);
+    // 裙面受光/褶皱
+    Stroke(g, Open({ PointF(132, 212), PointF(114, 232), PointF(103, 251) }, 0.5f), C(80, 116, 126, 158), 3.0f);
+    Stroke(g, Open({ PointF(200, 212), PointF(218, 232), PointF(229, 251) }, 0.5f), C(80, 116, 126, 158), 3.0f);
+    Stroke(g, Open({ PointF(157, 212), PointF(150, 236), PointF(148, 257) }, 0.5f), C(60, 30, 32, 58), 2.4f);
+    Stroke(g, Open({ PointF(178, 212), PointF(184, 236), PointF(187, 257) }, 0.5f), C(60, 30, 32, 58), 2.4f);
+    Stroke(g, Open({ PointF(140, 214), PointF(128, 236), PointF(120, 256) }, 0.5f), C(56, 28, 30, 48), 2.0f);
+    Stroke(g, Open({ PointF(192, 214), PointF(204, 236), PointF(212, 256) }, 0.5f), C(56, 28, 30, 48), 2.0f);
+    // 白色蕾丝衬带
+    GraphicsPath band;
+    AddClosed(band, {
+        PointF(96, 243), PointF(112, 253), PointF(138, 258), PointF(166, 259.5f), PointF(194, 258),
+        PointF(220, 253), PointF(236, 243), PointF(236, 254), PointF(218, 262), PointF(193, 266.5f),
+        PointF(166, 267.5f), PointF(139, 266.5f), PointF(114, 262), PointF(97, 254)
+    }, 0.45f);
+    FillVGrad(g, band, 245.0f, 268.0f, C(255, 252, 249, 246), C(255, 228, 221, 228));
+    Stroke(g, band, kLaceLine, 1.1f);
+    Stroke(g, Open({ PointF(107, 252), PointF(130, 259.5f), PointF(152, 262.5f) }, 0.5f), C(140, 190, 184, 198), 1.0f);
+    Stroke(g, Open({ PointF(180, 262.5f), PointF(202, 259.5f), PointF(226, 252) }, 0.5f), C(140, 190, 184, 198), 1.0f);
+    // 裙身外轮廓
+    Stroke(g, skirt, kDressLine, 1.4f);
+    // 金色弧线、星星
+    Stroke(g, Open({ PointF(102, 230), PointF(116, 243), PointF(132, 249) }, 0.5f), Hs(kGold, 195), 1.4f);
+    Stroke(g, Open({ PointF(100, 235), PointF(108, 245), PointF(112, 250) }, 0.5f), Hs(kGold, 150), 1.1f);
+    Stroke(g, Open({ PointF(230, 230), PointF(216, 243), PointF(200, 249) }, 0.5f), Hs(kGold, 195), 1.4f);
+    Stroke(g, Open({ PointF(232, 235), PointF(224, 245), PointF(220, 250) }, 0.5f), Hs(kGold, 150), 1.1f);
+    Star4(g, 131, 242, 3.6f, Hs(kGoldLight, 235), 12.0f);
+    Star4(g, 213, 240, 3.4f, Hs(kGoldLight, 235), -10.0f);
+    Star4(g, 150, 228, 2.4f, Hs(kGoldLight, 200), 20.0f);
+    Star4(g, 188, 254, 2.3f, Hs(kGoldLight, 190), 0.0f);
+    Star4(g, 116, 252, 2.1f, Hs(kGoldLight, 190), 25.0f);
+    Star4(g, 219, 253, 2.1f, Hs(kGoldLight, 190), -15.0f);
+    Star4(g, 203, 228, 2.0f, Hs(kGoldLight, 185), 10.0f);
+    FillEllipseC(g, 143, 252.5f, 1.1f, 1.1f, Hs(kGold, 200));
+    FillEllipseC(g, 198, 250.0f, 1.1f, 1.1f, Hs(kGold, 200));
+    FillEllipseC(g, 161, 252.5f, 1.0f, 1.0f, Hs(kGold, 170));
+    FillEllipseC(g, 173, 254.0f, 1.0f, 1.0f, Hs(kGold, 170));
+    FillEllipseC(g, 112, 244.0f, 0.9f, 0.9f, Hs(kGold, 170));
+    FillEllipseC(g, 224, 246.0f, 0.9f, 0.9f, Hs(kGold, 170));
+    // 金色蝴蝶结（左、右各一，带飘带）
+    auto goldBow = [&](float bx, float by, float rot, float sz) {
+        GraphicsState st = g.Save();
+        g.TranslateTransform(bx, by);
+        g.RotateTransform(rot);
+        g.ScaleTransform(sz, sz);
+        // 飘带
+        GraphicsPath t1, t2;
+        t1.AddPolygon((const PointF[]){ PointF(-1.6f, 1.5f), PointF(-4.4f, 12.5f), PointF(-1.2f, 11.2f), PointF(0.6f, 13.6f), PointF(1.4f, 1.8f) }, 5);
+        t2.AddPolygon((const PointF[]){ PointF(1.4f, 1.8f), PointF(3.8f, 13.0f), PointF(1.0f, 11.8f), PointF(-0.2f, 13.2f), PointF(-1.2f, 1.6f) }, 5);
+        FillSolid(g, t1, Hs(kGold, 220)); Stroke(g, t1, kGoldDark, 0.9f);
+        FillSolid(g, t2, Hs(kGold, 220)); Stroke(g, t2, kGoldDark, 0.9f);
+        // 两个环
+        GraphicsPath l1, l2;
+        AddClosed(l1, { PointF(-1.0f, 0.6f), PointF(-8.2f, -5.2f), PointF(-11.6f, -1.4f), PointF(-9.6f, 4.6f), PointF(-1.8f, 2.2f) }, 0.5f);
+        AddClosed(l2, { PointF(1.0f, 0.6f), PointF(8.2f, -5.2f), PointF(11.6f, -1.4f), PointF(9.6f, 4.6f), PointF(1.8f, 2.2f) }, 0.5f);
+        FillVGrad(g, l1, -6.0f, 5.0f, kGoldLight, kGold); Stroke(g, l1, kGoldDark, 1.0f);
+        FillVGrad(g, l2, -6.0f, 5.0f, kGoldLight, kGold); Stroke(g, l2, kGoldDark, 1.0f);
+        Stroke(g, Open({ PointF(-2.2f, 0.8f), PointF(-7.0f, -2.8f) }, 0.5f), kGoldDark, 0.9f);
+        Stroke(g, Open({ PointF(2.2f, 0.8f), PointF(7.0f, -2.8f) }, 0.5f), kGoldDark, 0.9f);
+        DrawCircle(g, 0.0f, 1.2f, 2.1f, kGold, kGoldDark, 0.9f);
+        g.Restore(st);
+    };
+    goldBow(114.0f, 236.0f, -15.0f, 1.12f);
+    goldBow(212.0f, 243.0f, 13.0f, 1.16f);
 }
 
-// 白色围裙（蕾丝边 + 小鲸鱼刺绣）
-static void DrawApron(Graphics& g, const Pose& p) {
-    // 蕾丝花边小圆
-    struct LacePt { float x, y; };
-    static const LacePt pts[] = {
-        { 136.0f, 250.0f }, { 131.0f, 259.0f }, { 127.0f, 268.0f }, { 131.0f, 274.0f },
-        { 142.0f, 277.0f }, { 154.0f, 279.0f }, { 170.0f, 280.5f }, { 186.0f, 279.0f },
-        { 198.0f, 277.0f }, { 209.0f, 274.0f }, { 213.0f, 268.0f }, { 209.0f, 259.0f },
-        { 204.0f, 250.0f },
-    };
-    for (size_t i = 0; i < sizeof(pts) / sizeof(pts[0]); ++i) {
-        FillEllipseC(g, pts[i].x, pts[i].y, 5.4f, 5.4f, kWhite);
-        GraphicsPath ring;
-        ring.AddEllipse(pts[i].x - 5.4f, pts[i].y - 5.4f, 10.8f, 10.8f);
-        Stroke(g, ring, kLaceLine, 1.1f);
+// ---------------------------------------------------------------- 6. 围裙（白色荷叶边 + 小鲸鱼刺绣）
+inline void DrawApron(Graphics& g) {
+    // 荷叶边：沿围裙外缘排一圈小圆
+    {
+        const PointF edge[10] = {
+            PointF(151, 176), PointF(144, 196), PointF(138, 215), PointF(134, 231), PointF(143, 241),
+            PointF(166, 245), PointF(189, 241), PointF(198, 231), PointF(194, 215), PointF(188, 196)
+        };
+        for (int i = 0; i < 9; ++i) {
+            const float seg = std::sqrt((edge[i + 1].X - edge[i].X) * (edge[i + 1].X - edge[i].X) +
+                                        (edge[i + 1].Y - edge[i].Y) * (edge[i + 1].Y - edge[i].Y));
+            const int n = seg >= 8.0f ? 2 : 1;
+            for (int k = 0; k <= n; ++k) {
+                const float u = (float)k / (float)n;
+                const float x = Lerp(edge[i].X, edge[i + 1].X, u), y = Lerp(edge[i].Y, edge[i + 1].Y, u);
+                const float ox = (x > 166.0f) ? 1.0f : -1.0f;
+                const float oy = (y > 238.0f) ? 1.0f : 0.0f;
+                (void)ox; (void)oy;
+                DrawCircle(g, x, y, 3.7f, kLaceFill, kLaceLine, 1.0f);
+            }
+        }
     }
     // 围裙主体
-    GraphicsPath apron;
-    AddClosed(apron, {
-        PointF(150.0f, 197.0f), PointF(190.0f, 197.0f), PointF(199.0f, 220.0f),
-        PointF(205.0f, 246.0f), PointF(210.0f, 266.0f), PointF(196.0f, 272.0f),
-        PointF(170.0f, 274.5f), PointF(144.0f, 272.0f), PointF(130.0f, 266.0f),
-        PointF(135.0f, 246.0f), PointF(141.0f, 220.0f),
-    }, 0.5f);
-    FillVGrad(g, apron, 197.0f, 276.0f, kApronTop, kApronBot);
-    Stroke(g, apron, kLaceLine, 1.5f);
-    // 围裙上的褶皱阴影
-    Stroke(g, Open({ PointF(146.0f, 208.0f), PointF(143.0f, 232.0f), PointF(139.0f, 256.0f) }, 0.5f), C(110, 178, 198, 226), 2.2f);
-    Stroke(g, Open({ PointF(194.0f, 208.0f), PointF(197.0f, 232.0f), PointF(201.0f, 256.0f) }, 0.5f), C(110, 178, 198, 226), 2.2f);
-    // ---- 围裙上的小鲸鱼刺绣（胖身体 + 白肚皮 + 翘尾 + 水花）
+    GraphicsPath ap;
+    AddClosed(ap, {
+        PointF(152, 174), PointF(145, 194), PointF(139, 214), PointF(136, 230), PointF(144, 240),
+        PointF(166, 244), PointF(188, 240), PointF(196, 230), PointF(193, 214), PointF(187, 194), PointF(180, 174)
+    }, 0.45f);
+    FillVGrad(g, ap, 172.0f, 250.0f, kApronTop, kApronBot);
+    Stroke(g, ap, kApronLine, 1.3f);
+    // 围裙褶皱与内侧阴影
+    Stroke(g, Open({ PointF(149, 196), PointF(144, 216), PointF(143, 234) }, 0.5f), C(95, 186, 178, 190), 1.6f);
+    Stroke(g, Open({ PointF(183, 196), PointF(188, 216), PointF(189, 234) }, 0.5f), C(95, 186, 178, 190), 1.6f);
+    Stroke(g, Open({ PointF(166, 190), PointF(166, 212), PointF(166, 240) }, 0.5f), C(60, 196, 190, 200), 1.4f);
+    // 肩带
     {
-        const float bob = 0.45f * std::sin(p.t * 2.4f) * p.amp;
-        const float wx = 170.0f, wy = 241.0f + bob;
+        GraphicsPath s1, s2;
+        s1.AddPolygon((const PointF[]){ PointF(149, 163), PointF(156, 163), PointF(152, 180), PointF(146, 180) }, 4);
+        s2.AddPolygon((const PointF[]){ PointF(177, 163), PointF(184, 163), PointF(186, 180), PointF(180, 180) }, 4);
+        FillSolid(g, s1, kApronTop); Stroke(g, s1, kApronLine, 1.1f);
+        FillSolid(g, s2, kApronTop); Stroke(g, s2, kApronLine, 1.1f);
+        DrawCircle(g, 150.5f, 176.5f, 1.9f, kDressTop, kDressLine, 0.6f);
+        DrawCircle(g, 181.5f, 176.5f, 1.9f, kDressTop, kDressLine, 0.6f);
+    }
+    // 小鲸鱼刺绣
+    {
+        const float cx = 166.0f, cy = 223.0f;
+        // 喷水
+        Stroke(g, Open({ PointF(cx - 5.6f, cy - 7.6f), PointF(cx - 5.0f, cy - 10.4f), PointF(cx - 6.2f, cy - 12.0f) }, 0.6f), C(220, 108, 150, 198), 1.2f);
+        Stroke(g, Open({ PointF(cx - 3.6f, cy - 8.4f), PointF(cx - 3.2f, cy - 11.4f), PointF(cx - 3.6f, cy - 13.4f) }, 0.6f), C(220, 108, 150, 198), 1.2f);
+        Stroke(g, Open({ PointF(cx - 1.6f, cy - 7.8f), PointF(cx - 0.6f, cy - 10.2f), PointF(cx + 0.6f, cy - 11.6f) }, 0.6f), C(220, 108, 150, 198), 1.2f);
+        FillEllipseC(g, cx - 6.4f, cy - 13.2f, 0.8f, 0.8f, C(210, 108, 150, 198));
+        FillEllipseC(g, cx - 2.6f, cy - 14.6f, 0.7f, 0.7f, C(210, 108, 150, 198));
+        // 鲸身
         GraphicsPath body;
         AddClosed(body, {
-            PointF(wx - 13.0f, wy + 1.0f), PointF(wx - 8.0f, wy - 6.0f), PointF(wx + 3.0f, wy - 7.0f),
-            PointF(wx + 11.0f, wy - 3.0f), PointF(wx + 13.0f, wy + 3.0f), PointF(wx + 6.0f, wy + 7.0f),
-            PointF(wx - 6.0f, wy + 6.5f),
-        }, 0.55f);
-        FillSolid(g, body, C(255, 62, 108, 182));
+            PointF(cx - 11.6f, cy + 2.2f), PointF(cx - 10.4f, cy - 3.4f), PointF(cx - 5.0f, cy - 6.2f),
+            PointF(cx + 1.8f, cy - 5.2f), PointF(cx + 6.6f, cy - 2.4f), PointF(cx + 8.6f, cy - 5.6f),
+            PointF(cx + 13.2f, cy - 7.6f), PointF(cx + 11.6f, cy - 2.4f), PointF(cx + 13.6f, cy + 2.2f),
+            PointF(cx + 9.4f, cy + 0.6f), PointF(cx + 6.6f, cy + 2.6f), PointF(cx + 1.0f, cy + 4.8f),
+            PointF(cx - 5.6f, cy + 5.0f)
+        }, 0.5f);
+        FillVGrad(g, body, cy - 8.0f, cy + 6.0f, kWhaleInk, kWhaleInkD);
         // 白肚皮
         GraphicsPath belly;
         AddClosed(belly, {
-            PointF(wx - 8.0f, wy + 3.5f), PointF(wx + 1.0f, wy + 4.0f), PointF(wx + 8.0f, wy + 2.0f),
-            PointF(wx + 6.0f, wy + 6.5f), PointF(wx - 5.0f, wy + 6.5f),
+            PointF(cx - 9.6f, cy + 3.0f), PointF(cx - 7.4f, cy + 4.4f), PointF(cx - 2.0f, cy + 3.8f),
+            PointF(cx + 2.4f, cy + 2.4f), PointF(cx + 1.4f, cy + 4.2f), PointF(cx - 4.6f, cy + 5.2f),
+            PointF(cx - 9.0f, cy + 4.6f)
         }, 0.5f);
-        FillSolid(g, belly, C(240, 222, 240, 252));
-        // 翘起的尾巴
-        GraphicsPath tail;
-        AddClosed(tail, { PointF(wx + 9.0f, wy - 2.0f), PointF(wx + 15.0f, wy - 8.0f), PointF(wx + 19.5f, wy - 9.0f),
-                          PointF(wx + 16.0f, wy - 3.5f), PointF(wx + 12.0f, wy + 1.0f) }, 0.45f);
-        FillSolid(g, tail, C(255, 62, 108, 182));
+        FillSolid(g, belly, C(240, 244, 242, 242));
+        // 鱼鳍
+        GraphicsPath finP;
+        AddClosed(finP, { PointF(cx - 3.4f, cy + 2.6f), PointF(cx + 1.4f, cy + 4.6f), PointF(cx - 2.8f, cy + 6.4f), PointF(cx - 5.0f, cy + 4.4f) }, 0.5f);
+        FillSolid(g, finP, kWhaleInkD);
+        Stroke(g, body, C(230, 34, 46, 84), 1.0f);
         // 眼睛
-        FillEllipseC(g, wx - 6.2f, wy - 1.4f, 1.4f, 1.5f, C(255, 26, 42, 82));
-        // 头顶水花
-        GraphicsPath sp; AddOpen(sp, { PointF(wx - 1.0f, wy - 7.5f), PointF(wx - 2.5f, wy - 11.5f), PointF(wx - 5.0f, wy - 12.5f) }, 0.5f);
-        Stroke(g, sp, C(220, 70, 126, 196), 1.6f);
-        GraphicsPath sp2; AddOpen(sp2, { PointF(wx - 1.0f, wy - 7.5f), PointF(wx + 1.0f, wy - 12.0f), PointF(wx + 3.5f, wy - 13.0f) }, 0.5f);
-        Stroke(g, sp2, C(220, 70, 126, 196), 1.6f);
-        // 小水珠
-        FillEllipseC(g, 178.0f, wy - 15.0f + std::sin(p.t * 3.1f) * 1.2f, 1.3f, 1.3f, C(200, 90, 148, 212));
+        FillEllipseC(g, cx - 6.8f, cy - 1.2f, 1.7f, 1.7f, kWhite);
+        FillEllipseC(g, cx - 6.6f, cy - 1.0f, 0.9f, 0.9f, C(255, 28, 36, 64));
+        // 腮红
+        FillEllipseC(g, cx - 9.2f, cy + 1.6f, 1.3f, 0.8f, C(130, 220, 150, 180));
     }
 }
 
-// 袖子 / 手臂 / 咖啡杯 / 手
-static void DrawArmsAndCup(Graphics& g, const Pose& p) {
-    const float armY = p.arm * 2.6f;
-    // 围裙肩带
-    Stroke(g, Open({ PointF(150.0f, 198.0f), PointF(146.0f, 186.0f), PointF(152.0f, 178.0f) }, 0.5f), kApronTop, 6.0f);
-    Stroke(g, Open({ PointF(190.0f, 198.0f), PointF(194.0f, 186.0f), PointF(188.0f, 178.0f) }, 0.5f), kApronTop, 6.0f);
-    Stroke(g, Open({ PointF(150.0f, 198.0f), PointF(146.0f, 186.0f), PointF(152.0f, 178.0f) }, 0.5f), kLaceLine, 1.0f);
-    Stroke(g, Open({ PointF(190.0f, 198.0f), PointF(194.0f, 186.0f), PointF(188.0f, 178.0f) }, 0.5f), kLaceLine, 1.0f);
-
-    // ---- 咖啡杯（先画杯，再画手把杯子捧住）
-    {
-        const float cx = 170.0f, top = 207.0f + armY, bot = 239.0f + armY;
-        // 热气
-        if (p.steamOn) {
-            for (int i = 0; i < 2; ++i) {
-                const float ph = p.t * 2.2f + (float)i * 1.9f;
-                const float hx = cx - 6.0f + (float)i * 13.0f;
-                const float a = p.steam * (0.45f + 0.35f * std::sin(ph * 0.7f));
-                if (a > 0.05f) {
-                    const float wob = std::sin(ph) * 3.0f;
-                    GraphicsPath st; AddOpen(st, { PointF(hx, top - 4.0f), PointF(hx + wob, top - 13.0f),
-                                             PointF(hx - wob * 0.8f, top - 23.0f) }, 0.6f);
-                    Stroke(g, st, C((int)(Sat(a, 0.0f, 1.0f) * 190.0f), 255, 255, 255), 2.4f);
-                }
-            }
-        }
-        // 杯身
-        GraphicsPath cup; AddRoundRect(cup, cx - 16.5f, top, 33.0f, bot - top, 5.5f);
-        FillVGrad(g, cup, top, bot, C(255, 255, 253, 249), C(255, 226, 232, 242));
-        Stroke(g, cup, C(180, 168, 182, 206), 1.4f);
-        // 杯身阴影与竖条装饰
-        Stroke(g, Open({ PointF(cx + 10.0f, top + 7.0f), PointF(cx + 10.5f, (top + bot) * 0.5f), PointF(cx + 9.0f, bot - 6.0f) }, 0.5f),
-               C(120, 168, 182, 208), 2.4f);
-        // 把手（右侧）
-        GraphicsPath handle;
-        handle.AddArc(cx + 12.0f, top + 9.0f, 14.0f, 16.0f, -80.0f, 200.0f);
-        Stroke(g, handle, C(255, 214, 222, 236), 4.2f);
-        Stroke(g, handle, C(170, 160, 176, 202), 1.2f);
-        // 杯口
-        FillEllipseC(g, cx, top + 0.5f, 16.5f, 5.2f, kWhite);
-        GraphicsPath rim;
-        rim.AddEllipse(cx - 16.5f, top - 4.7f, 33.0f, 10.4f);
-        Stroke(g, rim, C(180, 168, 182, 206), 1.3f);
-        // 咖啡液面（轻轻晃动）
-        const float cw = 1.0f + 0.03f * std::sin(p.t * 2.8f) * p.amp;
-        FillEllipseC(g, cx, top + 1.2f, 12.5f * cw, 3.4f, C(255, 168, 106, 58));
-        FillEllipseC(g, cx - 2.0f, top + 0.6f, 7.5f * cw, 1.7f, C(180, 226, 178, 132));
-        FillEllipseC(g, cx + 5.0f, top + 1.8f, 2.2f, 0.9f, C(160, 246, 228, 200));
-        // 杯身小鲸鱼 logo
-        FillEllipseC(g, cx - 2.0f, top + 16.0f, 5.6f, 3.6f, C(210, 88, 134, 198));
-        FillEllipseC(g, cx - 2.0f, top + 17.6f, 4.4f, 2.0f, C(220, 236, 244, 252));
-        FillEllipseC(g, cx - 5.0f, top + 15.0f, 0.9f, 0.9f, C(255, 30, 48, 92));
-        Stroke(g, Open({ PointF(cx + 3.0f, top + 14.5f), PointF(cx + 6.0f, top + 11.5f), PointF(cx + 8.0f, top + 12.2f) }, 0.45f),
-               C(230, 88, 134, 198), 1.6f);
-    }
-    // ---- 左右袖子（泡泡袖）与手
-    for (int side = 0; side < 2; ++side) {
-        const float dir = side == 0 ? -1.0f : 1.0f;
-        const float sx = 170.0f + dir * 36.0f;
-        const float sy = 199.0f + armY * 0.3f;
-        GraphicsPath slv;
-        AddClosed(slv, {
-            PointF(sx + dir * -15.0f, sy - 13.0f), PointF(sx + dir * 4.0f, sy - 16.0f),
-            PointF(sx + dir * 17.0f, sy - 6.0f), PointF(sx + dir * 18.0f, sy + 8.0f),
-            PointF(sx + dir * 6.0f, sy + 16.0f), PointF(sx + dir * -10.0f, sy + 12.0f),
-            PointF(sx + dir * -18.0f, sy),
-        }, 0.55f);
-        FillVGrad(g, slv, sy - 16.0f, sy + 16.0f, kDressLight, kDressMid);
-        Stroke(g, slv, C(210, 20, 25, 48), 1.8f);
-        // 袖口白边（小圆花边）
-        for (int k = -1; k <= 1; ++k) {
-            FillEllipseC(g, sx + dir * 8.0f + (float)k * 6.0f * 0.8f, sy + 15.5f + (float)k * 1.2f,
-                         4.4f, 4.4f, kWhite);
-        }
-        // 前臂（肤色）
-        GraphicsPath arm;
-        AddClosed(arm, {
-            PointF(sx + dir * 2.0f, sy + 8.0f), PointF(sx + dir * 11.0f, sy + 20.0f),
-            PointF(sx + dir * 6.0f, sy + 34.0f), PointF(sx + dir * -6.0f, sy + 31.0f),
-            PointF(sx + dir * -9.0f, sy + 18.0f),
-        }, 0.5f);
-        FillVGrad(g, arm, sy + 6.0f, sy + 36.0f, kSkinTop, kSkinBot);
-        Stroke(g, arm, kSkinLine, 1.3f);
-        // 袖口金边
-        Stroke(g, Open({ PointF(sx + dir * -7.0f, sy + 13.0f), PointF(sx + dir * 8.0f, sy + 18.0f) }, 0.3f), kGold, 1.8f);
-    }
-    // 双手（捧在杯子两侧，随 arm 一起动）
-    for (int side = 0; side < 2; ++side) {
-        const float dir = side == 0 ? -1.0f : 1.0f;
-        const float hx = 170.0f + dir * 19.0f;
-        const float hy = 228.0f + armY;
-        GraphicsPath hand;
-        AddClosed(hand, {
-            PointF(hx + dir * -8.0f, hy - 2.0f), PointF(hx + dir * -2.0f, hy - 8.0f),
-            PointF(hx + dir * 7.0f, hy - 6.0f), PointF(hx + dir * 9.0f, hy + 2.0f),
-            PointF(hx + dir * 3.0f, hy + 8.0f), PointF(hx + dir * -6.0f, hy + 6.0f),
-        }, 0.55f);
-        FillVGrad(g, hand, hy - 8.0f, hy + 9.0f, kSkinTop, kSkinBot);
-        Stroke(g, hand, kSkinLine, 1.4f);
-        // 手指分缝
-        Stroke(g, Open({ PointF(hx + dir * 1.0f, hy - 5.0f), PointF(hx + dir * 4.0f, hy - 1.0f),
-                         PointF(hx + dir * 3.0f, hy + 4.0f) }, 0.5f), kSkinLine, 1.2f);
-    }
+// ---------------------------------------------------------------- 7. 上身（深蓝连衣裙胸腹 + 肩部荷叶边）
+inline void DrawBodice(Graphics& g) {
+    GraphicsPath bd;
+    AddClosed(bd, {
+        PointF(142, 165), PointF(130, 174), PointF(126, 188), PointF(132, 202), PointF(142, 206),
+        PointF(190, 206), PointF(198, 202), PointF(206, 188), PointF(204, 174), PointF(192, 165)
+    }, 0.45f);
+    FillVGrad(g, bd, 164.0f, 206.0f, kDressTop, kDressMid);
+    Stroke(g, bd, kDressLine, 1.4f);
+    // 胸前中缝与金扣
+    Stroke(g, Open({ PointF(166, 176), PointF(166, 202) }, 0.5f), C(120, 28, 30, 50), 1.2f);
+    DrawCircle(g, 166, 184, 1.5f, kGold, kGoldDark, 0.6f);
+    DrawCircle(g, 166, 192, 1.5f, kGold, kGoldDark, 0.6f);
+    // 肩部白色荷叶边
+    const PointF fr[6] = { PointF(133, 170), PointF(127, 175), PointF(124, 181), PointF(199, 170), PointF(205, 175), PointF(208, 181) };
+    for (int i = 0; i < 6; ++i) DrawCircle(g, fr[i].X, fr[i].Y, 4.4f, kLaceFill, kLaceLine, 1.0f);
 }
 
-// 单只眼睛
-static void DrawEye(Graphics& g, float cx, float cy, float dir, const Pose& p) {
-    // dir: -1 左眼（外眼角在左），+1 右眼
-    if (p.happy > 0.5f) {
-        GraphicsPath a; AddOpen(a, { PointF(cx - 14.0f, cy + 5.0f), PointF(cx, cy - 10.0f), PointF(cx + 14.0f, cy + 5.0f) }, 0.55f);
-        Stroke(g, a, C(255, 38, 40, 70), 4.6f);
-        return;
-    }
-    if (p.sleep > 0.5f) {
-        GraphicsPath a; AddOpen(a, { PointF(cx - 14.0f, cy - 1.0f), PointF(cx, cy + 7.0f), PointF(cx + 14.0f, cy - 1.0f) }, 0.55f);
-        Stroke(g, a, C(255, 38, 40, 70), 4.2f);
-        return;
-    }
-    const float open = Sat(1.0f - p.blink, 0.0f, 1.0f);
-    const float lx = p.lookX * 3.4f, ly = p.lookY * 2.6f;
-    const float rx = 17.6f, ry = 20.0f;
+// ---------------------------------------------------------------- 8. 手臂 + 咖啡杯（围绕肩部做 "递杯" 小动作）
+inline void DrawArmCup(Graphics& g, const Pose& p, float arm) {
     GraphicsState st = g.Save();
-    g.TranslateTransform(cx, cy);
-    g.ScaleTransform(1.0f, std::max(0.10f, open));
-    g.TranslateTransform(-cx, -cy);
+    g.TranslateTransform(166.0f, 190.0f);
+    g.RotateTransform(arm * 4.5f);
+    g.TranslateTransform(-166.0f, -190.0f + arm * 2.2f);
 
-    // 眼白
-    GraphicsPath sclera;
-    sclera.AddEllipse(cx - rx, cy - ry, rx * 2.0f, ry * 2.0f);
-    FillSolid(g, sclera, C(255, 253, 252, 250));
-
-    // 眼白内部裁剪，画虹膜
-    g.SetClip(&sclera, CombineModeIntersect);
+    // ---- 左袖（从肩部向下再折向杯子）
     {
-        const float ix = cx + lx, iy = cy + 1.5f + ly;
-        GraphicsPath iris;
-        iris.AddEllipse(ix - 15.0f, iy - 18.4f, 30.0f, 36.8f);
-        FillVGrad(g, iris, iy - 18.4f, iy + 18.4f, C(255, 36, 66, 142), C(255, 110, 182, 238));
-        // 虹膜下半亮环
-        GraphicsPath low;
-        low.AddEllipse(ix - 10.5f, iy + 1.0f, 21.0f, 13.0f);
-        FillSolid(g, low, C(110, 186, 234, 255));
-        // 竖向纹理
-        for (int k = -2; k <= 2; ++k) {
-            if (k == 0) continue;
-            GraphicsPath ray; AddOpen(ray, { PointF(ix + (float)k * 1.6f, iy + 6.0f), PointF(ix + (float)k * 5.4f, iy + 16.0f) }, 0.3f);
-            Stroke(g, ray, C(80, 40, 70, 140), 1.6f);
-        }
-        // 瞳孔
-        FillEllipseC(g, ix, iy - 0.5f, 7.2f, 9.0f, C(255, 20, 34, 70));
-        FillEllipseC(g, ix, iy + 8.0f, 8.5f, 4.6f, C(150, 190, 234, 255));
-        // 虹膜描边
-        GraphicsPath ring;
-        ring.AddEllipse(ix - 15.0f, iy - 18.4f, 30.0f, 36.8f);
-        Stroke(g, ring, C(230, 26, 44, 92), 2.2f);
-        // 高光
-        FillEllipseC(g, ix - 5.4f, iy - 8.6f, 5.0f, 5.6f, kWhite);
-        FillEllipseC(g, ix + 6.6f, iy + 7.6f, 2.5f, 2.5f, C(235, 255, 255, 255));
-        FillEllipseC(g, ix - 8.6f, iy + 4.2f, 1.5f, 1.6f, C(200, 255, 255, 255));
+        GraphicsPath sl;
+        AddClosed(sl, {
+            PointF(140, 172), PointF(125, 178), PointF(114, 190), PointF(113, 203), PointF(123, 213),
+            PointF(139, 214), PointF(145, 202), PointF(149, 186)
+        }, 0.5f);
+        FillVGrad(g, sl, 172.0f, 215.0f, C(255, 82, 88, 124), C(255, 44, 47, 72));
+        Stroke(g, Open({ PointF(121, 184), PointF(117, 194), PointF(118, 204) }, 0.5f), C(52, 34, 38, 62), 2.4f);
+        Stroke(g, Open({ PointF(126, 182), PointF(121, 192), PointF(122, 200) }, 0.5f), C(95, 110, 132, 176), 2.6f);
+        Stroke(g, sl, kDressLine, 1.4f);
+        Stroke(g, Open({ PointF(117, 206), PointF(127, 212), PointF(140, 212) }, 0.5f), Hs(kGold, 230), 1.5f);
+        DrawCircle(g, 124.0f, 209.4f, 1.2f, kGoldLight, kGoldDark, 0.5f);
+        DrawCircle(g, 131.4f, 211.4f, 1.2f, kGoldLight, kGoldDark, 0.5f);
+    }
+    // ---- 左袖口荷叶边
+    {
+        GraphicsPath cf;
+        AddClosed(cf, {
+            PointF(119, 206), PointF(130, 213), PointF(144, 214), PointF(150, 207), PointF(147, 200),
+            PointF(136, 205), PointF(125, 200)
+        }, 0.5f);
+        FillVGrad(g, cf, 198.0f, 216.0f, kLaceFill, C(255, 226, 220, 228));
+        Stroke(g, cf, kLaceLine, 1.1f);
+        DrawCircle(g, 121.0f, 208.6f, 3.3f, kLaceFill, kLaceLine, 1.0f);
+        DrawCircle(g, 129.4f, 212.8f, 3.5f, kLaceFill, kLaceLine, 1.0f);
+        DrawCircle(g, 138.6f, 213.4f, 3.4f, kLaceFill, kLaceLine, 1.0f);
+        DrawCircle(g, 145.4f, 209.6f, 3.2f, kLaceFill, kLaceLine, 1.0f);
+    }
+    // ---- 杯子整体略放大（以杯身中心为基准），让它成为胸前视觉焦点
+    GraphicsState cupSt = g.Save();
+    g.TranslateTransform(154.0f, 182.0f);
+    g.ScaleTransform(1.14f, 1.14f);
+    g.TranslateTransform(-154.0f, -182.0f);
+    // ---- 杯把（在杯身左侧）
+    {
+        GraphicsPath hRing;
+        hRing.AddEllipse(121.8f, 164.4f, 16.4f, 23.8f);
+        Stroke(g, hRing, kCupLine, 6.0f);
+        Stroke(g, hRing, kCupTop, 3.4f);
+    }
+    // ---- 杯身
+    {
+        GraphicsPath cup;
+        AddClosed(cup, {
+            PointF(133.5f, 161.0f), PointF(174.5f, 161.0f), PointF(173.4f, 176.0f), PointF(170.4f, 192.0f),
+            PointF(164.0f, 202.4f), PointF(154.0f, 205.4f), PointF(144.0f, 202.4f), PointF(137.6f, 192.0f),
+            PointF(134.6f, 176.0f)
+        }, 0.42f);
+        FillVGrad(g, cup, 160.0f, 204.0f, kCupTop, kCupBot);
+        GraphicsState cs = g.Save();
+        g.SetClip(&cup);
+        GraphicsPath sh;
+        AddClosed(sh, { PointF(162, 160), PointF(178, 160), PointF(176, 207), PointF(156, 207), PointF(166, 184) }, 0.5f);
+        FillSolid(g, sh, C(28, 150, 138, 150));
+        FillEllipseC(g, 138.6f, 180.0f, 2.4f, 12.4f, C(170, 255, 255, 255));
+        // 杯底阴影
+        FillEllipseC(g, 154.0f, 204.8f, 12.0f, 2.2f, C(55, 140, 128, 140));
+        g.Restore(cs);
+        Stroke(g, cup, kCupLine, 1.4f);
+        // 杯口与咖啡
+        GraphicsPath rim;
+        rim.AddEllipse(133.5f, 155.6f, 41.0f, 10.6f);
+        FillSolid(g, rim, C(255, 252, 248, 244));
+        Stroke(g, rim, kCupLine, 1.3f);
+        GraphicsPath tea;
+        tea.AddEllipse(137.4f, 157.8f, 33.2f, 6.8f);
+        FillVGrad(g, tea, 157.0f, 165.0f, C(255, 176, 126, 82), kTea);
+        Stroke(g, tea, C(120, 120, 88, 60), 1.0f);
+        Stroke(g, Open({ PointF(142.6f, 160.4f), PointF(151.0f, 159.2f), PointF(161.0f, 160.2f) }, 0.5f), Hs(kTeaLight, 215), 1.4f);
+        Stroke(g, Open({ PointF(157.0f, 163.4f), PointF(165.0f, 162.8f), PointF(169.6f, 163.8f) }, 0.5f), Hs(kTeaLight, 150), 1.0f);
+        // 杯身小鲸鱼图案
+        Stroke(g, Open({ PointF(146.6f, 181.4f), PointF(150.0f, 184.6f), PointF(156.4f, 185.0f), PointF(160.4f, 182.4f) }, 0.5f), C(140, 104, 136, 188), 1.6f);
+        FillEllipseC(g, 148.6f, 181.8f, 1.2f, 1.2f, C(150, 104, 136, 188));
+        Stroke(g, Open({ PointF(156.2f, 181.4f), PointF(158.8f, 178.6f), PointF(161.0f, 178.2f) }, 0.5f), C(140, 104, 136, 188), 1.4f);
+        Stroke(g, Open({ PointF(151.6f, 177.8f), PointF(150.6f, 175.4f), PointF(148.8f, 174.6f) }, 0.5f), C(130, 120, 160, 208), 1.1f);
+        FillEllipseC(g, 147.4f, 173.4f, 0.7f, 0.7f, C(130, 120, 160, 208));
+    }
+    g.Restore(cupSt);
+    // ---- 左手（握着杯把一侧）
+    {
+        GraphicsState hs2 = g.Save();
+        g.TranslateTransform(127.2f, 192.4f);
+        g.RotateTransform(-16.0f);
+        GraphicsPath hd;
+        AddClosed(hd, {
+            PointF(-8.4f, -6.0f), PointF(-3.4f, -9.6f), PointF(3.6f, -9.2f), PointF(8.4f, -4.4f),
+            PointF(8.8f, 2.2f), PointF(5.0f, 8.0f), PointF(-1.6f, 9.8f), PointF(-7.2f, 6.8f), PointF(-9.0f, 0.4f)
+        }, 0.5f);
+        FillVGrad(g, hd, -10.0f, 11.0f, C(255, 253, 232, 218), C(255, 246, 212, 194));
+        Stroke(g, hd, kSkinLine, 1.3f);
+        Stroke(g, Open({ PointF(3.4f, -6.4f), PointF(5.8f, -2.6f), PointF(5.4f, 1.6f) }, 0.5f), kSkinLine, 1.1f);
+        Stroke(g, Open({ PointF(0.6f, -1.6f), PointF(3.8f, 1.0f), PointF(3.6f, 4.6f) }, 0.5f), kSkinLine, 1.0f);
+        Stroke(g, Open({ PointF(-3.0f, 1.4f), PointF(0.2f, 3.8f), PointF(0.2f, 6.4f) }, 0.5f), kSkinLine, 0.9f);
+        // 手背高光
+        FillEllipseC(g, -3.6f, -4.6f, 3.2f, 1.8f, C(110, 255, 250, 240));
+        g.Restore(hs2);
+    }
+    // ---- 右袖（从右肩向前伸，袖口朝向杯子）
+    {
+        GraphicsPath sl;
+        AddClosed(sl, {
+            PointF(194, 172), PointF(208, 174), PointF(218, 185), PointF(218, 198), PointF(210, 208),
+            PointF(195, 208), PointF(185, 199), PointF(187, 184)
+        }, 0.5f);
+        FillVGrad(g, sl, 172.0f, 209.0f, C(255, 82, 88, 124), C(255, 44, 47, 72));
+        Stroke(g, sl, kDressLine, 1.4f);
+        Stroke(g, Open({ PointF(195, 178), PointF(205, 183), PointF(211, 193) }, 0.5f), C(95, 108, 130, 170), 3.0f);
+        Stroke(g, Open({ PointF(200, 180), PointF(208, 187), PointF(212, 197) }, 0.5f), C(44, 30, 36, 60), 2.0f);
+        Stroke(g, Open({ PointF(193, 205.6), PointF(204, 206.2), PointF(213, 200.6) }, 0.5f), Hs(kGold, 230), 1.5f);
+        DrawCircle(g, 206.6f, 204.2f, 1.2f, kGoldLight, kGoldDark, 0.5f);
+        DrawCircle(g, 200.4f, 205.8f, 1.2f, kGoldLight, kGoldDark, 0.5f);
+        DrawCircle(g, 196.0f, 199.4f, 1.4f, kGoldLight, kGoldDark, 0.6f);
+    }
+    // ---- 右袖口荷叶边
+    {
+        DrawCircle(g, 190.6f, 204.2f, 3.6f, kLaceFill, kLaceLine, 1.0f);
+        DrawCircle(g, 185.4f, 207.6f, 3.8f, kLaceFill, kLaceLine, 1.0f);
+        DrawCircle(g, 179.4f, 207.2f, 3.6f, kLaceFill, kLaceLine, 1.0f);
+        DrawCircle(g, 175.2f, 203.2f, 3.2f, kLaceFill, kLaceLine, 1.0f);
+        GraphicsPath cf;
+        AddClosed(cf, { PointF(177, 201), PointF(185, 206.4f), PointF(193, 204.8f), PointF(193.4f, 199.4f), PointF(183, 199.6f) }, 0.5f);
+        FillVGrad(g, cf, 198.0f, 208.0f, kLaceFill, C(255, 226, 220, 228));
+        Stroke(g, cf, kLaceLine, 1.1f);
+    }
+    // ---- 右手（从右侧扶着杯子）
+    {
+        GraphicsState hs2 = g.Save();
+        g.TranslateTransform(181.8f, 191.2f);
+        g.RotateTransform(14.0f);
+        GraphicsPath hd;
+        AddClosed(hd, {
+            PointF(-8.2f, -3.6f), PointF(-3.8f, -8.6f), PointF(2.6f, -9.4f), PointF(7.8f, -6.0f),
+            PointF(9.0f, 0.4f), PointF(7.4f, 6.8f), PointF(2.4f, 10.0f), PointF(-3.6f, 9.0f), PointF(-7.8f, 4.6f)
+        }, 0.5f);
+        FillVGrad(g, hd, -10.0f, 11.0f, C(255, 253, 232, 218), C(255, 246, 212, 194));
+        Stroke(g, hd, kSkinLine, 1.3f);
+        Stroke(g, Open({ PointF(-4.8f, -5.2f), PointF(-5.8f, -1.0f), PointF(-4.4f, 3.0f) }, 0.5f), kSkinLine, 1.1f);
+        Stroke(g, Open({ PointF(-1.4f, -2.4f), PointF(-2.6f, 1.8f), PointF(-1.4f, 5.4f) }, 0.5f), kSkinLine, 1.0f);
+        Stroke(g, Open({ PointF(2.0f, 1.0f), PointF(0.4f, 4.6f), PointF(1.0f, 7.0f) }, 0.5f), kSkinLine, 0.9f);
+        FillEllipseC(g, 3.6f, -4.8f, 3.2f, 1.8f, C(110, 255, 250, 240));
+        g.Restore(hs2);
     }
     g.Restore(st);
 
-    // 上睫毛（粗弧线 + 外眼角小翘）
-    {
-        GraphicsPath lash; AddOpen(lash, { PointF(cx - dir * -18.0f + dir * 0.0f, cy - 3.0f),
-                                   PointF(cx - 15.0f, cy - 17.0f), PointF(cx, cy - 22.5f),
-                                   PointF(cx + 15.0f, cy - 17.0f), PointF(cx + 18.0f, cy - 3.0f) }, 0.55f);
-        Stroke(g, lash, C(255, 34, 38, 68), 4.2f);
-        // 外眼角睫毛翘起
-        const float ox = cx + dir * 17.0f;
-        GraphicsPath flick;
-        AddClosed(flick, { PointF(ox - dir * 5.0f, cy - 9.0f), PointF(ox + dir * 6.0f, cy - 13.0f),
-                           PointF(ox + dir * 1.0f, cy - 4.0f) }, 0.35f);
-        FillSolid(g, flick, C(255, 34, 38, 68));
-        // 下睫毛
-        GraphicsPath lower; AddOpen(lower, { PointF(cx - 11.0f, cy + 17.5f), PointF(cx, cy + 20.5f), PointF(cx + 11.0f, cy + 17.5f) }, 0.5f);
-        Stroke(g, lower, C(150, 100, 106, 148), 1.5f);
+    // ---- 热气（在杯子正上方，随 steam 参数波动）
+    if (p.steamOn && p.steam > 0.02f) {
+        const float t = p.t;
+        static const float sx[3] = { 147.4f, 154.4f, 161.4f };
+        for (int i = 0; i < 3; ++i) {
+            const float ph = t * 1.9f + (float)i * 1.35f;
+            const float a = (0.20f + 0.22f * (0.5f + 0.5f * std::sin(ph * 1.07f + 0.6f))) * p.steam;
+            if (a <= 0.02f) continue;
+            const float rise = 22.0f + 4.0f * std::sin(ph * 0.8f);
+            GraphicsPath stm;
+            AddOpen(stm, {
+                PointF(sx[i] + std::sin(ph) * 1.6f, 154.4f + arm * 2.2f),
+                PointF(sx[i] + std::sin(ph + 1.0f) * 2.8f, 154.4f - rise * 0.36f),
+                PointF(sx[i] + std::sin(ph + 2.1f) * 3.0f, 154.4f - rise * 0.70f),
+                PointF(sx[i] + std::sin(ph + 3.0f) * 2.0f, 154.4f - rise)
+            }, 0.6f);
+            Stroke(g, stm, C((int)(a * 255.0f), 255, 255, 255), 2.0f);
+        }
     }
 }
 
-// 头部（脸、五官、刘海、侧发、发箍、耳鳍、蝴蝶结、呆毛）
-static void DrawHead(Graphics& g, const Pose& p, float hairSway) {
-    const float t = p.t;
-    const float br = p.breath ? std::sin(t * 2.1f) : 0.0f;
+// ---------------------------------------------------------------- 9. 领口（白荷叶边 + 深蓝领结 + 蓝宝石）
+inline void DrawCollar(Graphics& g) {
+    // 脖子（先画，被领口盖住下缘）
+    {
+        GraphicsPath neck;
+        neck.AddRectangle(RectF(156.0f, 146.0f, 20.0f, 20.0f));
+        FillVGrad(g, neck, 146.0f, 166.0f, C(255, 250, 224, 208), C(255, 242, 204, 186));
+        FillEllipseC(g, 166.0f, 151.0f, 10.5f, 3.6f, C(60, 214, 156, 140));
+    }
+    // 白色荷叶领
+    {
+        const PointF fc[5] = { PointF(145, 168), PointF(155, 170.6f), PointF(166, 169.2f), PointF(177, 170.6f), PointF(187, 168) };
+        for (int i = 0; i < 5; ++i) DrawCircle(g, fc[i].X, fc[i].Y, 4.6f, kLaceFill, kLaceLine, 1.0f);
+        GraphicsPath col;
+        AddClosed(col, {
+            PointF(141, 160), PointF(150, 156), PointF(166, 161), PointF(182, 156), PointF(191, 160),
+            PointF(189, 167), PointF(176, 170), PointF(166, 167.4f), PointF(156, 170), PointF(143, 167)
+        }, 0.45f);
+        FillVGrad(g, col, 155.0f, 171.0f, kLaceFill, C(255, 228, 221, 228));
+        Stroke(g, col, kLaceLine, 1.1f);
+    }
+    // 深蓝领结飘带（整体略缩小，避免遮住下巴与杯口）
+    GraphicsState bowSt = g.Save();
+    g.TranslateTransform(166.0f, 170.0f);
+    g.ScaleTransform(0.84f, 0.84f);
+    g.TranslateTransform(-166.0f, -170.0f);
+    {
+        GraphicsPath t1, t2;
+        AddClosed(t1, { PointF(163.5f, 172), PointF(155, 190), PointF(160.4f, 191.6f), PointF(164.2f, 183), PointF(167, 174) }, 0.35f);
+        AddClosed(t2, { PointF(168.5f, 172), PointF(175.4f, 189), PointF(180.2f, 186.4f), PointF(175.8f, 180), PointF(170, 174) }, 0.35f);
+        FillVGrad(g, t1, 172.0f, 192.0f, C(255, 68, 84, 124), C(255, 36, 44, 72));
+        FillVGrad(g, t2, 172.0f, 192.0f, C(255, 68, 84, 124), C(255, 36, 44, 72));
+        Stroke(g, t1, C(220, 20, 26, 46), 1.2f);
+        Stroke(g, t2, C(220, 20, 26, 46), 1.2f);
+    }
+    // 领结两翼
+    {
+        GraphicsPath w1, w2;
+        AddClosed(w1, { PointF(163.4f, 171), PointF(152, 163), PointF(146.4f, 170), PointF(149.6f, 178.4f), PointF(162.6f, 174.4f) }, 0.45f);
+        AddClosed(w2, { PointF(168.6f, 171), PointF(180, 163), PointF(185.6f, 170), PointF(182.4f, 178.4f), PointF(169.4f, 174.4f) }, 0.45f);
+        FillVGrad(g, w1, 163.0f, 179.0f, C(255, 76, 92, 132), C(255, 40, 48, 78));
+        FillVGrad(g, w2, 163.0f, 179.0f, C(255, 76, 92, 132), C(255, 40, 48, 78));
+        Stroke(g, w1, C(225, 20, 26, 46), 1.3f);
+        Stroke(g, w2, C(225, 20, 26, 46), 1.3f);
+        Stroke(g, Open({ PointF(158.6f, 167.4f), PointF(155.4f, 170.6f), PointF(157.0f, 174.0f) }, 0.5f), C(120, 20, 26, 46), 1.1f);
+        Stroke(g, Open({ PointF(173.4f, 167.4f), PointF(176.6f, 170.6f), PointF(175.0f, 174.0f) }, 0.5f), C(120, 20, 26, 46), 1.1f);
+    }
+    // 中心结 + 菱形蓝宝石
+    {
+        DrawEllipse(g, 166.0f, 171.2f, 4.4f, 4.2f, 0.0f, C(255, 62, 76, 114), C(235, 18, 24, 42), 1.2f);
+        GraphicsPath gem;
+        gem.AddPolygon((const PointF[]){
+            PointF(166, 165.4f), PointF(170.3f, 171.2f), PointF(166, 177.0f), PointF(161.7f, 171.2f)
+        }, 4);
+        FillVGrad(g, gem, 165.0f, 177.0f, C(255, 176, 216, 248), C(255, 82, 140, 206));
+        Stroke(g, gem, C(235, 32, 66, 116), 1.1f);
+        FillEllipseC(g, 164.6f, 169.6f, 1.3f, 1.3f, C(240, 255, 255, 255));
+        Stroke(g, gem, C(140, 255, 255, 255), 0.8f);
+    }
+    g.Restore(bowSt);
+}
 
-    // ---- 鲸鳍耳（在脸和侧发后面；会随 fin 扇动）
-    for (int side = 0; side < 2; ++side) {
-        const float dir = side == 0 ? -1.0f : 1.0f;
+// ---------------------------------------------------------------- 10. 眼睛（四种状态：睁眼 / 眨眼 / 开心眯眼 / 睡眼）
+inline void DrawEye(Graphics& g, float cx, float cy, float dir, const Pose& p) {
+    const float rx = 14.9f, ry = 16.4f;
+    // 眉毛（淡淡的细弧，被刘海半遮）
+    Stroke(g, Open({ PointF(cx - dir * 8.0f, cy - 24.4f), PointF(cx - dir * 1.0f, cy - 26.6f), PointF(cx + dir * 8.6f, cy - 24.8f) }, 0.5f), Hs(kHairLine, 105), 1.3f);
+
+    // 闭眼 / 开心 / 睡眼：先用肤色盖住眼球区域，再画睫毛弧线
+    const bool closed = (p.sleep > 0.5f) || (p.blink > 0.5f);
+    if (p.sleep > 0.5f || p.happy > 0.5f || closed) {
+        FillEllipseC(g, cx, cy + 0.4f, rx + 1.2f, ry + 0.6f, C(255, 252, 226, 210));
+        if (p.sleep > 0.5f) {
+            // 睡着：平缓下垂的弧线 + 外侧睫毛
+            Stroke(g, Open({ PointF(cx - dir * 11.4f, cy + 0.2f), PointF(cx - dir * 4.4f, cy + 4.8f), PointF(cx + dir * 4.6f, cy + 4.8f), PointF(cx + dir * 11.8f, cy + 0.8f) }, 0.55f), kLash, 2.8f);
+            Stroke(g, Open({ PointF(cx + dir * 8.4f, cy + 3.6f), PointF(cx + dir * 10.4f, cy + 6.6f) }, 0.5f), kLash, 1.7f);
+            Stroke(g, Open({ PointF(cx + dir * 3.2f, cy + 4.6f), PointF(cx + dir * 4.2f, cy + 7.6f) }, 0.5f), kLash, 1.4f);
+            Stroke(g, Open({ PointF(cx - dir * 10.0f, cy - 4.0f), PointF(cx, cy - 6.0f), PointF(cx + dir * 10.0f, cy - 4.0f) }, 0.5f), C(150, 214, 166, 152), 1.3f);
+        } else if (p.happy > 0.5f) {
+            // 开心：弯弯的月牙笑眼
+            Stroke(g, Open({ PointF(cx - dir * 12.0f, cy + 5.0f), PointF(cx - dir * 5.4f, cy - 4.4f), PointF(cx + dir * 5.4f, cy - 4.4f), PointF(cx + dir * 12.4f, cy + 5.4f) }, 0.55f), kLash, 3.1f);
+            Stroke(g, Open({ PointF(cx - dir * 12.4f, cy + 5.4f), PointF(cx - dir * 14.4f, cy + 7.6f) }, 0.5f), kLash, 1.8f);
+            Stroke(g, Open({ PointF(cx + dir * 12.6f, cy + 5.6f), PointF(cx + dir * 14.8f, cy + 7.4f) }, 0.5f), kLash, 1.8f);
+            Stroke(g, Open({ PointF(cx - dir * 9.0f, cy - 1.0f), PointF(cx, cy - 7.8f), PointF(cx + dir * 9.0f, cy - 1.0f) }, 0.5f), C(140, 214, 166, 152), 1.2f);
+        } else {
+            // 眨眼：闭合弧线 + 外眼角睫毛
+            Stroke(g, Open({ PointF(cx - dir * 12.8f, cy + 1.0f), PointF(cx - dir * 4.6f, cy + 5.4f), PointF(cx + dir * 4.8f, cy + 5.4f), PointF(cx + dir * 12.8f, cy + 1.4f) }, 0.55f), kLash, 2.9f);
+            Stroke(g, Open({ PointF(cx + dir * 12.8f, cy + 1.4f), PointF(cx + dir * 15.2f, cy - 1.0f) }, 0.5f), kLash, 2.0f);
+            Stroke(g, Open({ PointF(cx + dir * 8.8f, cy + 4.4f), PointF(cx + dir * 10.8f, cy + 7.2f) }, 0.5f), kLash, 1.7f);
+            Stroke(g, Open({ PointF(cx - dir * 11.0f, cy - 2.6f), PointF(cx, cy - 4.8f), PointF(cx + dir * 11.0f, cy - 2.6f) }, 0.5f), C(150, 214, 166, 152), 1.2f);
+        }
+        return;
+    }
+
+    // ---------------- 睁眼
+    // 眼白
+    {
+        GraphicsPath white;
+        white.AddEllipse(cx - rx, cy - ry, rx * 2.0f, ry * 2.0f);
+        FillVGrad(g, white, cy - ry, cy + ry, C(255, 253, 251, 249), C(255, 236, 236, 240));
+        // 上眼睑投影
+        GraphicsState cs = g.Save();
+        g.SetClip(&white);
+        FillEllipseC(g, cx, cy - ry + 1.0f, rx + 2.0f, 5.4f, C(86, 96, 100, 128));
+        g.Restore(cs);
+    }
+    // 虹膜
+    {
+        GraphicsPath clip;
+        clip.AddEllipse(cx - rx, cy - ry, rx * 2.0f, ry * 2.0f);
+        GraphicsState cs = g.Save();
+        g.SetClip(&clip);
+        const float gx = cx + Sat(p.lookX, -1.0f, 1.0f) * 3.0f;
+        const float gy = cy + 1.0f + Sat(p.lookY, -1.0f, 1.0f) * 2.0f;
+        {
+            GraphicsPath iris;
+            iris.AddEllipse(gx - 11.4f, gy - 12.8f, 22.8f, 25.6f);
+            FillVGrad(g, iris, gy - 12.8f, gy + 12.8f, C(255, 40, 52, 96), C(255, 150, 196, 232));
+            FillEllipseC(g, gx, gy + 2.0f, 9.8f, 7.4f, C(80, 72, 112, 165));
+            // 下半透明亮带
+            FillEllipseC(g, gx, gy + 6.8f, 7.6f, 4.4f, C(140, 176, 222, 244));
+            // 瞳孔
+            FillEllipseC(g, gx, gy - 0.8f, 4.8f, 5.8f, C(255, 26, 30, 52));
+            // 瞳孔外圈柔光
+            GraphicsPath ring;
+            ring.AddEllipse(gx - 6.4f, gy - 7.4f, 12.8f, 14.8f);
+            Stroke(g, ring, C(95, 100, 144, 204), 1.4f);
+            // 虹膜外圈
+            Stroke(g, iris, kIrisRim, 1.8f);
+            // 顶部暗影
+            GraphicsState s2 = g.Save();
+            GraphicsPath top;
+            top.AddEllipse(gx - 12.0f, gy - 18.4f, 24.0f, 16.0f);
+            FillSolid(g, top, C(52, 28, 36, 64));
+            g.Restore(s2);
+        }
+        // 高光（左上方大圆点 + 右下方小圆点）
+        FillEllipseC(g, gx - 5.8f, gy - 6.8f, 4.7f, 4.9f, C(250, 255, 255, 255));
+        FillEllipseC(g, gx + 5.4f, gy + 6.8f, 2.5f, 2.5f, C(235, 255, 255, 255));
+        FillEllipseC(g, gx + 7.0f, gy - 5.0f, 1.3f, 1.3f, C(210, 255, 255, 255));
+        g.Restore(cs);
+    }
+    // 上睫毛（粗眼线 + 眼尾上挑）
+    {
+        GraphicsPath lash;
+        AddClosed(lash, {
+            PointF(cx - dir * (rx - 0.4f), cy + 0.2f),
+            PointF(cx - dir * (rx - 1.0f), cy - ry * 0.58f),
+            PointF(cx - dir * 6.0f, cy - ry - 2.2f),
+            PointF(cx + dir * 3.0f, cy - ry - 2.6f),
+            PointF(cx + dir * (rx - 2.4f), cy - ry * 0.64f),
+            PointF(cx + dir * (rx + 3.4f), cy - ry * 0.22f),
+            PointF(cx + dir * (rx + 0.2f), cy + 1.4f),
+            PointF(cx + dir * (rx - 3.0f), cy - ry * 0.36f),
+            PointF(cx + dir * 2.0f, cy - ry + 2.8f),
+            PointF(cx - dir * 6.0f, cy - ry + 3.0f),
+            PointF(cx - dir * (rx - 2.8f), cy - ry * 0.34f),
+            PointF(cx - dir * (rx - 2.4f), cy + 0.6f)
+        }, 0.45f);
+        FillSolid(g, lash, kLash);
+        // 眼尾小睫毛
+        GraphicsPath fl;
+        AddClosed(fl, {
+            PointF(cx + dir * (rx + 0.6f), cy - ry * 0.30f), PointF(cx + dir * (rx + 4.6f), cy - ry * 0.62f),
+            PointF(cx + dir * (rx + 2.0f), cy - ry * 0.04f)
+        }, 0.4f);
+        FillSolid(g, fl, kLash);
+        // 下眼线
+        Stroke(g, Open({ PointF(cx - dir * 9.6f, cy + ry * 0.78f), PointF(cx, cy + ry - 0.6f), PointF(cx + dir * 9.8f, cy + ry * 0.74f) }, 0.5f), C(150, 70, 62, 84), 1.2f);
+        // 双眼皮褶皱
+        Stroke(g, Open({ PointF(cx - dir * 10.4f, cy - ry - 3.2f), PointF(cx, cy - ry - 5.0f), PointF(cx + dir * 10.8f, cy - ry - 3.0f) }, 0.5f), C(185, 206, 160, 150), 1.3f);
+    }
+}
+
+// ---------------------------------------------------------------- 11. 头部（脸、腮红、眼、嘴、刘海、侧发、发箍、蝴蝶结、呆毛）
+inline void DrawHead(Graphics& g, const Pose& p, float hairSway) {
+    // ---- 脸
+    {
+        GraphicsPath face;
+        AddClosed(face, {
+            PointF(166, 67), PointF(196, 71), PointF(216, 87), PointF(224, 111), PointF(219, 134),
+            PointF(203, 150), PointF(183, 159), PointF(166, 162), PointF(149, 159), PointF(129, 150),
+            PointF(113, 134), PointF(108, 111), PointF(116, 87), PointF(136, 71)
+        }, 0.5f);
+        FillVGrad(g, face, 70.0f, 160.0f, kSkinTop, kSkinBot);
+        GraphicsState cs = g.Save();
+        g.SetClip(&face);
+        FillEllipseC(g, 116.0f, 132.0f, 8.0f, 20.0f, C(70, 250, 190, 170));
+        FillEllipseC(g, 216.0f, 132.0f, 8.0f, 20.0f, C(70, 250, 190, 170));
+        // 刘海投在额头上的浅影
+        FillEllipseC(g, 166.0f, 106.0f, 58.0f, 17.0f, C(52, 198, 160, 156));
+        g.Restore(cs);
+        Stroke(g, face, kSkinLine, 1.3f);
+    }
+    // ---- 腮红（软圆 + 斜线）
+    for (int s = 0; s < 2; ++s) {
+        const float bx = s == 0 ? 124.5f : 207.5f;
+        const float by = 147.5f;
+        FillEllipseC(g, bx, by, 10.0f, 5.8f, kBlush);
+        FillEllipseC(g, bx, by, 7.4f, 4.2f, C(60, 250, 172, 162));
+        for (int i = -1; i <= 1; ++i)
+            StrokeStraight(g, bx + i * 4.6f - 1.6f, by + 3.0f, bx + i * 4.6f + 1.8f, by - 3.0f, kBlushLine, 1.1f);
+    }
+    // ---- 眼睛
+    DrawEye(g, 138.5f, 129.0f, -1.0f, p);
+    DrawEye(g, 193.5f, 129.0f, 1.0f, p);
+
+    // ---- 嘴
+    if (p.sleep > 0.5f) {
+        DrawEllipse(g, 166.0f, 143.4f, 3.1f, 3.6f, 0.0f, C(255, 206, 100, 96), C(255, 128, 60, 64), 1.2f);
+        FillEllipseC(g, 166.0f, 145.0f, 2.0f, 1.4f, C(255, 242, 156, 144));
+    } else {
+        const float open = Sat(p.mouth, 0.0f, 1.0f) + (p.happy > 0.5f ? 0.55f : 0.0f);
+        const float mw = 7.0f + open * 2.4f;
+        const float mh = 5.6f + open * 4.2f;
+        const float my = 139.2f;
+        GraphicsPath mo;
+        AddClosed(mo, {
+            PointF(166 - mw, my), PointF(166 - mw * 0.5f, my - 1.0f), PointF(166, my - 1.3f),
+            PointF(166 + mw * 0.5f, my - 1.0f), PointF(166 + mw, my), PointF(166 + mw * 0.78f, my + mh * 0.62f),
+            PointF(166 + mw * 0.36f, my + mh), PointF(166, my + mh * 1.06f), PointF(166 - mw * 0.36f, my + mh),
+            PointF(166 - mw * 0.78f, my + mh * 0.62f)
+        }, 0.48f);
+        FillVGrad(g, mo, my - 1.0f, my + mh + 1.0f, C(255, 190, 88, 88), C(255, 236, 132, 122));
+        GraphicsPath tg;
+        AddClosed(tg, {
+            PointF(166 - mw * 0.56f, my + mh * 0.76f), PointF(166, my + mh * 0.60f), PointF(166 + mw * 0.56f, my + mh * 0.76f),
+            PointF(166 + mw * 0.34f, my + mh * 0.98f), PointF(166, my + mh * 1.04f), PointF(166 - mw * 0.34f, my + mh * 0.98f)
+        }, 0.5f);
+        FillSolid(g, tg, C(255, 246, 158, 148));
+        Stroke(g, mo, C(230, 130, 58, 64), 1.25f);
+        Stroke(g, Open({ PointF(166 - mw, my), PointF(166, my - 1.3f), PointF(166 + mw, my) }, 0.5f), C(220, 120, 56, 62), 1.4f);
+    }
+    // ---- 小鼻子
+    FillEllipseC(g, 166.0f, 137.6f, 1.1f, 0.8f, C(120, 220, 150, 132));
+
+    // ---- 女仆发箍（白色扇贝花边 + 奶油色发带，在头发后面，只露出上半圈）
+    {
+        const float ecx = 166.0f, ecy = 88.0f;
+        // 扇贝花边（外侧一圈连续小圆）
+        const int n = 13;
+        for (int i = 0; i < n; ++i) {
+            const float deg = 184.0f + (float)i * (172.0f / (float)(n - 1));
+            const float rad = deg * kPi / 180.0f;
+            const float px = ecx - 75.0f * std::cos(rad);
+            const float py = ecy + 64.0f * std::sin(rad);
+            DrawCircle(g, px, py, 9.6f, kLaceFill, kLaceLine, 1.15f);
+            FillEllipseC(g, px + 1.8f, py + 3.2f, 5.4f, 4.4f, C(42, 212, 206, 212));
+        }
+        // 发带主体
+        GraphicsPath band;
+        {
+            std::vector<PointF> bp;
+            for (int i = 0; i <= 26; ++i) {
+                const float deg = 184.0f + (float)i * (172.0f / 26.0f);
+                const float rad = deg * kPi / 180.0f;
+                bp.push_back(PointF(ecx - 71.0f * std::cos(rad), ecy + 60.0f * std::sin(rad)));
+            }
+            band.AddLines(bp.data(), (INT)bp.size());
+        }
+        Stroke(g, band, C(255, 247, 243, 238), 17.5f);
+        Stroke(g, band, C(185, 198, 190, 200), 1.3f);
+        // 发带上的浅阴影（下缘）
+        {
+            GraphicsPath bandSh;
+            std::vector<PointF> bp;
+            for (int i = 0; i <= 26; ++i) {
+                const float deg = 190.0f + (float)i * (160.0f / 26.0f);
+                const float rad = deg * kPi / 180.0f;
+                bp.push_back(PointF(ecx - 63.5f * std::cos(rad), ecy + 52.5f * std::sin(rad)));
+            }
+            bandSh.AddLines(bp.data(), (INT)bp.size());
+            Stroke(g, bandSh, C(120, 198, 188, 196), 2.2f);
+        }
+        // 发带小珠点
+        for (int i = 0; i < 9; ++i) {
+            const float deg = 196.0f + (float)i * (148.0f / 8.0f);
+            const float rad = deg * kPi / 180.0f;
+            FillEllipseC(g, ecx - 70.0f * std::cos(rad), ecy + 59.0f * std::sin(rad), 1.5f, 1.5f, C(170, 176, 172, 196));
+        }
+    }
+
+    // ---- 前发（头顶 + 刘海一片连成整体：发顶深蓝，往下渐亮，发梢是几个尖尖的刘海束）
+    {
+        GraphicsPath bg;
+        AddClosed(bg, {
+            PointF(99, 98), PointF(96, 78), PointF(108, 54), PointF(134, 38), PointF(166, 34),
+            PointF(196, 36), PointF(222, 51), PointF(236, 78), PointF(234, 98),
+            PointF(226, 118), PointF(216, 98), PointF(205, 122), PointF(192, 95),
+            PointF(179, 128), PointF(158, 94), PointF(147, 121), PointF(134, 96),
+            PointF(122, 116), PointF(110, 100)
+        }, 0.42f);
+        FillVGrad(g, bg, 35.0f, 133.0f, C(255, 64, 78, 138), C(255, 96, 116, 174));
+        GraphicsState cs = g.Save();
+        g.SetClip(&bg);
+        // 发顶高光：一条柔和的弧形亮带 + 细碎亮点
+        // 右上方大块暗面（增加发顶体积）
+        FillEllipseC(g, 212.0f, 62.0f, 34.0f, 22.0f, C(46, 40, 52, 104));
+        // 左上方一块柔光
+        FillEllipseC(g, 133.0f, 64.0f, 28.0f, 13.0f, C(44, 96, 170, 214));
+        Stroke(g, Open({ PointF(112, 74), PointF(122, 64), PointF(138, 58.6f) }, 0.5f), C(84, 120, 190, 218), 3.2f);
+        Stroke(g, Open({ PointF(118, 68), PointF(130, 60.6f), PointF(146, 56.6f) }, 0.5f), C(130, 190, 216, 240), 2.0f);
+        Stroke(g, Open({ PointF(112, 78), PointF(116, 86) }, 0.5f), C(70, 110, 186, 210), 2.6f);
+        Stroke(g, Open({ PointF(120, 72), PointF(124, 80) }, 0.5f), C(70, 110, 186, 206), 2.4f);
+        Stroke(g, Open({ PointF(176, 54), PointF(186, 56), PointF(194, 60) }, 0.5f), C(90, 150, 204, 216), 2.4f);
+        FillEllipseC(g, 168.0f, 52.0f, 2.2f, 1.6f, C(90, 150, 204, 214));
+        // 刘海高光：柔和亮带
+        FillEllipseC(g, 152.0f, 86.0f, 30.0f, 8.0f, C(36, 80, 150, 200));
+        Stroke(g, Open({ PointF(126, 89), PointF(140, 85), PointF(158, 84), PointF(176, 85.4f), PointF(192, 90) }, 0.5f), C(110, 150, 200, 224), 2.0f);
+        FillEllipseC(g, 144.0f, 83.0f, 6.0f, 2.2f, C(110, 180, 212, 236));
+        FillEllipseC(g, 170.0f, 81.6f, 3.2f, 1.8f, C(100, 176, 210, 226));
+        // 刘海分束的暗槽（发束交界处的柔和阴影）
+        FillEllipseC(g, 180.0f, 116.0f, 3.4f, 11.0f, C(40, 44, 56, 78));
+        FillEllipseC(g, 147.0f, 110.0f, 3.2f, 9.0f, C(34, 44, 56, 78));
+        FillEllipseC(g, 205.0f, 112.0f, 3.0f, 8.0f, C(34, 44, 56, 74));
+        FillEllipseC(g, 123.0f, 108.0f, 2.8f, 8.0f, C(34, 44, 56, 70));
+        g.Restore(cs);
+        Stroke(g, bg, Hs(kHairLine, 170), 1.35f);
+        // 发顶发丝
+        Stroke(g, Open({ PointF(166, 37), PointF(150, 50), PointF(136, 70), PointF(126, 90) }, 0.5f), Hs(kHairLine, 150), 1.2f);
+        Stroke(g, Open({ PointF(166, 37), PointF(182, 50), PointF(198, 66), PointF(212, 86) }, 0.5f), Hs(kHairLine, 150), 1.2f);
+        Stroke(g, Open({ PointF(160, 38), PointF(138, 47), PointF(118, 65), PointF(108, 86) }, 0.5f), Hs(kHairLine, 130), 1.2f);
+        Stroke(g, Open({ PointF(172, 38), PointF(196, 44), PointF(214, 61), PointF(224, 82) }, 0.5f), Hs(kHairLine, 130), 1.2f);
+        // 刘海发丝：从发旋处向下发散，顺着发束的走向弯曲
+        Stroke(g, Open({ PointF(160, 56), PointF(166, 78), PointF(173, 100), PointF(179, 125) }, 0.5f), Hs(kHairLine, 150), 1.2f);
+        Stroke(g, Open({ PointF(152, 58), PointF(152, 78), PointF(149, 98), PointF(147, 116) }, 0.5f), Hs(kHairLine, 150), 1.2f);
+        Stroke(g, Open({ PointF(172, 56), PointF(186, 76), PointF(198, 98), PointF(204, 119) }, 0.5f), Hs(kHairLine, 150), 1.2f);
+        Stroke(g, Open({ PointF(146, 60), PointF(138, 78), PointF(128, 94), PointF(123, 112) }, 0.5f), Hs(kHairLine, 140), 1.2f);
+        Stroke(g, Open({ PointF(180, 56), PointF(202, 70), PointF(216, 88), PointF(225, 112) }, 0.5f), Hs(kHairLine, 140), 1.2f);
+        Stroke(g, Open({ PointF(140, 62), PointF(126, 76), PointF(114, 88), PointF(110, 98) }, 0.5f), Hs(kHairLine, 120), 1.1f);
+    }
+
+    // ---- 两侧长侧发（在脸与肩前面，贴着脸颊外侧垂下，发尾渐变成青色并带波浪卷）
+    auto sideLock = [&](bool right) {
+        const float s = right ? 1.0f : -1.0f;
+        auto Q = [&](float x, float y) { return PointF(166.0f + s * x, y); };
         GraphicsState st = g.Save();
-        const float bx = 170.0f + dir * 58.0f, by = 150.0f;
-        g.TranslateTransform(bx, by);
-        g.RotateTransform(dir * p.fin * 5.0f + dir * (0.8f * std::sin(t * 1.35f) * p.amp));
-        g.TranslateTransform(-bx, -by);
-        auto mx = [dir](float x) { return 170.0f + dir * (170.0f - x); };
-        GraphicsPath ear;
-        AddClosed(ear, {
-            PointF(mx(119.0f), 140.0f), PointF(mx(98.0f), 133.0f), PointF(mx(72.0f), 136.0f),
-            PointF(mx(50.0f), 148.0f), PointF(mx(55.0f), 162.0f), PointF(mx(82.0f), 166.0f),
-            PointF(mx(111.0f), 160.0f),
-        }, 0.55f);
-        FillDGrad(g, ear, mx(120.0f), 134.0f, mx(50.0f), 166.0f, kFinTop, kFinBot);
-        Stroke(g, ear, C(200, 30, 44, 86), 2.0f);
-        // 鳍面高光条 + 浅色腹面 + 鳍根折痕
-        GraphicsPath earHl; AddOpen(earHl, { PointF(mx(104.0f), 142.0f), PointF(mx(80.0f), 140.0f), PointF(mx(60.0f), 148.0f) }, 0.5f);
-        Stroke(g, earHl, C(120, 120, 156, 212), 2.4f);
-        GraphicsPath und; AddOpen(und, { PointF(mx(57.0f), 159.0f), PointF(mx(82.0f), 162.0f), PointF(mx(109.0f), 156.0f) }, 0.5f);
-        Stroke(g, und, kFinBelly, 2.6f);
-        GraphicsPath fold; AddOpen(fold, { PointF(mx(112.0f), 144.0f), PointF(mx(100.0f), 150.0f), PointF(mx(108.0f), 156.0f) }, 0.5f);
-        Stroke(g, fold, C(140, 190, 210, 240), 1.8f);
+        g.TranslateTransform(166.0f, 92.0f);
+        g.RotateTransform(hairSway * (right ? 3.2f : 2.6f));
+        g.TranslateTransform(-166.0f, -92.0f);
+        GraphicsPath lk;
+        if (right) {
+            AddClosed(lk, {
+                Q(44, 86), Q(68, 98), Q(82, 120), Q(88, 144), Q(94, 166), Q(86, 180), Q(98, 190),
+                Q(87, 200), Q(102, 206), Q(92, 221), Q(72, 213), Q(62, 196), Q(57, 178), Q(51, 156),
+                Q(46, 130), Q(44, 104)
+            }, 0.45f);
+        } else {
+            AddClosed(lk, {
+                Q(46, 86), Q(66, 98), Q(80, 120), Q(86, 144), Q(91, 166), Q(84, 180), Q(95, 190),
+                Q(84, 199), Q(98, 210), Q(78, 206), Q(68, 192), Q(62, 176), Q(53, 158), Q(48, 132),
+                Q(46, 104)
+            }, 0.45f);
+        }
+        FillVGrad(g, lk, 84.0f, 214.0f, kHairTop, kHairLow);
+        GraphicsState cs = g.Save();
+        g.SetClip(&lk);
+        OverlayBand(g, 166.0f, 224.0f, C(0, kHairLow.GetR(), kHairLow.GetG(), kHairLow.GetB()), C(205, kHairTip.GetR(), kHairTip.GetG(), kHairTip.GetB()));
+        FillEllipseC(g, 166.0f + s * 80.0f, 198.0f, 10.0f, 16.0f, C(70, 196, 232, 248));
+        g.Restore(cs);
+        Stroke(g, lk, Hs(kHairLine, 205), 1.4f);
+        // 亮发丝 + 发丝线
+        Stroke(g, Open({ Q(52, 98), Q(66, 128), Q(72, 156), Q(71, 184) }, 0.5f), Hs(kHairShine, 115), 2.6f);
+        Stroke(g, Open({ Q(62, 148), Q(70, 174), Q(71, 198) }, 0.5f), Hs(kHairShine, 90), 2.0f);
+        Stroke(g, Open({ Q(58, 96), Q(74, 124), Q(80, 156), Q(79, 188), Q(88, 204) }, 0.5f), Hs(kHairLine, 150), 1.2f);
+        Stroke(g, Open({ Q(50, 110), Q(58, 138), Q(62, 168), Q(68, 196) }, 0.5f), Hs(kHairLine, 130), 1.1f);
+        g.Restore(st);
+    };
+    sideLock(false);
+    sideLock(true);
+
+    // ---- 右侧蓝色蝴蝶结 + 飘带（戴在发箍右侧）
+    {
+        GraphicsState st = g.Save();
+        g.TranslateTransform(247.0f, 94.0f);
+        g.RotateTransform(-10.0f + hairSway * 2.6f);
+        g.TranslateTransform(-247.0f, -94.0f);
+        GraphicsPath t1, t2;
+        AddClosed(t1, { PointF(246, 99), PointF(252, 120), PointF(258.6f, 124), PointF(257.0f, 112), PointF(266.0f, 115), PointF(252, 94) }, 0.35f);
+        AddClosed(t2, { PointF(249.6f, 97), PointF(262, 110), PointF(268.6f, 111.6f), PointF(264.6f, 101.6f), PointF(272.6f, 103.6f), PointF(255, 92) }, 0.35f);
+        FillVGrad(g, t1, 94.0f, 125.0f, C(255, 128, 172, 216), C(255, 84, 130, 182));
+        FillVGrad(g, t2, 92.0f, 112.0f, C(255, 118, 164, 212), C(255, 80, 126, 180));
+        Stroke(g, t1, kBowLine, 1.3f);
+        Stroke(g, t2, kBowLine, 1.3f);
+        GraphicsPath l1, l2;
+        AddClosed(l1, { PointF(244.4f, 93), PointF(232, 80.4f), PointF(224.4f, 88), PointF(226.6f, 102), PointF(243, 97.4f) }, 0.45f);
+        AddClosed(l2, { PointF(250.0f, 93), PointF(262, 78.4f), PointF(272, 83.4f), PointF(272.6f, 97.4f), PointF(251.4f, 97.4f) }, 0.45f);
+        FillVGrad(g, l1, 80.0f, 103.0f, kBowTop, kBowBot);
+        FillVGrad(g, l2, 78.0f, 100.0f, kBowTop, kBowBot);
+        Stroke(g, l1, kBowLine, 1.4f);
+        Stroke(g, l2, kBowLine, 1.4f);
+        Stroke(g, Open({ PointF(241.6f, 92.4f), PointF(231.4f, 85.4f) }, 0.5f), kBowLine, 1.1f);
+        Stroke(g, Open({ PointF(252.4f, 92.0f), PointF(263.0f, 84.0f) }, 0.5f), kBowLine, 1.1f);
+        FillEllipseC(g, 231.4f, 88.6f, 3.0f, 2.2f, C(90, 214, 232, 248));
+        FillEllipseC(g, 264.0f, 85.8f, 3.4f, 2.4f, C(90, 214, 232, 248));
+        DrawEllipse(g, 247.0f, 94.4f, 5.4f, 5.0f, 4.0f, C(255, 158, 198, 232), kBowLine, 1.4f);
+        FillEllipseC(g, 245.4f, 92.6f, 1.8f, 1.4f, C(200, 255, 255, 255));
         g.Restore(st);
     }
 
-    // ---- 脸
-    GraphicsPath face;
-    AddClosed(face, {
-        PointF(170.0f, 74.0f), PointF(206.0f, 82.0f), PointF(227.0f, 106.0f),
-        PointF(228.0f, 136.0f), PointF(210.0f, 162.0f), PointF(187.0f, 176.0f),
-        PointF(170.0f, 179.0f), PointF(153.0f, 176.0f), PointF(130.0f, 162.0f),
-        PointF(112.0f, 136.0f), PointF(113.0f, 106.0f), PointF(134.0f, 82.0f),
-    }, 0.5f);
-    FillVGrad(g, face, 74.0f, 180.0f, kSkinTop, kSkinBot);
-    Stroke(g, face, kSkinLine, 1.6f);
-
-    // 腮红（在眼睛下面、脸的两侧）
-    for (int side = 0; side < 2; ++side) {
-        const float bx = side == 0 ? 122.0f : 218.0f;
-        FillEllipseC(g, bx, 154.0f, 12.5f, 6.2f, C(105, 255, 150, 156));
-        FillEllipseC(g, bx, 154.0f, 7.5f, 3.6f, C(90, 255, 120, 132));
-        for (int k = -1; k <= 1; ++k) {
-            Stroke(g, Open({ PointF(bx + (float)k * 4.2f - 1.4f, 151.0f), PointF(bx + (float)k * 4.2f + 1.4f, 157.0f) }, 0.2f),
-                   C(140, 244, 128, 140), 1.4f);
-        }
-    }
-
-    // ---- 鼻子
-    Stroke(g, Open({ PointF(168.6f, 147.0f), PointF(170.0f, 148.4f), PointF(171.4f, 147.0f) }, 0.4f),
-           C(200, 222, 156, 140), 1.8f);
-
-    // ---- 嘴巴（随呼吸/张嘴/开心变化）
+    // ---- 呆毛（细长弯钩，随风轻摆）
     {
-        const float open = Sat(0.78f + 0.20f * br * p.amp + 0.5f * p.mouth + 0.22f * p.happy, 0.35f, 1.6f);
-        if (p.sleep > 0.5f) {
-            FillEllipseC(g, 170.0f, 165.0f, 4.0f, 3.4f, C(255, 140, 70, 90));
-        } else {
-            const float w = 1.0f + 0.16f * p.happy;
-            GraphicsState st = g.Save();
-            g.TranslateTransform(170.0f, 159.0f);
-            g.ScaleTransform(w, open);
-            g.TranslateTransform(-170.0f, -159.0f);
-            GraphicsPath m;
-            AddClosed(m, {
-                PointF(155.0f, 157.0f), PointF(170.0f, 157.6f), PointF(185.0f, 157.0f),
-                PointF(180.0f, 168.0f), PointF(170.0f, 173.5f), PointF(160.0f, 168.0f),
-            }, 0.45f);
-            FillSolid(g, m, C(255, 158, 66, 86));
-            // 口腔深色 + 舌头
-            GraphicsPath inner;
-            AddClosed(inner, {
-                PointF(161.0f, 159.0f), PointF(179.0f, 159.0f), PointF(174.0f, 166.0f), PointF(166.0f, 166.0f),
-            }, 0.5f);
-            FillSolid(g, inner, C(190, 110, 38, 58));
-            GraphicsPath tongue;
-            tongue.AddEllipse(162.2f, 164.6f, 15.6f, 8.0f);
-            FillSolid(g, tongue, C(255, 242, 144, 158));
-            Stroke(g, m, C(220, 122, 48, 68), 1.8f);
-            g.Restore(st);
-        }
-    }
-
-    // ---- 眼睛（先画，再让刘海压住一点点上缘）
-    DrawEye(g, 141.0f, 134.0f, -1.0f, p);
-    DrawEye(g, 199.0f, 134.0f, 1.0f, p);
-
-    // ---- 眉毛
-    {
-        const float browDy = p.sleep > 0.5f ? 2.5f : 0.0f;
-        Stroke(g, Open({ PointF(126.0f, 107.0f + browDy), PointF(139.0f, 102.0f + browDy), PointF(153.0f, 104.0f + browDy) }, 0.5f),
-               C(190, 68, 86, 138), 2.6f);
-        Stroke(g, Open({ PointF(187.0f, 104.0f + browDy), PointF(201.0f, 102.0f + browDy), PointF(214.0f, 107.0f + browDy) }, 0.5f),
-               C(190, 68, 86, 138), 2.6f);
-    }
-
-    // ---- 刘海（头顶发盖 + 尖尖的碎发）
-    {
-        GraphicsPath bang;
-        AddClosed(bang, {
-            PointF(110.0f, 134.0f), PointF(108.0f, 106.0f), PointF(120.0f, 80.0f),
-            PointF(142.0f, 62.0f), PointF(170.0f, 54.0f), PointF(198.0f, 62.0f),
-            PointF(220.0f, 80.0f), PointF(232.0f, 106.0f), PointF(230.0f, 134.0f),
-            // 下缘：从左到右一排尖尖的碎发
-            PointF(220.0f, 116.0f), PointF(212.0f, 128.0f), PointF(204.0f, 112.0f),
-            PointF(194.0f, 126.0f), PointF(184.0f, 112.0f), PointF(172.0f, 128.0f),
-            PointF(162.0f, 112.0f), PointF(150.0f, 127.0f), PointF(140.0f, 112.0f),
-            PointF(130.0f, 128.0f), PointF(120.0f, 114.0f),
-        }, 0.38f);
-        FillVGrad(g, bang, 54.0f, 132.0f, C(255, 60, 82, 142), C(255, 84, 118, 184));
-        Stroke(g, bang, kHairLine, 1.8f);
-        // 发丝高光（两道弧形亮带）
-        GraphicsPath sh1; AddOpen(sh1, { PointF(124.0f, 100.0f), PointF(140.0f, 82.0f), PointF(164.0f, 74.0f) }, 0.55f);
-        Stroke(g, sh1, kHairShine, 5.0f);
-        GraphicsPath sh2; AddOpen(sh2, { PointF(180.0f, 74.0f), PointF(202.0f, 82.0f), PointF(218.0f, 98.0f) }, 0.55f);
-        Stroke(g, sh2, kHairShine, 4.2f);
-        GraphicsPath sh3; AddOpen(sh3, { PointF(132.0f, 104.0f), PointF(146.0f, 90.0f), PointF(162.0f, 84.0f) }, 0.55f);
-        Stroke(g, sh3, C(110, 214, 234, 255), 2.2f);
-        // 分缝线
-        Stroke(g, Open({ PointF(172.0f, 56.0f), PointF(170.0f, 76.0f), PointF(167.0f, 94.0f) }, 0.5f), C(150, 40, 56, 104), 1.8f);
-        Stroke(g, Open({ PointF(158.0f, 96.0f), PointF(156.0f, 106.0f), PointF(155.0f, 113.0f) }, 0.5f), C(130, 40, 56, 104), 1.5f);
-        Stroke(g, Open({ PointF(184.0f, 96.0f), PointF(186.0f, 106.0f), PointF(187.0f, 113.0f) }, 0.5f), C(130, 40, 56, 104), 1.5f);
-    }
-
-    // ---- 脸颊两侧的长侧发（垂到肩下，发梢随 hairSway 飘动）
-    for (int side = 0; side < 2; ++side) {
-        const float dir = side == 0 ? -1.0f : 1.0f;
-        auto mx = [dir](float x) { return 170.0f + dir * (170.0f - x); };
-        const float sw = hairSway * (side == 0 ? 1.0f : 0.85f);
-        GraphicsPath lock;
-        AddClosed(lock, {
-            PointF(mx(114.0f), 96.0f), PointF(mx(99.0f), 124.0f), PointF(mx(89.0f), 152.0f),
-            PointF(mx(91.0f + sw * 1.5f), 180.0f), PointF(mx(83.0f + sw * 4.5f), 207.0f),
-            PointF(mx(69.0f + sw * 8.0f), 231.0f), PointF(mx(53.0f + sw * 12.0f), 247.0f),
-            PointF(mx(69.0f + sw * 9.5f), 238.0f), PointF(mx(89.0f + sw * 6.5f), 219.0f),
-            PointF(mx(103.0f + sw * 3.5f), 196.0f), PointF(mx(108.0f + sw * 1.5f), 170.0f),
-            PointF(mx(106.0f), 146.0f), PointF(mx(116.0f), 120.0f), PointF(mx(126.0f), 100.0f),
-        }, 0.5f);
-        FillVGrad(g, lock, 96.0f, 250.0f, C(255, 56, 78, 138), C(255, 108, 150, 206));
-        {
-            // 发梢浅蓝渐变（裁剪后叠加，避免硬边色块）
-            GraphicsState stt = g.Save();
-            g.SetClip(&lock, CombineModeIntersect);
-            LinearGradientBrush tg(PointF(0.0f, 186.0f), PointF(0.0f, 250.0f), C(0, 130, 174, 226), C(225, 172, 212, 246));
-            g.FillRectangle(&tg, 30.0f, 186.0f, 280.0f, 70.0f);
-            g.Restore(stt);
-        }
-        Stroke(g, lock, kHairLine, 1.7f);
-        // 发丝线
-        Stroke(g, Open({ PointF(mx(108.0f), 116.0f), PointF(mx(100.0f + sw * 1.2f), 158.0f),
-                         PointF(mx(92.0f + sw * 4.0f), 198.0f), PointF(mx(74.0f + sw * 9.0f), 234.0f) }, 0.5f),
-               C(120, 36, 52, 100), 1.9f);
-        Stroke(g, Open({ PointF(mx(112.0f), 132.0f), PointF(mx(98.0f), 146.0f), PointF(mx(96.0f), 164.0f) }, 0.5f),
-               C(130, 160, 198, 238), 2.0f);
-    }
-
-    // ---- 女仆发箍（白色荷叶边）
-    {
-        const float hx = 170.0f, hy = 116.0f;
-        const float R = 62.0f;
-        // 外层扇贝花边
-        const int kFrills = 9;
-        for (int i = 0; i < kFrills; ++i) {
-            const float u = (float)i / (float)(kFrills - 1);
-            const float a = (204.0f + u * 132.0f) * 3.1415926f / 180.0f;
-            const float fx = hx + std::cos(a) * R;
-            const float fy = hy + std::sin(a) * R;
-            FillEllipseC(g, fx, fy, 11.0f, 11.0f, kWhite);
-            GraphicsPath ring;
-            ring.AddEllipse(fx - 11.0f, fy - 11.0f, 22.0f, 22.0f);
-            Stroke(g, ring, C(220, 190, 204, 228), 1.5f);
-            // 花边内的小圆
-            FillEllipseC(g, fx, fy, 5.4f, 5.4f, C(110, 208, 220, 242));
-        }
-        // 发箍主体
-        GraphicsPath band;
-        band.AddArc(hx - 53.0f, hy - 53.0f, 106.0f, 106.0f, 198.0f, 144.0f);
-        {
-            Pen pen(C(255, 250, 252, 255), 17.0f);
-            pen.SetStartCap(LineCapRound);
-            pen.SetEndCap(LineCapRound);
-            g.DrawPath(&pen, &band);
-        }
-        GraphicsPath bandEdge;
-        bandEdge.AddArc(hx - 44.0f, hy - 44.0f, 88.0f, 88.0f, 198.0f, 144.0f);
-        Stroke(g, bandEdge, C(150, 188, 202, 228), 1.8f);
-        // 发箍上的小蓝点装饰
-        for (int i = 0; i < 5; ++i) {
-            const float u = (float)i / 4.0f;
-            const float a = (216.0f + u * 108.0f) * 3.1415926f / 180.0f;
-            FillEllipseC(g, hx + std::cos(a) * 53.0f, hy + std::sin(a) * 53.0f, 1.8f, 1.8f, C(200, 96, 134, 206));
-        }
-    }
-
-    // ---- 蓝色蝴蝶结（发箍右侧）
-    {
-        const float bx = 244.0f, by = 118.0f;
-        const float wob = 1.6f * std::sin(t * 2.2f) * p.amp;
-        GraphicsPath tail1;
-        AddClosed(tail1, { PointF(bx - 2.0f, by + 5.0f), PointF(bx - 12.0f + wob, by + 24.0f),
-                           PointF(bx - 5.0f, by + 25.0f), PointF(bx + 2.0f, by + 6.0f) }, 0.4f);
-        FillSolid(g, tail1, kBowBot);
-        GraphicsPath tail2;
-        AddClosed(tail2, { PointF(bx + 4.0f, by + 5.0f), PointF(bx + 12.0f - wob, by + 23.0f),
-                           PointF(bx + 6.0f, by + 24.0f), PointF(bx + 1.0f, by + 6.0f) }, 0.4f);
-        FillSolid(g, tail2, kBowBot);
-        GraphicsPath w1;
-        AddClosed(w1, { PointF(bx - 2.0f, by), PointF(bx - 18.0f - wob, by - 16.0f), PointF(bx - 26.0f - wob, by - 8.0f),
-                        PointF(bx - 16.0f, by + 5.0f), PointF(bx - 3.0f, by + 3.0f) }, 0.5f);
-        FillVGrad(g, w1, by - 16.0f, by + 6.0f, kBowTop, kBowBot);
-        Stroke(g, w1, kBowLine, 1.7f);
-        GraphicsPath w2;
-        AddClosed(w2, { PointF(bx + 2.0f, by), PointF(bx + 16.0f + wob, by - 17.0f), PointF(bx + 27.0f + wob, by - 9.0f),
-                        PointF(bx + 17.0f, by + 5.0f), PointF(bx + 3.0f, by + 3.0f) }, 0.5f);
-        FillVGrad(g, w2, by - 17.0f, by + 6.0f, kBowTop, kBowBot);
-        Stroke(g, w2, kBowLine, 1.7f);
-        // 蝴蝶结褶皱
-        Stroke(g, Open({ PointF(bx - 8.0f, by - 1.0f), PointF(bx - 18.0f - wob, by - 8.0f) }, 0.4f), C(150, 40, 76, 148), 1.6f);
-        Stroke(g, Open({ PointF(bx + 8.0f, by - 1.0f), PointF(bx + 18.0f + wob, by - 8.0f) }, 0.4f), C(150, 40, 76, 148), 1.6f);
-        // 结
-        FillEllipseGradC(g, bx, by + 1.0f, 6.8f, 7.6f, kBowTop, kBowBot);
-        GraphicsPath knot;
-        knot.AddEllipse(bx - 6.8f, by - 6.6f, 13.6f, 15.2f);
-        Stroke(g, knot, kBowLine, 1.7f);
-        FillEllipseC(g, bx - 2.0f, by - 2.0f, 2.0f, 2.4f, C(190, 226, 242, 255));
-    }
-
-    // ---- 呆毛（头顶翘起的一撮，随动画左右晃）
-    {
-        const float w = std::sin(t * 2.6f) * p.amp;
+        GraphicsState st = g.Save();
+        g.TranslateTransform(165.0f, 42.0f);
+        g.RotateTransform(hairSway * 5.0f);
+        g.TranslateTransform(-165.0f, -42.0f);
         GraphicsPath ah;
         AddClosed(ah, {
-            PointF(176.0f, 62.0f), PointF(172.0f + w * 1.5f, 42.0f), PointF(156.0f + w * 4.0f, 26.0f),
-            PointF(130.0f + w * 8.0f, 17.0f), PointF(124.0f + w * 8.0f, 23.0f), PointF(146.0f + w * 5.0f, 32.0f),
-            PointF(167.0f + w * 2.0f, 47.0f), PointF(188.0f, 60.0f),
+            PointF(168, 45), PointF(161, 30), PointF(147, 14), PointF(131, 8), PointF(116, 14),
+            PointF(128, 13.8f), PointF(142.5f, 21.5f), PointF(155, 36), PointF(163, 49)
         }, 0.55f);
-        FillVGrad(g, ah, 17.0f, 64.0f, C(255, 104, 140, 200), C(255, 58, 80, 142));
-        Stroke(g, ah, kHairLine, 1.8f);
-        Stroke(g, Open({ PointF(170.0f, 44.0f), PointF(152.0f, 28.0f), PointF(132.0f + w * 7.0f, 21.0f) }, 0.5f),
-               C(150, 184, 216, 248), 1.8f);
+        FillVGrad(g, ah, 8.0f, 48.0f, C(255, 100, 118, 168), C(255, 66, 80, 130));
+        Stroke(g, ah, Hs(kHairLine, 205), 1.3f);
+        Stroke(g, Open({ PointF(156, 32), PointF(143, 17), PointF(128, 11.4f) }, 0.5f), Hs(kHairShine, 140), 1.6f);
+        g.Restore(st);
     }
 }
 
@@ -879,93 +1241,79 @@ inline void Draw(Graphics& g, const Pose& pose) {
     const float br = p.breath ? std::sin(t * 2.1f) : 0.0f;
 
     GraphicsState root = g.Save();
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
     // 以脚底为轴的倾斜 + 起跳压扁/拉长
     g.TranslateTransform(kCX, kBaseY);
     g.RotateTransform(p.tilt);
     g.ScaleTransform(1.0f - p.squash * 0.55f, 1.0f + p.squash);
     g.TranslateTransform(-kCX, -kBaseY);
 
-    // 呼吸：胸口以上轻微上下/鼓动（用整体纵向位移模拟）
     const float bodyDy = br * 1.1f * amp;
-    // 头发飘动量（-1..1）
-    const float hairSway = p.hairOn ? (p.hair != 0.0f ? p.hair : std::sin(t * 1.6f)) * amp : 0.0f;
-    const float tailWag = p.tailOn ? (p.tail != 0.0f ? p.tail : std::sin(t * 2.2f + 0.6f)) * amp : 0.0f;
+    const float hairSway = p.hairOn ? Sat((p.hair != 0.0f ? p.hair : std::sin(t * 1.6f)) * amp, -1.8f, 1.8f) : 0.0f;
+    const float tailWag = p.tailOn ? Sat((p.tail != 0.0f ? p.tail : std::sin(t * 2.2f + 0.6f)) * amp, -1.8f, 1.8f) : 0.0f;
+    const float finWig  = p.finOn ? Sat((p.fin != 0.0f ? p.fin : std::sin(t * 1.9f + 0.4f)) * amp, -1.8f, 1.8f) : 0.0f;
+    const float arm = Sat(p.arm, -1.4f, 1.4f);
 
-    // ---- 1. 后发（不用随头部歪太多，只跟着轻轻摆）
+    // ---- 1. 后发（跟着头和呼吸轻摆）
     {
         GraphicsState st = g.Save();
-        g.TranslateTransform(170.0f, 180.0f);
-        g.RotateTransform(p.headTilt * 0.45f);
-        g.TranslateTransform(-170.0f, -180.0f + bodyDy * 0.3f);
-        DrawBackHair(g, p, hairSway);
+        g.TranslateTransform(166.0f, 110.0f);
+        g.RotateTransform(p.headTilt * 0.35f);
+        g.TranslateTransform(-166.0f, -110.0f + bodyDy * 0.3f);
+        DrawBackHair(g, hairSway);
         g.Restore(st);
     }
 
-    // ---- 2. 鲸尾
+    // ---- 2. 鲸鳍耳（在头发后面，只露出两侧）
+    DrawFins(g, finWig);
+
+    // ---- 3. 鲸尾
     DrawTail(g, tailWag);
 
-    // ---- 3. 腿和鞋
-    DrawLegs(g, 1.0f);
+    // ---- 4. 双腿白袜 + 玛丽珍鞋
+    DrawLeg(g, 158.0f, false);
+    DrawLeg(g, 191.0f, true);
 
-    // ---- 4. 裙身
+    // ---- 5. 身体（呼吸时腰腹轻微鼓起）
     {
         GraphicsState st = g.Save();
-        g.TranslateTransform(170.0f, 240.0f);
-        g.ScaleTransform(1.0f + 0.012f * br * amp, 1.0f + 0.010f * br * amp);
-        g.TranslateTransform(-170.0f, -240.0f + bodyDy * 0.4f);
-        DrawDress(g, p);
-        DrawApron(g, p);
-        DrawArmsAndCup(g, p);
+        g.TranslateTransform(166.0f, 250.0f);
+        g.ScaleTransform(1.0f + 0.012f * br * amp, 1.0f + 0.008f * br * amp);
+        g.TranslateTransform(-166.0f, -250.0f + bodyDy * 0.35f);
+        DrawSkirt(g);
+        DrawBodice(g);
+        DrawApron(g);
+        DrawArmCup(g, p, arm);
+        DrawCollar(g);
         g.Restore(st);
     }
 
-    // ---- 5. 脖子
-    {
-        GraphicsPath neck; AddRoundRect(neck, 159.0f, 168.0f + bodyDy * 0.6f, 22.0f, 18.0f, 5.0f);
-        FillVGrad(g, neck, 168.0f, 188.0f, C(255, 250, 224, 212), C(255, 240, 202, 184));
-        Stroke(g, neck, kSkinLine, 1.3f);
-    }
-
-    // ---- 6. 领口荷叶边 + 领结
-    {
-        const float dy = bodyDy * 0.68f;
-        for (int i = 0; i < 5; ++i) {
-            const float u = (float)i / 4.0f;
-            const float fx = 147.0f + u * 46.0f;
-            const float fy = 184.0f + std::sin(u * 3.1415926f) * 6.0f + dy;
-            FillEllipseC(g, fx, fy, 6.4f, 6.0f, kWhite);
-            GraphicsPath ring;
-            ring.AddEllipse(fx - 6.4f, fy - 6.0f, 12.8f, 12.0f);
-            Stroke(g, ring, kLaceLine, 1.1f);
-        }
-        // 领结
-        const float bx = 170.0f, by = 192.0f + dy;
-        GraphicsPath wing1;
-        AddClosed(wing1, { PointF(bx - 2.0f, by), PointF(bx - 18.0f, by - 9.0f), PointF(bx - 20.0f, by + 4.0f),
-                           PointF(bx - 3.0f, by + 4.0f) }, 0.45f);
-        FillVGrad(g, wing1, by - 9.0f, by + 5.0f, C(255, 52, 62, 104), C(255, 28, 34, 62));
-        Stroke(g, wing1, C(210, 16, 20, 38), 1.5f);
-        GraphicsPath wing2;
-        AddClosed(wing2, { PointF(bx + 2.0f, by), PointF(bx + 18.0f, by - 9.0f), PointF(bx + 20.0f, by + 4.0f),
-                           PointF(bx + 3.0f, by + 4.0f) }, 0.45f);
-        FillVGrad(g, wing2, by - 9.0f, by + 5.0f, C(255, 52, 62, 104), C(255, 28, 34, 62));
-        Stroke(g, wing2, C(210, 16, 20, 38), 1.5f);
-        // 蝴蝶结宝石
-        FillEllipseGradC(g, bx, by + 0.5f, 5.4f, 5.4f, C(255, 130, 196, 248), C(255, 62, 118, 198));
-        GraphicsPath gem;
-        gem.AddEllipse(bx - 5.4f, by - 4.9f, 10.8f, 10.8f);
-        Stroke(g, gem, C(220, 28, 50, 96), 1.5f);
-        FillEllipseC(g, bx - 1.8f, by - 1.6f, 1.6f, 1.6f, C(235, 255, 255, 255));
-    }
-
-    // ---- 7. 头部（绕脖子歪头）
+    // ---- 6. 头部（绕脖子歪头）
     {
         GraphicsState st = g.Save();
-        g.TranslateTransform(170.0f, 186.0f);
+        g.TranslateTransform(166.0f, 158.0f);
         g.RotateTransform(p.headTilt);
-        g.TranslateTransform(-170.0f, -186.0f + bodyDy);
+        g.ScaleTransform(0.93f, 0.93f);
+        g.TranslateTransform(-166.0f, -158.0f + bodyDy / 0.93f);
         DrawHead(g, p, hairSway);
         g.Restore(st);
+    }
+
+    // ---- 7. 睡着时飘出的 Zzz
+    if (p.sleep > 0.5f) {
+        for (int i = 0; i < 2; ++i) {
+            const float ph = std::fmod(t * 0.45f + (float)i * 0.5f, 1.0f);
+            const float a = std::sin(kPi * ph) * 0.75f;
+            if (a <= 0.05f) continue;
+            const float zx = 232.0f + ph * 14.0f + (float)i * 6.0f;
+            const float zy = 66.0f - ph * 22.0f - (float)i * 4.0f;
+            const float r = 4.2f + (float)i * 1.6f;
+            const Color c = C((int)(a * 255.0f), 196, 222, 248);
+            StrokeStraight(g, zx - r, zy - r, zx + r, zy - r, c, 1.8f);
+            StrokeStraight(g, zx + r, zy - r, zx - r, zy + r, c, 1.8f);
+            StrokeStraight(g, zx - r, zy + r, zx + r, zy + r, c, 1.8f);
+        }
     }
 
     g.Restore(root);
