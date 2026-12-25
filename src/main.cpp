@@ -5859,7 +5859,7 @@ static void DrawPetPage(Renderer& r, const GLayout& L, float mx, float my)
             { L"● 尾巴摆动", L"○ 尾巴摆动", ac.tail },
             { L"● 自动眨眼", L"○ 自动眨眼", ac.blink },
             { L"● 鱼鳍扇动", L"○ 鱼鳍扇动", ac.fin },
-            { L"● 咖啡热气", L"○ 咖啡热气", ac.steam },
+            { L"● 海洋气泡", L"○ 海洋气泡", ac.steam },
         };
         for (int i = 0; i < 7; ++i)
             drawBtn(PAC_TOGGLES_BASE + i, togs[i].on ? togs[i].onText : togs[i].offText, 12, togs[i].on, true);
@@ -5934,7 +5934,7 @@ static void PetAnimClick(const GLayout& L, float mx, float my)
     } else if (hit(PAC_TOGGLES_BASE + 5)) {
         c.fin = !c.fin; changed = true; msg = c.fin ? L"鱼鳍扇动：开" : L"鱼鳍扇动：关";
     } else if (hit(PAC_TOGGLES_BASE + 6)) {
-        c.steam = !c.steam; changed = true; msg = c.steam ? L"咖啡热气 / 气泡：开" : L"咖啡热气 / 气泡：关";
+        c.steam = !c.steam; changed = true; msg = c.steam ? L"海洋气泡：开" : L"海洋气泡：关";
     }
     if (changed) {
         pet::SetAnim(c);

@@ -7,6 +7,7 @@
 #include <shlobj.h>
 #include <setupapi.h>
 #include <cfgmgr32.h>
+#include <gdiplus.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -128,7 +129,62 @@ void FillRectGradient(HDC dc, const RECT& r, COLORREF top, COLORREF bottom, bool
     }
 }
 
+// ---- GDI+ 抗锯齿绘制基础：GDI 的 Ellipse / RoundRect / 斜线不做抗锯齿，圆角和斜线全是锯齿毛边，
+// 工具界面的圆角、圆形图标与线性图标统一改用 GDI+（SmoothingModeAntiAlias）绘制，文字仍走 GDI + ClearType。
+bool DGpReady() {
+    static int st = -1;
+    if (st < 0) {
+        Gdiplus::GdiplusStartupInput si;
+        ULONG_PTR tok = 0;
+        st = (Gdiplus::GdiplusStartup(&tok, &si, nullptr) == Gdiplus::Ok) ? 1 : 0;
+    }
+    return st == 1;
+}
+
+Gdiplus::Color GpColor(COLORREF c) {
+    return Gdiplus::Color(255, GetRValue(c), GetGValue(c), GetBValue(c));
+}
+
+void GpRoundRect(Gdiplus::GraphicsPath& p, float x, float y, float w, float h, float r) {
+    if (w <= 0 || h <= 0) return;
+    if (r > w * 0.5f) r = w * 0.5f;
+    if (r > h * 0.5f) r = h * 0.5f;
+    if (r < 0.01f) { p.AddRectangle(Gdiplus::RectF(x, y, w, h)); return; }
+    const float d = r * 2.0f;
+    p.AddArc(x, y, d, d, 180.0f, 90.0f);
+    p.AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
+    p.AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
+    p.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
+    p.CloseFigure();
+}
+
+// GDI+ 折线/多边形（抗锯齿 + 圆头圆角）
+void GpPolyline(HDC dc, const Gdiplus::PointF* pts, int n, COLORREF c, float width, bool closed = false) {
+    if (!DGpReady() || n < 2) return;
+    Gdiplus::Graphics g(dc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    Gdiplus::Pen pen(GpColor(c), width);
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    pen.SetLineJoin(Gdiplus::LineJoinRound);
+    if (closed) g.DrawPolygon(&pen, pts, n);
+    else g.DrawLines(&pen, pts, n);
+}
+
 void FillRoundSolid(HDC dc, const RECT& r, int rad, COLORREF fill) {
+    const int w = r.right - r.left, h = r.bottom - r.top;
+    if (w <= 0 || h <= 0) return;
+    if (DGpReady()) {
+        Gdiplus::Graphics g(dc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        Gdiplus::GraphicsPath p;
+        GpRoundRect(p, (float)r.left, (float)r.top, (float)w, (float)h, (float)rad);
+        Gdiplus::SolidBrush b(GpColor(fill));
+        g.FillPath(&b, &p);
+        return;
+    }
     HBRUSH br = CreateSolidBrush(fill);
     HPEN pen = CreatePen(PS_SOLID, 1, fill);
     HGDIOBJ ob = SelectObject(dc, br), op = SelectObject(dc, pen);
@@ -138,6 +194,20 @@ void FillRoundSolid(HDC dc, const RECT& r, int rad, COLORREF fill) {
 }
 
 void StrokeRound(HDC dc, const RECT& r, int rad, COLORREF c, int width = 1) {
+    const int w = r.right - r.left, h = r.bottom - r.top;
+    if (w <= 0 || h <= 0) return;
+    if (DGpReady()) {
+        Gdiplus::Graphics g(dc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        const float lw = (float)width;
+        Gdiplus::GraphicsPath p;
+        GpRoundRect(p, (float)r.left + lw * 0.5f, (float)r.top + lw * 0.5f, (float)w - lw, (float)h - lw,
+                    std::max(0.0f, (float)rad - lw * 0.5f));
+        Gdiplus::Pen pen(GpColor(c), lw);
+        g.DrawPath(&pen, &p);
+        return;
+    }
     HPEN pen = CreatePen(PS_SOLID, width, c);
     HPEN op = (HPEN)SelectObject(dc, pen);
     HBRUSH ob = (HBRUSH)SelectObject(dc, GetStockObject(NULL_BRUSH));
@@ -255,35 +325,75 @@ std::wstring TempFilePath(const wchar_t* name) {
     return std::wstring(tmp) + name;
 }
 
-// ================================================================ 软件卸载
+// ================================================================ 软件卸载（3A 卸载工具）
+// 界面参考 HiBit Uninstaller：
+//   顶部工具栏：刷新 / 卸载 / 发送到桌面 / 打开安装目录 / 复制卸载命令 / 导出清单 + 搜索框
+//   左侧分类：桌面软件 / 商店应用 / 系统组件 / 残留项 / 全部软件（附说明）
+//   右侧表格：勾选 | 软件名称 | 大小 | 版本 | 发行商 | 安装日期 | 类型（可排序、可滚动）
+//   底部：安装位置 / 卸载命令 + 共 N 个程序 · 当前显示 M
+// 说明：数据来自注册表 Uninstall 键与 Appx 包（PowerShell 隐藏采集），卸载由软件自带的程序完成。
 struct UApp {
     std::wstring name, publisher, version, date, sizeText, iconPath;
     std::wstring uninstall, quietUninstall, installLoc;
     std::wstring regSub;          // 相对 regRoot 的完整路径
     HKEY regRoot = nullptr;
     DWORD sizeKb = 0;
-    int iconIdx = 0;
     int bits = 64;                // 32 / 64 位
+    int cat = 0;                  // 0 桌面软件 1 商店应用 2 系统组件 3 残留项
+    bool isMsi = false;
+    bool isAppx = false;
+    bool checked = false;
+    std::wstring appxFull;        // 商店应用 PackageFullName
+    HICON hIcon = nullptr;
 };
+
+// 后文（驱动工具区）定义的公共脚本辅助，先声明供卸载工具后台扫描使用
+bool WriteUtf8Bom(const std::wstring& path, const std::wstring& text);
+std::wstring PsEscape(const std::wstring& s);
+std::vector<std::wstring> SplitStr(const std::wstring& s, wchar_t sep);
+std::wstring WholeFile(const std::wstring& path);
+DWORD DRunHidden(const std::wstring& cmdLine, DWORD timeoutMs);
+std::wstring DPowerShellExe();
 
 const wchar_t* kUClass = L"WmUninstallerWnd";
 HWND g_uHwnd = nullptr;
-HWND g_uTitle = nullptr, g_uSub = nullptr, g_uSearch = nullptr, g_uList = nullptr;
-HWND g_uStatus = nullptr, g_uBtnUninstall = nullptr, g_uBtnForce = nullptr;
-HWND g_uBtnOpenLoc = nullptr, g_uBtnRefresh = nullptr;
-HIMAGELIST g_uIml = nullptr;
+HWND g_uSearch = nullptr;
 std::vector<UApp> g_uApps;
+std::vector<UApp> g_uAppxTmp;
+bool g_uAppxLoading = false;
+std::vector<int> g_uView;         // 当前分类 + 搜索 + 排序后的 g_uApps 下标
+int g_uCat = 0;                   // 0 桌面软件 1 商店应用 2 系统组件 3 残留项 4 全部软件
 std::wstring g_uQuery;
 bool g_uPlaceholder = true;
 int g_uSortCol = 0;
 bool g_uSortAsc = true;
-std::wstring g_uStatusText;
-RECT g_uSearchBox = {}, g_uInfoRect = {};
+int g_uSel = -1;
+int g_uScroll = 0;
+int g_uScrollMax = 0;
+int g_uHoverId = 0, g_uHoverParam = 0;
+POINT g_uMouse = { -1, -1 };
+bool g_uMouseOn = false;
+bool g_uDraggingThumb = false;
+int g_uDragStartY = 0, g_uDragStartScroll = 0;
+std::wstring g_uToast;
+ULONGLONG g_uToastUntil = 0;
+ULONGLONG g_uRefreshAt = 0;
 
-enum {
-    IDU_TITLE = 1001, IDU_SUB, IDU_SEARCH, IDU_LIST, IDU_STATUS,
-    IDU_UNINSTALL, IDU_FORCE, IDU_OPENLOC, IDU_REFRESH
-};
+struct URegion { RECT r; int id, param; };
+std::vector<URegion> g_uHot;
+
+enum { UID_NAV = 100, UID_BTN, UID_SORT, UID_ROW, UID_CHK };
+enum { UBTN_REFRESH = 0, UBTN_UNINSTALL, UBTN_DESKTOP, UBTN_OPENLOC, UBTN_COPYCMD, UBTN_EXPORT };
+
+static const COLORREF kUAccent    = RGB(84, 98, 228);
+static const COLORREF kUAccentBg  = RGB(237, 239, 255);
+static const COLORREF kUText      = RGB(36, 42, 54);
+static const COLORREF kUText2     = RGB(108, 118, 136);
+static const COLORREF kUText3     = RGB(140, 148, 164);
+static const COLORREF kUCardEdge  = RGB(232, 235, 243);
+static const COLORREF kULine      = RGB(241, 243, 247);
+static const COLORREF kUBg        = RGB(246, 247, 251);
+static const COLORREF kUVal       = RGB(112, 120, 136);
 
 bool RegQueryStr(HKEY h, const wchar_t* name, std::wstring& out) {
     DWORD type = 0, size = 0;
@@ -317,27 +427,130 @@ std::wstring FormatInstDate(const std::wstring& raw) {
     return raw.empty() ? L"—" : raw;
 }
 
-// 参考 HiBit：安装日期后面补上「N 天前」
-std::wstring FormatInstDateDays(std::wstring d) {
-    if (d.size() < 10 || d == L"—") return d;
-    int y = 0, m = 0, day = 0;
-    if (swscanf(d.c_str(), L"%d-%d-%d", &y, &m, &day) != 3) return d;
-    if (y < 1990 || m < 1 || m > 12 || day < 1 || day > 31) return d;
-    SYSTEMTIME st = {}, now = {};
-    GetLocalTime(&now);
-    st.wYear = (WORD)y; st.wMonth = (WORD)m; st.wDay = (WORD)day;
-    FILETIME f1 = {}, f2 = {};
-    if (!SystemTimeToFileTime(&st, &f1) || !SystemTimeToFileTime(&now, &f2)) return d;
-    ULARGE_INTEGER u1 = {}, u2 = {};
-    u1.LowPart = f1.dwLowDateTime; u1.HighPart = f1.dwHighDateTime;
-    u2.LowPart = f2.dwLowDateTime; u2.HighPart = f2.dwHighDateTime;
-    const long long days = (long long)(u2.QuadPart - u1.QuadPart) / 864000000000LL;
-    if (days < 0 || days > 36500) return d;
-    wchar_t suffix[48] = {};
-    swprintf_s(suffix, L"（%lld 天前）", days);
-    return d.substr(0, 10) + suffix;
+void UFill(HDC dc, int l, int t, int r, int b, COLORREF c) {
+    RECT rc = { l, t, r, b };
+    HBRUSH br = CreateSolidBrush(c);
+    FillRect(dc, &rc, br);
+    DeleteObject(br);
 }
 
+int UTxtW(HDC dc, const std::wstring& s, HFONT f) {
+    HGDIOBJ of = SelectObject(dc, f ? f : g_uiFont);
+    SIZE sz = {};
+    GetTextExtentPoint32W(dc, s.c_str(), (int)s.size(), &sz);
+    if (of) SelectObject(dc, of);
+    return sz.cx;
+}
+
+void UTxt(HDC dc, int x, int y, int w, int h, const std::wstring& s, HFONT f, COLORREF col,
+          UINT fmt = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS) {
+    if (w <= 0) return;
+    RECT rc = { x, y, x + w, y + h };
+    HGDIOBJ of = SelectObject(dc, f ? f : g_uiFont);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, col);
+    DrawTextW(dc, s.c_str(), (int)s.size(), &rc, fmt);
+    if (of) SelectObject(dc, of);
+}
+
+bool UHot(int l, int t, int r, int b, int id, int param) {
+    URegion hh;
+    hh.r = { l, t, r, b };
+    hh.id = id;
+    hh.param = param;
+    g_uHot.push_back(hh);
+    return g_uMouseOn && PtInRect(&hh.r, g_uMouse);
+}
+
+void UToast(const std::wstring& s) {
+    g_uToast = s;
+    g_uToastUntil = GetTickCount64() + 4500;
+    if (g_uHwnd) InvalidateRect(g_uHwnd, nullptr, FALSE);
+}
+
+// ---------------------------------------------------------------- 图标 / 命令解析辅助
+std::wstring UStripCommaPath(const std::wstring& raw, int& idx) {
+    std::wstring p = Trim(raw);
+    if (p.empty()) return L"";
+    const size_t comma = p.find_last_of(L',');
+    if (comma != std::wstring::npos) {
+        const std::wstring tail = Trim(p.substr(comma + 1));
+        const bool num = !tail.empty() && (tail[0] == L'-' || (tail[0] >= L'0' && tail[0] <= L'9'));
+        if (num) {
+            idx = (int)wcstol(tail.c_str(), nullptr, 10);
+            p = Trim(p.substr(0, comma));
+        }
+    }
+    if (!p.empty() && p.front() == L'"') p.erase(p.begin());
+    if (!p.empty() && p.back() == L'"') p.pop_back();
+    return p;
+}
+
+std::wstring UCmdExe(const std::wstring& cmd) {
+    const std::wstring c = Trim(cmd);
+    if (c.empty()) return L"";
+    std::wstring exe;
+    if (c[0] == L'"') {
+        const size_t e = c.find(L'"', 1);
+        exe = (e != std::wstring::npos) ? c.substr(1, e - 1) : c;
+    } else {
+        const size_t sp = c.find(L' ');
+        exe = (sp == std::wstring::npos) ? c : c.substr(0, sp);
+    }
+    exe = Trim(exe);
+    if (exe.empty()) return L"";
+    wchar_t ex[MAX_PATH * 2] = {};
+    if (ExpandEnvironmentStringsW(exe.c_str(), ex, MAX_PATH * 2) > 0) exe = ex;
+    if (exe.find(L'\\') == std::wstring::npos && exe.find(L':') == std::wstring::npos) {
+        wchar_t sys[MAX_PATH] = {};
+        GetSystemDirectoryW(sys, MAX_PATH);
+        const std::wstring sysFull = std::wstring(sys) + L"\\" + exe;
+        if (PathExists(sysFull)) return sysFull;
+    }
+    return exe;
+}
+
+HICON UExtractIcon(const std::wstring& rawIcon) {
+    if (rawIcon.empty()) return nullptr;
+    int idx = 0;
+    std::wstring p = UStripCommaPath(rawIcon, idx);
+    if (p.empty()) return nullptr;
+    wchar_t ex[MAX_PATH * 2] = {};
+    if (ExpandEnvironmentStringsW(p.c_str(), ex, MAX_PATH * 2) > 0) p = ex;
+    if (!PathExists(p)) return nullptr;
+    HICON ic = nullptr;
+    if (ExtractIconExW(p.c_str(), idx, &ic, nullptr, 1) > 0 && ic) return ic;
+    if (idx != 0 && ExtractIconExW(p.c_str(), 0, &ic, nullptr, 1) > 0 && ic) return ic;
+    SHFILEINFOW sfi = {};
+    if (SHGetFileInfoW(p.c_str(), 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON) && sfi.hIcon) return sfi.hIcon;
+    return nullptr;
+}
+
+std::wstring UCleanPublisher(std::wstring p) {
+    p = Trim(p);
+    if (p.empty()) return p;
+    const std::wstring low = LowerStr(p);
+    auto takeVal = [&](const wchar_t* key) -> std::wstring {
+        const size_t k = low.find(key);
+        if (k != 0) return L"";
+        std::wstring v = Trim(p.substr(wcslen(key)));
+        const size_t c = v.find(L',');
+        if (c != std::wstring::npos) v = Trim(v.substr(0, c));
+        return v;
+    };
+    std::wstring v = takeVal(L"cn=");
+    if (v.empty()) v = takeVal(L"o=");
+    if (v.empty()) v = takeVal(L"ou=");
+    return v.empty() ? p : v;
+}
+
+std::wstring UTypeText(const UApp& a) {
+    if (a.isAppx) return L"商店";
+    if (a.isMsi) return L"MSI";
+    return a.bits == 32 ? L"32 位" : L"64 位";
+}
+
+// ---------------------------------------------------------------- 注册表扫描（分类登记）
 void ScanUninstallKey(HKEY root, const wchar_t* base, REGSAM view) {
     HKEY hBase = nullptr;
     if (RegOpenKeyExW(root, base, 0, KEY_READ | view, &hBase) != ERROR_SUCCESS) return;
@@ -347,172 +560,216 @@ void ScanUninstallKey(HKEY root, const wchar_t* base, REGSAM view) {
         const LSTATUS r = RegEnumKeyExW(hBase, idx, sub, &len, nullptr, nullptr, nullptr, nullptr);
         if (r == ERROR_NO_MORE_ITEMS) break;
         if (r != ERROR_SUCCESS) continue;
-        std::wstring full = std::wstring(base) + L"\\" + sub;
+        const std::wstring full = std::wstring(base) + L"\\" + sub;
         HKEY h = nullptr;
         if (RegOpenKeyExW(root, full.c_str(), 0, KEY_READ | view, &h) != ERROR_SUCCESS) continue;
         UApp a;
         RegQueryStr(h, L"DisplayName", a.name);
         a.name = Trim(a.name);
-        DWORD sysComp = 0;
+        if (a.name.empty()) { RegCloseKey(h); continue; }
+        DWORD sysComp = 0, winInst = 0;
         std::wstring parent, relType;
         RegQueryDword(h, L"SystemComponent", sysComp);
+        RegQueryDword(h, L"WindowsInstaller", winInst);
         RegQueryStr(h, L"ParentKeyName", parent);
         RegQueryStr(h, L"ReleaseType", relType);
         RegQueryStr(h, L"UninstallString", a.uninstall);
         RegQueryStr(h, L"QuietUninstallString", a.quietUninstall);
-        if (!a.name.empty() && sysComp != 1 && parent.empty() &&
-            relType.find(L"Update") == std::wstring::npos && relType.find(L"Hotfix") == std::wstring::npos) {
-            RegQueryStr(h, L"Publisher", a.publisher);
-            RegQueryStr(h, L"DisplayVersion", a.version);
-            RegQueryStr(h, L"InstallDate", a.date);
-            RegQueryStr(h, L"InstallLocation", a.installLoc);
-            RegQueryStr(h, L"DisplayIcon", a.iconPath);
-            DWORD kb = 0;
-            if (RegQueryDword(h, L"EstimatedSize", kb)) a.sizeKb = kb;
-            a.date = FormatInstDate(Trim(a.date));
-            a.publisher = Trim(a.publisher);
-            a.version = Trim(a.version);
-            a.installLoc = Trim(a.installLoc);
-            a.uninstall = Trim(a.uninstall);
-            a.quietUninstall = Trim(a.quietUninstall);
-            a.regRoot = root;
-            a.regSub = full;
-            a.bits = (full.find(L"WOW6432Node") != std::wstring::npos) ? 32 : 64;
-            bool dup = false;
-            for (const auto& e : g_uApps) {
-                if (lstrcmpiW(e.name.c_str(), a.name.c_str()) == 0 &&
-                    lstrcmpiW(e.version.c_str(), a.version.c_str()) == 0) { dup = true; break; }
+        RegQueryStr(h, L"Publisher", a.publisher);
+        RegQueryStr(h, L"DisplayVersion", a.version);
+        RegQueryStr(h, L"InstallDate", a.date);
+        RegQueryStr(h, L"InstallLocation", a.installLoc);
+        RegQueryStr(h, L"DisplayIcon", a.iconPath);
+        DWORD kb = 0;
+        if (RegQueryDword(h, L"EstimatedSize", kb)) a.sizeKb = kb;
+        a.date = FormatInstDate(Trim(a.date));
+        a.publisher = Trim(a.publisher);
+        a.version = Trim(a.version);
+        a.installLoc = Trim(a.installLoc);
+        a.uninstall = Trim(a.uninstall);
+        a.quietUninstall = Trim(a.quietUninstall);
+        a.iconPath = Trim(a.iconPath);
+        a.regRoot = root;
+        a.regSub = full;
+        a.bits = (full.find(L"WOW6432Node") != std::wstring::npos) ? 32 : 64;
+        const std::wstring rel = LowerStr(relType);
+        const std::wstring nm = LowerStr(a.name);
+        const bool isSys = sysComp == 1 || !Trim(parent).empty() ||
+                           rel.find(L"update") != std::wstring::npos || rel.find(L"hotfix") != std::wstring::npos ||
+                           rel.find(L"security") != std::wstring::npos ||
+                           nm.rfind(L"update for ", 0) == 0 || nm.rfind(L"security update for ", 0) == 0 ||
+                           nm.rfind(L"hotfix for ", 0) == 0;
+        a.isMsi = winInst == 1 || LowerStr(a.uninstall).find(L"msiexec") != std::wstring::npos;
+        bool dup = false;
+        for (const auto& e : g_uApps) {
+            if (lstrcmpiW(e.name.c_str(), a.name.c_str()) == 0 &&
+                lstrcmpiW(e.version.c_str(), a.version.c_str()) == 0) { dup = true; break; }
+        }
+        if (!dup) {
+            const bool hasCmd = !a.uninstall.empty() || !a.quietUninstall.empty();
+            const bool hasLoc = !a.installLoc.empty() && PathExists(a.installLoc);
+            bool cmdOk = false;
+            if (hasCmd) {
+                const std::wstring exe = UCmdExe(a.uninstall.empty() ? a.quietUninstall : a.uninstall);
+                cmdOk = a.isMsi || (!exe.empty() && PathExists(exe));
             }
-            if (!dup) {
-                a.sizeText = FormatSizeKb(a.sizeKb);
-                g_uApps.push_back(a);
-            }
+            // 分类：系统组件 → 残留项（没有卸载命令或卸载程序已不存在、也没有安装目录）→ 桌面软件
+            if (isSys) a.cat = 2;
+            else if ((!hasCmd && !hasLoc) || (hasCmd && !a.isMsi && !cmdOk && !hasLoc)) a.cat = 3;
+            else a.cat = 0;
+            a.sizeText = FormatSizeKb(a.sizeKb);
+            a.hIcon = UExtractIcon(a.iconPath);
+            g_uApps.push_back(a);
         }
         RegCloseKey(h);
     }
     RegCloseKey(hBase);
 }
 
-int AddIconFromPath(HIMAGELIST iml, const std::wstring& rawPath, int fallbackIdx) {
-    std::wstring p = Trim(rawPath);
-    // DisplayIcon 可能是 "C:\App\app.exe",0 或 C:\App\app.ico
-    size_t comma = p.find_last_of(L',');
-    if (comma != std::wstring::npos) p = Trim(p.substr(0, comma));
-    if (p.empty()) return fallbackIdx;
-    wchar_t expanded[MAX_PATH * 2] = {};
-    ExpandEnvironmentStringsW(p.c_str(), expanded, MAX_PATH * 2);
-    p = expanded;
-    if (!PathExists(p)) return fallbackIdx;
-    HICON ic = nullptr;
-    if (ExtractIconExW(p.c_str(), 0, nullptr, &ic, 1) > 0 && ic) {
-        const int idx = ImageList_AddIcon(iml, ic);
-        DestroyIcon(ic);
-        return idx >= 0 ? idx : fallbackIdx;
+// ---------------------------------------------------------------- 商店应用（Appx）后台扫描
+std::wstring UMakeAppxScript(const std::wstring& outPath) {
+    std::wstring s;
+    s += L"$ErrorActionPreference='SilentlyContinue'\r\n";
+    s += L"$out='" + PsEscape(outPath) + L"'\r\n";
+    s += L"$lines = New-Object System.Collections.ArrayList\r\n";
+    s += L"Get-AppxPackage | ForEach-Object {\r\n";
+    s += L"  $n = [string]$_.Name; $f = [string]$_.PackageFullName; $v = [string]$_.Version; $p = [string]$_.Publisher; $l = [string]$_.InstallLocation\r\n";
+    s += L"  $p = ($p -replace '[\\r\\n\\|]',' '); $l = ($l -replace '[\\r\\n\\|]',' ')\r\n";
+    s += L"  [void]$lines.Add('APPX|' + $n + '|' + $f + '|' + $v + '|' + $p + '|' + $l)\r\n";
+    s += L"}\r\n";
+    s += L"[void]$lines.Add('END')\r\n";
+    s += L"$lines | Out-File -FilePath $out -Encoding utf8\r\n";
+    return s;
+}
+
+struct UAppxJob { HWND hwnd; std::wstring script, out; };
+
+DWORD WINAPI UAppxThread(LPVOID param) {
+    auto* j = (UAppxJob*)param;
+    const std::wstring ps = DPowerShellExe();
+    DeleteFileW(j->out.c_str());
+    DRunHidden(L"\"" + ps + L"\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + j->script + L"\"", 60000);
+    std::vector<UApp> list;
+    const std::wstring txt = WholeFile(j->out);
+    size_t st = 0;
+    while (st < txt.size()) {
+        size_t nl = txt.find(L'\n', st);
+        std::wstring ln = (nl == std::wstring::npos) ? txt.substr(st) : txt.substr(st, nl - st);
+        if (!ln.empty() && ln.back() == L'\r') ln.pop_back();
+        st = (nl == std::wstring::npos) ? txt.size() : nl + 1;
+        if (ln.empty()) continue;
+        const auto f = SplitStr(ln, L'|');
+        if (f.size() < 6 || f[0] != L"APPX") continue;
+        UApp a;
+        a.name = Trim(f[1]);
+        a.appxFull = Trim(f[2]);
+        a.version = Trim(f[3]);
+        a.publisher = UCleanPublisher(f[4]);
+        a.installLoc = Trim(f[5]);
+        if (a.name.empty() || a.appxFull.empty()) continue;
+        a.cat = 1;
+        a.isAppx = true;
+        a.bits = 64;
+        a.sizeText = L"—";
+        a.date = L"—";
+        list.push_back(a);
     }
-    SHFILEINFOW sfi = {};
-    if (SHGetFileInfoW(p.c_str(), 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_SMALLICON) && sfi.hIcon) {
-        const int idx = ImageList_AddIcon(iml, sfi.hIcon);
-        DestroyIcon(sfi.hIcon);
-        return idx >= 0 ? idx : fallbackIdx;
+    g_uAppxTmp.swap(list);
+    if (j->hwnd) PostMessageW(j->hwnd, WM_APP + 21, 0, 0);
+    delete j;
+    return 0;
+}
+
+void UDestroyIcons() {
+    for (auto& a : g_uApps) {
+        if (a.hIcon) { DestroyIcon(a.hIcon); a.hIcon = nullptr; }
     }
-    return fallbackIdx;
 }
 
-void SetListSubItem(HWND lv, int row, int col, const std::wstring& text) {
-    LVITEMW it = {};
-    it.iSubItem = col;
-    it.pszText = const_cast<wchar_t*>(text.c_str());
-    ListView_SetItemText(lv, row, col, const_cast<wchar_t*>(text.c_str()));
-    (void)it;
+void UApplyAppx() {
+    for (auto it = g_uApps.begin(); it != g_uApps.end(); ) {
+        if (it->isAppx) {
+            if (it->hIcon) DestroyIcon(it->hIcon);
+            it = g_uApps.erase(it);
+        } else ++it;
+    }
+    for (auto& a : g_uAppxTmp) g_uApps.push_back(a);
+    g_uAppxTmp.clear();
+    if (g_uSel >= (int)g_uApps.size()) g_uSel = -1;
 }
 
-int UninstallerSelected() {
-    if (!g_uList) return -1;
-    const int row = ListView_GetNextItem(g_uList, -1, LVNI_SELECTED);
-    if (row < 0) return -1;
-    LVITEMW it = {};
-    it.mask = LVIF_PARAM;
-    it.iItem = row;
-    if (!ListView_GetItem(g_uList, &it)) return -1;
-    const int idx = (int)it.lParam;
-    return (idx >= 0 && idx < (int)g_uApps.size()) ? idx : -1;
+// ---------------------------------------------------------------- 过滤 / 排序 / 统计
+int UCmpApp(const UApp& A, const UApp& B, int col) {
+    switch (col) {
+    case 0: return lstrcmpiW(A.name.c_str(), B.name.c_str());
+    case 1: return (A.sizeKb < B.sizeKb) ? -1 : (A.sizeKb > B.sizeKb ? 1 : 0);
+    case 2: return lstrcmpiW(A.version.c_str(), B.version.c_str());
+    case 3: return lstrcmpiW(A.publisher.c_str(), B.publisher.c_str());
+    case 4: return lstrcmpiW(A.date.c_str(), B.date.c_str());
+    default: {
+        const int ta = A.isAppx ? 2 : (A.isMsi ? 1 : 0);
+        const int tb = B.isAppx ? 2 : (B.isMsi ? 1 : 0);
+        if (ta != tb) return ta - tb;
+        return A.bits - B.bits;
+    }
+    }
 }
 
-void UninstallerFillList() {
-    if (!g_uList) return;
-    ListView_DeleteAllItems(g_uList);
-    const std::wstring q = LowerStr(g_uQuery);
-    int shown = 0;
-    for (size_t i = 0; i < g_uApps.size(); ++i) {
+void URebuildView(bool keepScroll = false) {
+    g_uView.clear();
+    const std::wstring q = LowerStr(Trim(g_uQuery));
+    for (int i = 0; i < (int)g_uApps.size(); ++i) {
         const UApp& a = g_uApps[i];
-        if (!q.empty() && !ContainsI(a.name, q) && !ContainsI(a.publisher, q)) continue;
-        LVITEMW it = {};
-        it.mask = LVIF_TEXT | LVIF_PARAM | LVIF_IMAGE;
-        it.iItem = shown;
-        it.pszText = const_cast<wchar_t*>(a.name.c_str());
-        it.lParam = (LPARAM)i;
-        it.iImage = a.iconIdx;
-        const int row = ListView_InsertItem(g_uList, &it);
-        if (row < 0) continue;
-        SetListSubItem(g_uList, row, 1, FormatInstDateDays(a.date));
-        SetListSubItem(g_uList, row, 2, a.sizeText);
-        SetListSubItem(g_uList, row, 3, a.bits == 32 ? L"32 位" : L"64 位");
-        SetListSubItem(g_uList, row, 4, a.version.empty() ? L"—" : a.version);
-        SetListSubItem(g_uList, row, 5, a.publisher.empty() ? L"—" : a.publisher);
-        ++shown;
+        if (g_uCat != 4 && a.cat != g_uCat) continue;
+        if (!q.empty() && !ContainsI(a.name, q) && !ContainsI(a.publisher, q) && !ContainsI(a.version, q)) continue;
+        g_uView.push_back(i);
     }
-    // 列：0 软件名称 / 1 安装日期 / 2 大小 / 3 类型 / 4 版本 / 5 发布者
-    if (g_uSortCol >= 0) ListView_SortItems(g_uList, [](LPARAM pa, LPARAM pb, LPARAM col) -> int {
-        const UApp& A = g_uApps[(size_t)pa];
-        const UApp& B = g_uApps[(size_t)pb];
-        int r = 0;
-        switch (col) {
-        case 0: r = lstrcmpiW(A.name.c_str(), B.name.c_str()); break;
-        case 1: r = lstrcmpiW(A.date.c_str(), B.date.c_str()); break;
-        case 2: r = (A.sizeKb < B.sizeKb) ? -1 : (A.sizeKb > B.sizeKb ? 1 : 0); break;
-        case 3: r = (A.bits < B.bits) ? -1 : (A.bits > B.bits ? 1 : 0); break;
-        case 4: r = lstrcmpiW(A.version.c_str(), B.version.c_str()); break;
-        default: r = lstrcmpiW(A.publisher.c_str(), B.publisher.c_str()); break;
-        }
-        return g_uSortAsc ? r : -r;
-    }, g_uSortCol);
-    unsigned long long totalKb = 0;
-    for (const auto& a : g_uApps) totalKb += a.sizeKb;
-    wchar_t sizeBuf[48] = {};
-    if (totalKb >= 1024ULL * 1024ULL) swprintf_s(sizeBuf, L"%.2f GB", (double)totalKb / (1024.0 * 1024.0));
-    else if (totalKb >= 1024ULL) swprintf_s(sizeBuf, L"%.1f MB", (double)totalKb / 1024.0);
-    else swprintf_s(sizeBuf, L"%llu KB", totalKb);
-    wchar_t sb[200] = {};
-    if (q.empty()) swprintf_s(sb, L"总计：%d 个软件 · 大小：%ls", (int)g_uApps.size(), sizeBuf);
-    else swprintf_s(sb, L"总计：%d 个软件 · 大小：%ls · 搜索显示 %d 个", (int)g_uApps.size(), sizeBuf, shown);
-    g_uStatusText = sb;
-    if (g_uStatus) SetWindowTextW(g_uStatus, sb);
+    const int col = g_uSortCol;
+    const bool asc = g_uSortAsc;
+    std::stable_sort(g_uView.begin(), g_uView.end(), [col, asc](int ia, int ib) {
+        const int r = UCmpApp(g_uApps[ia], g_uApps[ib], col);
+        return asc ? (r < 0) : (r > 0);
+    });
+    if (!keepScroll) g_uScroll = 0;
     if (g_uHwnd) InvalidateRect(g_uHwnd, nullptr, FALSE);
 }
 
+int UCatCount(int c) {
+    int n = 0;
+    for (const auto& a : g_uApps) {
+        if (c == 4) { if (a.cat <= 2) ++n; }
+        else if (a.cat == c) ++n;
+    }
+    return n;
+}
+
+// ---------------------------------------------------------------- 扫描入口
 void UninstallerScan() {
+    UDestroyIcons();
     g_uApps.clear();
+    g_uSel = -1;
+    g_uScroll = 0;
     ScanUninstallKey(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", KEY_WOW64_64KEY);
     ScanUninstallKey(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall", 0);
     ScanUninstallKey(HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", 0);
-
-    HIMAGELIST iml = ImageList_Create(24, 24, ILC_COLOR32 | ILC_MASK, 32, 64);
-    int defIdx = 0;
-    if (iml) {
-        HICON def = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
-        if (def) defIdx = ImageList_AddIcon(iml, def);
-        for (auto& a : g_uApps) a.iconIdx = AddIconFromPath(iml, a.iconPath, defIdx);
+    URebuildView();
+    // 商店应用（Appx）由 PowerShell 隐藏采集，避免阻塞界面
+    const std::wstring script = TempFilePath(L"wm_uninst_appx.ps1");
+    const std::wstring out = TempFilePath(L"wm_uninst_appx.txt");
+    if (WriteUtf8Bom(script, UMakeAppxScript(out))) {
+        auto* j = new UAppxJob();
+        j->hwnd = g_uHwnd;
+        j->script = script;
+        j->out = out;
+        HANDLE th = CreateThread(nullptr, 0, UAppxThread, j, 0, nullptr);
+        if (th) CloseHandle(th);
+        else delete j;
+        g_uAppxLoading = true;
     }
-    if (g_uList && iml) {
-        HIMAGELIST old = ListView_GetImageList(g_uList, LVSIL_SMALL);
-        ListView_SetImageList(g_uList, iml, LVSIL_SMALL);
-        if (old) ImageList_Destroy(old);
-        g_uIml = iml;
-    }
-    UninstallerFillList();
     if (g_uHwnd) InvalidateRect(g_uHwnd, nullptr, FALSE);
 }
 
+// ---------------------------------------------------------------- 卸载 / 清理
 bool RunUninstallCommand(HWND owner, std::wstring cmd) {
     cmd = Trim(cmd);
     if (cmd.empty()) return false;
@@ -548,101 +805,489 @@ bool RunUninstallCommand(HWND owner, std::wstring cmd) {
     return (INT_PTR)hr > 32;
 }
 
-void UninstallerDoUninstall(bool forceClean) {
-    const int idx = UninstallerSelected();
-    if (idx < 0) {
-        MessageBoxW(g_uHwnd, L"请先在列表中选中要处理的软件。", L"软件卸载", MB_OK | MB_ICONINFORMATION);
+struct UAppxUnJob { HWND hwnd; std::wstring script; };
+
+DWORD WINAPI UAppxUninstallThread(LPVOID param) {
+    auto* j = (UAppxUnJob*)param;
+    const std::wstring ps = DPowerShellExe();
+    DRunHidden(L"\"" + ps + L"\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + j->script + L"\"", 180000);
+    if (j->hwnd) PostMessageW(j->hwnd, WM_APP + 22, 0, 0);
+    delete j;
+    return 0;
+}
+
+void UStartAppxUninstall(const std::vector<std::wstring>& fulls) {
+    if (fulls.empty()) return;
+    std::wstring s;
+    s += L"$ErrorActionPreference='SilentlyContinue'\r\n";
+    for (const auto& f : fulls) s += L"Get-AppxPackage -Package '" + PsEscape(f) + L"' | Remove-AppxPackage\r\n";
+    const std::wstring script = TempFilePath(L"wm_uninst_appx_remove.ps1");
+    if (!WriteUtf8Bom(script, s)) return;
+    auto* j = new UAppxUnJob();
+    j->hwnd = g_uHwnd;
+    j->script = script;
+    HANDLE th = CreateThread(nullptr, 0, UAppxUninstallThread, j, 0, nullptr);
+    if (th) CloseHandle(th);
+    else delete j;
+}
+
+std::vector<int> UTargets() {
+    std::vector<int> t;
+    for (int ai : g_uView) {
+        if (ai >= 0 && ai < (int)g_uApps.size() && g_uApps[ai].checked) t.push_back(ai);
+    }
+    if (t.empty() && g_uSel >= 0 && g_uSel < (int)g_uApps.size()) t.push_back(g_uSel);
+    return t;
+}
+
+int UPrimaryTarget() {
+    if (g_uSel >= 0 && g_uSel < (int)g_uApps.size()) return g_uSel;
+    const auto t = UTargets();
+    return t.empty() ? -1 : t.front();
+}
+
+void UninstallerDoUninstall() {
+    const std::vector<int> targets = UTargets();
+    if (targets.empty()) {
+        MessageBoxW(g_uHwnd, L"请先在列表中勾选或选中要卸载的软件。", L"卸载工具", MB_OK | MB_ICONINFORMATION);
         return;
     }
-    const UApp a = g_uApps[(size_t)idx];
     std::wstring msg;
-    if (forceClean) {
-        msg = L"强制卸载并清理登记：「" + a.name + L"」\n\n"
-              L"1. 如果存在卸载程序，会先尝试启动它；\n"
-              L"2. 随后删除该软件在控制面板中的注册表登记。\n"
-              L"为避免误删数据，不会自动删除安装目录（可稍后用「打开安装位置」手动清理）。\n\n确定继续吗？";
-    } else {
-        msg = L"确定要卸载「" + a.name + L"」吗？\n\n将启动软件自带的卸载程序，请按提示完成卸载。";
-    }
-    if (MessageBoxW(g_uHwnd, msg.c_str(), forceClean ? L"强制卸载" : L"卸载软件",
-                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
-    std::wstring cmd = a.uninstall.empty() ? a.quietUninstall : a.uninstall;
-    if (!cmd.empty()) {
-        if (!RunUninstallCommand(g_uHwnd, cmd)) {
-            if (!forceClean) {
-                MessageBoxW(g_uHwnd, L"未能启动卸载程序（可能取消了管理员授权）。", L"软件卸载", MB_OK | MB_ICONWARNING);
-                return;
-            }
-        }
-    } else if (!forceClean) {
-        MessageBoxW(g_uHwnd, L"该软件没有登记卸载命令，无法自动启动卸载程序。\n可使用「强制卸载并清理登记」移除控制面板登记。",
-                    L"软件卸载", MB_OK | MB_ICONINFORMATION);
-        return;
-    }
-    if (forceClean && a.regRoot) {
-        const LSTATUS r = RegDeleteTreeW(a.regRoot, a.regSub.c_str());
-        UninstallerScan();
-        if (r == ERROR_SUCCESS)
-            MessageBoxW(g_uHwnd, L"已清理该软件的注册表登记。\n如安装程序仍在运行，请在其界面中完成卸载；安装目录可手动删除。",
-                        L"软件卸载", MB_OK | MB_ICONINFORMATION);
+    if (targets.size() == 1) {
+        const UApp& a = g_uApps[(size_t)targets[0]];
+        if (a.isAppx)
+            msg = L"确定要移除商店应用「" + a.name + L"」吗？\n\n将调用系统移除该应用包（Remove-AppxPackage）。";
+        else if (a.cat == 3)
+            msg = L"确定要清理残留项「" + a.name + L"」吗？\n\n该软件没有可用的卸载程序，将删除它在控制面板中的注册表登记。";
         else
-            MessageBoxW(g_uHwnd, L"卸载程序已启动，但注册表登记删除失败（可能权限不足或已被卸载程序移除）。",
-                        L"软件卸载", MB_OK | MB_ICONINFORMATION);
+            msg = L"确定要卸载「" + a.name + L"」吗？\n\n将启动软件自带的卸载程序，请按提示完成卸载。";
     } else {
-        if (g_uStatus) SetWindowTextW(g_uStatus, (L"已启动卸载程序：" + a.name + L"，完成后请点击「重新扫描」").c_str());
+        msg = L"确定要卸载选中的 " + std::to_wstring(targets.size()) + L" 个软件吗？\n\n";
+        for (size_t i = 0; i < targets.size() && i < 6; ++i) {
+            if (i) msg += L"\n";
+            msg += L"· " + g_uApps[(size_t)targets[i]].name;
+        }
+        if (targets.size() > 6) msg += L"\n… 等共 " + std::to_wstring(targets.size()) + L" 个";
+        msg += L"\n\n将依次启动它们自带的卸载程序；没有卸载程序的将清理其注册表登记。";
+    }
+    if (MessageBoxW(g_uHwnd, msg.c_str(), L"卸载软件", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+
+    std::vector<std::wstring> appxFulls;
+    int launched = 0, regCleaned = 0;
+    bool cancelled = false;
+    for (int ai : targets) {
+        UApp& a = g_uApps[(size_t)ai];
+        a.checked = false;
+        if (a.isAppx) { appxFulls.push_back(a.appxFull); continue; }
+        const std::wstring cmd = a.uninstall.empty() ? a.quietUninstall : a.uninstall;
+        if (!cmd.empty() && !cancelled) {
+            if (RunUninstallCommand(g_uHwnd, cmd)) { ++launched; continue; }
+            cancelled = true;
+            continue;
+        }
+        // 没有卸载命令：清理注册表登记（残留项 / 无卸载程序的系统组件）
+        if (cmd.empty() && a.regRoot) {
+            if (RegDeleteTreeW(a.regRoot, a.regSub.c_str()) == ERROR_SUCCESS) ++regCleaned;
+        }
+    }
+    if (!appxFulls.empty()) UStartAppxUninstall(appxFulls);
+    if (launched > 0 || regCleaned > 0 || !appxFulls.empty()) {
+        std::wstring m;
+        if (launched > 0) m = L"已启动 " + std::to_wstring(launched) + L" 个卸载程序";
+        if (regCleaned > 0) m += (m.empty() ? L"" : L"，") + std::wstring(L"已清理 ") + std::to_wstring(regCleaned) + L" 项注册表登记";
+        if (!appxFulls.empty()) m += (m.empty() ? L"" : L"，") + std::wstring(L"正在移除 ") + std::to_wstring(appxFulls.size()) + L" 个商店应用";
+        UToast(m + L"，完成后会自动刷新");
+        g_uRefreshAt = GetTickCount64() + 2500;
     }
 }
 
-void UninstallerOpenLocation() {
-    const int idx = UninstallerSelected();
-    if (idx < 0) {
-        MessageBoxW(g_uHwnd, L"请先在列表中选中一个软件。", L"软件卸载", MB_OK | MB_ICONINFORMATION);
+// ---------------------------------------------------------------- 工具栏动作
+std::wstring UFindExe(const UApp& a) {
+    int dummy = 0;
+    const std::wstring ic = UStripCommaPath(a.iconPath, dummy);
+    std::wstring cand = ic;
+    if (!cand.empty()) {
+        wchar_t ex[MAX_PATH * 2] = {};
+        if (ExpandEnvironmentStringsW(cand.c_str(), ex, MAX_PATH * 2) > 0) cand = ex;
+        if (PathExists(cand) && LowerStr(cand).find(L".exe") != std::wstring::npos) return cand;
+    }
+    if (!a.uninstall.empty()) {
+        const std::wstring e = UCmdExe(a.uninstall);
+        if (PathExists(e) && LowerStr(FileBaseName(e)).find(L"unins") == std::wstring::npos) return e;
+    }
+    // 安装目录里找主程序（排除卸载器/安装器/更新器，取体积最大的 exe）
+    std::wstring dir = a.installLoc;
+    if (dir.empty() && !a.uninstall.empty()) {
+        const std::wstring e = UCmdExe(a.uninstall);
+        const size_t p = e.find_last_of(L"\\/");
+        if (p != std::wstring::npos) dir = e.substr(0, p);
+    }
+    if (!dir.empty() && PathExists(dir)) {
+        WIN32_FIND_DATAW fd = {};
+        HANDLE h = FindFirstFileW((dir + L"\\*.exe").c_str(), &fd);
+        std::wstring best;
+        unsigned long long bestSize = 0;
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                const std::wstring low = LowerStr(fd.cFileName);
+                if (low.find(L"unins") != std::wstring::npos || low.find(L"uninst") != std::wstring::npos ||
+                    low.find(L"setup") != std::wstring::npos || low.find(L"update") != std::wstring::npos ||
+                    low.find(L"crash") != std::wstring::npos) continue;
+                ULARGE_INTEGER sz = {};
+                sz.LowPart = fd.nFileSizeLow;
+                sz.HighPart = fd.nFileSizeHigh;
+                if (sz.QuadPart > bestSize) { bestSize = sz.QuadPart; best = dir + L"\\" + fd.cFileName; }
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+        if (!best.empty()) return best;
+    }
+    return L"";
+}
+
+std::wstring USafeFileName(std::wstring s) {
+    for (auto& ch : s) {
+        if (ch == L'\\' || ch == L'/' || ch == L':' || ch == L'*' || ch == L'?' || ch == L'"' ||
+            ch == L'<' || ch == L'>' || ch == L'|') ch = L'_';
+    }
+    while (!s.empty() && (s.back() == L' ' || s.back() == L'.')) s.pop_back();
+    return s.empty() ? L"快捷方式" : s;
+}
+
+void UninstallerSendToDesktop() {
+    const int ai = UPrimaryTarget();
+    if (ai < 0) {
+        MessageBoxW(g_uHwnd, L"请先在列表中选中一个软件。", L"发送到桌面", MB_OK | MB_ICONINFORMATION);
         return;
     }
-    const UApp& a = g_uApps[(size_t)idx];
+    const UApp& a = g_uApps[(size_t)ai];
+    const std::wstring exe = UFindExe(a);
+    if (exe.empty()) {
+        MessageBoxW(g_uHwnd, L"未找到该软件的可执行文件，无法创建桌面快捷方式。", L"发送到桌面", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    wchar_t desk[MAX_PATH] = {};
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, SHGFP_TYPE_CURRENT, desk))) {
+        UToast(L"未找到桌面目录");
+        return;
+    }
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    IShellLinkW* sl = nullptr;
+    bool ok = false;
+    if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW, (void**)&sl))) {
+        sl->SetPath(exe.c_str());
+        const size_t p = exe.find_last_of(L"\\/");
+        const std::wstring dir = (p == std::wstring::npos) ? L"" : exe.substr(0, p);
+        if (!dir.empty()) sl->SetWorkingDirectory(dir.c_str());
+        sl->SetDescription(a.name.c_str());
+        IPersistFile* pf = nullptr;
+        if (SUCCEEDED(sl->QueryInterface(IID_IPersistFile, (void**)&pf))) {
+            const std::wstring lnk = std::wstring(desk) + L"\\" + USafeFileName(a.name) + L".lnk";
+            ok = SUCCEEDED(pf->Save(lnk.c_str(), TRUE));
+            pf->Release();
+        }
+        sl->Release();
+    }
+    UToast(ok ? (L"已发送快捷方式到桌面：" + a.name) : L"创建桌面快捷方式失败");
+}
+
+void UninstallerOpenLocation() {
+    const int ai = UPrimaryTarget();
+    if (ai < 0) {
+        MessageBoxW(g_uHwnd, L"请先在列表中选中一个软件。", L"打开安装目录", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    const UApp& a = g_uApps[(size_t)ai];
     if (!a.installLoc.empty() && PathExists(a.installLoc)) {
         ShellExecuteW(g_uHwnd, L"open", a.installLoc.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         return;
     }
-    MessageBoxW(g_uHwnd, L"该软件没有登记安装目录（InstallLocation 为空或目录已不存在）。",
-                L"软件卸载", MB_OK | MB_ICONINFORMATION);
+    const std::wstring exe = UFindExe(a);
+    if (!exe.empty()) {
+        ShellExecuteW(g_uHwnd, L"open", L"explorer.exe", (L"/select,\"" + exe + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+        return;
+    }
+    UToast(L"该软件没有登记安装目录");
 }
 
-void UninstallerLayout(HWND hwnd) {
-    RECT rc = {};
-    GetClientRect(hwnd, &rc);
-    const int W = std::max(600, (int)rc.right), H = std::max(420, (int)rc.bottom);
-    const int listTop = 88;
-    const int infoH = 92, barH = 46;
-    const int listH = std::max(120, H - listTop - infoH - barH - 6);
-    g_uInfoRect = { 0, listTop + listH, W, listTop + listH + infoH };
+std::wstring UCommandOf(const UApp& a) {
+    if (a.isAppx) return L"Get-AppxPackage -Package '" + a.appxFull + L"' | Remove-AppxPackage";
+    std::wstring cmd = !a.uninstall.empty() ? a.uninstall : a.quietUninstall;
+    return cmd;
+}
 
-    const int rw = 100, sh = 34;
-    const int sw = W < 820 ? 190 : 250;
-    const int sy = 28;
-    g_uSearchBox = { W - 16 - rw - 10 - sw, sy, W - 16 - rw - 10, sy + sh };
-    MoveWindow(g_uSearch, g_uSearchBox.left + 12, g_uSearchBox.top + 6,
-               sw - 24, sh - 12, TRUE);
-    MoveWindow(g_uBtnRefresh, W - 16 - rw, sy, rw, sh, TRUE);
-    MoveWindow(g_uList, 14, listTop, W - 28, listH, TRUE);
+void UninstallerCopyCommand() {
+    const int ai = UPrimaryTarget();
+    if (ai < 0) {
+        MessageBoxW(g_uHwnd, L"请先在列表中选中一个软件。", L"复制卸载命令", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    const std::wstring cmd = UCommandOf(g_uApps[(size_t)ai]);
+    if (cmd.empty()) {
+        UToast(L"该软件没有登记卸载命令");
+        return;
+    }
+    if (OpenClipboard(g_uHwnd)) {
+        EmptyClipboard();
+        const size_t bytes = (cmd.size() + 1) * sizeof(wchar_t);
+        HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if (h) {
+            void* p = GlobalLock(h);
+            if (p) { memcpy(p, cmd.c_str(), bytes); GlobalUnlock(h); }
+            SetClipboardData(CF_UNICODETEXT, h);
+        }
+        CloseClipboard();
+        UToast(L"已复制卸载命令");
+    }
+}
 
-    const int by = H - 39;
-    MoveWindow(g_uBtnUninstall, 14, by, 120, 32, TRUE);
-    MoveWindow(g_uBtnForce, 142, by, 176, 32, TRUE);
-    MoveWindow(g_uBtnOpenLoc, 326, by, 132, 32, TRUE);
-    MoveWindow(g_uStatus, 470, by + 5, std::max(80, W - 484), 22, TRUE);
+std::wstring UCsvField(const std::wstring& s) {
+    if (s.find_first_of(L",\"\r\n") == std::wstring::npos) return s;
+    std::wstring o = L"\"";
+    for (wchar_t ch : s) { if (ch == L'"') o += L"\"\""; else o += ch; }
+    o += L"\"";
+    return o;
+}
 
-    // 列宽：0 软件名称 / 1 安装日期 / 2 大小 / 3 类型 / 4 版本 / 5 发布者
-    const int inner = std::max(380, W - 28 - 24);
-    const int wDate = W < 800 ? 150 : 170, wSize = 82, wType = 58, wVer = 96;
-    const int wPub = W < 800 ? 120 : 160;
-    const int wName = std::max(150, inner - wDate - wSize - wType - wVer - wPub);
-    ListView_SetColumnWidth(g_uList, 0, wName);
-    ListView_SetColumnWidth(g_uList, 1, wDate);
-    ListView_SetColumnWidth(g_uList, 2, wSize);
-    ListView_SetColumnWidth(g_uList, 3, wType);
-    ListView_SetColumnWidth(g_uList, 4, wVer);
-    ListView_SetColumnWidth(g_uList, 5, wPub);
+void UninstallerExportList() {
+    SYSTEMTIME st = {};
+    GetLocalTime(&st);
+    wchar_t file[MAX_PATH] = {};
+    swprintf_s(file, L"软件清单_%04d%02d%02d.csv", st.wYear, st.wMonth, st.wDay);
+    OPENFILENAMEW ofn = {};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_uHwnd;
+    ofn.lpstrFilter = L"CSV 清单 (*.csv)\0*.csv\0所有文件 (*.*)\0*.*\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrDefExt = L"csv";
+    ofn.lpstrTitle = L"导出软件清单";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_EXPLORER;
+    if (!GetSaveFileNameW(&ofn)) return;
+    std::wstring out = L"软件名称,大小,版本,发行商,安装日期,类型,安装位置,卸载命令\r\n";
+    for (int ai : g_uView) {
+        const UApp& a = g_uApps[(size_t)ai];
+        out += UCsvField(a.name) + L"," + UCsvField(a.sizeText) + L"," + UCsvField(a.version) + L"," +
+               UCsvField(a.publisher) + L"," + UCsvField(a.date) + L"," + UCsvField(UTypeText(a)) + L"," +
+               UCsvField(a.installLoc) + L"," + UCsvField(UCommandOf(a)) + L"\r\n";
+    }
+    if (WriteUtf8Bom(file, out)) UToast(L"已导出 " + std::to_wstring(g_uView.size()) + L" 个软件到清单文件");
+    else UToast(L"导出失败：无法写入文件");
+}
+
+// ---------------------------------------------------------------- 自绘界面
+struct UCols {
+    int mainL, mainR, mainW;
+    int cbX, iconX, nameX, sizeR, verX, pubX, dateX, typeX, right;
+};
+
+UCols UGetCols(int W) {
+    UCols c = {};
+    c.mainL = 10 + 162 + 8;
+    c.mainR = W - 10;
+    c.mainW = c.mainR - c.mainL;
+    c.cbX = c.mainL + 16;
+    c.iconX = c.mainL + 42;
+    c.nameX = c.mainL + 70;
+    c.sizeR = c.mainL + (int)(c.mainW * 0.465);
+    c.verX = c.mainL + (int)(c.mainW * 0.495);
+    c.pubX = c.mainL + (int)(c.mainW * 0.62);
+    c.dateX = c.mainL + (int)(c.mainW * 0.805);
+    c.typeX = c.mainL + (int)(c.mainW * 0.92);
+    c.right = c.mainR - 14;
+    return c;
+}
+
+RECT URectSearch(int W) {
+    const int w = std::min(280, std::max(210, W - 660));
+    RECT r = { W - 12 - w, 36, W - 12, 66 };
+    return r;
+}
+
+struct UBtnDef { int id; const wchar_t* label; int icon; };
+const UBtnDef kUBtns[] = {
+    { UBTN_REFRESH,  L"刷新",         0 },
+    { UBTN_UNINSTALL, L"卸载",        1 },
+    { UBTN_DESKTOP,  L"发送到桌面",   2 },
+    { UBTN_OPENLOC,  L"打开安装目录", 3 },
+    { UBTN_COPYCMD,  L"复制卸载命令", 4 },
+    { UBTN_EXPORT,   L"导出清单",     5 },
+};
+
+// 工具栏线性图标（GDI+ 抗锯齿）
+void UDrawToolIcon(HDC dc, int icon, int cx, int cy, COLORREF col) {
+    if (!DGpReady()) return;
+    Gdiplus::Graphics g(dc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    Gdiplus::Pen pen(GpColor(col), 1.6f);
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    pen.SetLineJoin(Gdiplus::LineJoinRound);
+    const float fx = (float)cx, fy = (float)cy;
+    switch (icon) {
+    case 0: { // 刷新：圆形箭头
+        g.DrawArc(&pen, fx - 6.5f, fy - 6.5f, 13, 13, -40.0f, 290.0f);
+        const Gdiplus::PointF a[] = { { fx + 2.0f, fy - 6.6f }, { fx + 6.2f, fy - 4.4f }, { fx + 2.2f, fy - 1.6f } };
+        g.DrawLines(&pen, a, 3);
+        break;
+    }
+    case 1: // 卸载：垃圾桶
+        g.DrawLine(&pen, fx - 6.0f, fy - 4.2f, fx + 6.0f, fy - 4.2f);
+        g.DrawLine(&pen, fx - 2.2f, fy - 4.2f, fx - 2.2f, fy - 6.2f);
+        g.DrawLine(&pen, fx - 2.2f, fy - 6.2f, fx + 2.2f, fy - 6.2f);
+        g.DrawLine(&pen, fx + 2.2f, fy - 6.2f, fx + 2.2f, fy - 4.2f);
+        {
+            Gdiplus::GraphicsPath p;
+            GpRoundRect(p, fx - 4.8f, fy - 3.4f, 9.6f, 10.0f, 1.6f);
+            g.DrawPath(&pen, &p);
+        }
+        g.DrawLine(&pen, fx - 1.6f, fy - 1.2f, fx - 1.6f, fy + 4.2f);
+        g.DrawLine(&pen, fx + 1.6f, fy - 1.2f, fx + 1.6f, fy + 4.2f);
+        break;
+    case 2: // 发送到桌面：显示器
+        {
+            Gdiplus::GraphicsPath p;
+            GpRoundRect(p, fx - 6.6f, fy - 5.6f, 13.2f, 9.2f, 1.8f);
+            g.DrawPath(&pen, &p);
+        }
+        g.DrawLine(&pen, fx, fy + 3.6f, fx, fy + 6.2f);
+        g.DrawLine(&pen, fx - 3.4f, fy + 6.2f, fx + 3.4f, fy + 6.2f);
+        break;
+    case 3: // 打开安装目录：文件夹
+        {
+            const Gdiplus::PointF f[] = { { fx - 6.6f, fy - 5.0f }, { fx - 1.6f, fy - 5.0f }, { fx - 0.2f, fy - 3.0f },
+                                          { fx + 6.6f, fy - 3.0f }, { fx + 6.6f, fy + 5.2f }, { fx - 6.6f, fy + 5.2f } };
+            g.DrawPolygon(&pen, f, 6);
+        }
+        break;
+    case 4: // 复制卸载命令：两张叠放的纸
+        {
+            Gdiplus::GraphicsPath p;
+            GpRoundRect(p, fx - 6.4f, fy - 3.6f, 9.2f, 10.0f, 1.6f);
+            g.DrawPath(&pen, &p);
+            Gdiplus::GraphicsPath p2;
+            GpRoundRect(p2, fx - 2.6f, fy - 6.4f, 9.2f, 10.0f, 1.6f);
+            g.DrawPath(&pen, &p2);
+        }
+        break;
+    default: // 导出清单：文档 + 向下箭头
+        {
+            Gdiplus::GraphicsPath p;
+            GpRoundRect(p, fx - 5.4f, fy - 6.4f, 10.8f, 12.8f, 1.8f);
+            g.DrawPath(&pen, &p);
+        }
+        g.DrawLine(&pen, fx - 2.6f, fy - 2.6f, fx + 2.6f, fy - 2.6f);
+        g.DrawLine(&pen, fx - 2.6f, fy + 0.4f, fx + 2.6f, fy + 0.4f);
+        g.DrawLine(&pen, fx, fy + 2.0f, fx, fy + 4.6f);
+        g.DrawLine(&pen, fx - 1.8f, fy + 3.2f, fx, fy + 4.8f);
+        g.DrawLine(&pen, fx + 1.8f, fy + 3.2f, fx, fy + 4.8f);
+        break;
+    }
+}
+
+void UDrawNavGlyph(HDC dc, int idx, int cx, int cy, COLORREF col) {
+    if (!DGpReady()) return;
+    Gdiplus::Graphics g(dc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    Gdiplus::Pen pen(GpColor(col), 1.6f);
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    pen.SetLineJoin(Gdiplus::LineJoinRound);
+    const float fx = (float)cx, fy = (float)cy;
+    switch (idx) {
+    case 0: // 桌面软件：显示器
+        {
+            Gdiplus::GraphicsPath p;
+            GpRoundRect(p, fx - 6.6f, fy - 5.6f, 13.2f, 9.2f, 1.8f);
+            g.DrawPath(&pen, &p);
+        }
+        g.DrawLine(&pen, fx, fy + 3.6f, fx, fy + 6.0f);
+        g.DrawLine(&pen, fx - 3.2f, fy + 6.0f, fx + 3.2f, fy + 6.0f);
+        break;
+    case 1: // 商店应用：购物袋
+        {
+            Gdiplus::GraphicsPath p;
+            GpRoundRect(p, fx - 5.4f, fy - 3.2f, 10.8f, 9.6f, 1.8f);
+            g.DrawPath(&pen, &p);
+        }
+        g.DrawArc(&pen, fx - 2.6f, fy - 6.4f, 5.2f, 6.4f, 180.0f, 180.0f);
+        break;
+    case 2: // 系统组件：田字格
+        {
+            Gdiplus::GraphicsPath p;
+            GpRoundRect(p, fx - 6.2f, fy - 6.2f, 12.4f, 12.4f, 2.0f);
+            g.DrawPath(&pen, &p);
+        }
+        g.DrawLine(&pen, fx, fy - 6.2f, fx, fy + 6.2f);
+        g.DrawLine(&pen, fx - 6.2f, fy, fx + 6.2f, fy);
+        break;
+    case 3: // 残留项：警示三角
+        {
+            const Gdiplus::PointF t[] = { { fx, fy - 6.6f }, { fx + 6.8f, fy + 5.4f }, { fx - 6.8f, fy + 5.4f } };
+            g.DrawPolygon(&pen, t, 3);
+        }
+        g.DrawLine(&pen, fx, fy - 1.6f, fx, fy + 1.8f);
+        g.DrawLine(&pen, fx, fy + 3.6f, fx, fy + 3.8f);
+        break;
+    default: // 全部软件：列表
+        g.DrawLine(&pen, fx - 6.4f, fy - 4.0f, fx + 6.4f, fy - 4.0f);
+        g.DrawLine(&pen, fx - 6.4f, fy, fx + 6.4f, fy);
+        g.DrawLine(&pen, fx - 6.4f, fy + 4.0f, fx + 6.4f, fy + 4.0f);
+        break;
+    }
+}
+
+void UDrawCheck(HDC dc, int x, int y, bool on, bool hot) {
+    RECT r = { x, y, x + 15, y + 15 };
+    FillRoundSolid(dc, r, 3, on ? kUAccent : RGB(255, 255, 255));
+    StrokeRound(dc, r, 3, on ? kUAccent : (hot ? kUAccent : RGB(205, 210, 222)));
+    if (on && DGpReady()) {
+        const Gdiplus::PointF ck[] = { { (float)x + 3.4f, (float)y + 7.6f },
+                                       { (float)x + 6.3f, (float)y + 10.5f },
+                                       { (float)x + 11.4f, (float)y + 4.8f } };
+        GpPolyline(dc, ck, 3, RGB(255, 255, 255), 1.8f);
+    }
+}
+
+void UDrawAppIcon(HDC dc, const UApp& a, int x, int y, int size) {
+    if (a.hIcon && DGpReady()) {
+        Gdiplus::Bitmap bmp(a.hIcon);
+        if (bmp.GetLastStatus() == Gdiplus::Ok) {
+            Gdiplus::Graphics g(dc);
+            g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            g.DrawImage(&bmp, x, y, size, size);
+            return;
+        }
+    }
+    // 无图标时用圆角字母图块兜底
+    FillRoundSolid(dc, { x, y, x + size, y + size }, 5, RGB(235, 238, 248));
+    std::wstring ch = a.name.empty() ? L"?" : a.name.substr(0, 1);
+    if (ch[0] >= L'a' && ch[0] <= L'z') ch[0] = (wchar_t)(ch[0] - 32);
+    UTxt(dc, x, y, size, size, ch, g_uiBold ? g_uiBold : g_uiFont, RGB(110, 122, 146),
+         DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+
+void UDrawScrollbar(HDC dc, int x, int top, int bottom, int contentH) {
+    const int trackH = bottom - top;
+    if (contentH <= trackH || trackH < 30) return;
+    const int thumbH = std::max(30, trackH * trackH / contentH);
+    const int pos = g_uScrollMax > 0 ? (trackH - thumbH) * g_uScroll / g_uScrollMax : 0;
+    FillRoundSolid(dc, { x, top + pos, x + 6, top + pos + thumbH }, 3, RGB(208, 213, 226));
+}
+
+void UDrawToast(HDC dc, int W, int H) {
+    if (g_uToast.empty()) return;
+    const int tw = UTxtW(dc, g_uToast, g_uiFont);
+    const int w = std::min(W - 40, tw + 32), h = 34;
+    const int x = W - w - 16, y = H - h - 40;
+    RECT r = { x, y, x + w, y + h };
+    FillRoundSolid(dc, r, 6, RGB(52, 58, 70));
+    UTxt(dc, x + 16, y, w - 32, h, g_uToast, g_uiFont, RGB(255, 255, 255));
 }
 
 void UninstallerPaint(HWND hwnd) {
@@ -651,111 +1296,245 @@ void UninstallerPaint(HWND hwnd) {
     mp.Begin(hwnd, ps);
     HDC dc = mp.dc;
     const int W = mp.w, H = mp.h;
-    SetBkMode(dc, TRANSPARENT);
+    g_uHot.clear();
+    UFill(dc, 0, 0, W, H, kUBg);
 
-    // 页面底色
-    RECT full = { 0, 0, W, H };
-    FillRectGradient(dc, full, RGB(250, 252, 255), RGB(240, 246, 253));
+    // 标题
+    UTxt(dc, 12, 4, 260, 28, L"卸载工具", g_uiH1 ? g_uiH1 : g_uiBold, RGB(28, 32, 42));
 
-    // 顶部青蓝渐变头图（参考 HiBit Uninstaller）
-    RECT header = { 0, 0, W, 78 };
-    FillRectGradient(dc, header, RGB(24, 146, 224), RGB(54, 197, 240), true);
-    HBRUSH hb = CreateSolidBrush(RGB(232, 246, 255));
-    HGDIOBJ ob = SelectObject(dc, hb);
-    HPEN hp = CreatePen(PS_SOLID, 1, RGB(232, 246, 255));
-    HGDIOBJ op = SelectObject(dc, hp);
-    RoundRect(dc, 16, 17, 60, 61, 20, 20);
-    SelectObject(dc, ob); SelectObject(dc, op);
-    DeleteObject(hb); DeleteObject(hp);
-    HFONT oldF = (HFONT)SelectObject(dc, g_uiTitle ? g_uiTitle : g_uiFont);
-    SetTextColor(dc, RGB(24, 128, 208));
-    RECT ir = { 16, 17, 60, 61 };
-    DrawTextW(dc, L"卸", -1, &ir, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-    SelectObject(dc, g_uiBig ? g_uiBig : g_uiTitle);
-    SetTextColor(dc, RGB(255, 255, 255));
-    RECT tr = { 72, 10, W - 340, 48 };
-    DrawTextW(dc, L"3A 软件卸载", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    SelectObject(dc, g_uiSmall ? g_uiSmall : g_uiFont);
-    SetTextColor(dc, RGB(224, 246, 255));
-    wchar_t sub[200] = {};
-    swprintf_s(sub, L"扫描已安装软件 · 搜索 / 排序 · 一键卸载与清理登记   共 %d 个软件", (int)g_uApps.size());
-    RECT sr = { 73, 44, W - 340, 68 };
-    DrawTextW(dc, sub, -1, &sr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    SelectObject(dc, oldF);
-
-    // 搜索框白色圆角底（占位提示由 EDIT 控件自身维持）
-    FillRoundSolid(dc, g_uSearchBox, 10, RGB(255, 255, 255));
-
-    // 列表区域白底
-    RECT listFrame = { 12, 84, W - 12, g_uInfoRect.top + 4 };
-    if (listFrame.bottom > listFrame.top) {
-        FillRoundSolid(dc, listFrame, 1, RGB(255, 255, 255));
+    // 顶部工具栏按钮
+    int bx = 12;
+    const int btnY = 36, btnH = 30;
+    for (const auto& bd : kUBtns) {
+        const int tw = UTxtW(dc, bd.label, g_uiFont);
+        const int bw = 30 + tw + 14;
+        const bool hot = UHot(bx, btnY, bx + bw, btnY + btnH, UID_BTN, bd.id);
+        RECT r = { bx, btnY, bx + bw, btnY + btnH };
+        FillRoundSolid(dc, r, 5, hot ? RGB(243, 246, 255) : RGB(255, 255, 255));
+        StrokeRound(dc, r, 5, hot ? RGB(190, 200, 240) : RGB(228, 231, 240));
+        UDrawToolIcon(dc, bd.icon, bx + 16, btnY + btnH / 2, hot ? kUAccent : RGB(88, 98, 118));
+        UTxt(dc, bx + 30, btnY, tw + 4, btnH, bd.label, g_uiFont, hot ? kUAccent : RGB(66, 76, 96),
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        bx += bw + 8;
     }
 
-    // 底部选中项信息面板（安装位置 / 注册表项 / 版本发布者）
-    const int iy = g_uInfoRect.top;
-    RECT info = { 12, iy, W - 12, mp.h - 46 };
-    FillRoundSolid(dc, info, 2, RGB(255, 255, 255));
-    HPEN linePen = CreatePen(PS_SOLID, 1, RGB(224, 232, 243));
-    HPEN olp = (HPEN)SelectObject(dc, linePen);
-    MoveToEx(dc, info.left, info.top + 1, nullptr);
-    LineTo(dc, info.right, info.top + 1);
-    SelectObject(dc, olp);
-    DeleteObject(linePen);
-
-    RECT icTile = { info.left + 14, info.top + 14, info.left + 50, info.top + 50 };
-    FillRoundSolid(dc, icTile, 9, RGB(229, 243, 255));
-    HFONT lf = (HFONT)SelectObject(dc, g_uiTitle ? g_uiTitle : g_uiFont);
-    SetTextColor(dc, RGB(28, 130, 208));
-    DrawTextW(dc, L"软", -1, &icTile, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-    const int idx = UninstallerSelected();
-    const int tx = info.left + 62;
-    const int tw = info.right - tx - 14;
-    if (idx >= 0) {
-        const UApp& a = g_uApps[(size_t)idx];
-        SelectObject(dc, g_uiBold ? g_uiBold : g_uiFont);
-        SetTextColor(dc, RGB(24, 34, 52));
-        RECT r1 = { tx, info.top + 8, tx + tw, info.top + 28 };
-        std::wstring title = a.name + L"  ·  " + (a.version.empty() ? L"—" : a.version) +
-                             L"  ·  " + (a.publisher.empty() ? L"未知发布者" : a.publisher);
-        DrawTextW(dc, title.c_str(), -1, &r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        SelectObject(dc, g_uiSmall ? g_uiSmall : g_uiFont);
-        SetTextColor(dc, RGB(86, 102, 126));
-        RECT r2 = { tx, info.top + 30, tx + tw, info.top + 48 };
-        std::wstring loc = a.installLoc.empty() ? L"未登记" : a.installLoc;
-        DrawTextW(dc, (L"安装位置：" + loc).c_str(), -1, &r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
-        RECT r3 = { tx, info.top + 50, tx + tw, info.top + 68 };
-        std::wstring root = a.regRoot == HKEY_LOCAL_MACHINE ? L"HKEY_LOCAL_MACHINE\\" : L"HKEY_CURRENT_USER\\";
-        DrawTextW(dc, (L"注册表项：" + root + a.regSub).c_str(), -1, &r3, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
-        RECT r4 = { tx, info.top + 70, tx + tw, info.top + 88 };
-        std::wstring line4 = L"类型：" + std::wstring(a.bits == 32 ? L"32 位" : L"64 位") +
-                             L"   ·   大小：" + a.sizeText + L"   ·   安装日期：" + FormatInstDateDays(a.date);
-        DrawTextW(dc, line4.c_str(), -1, &r4, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    } else {
-        SetTextColor(dc, RGB(255, 255, 255));
-        DrawTextW(dc, L"", -1, &icTile, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        SelectObject(dc, g_uiBold ? g_uiBold : g_uiFont);
-        SetTextColor(dc, RGB(128, 142, 162));
-        RECT r1 = { tx, info.top + 20, tx + tw, info.top + 44 };
-        DrawTextW(dc, L"选择一项软件查看详细信息", -1, &r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        SelectObject(dc, g_uiSmall ? g_uiSmall : g_uiFont);
-        SetTextColor(dc, RGB(152, 164, 181));
-        RECT r2 = { tx, info.top + 46, tx + tw, info.top + 66 };
-        DrawTextW(dc, L"这里会显示安装位置、注册表项、版本、大小与安装日期；双击列表项可打开安装目录", -1, &r2,
-                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    // 右上角搜索框（EDIT 子控件覆盖在内部）
+    {
+        const RECT sb = URectSearch(W);
+        const bool focused = (GetFocus() == g_uSearch);
+        FillRoundSolid(dc, sb, 10, RGB(255, 255, 255));
+        StrokeRound(dc, sb, 10, focused ? kUAccent : RGB(226, 229, 238));
+        if (DGpReady()) {
+            Gdiplus::Graphics g(dc);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+            Gdiplus::Pen pen(GpColor(RGB(150, 158, 174)), 1.6f);
+            pen.SetStartCap(Gdiplus::LineCapRound);
+            pen.SetEndCap(Gdiplus::LineCapRound);
+            const float fx = (float)sb.left + 18.0f, fy = (float)(sb.top + sb.bottom) / 2.0f - 1.0f;
+            g.DrawEllipse(&pen, fx - 4.6f, fy - 4.6f, 9.2f, 9.2f);
+            g.DrawLine(&pen, fx + 3.4f, fy + 3.4f, fx + 7.6f, fy + 7.6f);
+        }
     }
-    // 底部状态（自绘，避免 STATIC 在双缓冲窗口里不刷新）
-    SelectObject(dc, g_uiSmall ? g_uiSmall : g_uiFont);
-    SetTextColor(dc, RGB(104, 118, 138));
-    RECT statRc = { 466, H - 39, W - 18, H - 7 };
-    DrawTextW(dc, g_uStatusText.c_str(), -1, &statRc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    SelectObject(dc, lf);
+
+    const int cardTop = 72, cardBot = H - 24;
+
+    // ---------- 左侧分类卡片
+    const RECT side = { 10, cardTop, 172, cardBot };
+    FillRoundSolid(dc, side, 8, RGB(255, 255, 255));
+    StrokeRound(dc, side, 8, kUCardEdge);
+    static const wchar_t* kCats[] = { L"桌面软件", L"商店应用", L"系统组件", L"残留项", L"全部软件" };
+    for (int i = 0; i < 5; ++i) {
+        const int ry = cardTop + 8 + i * 36;
+        const bool act = (g_uCat == i);
+        const bool hot = UHot(16, ry, 166, ry + 34, UID_NAV, i);
+        if (act) FillRoundSolid(dc, { 16, ry, 166, ry + 34 }, 6, kUAccentBg);
+        else if (hot) FillRoundSolid(dc, { 16, ry, 166, ry + 34 }, 6, RGB(246, 248, 253));
+        const COLORREF col = act ? kUAccent : RGB(74, 84, 102);
+        UDrawNavGlyph(dc, i, 34, ry + 17, col);
+        UTxt(dc, 52, ry, 84, 34, kCats[i], act ? g_uiBold : g_uiFont, col);
+        wchar_t cnt[24] = {};
+        swprintf_s(cnt, L"%d", UCatCount(i));
+        UTxt(dc, 108, ry, 50, 34, cnt, g_uiFont, act ? kUAccent : RGB(126, 134, 152), DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    }
+    // 说明
+    {
+        const int dy = cardTop + 8 + 5 * 36 + 10;
+        UTxt(dc, 24, dy, 130, 22, L"说明", g_uiBold, RGB(104, 114, 132));
+        UFill(dc, 22, dy + 28, 160, dy + 29, kULine);
+        const std::wstring note = g_uAppxLoading ? L"正在读取商店应用列表…\n数据来自于注册表与 Appx 包，卸载由软件自带的程序完成。"
+                                                 : L"数据来自于注册表与 Appx 包，卸载由软件自带的程序完成。";
+        RECT nr = { 22, dy + 36, 160, cardBot - 12 };
+        HGDIOBJ of = SelectObject(dc, g_uiSmall ? g_uiSmall : g_uiFont);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, RGB(148, 156, 172));
+        DrawTextW(dc, note.c_str(), (int)note.size(), &nr, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL);
+        SelectObject(dc, of);
+    }
+
+    // ---------- 右侧主卡片
+    const UCols c = UGetCols(W);
+    const RECT mainc = { c.mainL, cardTop, c.mainR, cardBot };
+    FillRoundSolid(dc, mainc, 8, RGB(255, 255, 255));
+    StrokeRound(dc, mainc, 8, kUCardEdge);
+
+    const int headTop = cardTop + 1, headBot = cardTop + 38;
+    const int infoTop = cardBot - 36;
+    const int rowsTop = headBot + 1, rowsBot = infoTop;
+
+    // 表头
+    UDrawCheck(dc, c.cbX, headTop + (headBot - headTop - 15) / 2, false, false);
+    auto head = [&](int col, const wchar_t* t, int x, int w, UINT fmt) {
+        const bool hot = UHot(x - 4, headTop, x + w + 4, headBot, UID_SORT, col);
+        UTxt(dc, x, headTop, w, headBot - headTop, t, g_uiBold,
+             col == g_uSortCol ? kUAccent : RGB(88, 98, 118), fmt);
+        if (col == g_uSortCol) {
+            const int tw = UTxtW(dc, t, g_uiBold);
+            int ax = (fmt & DT_RIGHT) ? (x + w - tw - 14) : (x + tw + 5);
+            const int ay = headTop + (headBot - headTop) / 2;
+            if (DGpReady()) {
+                Gdiplus::Graphics g(dc);
+                g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+                Gdiplus::SolidBrush br(GpColor(kUAccent));
+                Gdiplus::PointF tri[3];
+                if (g_uSortAsc) { tri[0] = { (float)ax, (float)ay + 2.5f }; tri[1] = { (float)ax + 8, (float)ay + 2.5f }; tri[2] = { (float)ax + 4, (float)ay - 3.5f }; }
+                else { tri[0] = { (float)ax, (float)ay - 2.5f }; tri[1] = { (float)ax + 8, (float)ay - 2.5f }; tri[2] = { (float)ax + 4, (float)ay + 3.5f }; }
+                g.FillPolygon(&br, tri, 3);
+            }
+        }
+        (void)hot;
+    };
+    head(0, L"软件名称", c.nameX, c.sizeR - c.nameX - 96, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    head(1, L"大小", c.sizeR - 90, 90, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    head(2, L"版本", c.verX, c.pubX - c.verX - 10, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    head(3, L"发行商", c.pubX, c.dateX - c.pubX - 10, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    head(4, L"安装日期", c.dateX, c.typeX - c.dateX - 10, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    head(5, L"类型", c.typeX, c.right - c.typeX + 4, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    // 行区域
+    const int rowH = 34;
+    const int total = (int)g_uView.size();
+    const int contentH = total * rowH;
+    g_uScrollMax = std::max(0, contentH - (rowsBot - rowsTop));
+    if (g_uScroll < 0) g_uScroll = 0;
+    if (g_uScroll > g_uScrollMax) g_uScroll = g_uScrollMax;
+    const int saved = SaveDC(dc);
+    IntersectClipRect(dc, c.mainL + 1, rowsTop, c.mainR - 1, rowsBot);
+    for (int r = 0; r < total; ++r) {
+        const int y = rowsTop - g_uScroll + r * rowH;
+        if (y + rowH <= rowsTop || y >= rowsBot) continue;
+        const int ai = g_uView[r];
+        if (ai < 0 || ai >= (int)g_uApps.size()) continue;
+        const UApp& a = g_uApps[ai];
+        const bool sel = (ai == g_uSel);
+        const bool hotRow = g_uMouseOn && g_uMouse.x >= c.mainL + 1 && g_uMouse.x < c.mainR - 1 &&
+                            g_uMouse.y >= std::max(y, rowsTop) && g_uMouse.y < std::min(y + rowH, rowsBot);
+        const int vt = std::max(y, rowsTop), vb = std::min(y + rowH, rowsBot);
+        UHot(c.mainL + 1, vt, c.mainR - 1, vb, UID_ROW, ai);
+        if (sel) UFill(dc, c.mainL + 1, y, c.mainR - 1, y + rowH, kUAccentBg);
+        else if (hotRow) UFill(dc, c.mainL + 1, y, c.mainR - 1, y + rowH, RGB(248, 249, 254));
+        const bool hotChk = UHot(c.cbX - 4, y + 5, c.cbX + 20, y + rowH - 5, UID_CHK, ai);
+        UDrawCheck(dc, c.cbX, y + (rowH - 15) / 2, a.checked, hotChk);
+        UDrawAppIcon(dc, a, c.iconX, y + (rowH - 20) / 2, 20);
+        UTxt(dc, c.nameX, y, c.sizeR - 96 - c.nameX - 2, rowH, a.name, g_uiFont, kUText);
+        UTxt(dc, c.sizeR - 90, y, 90, rowH, a.sizeText.empty() ? L"—" : a.sizeText, g_uiFont, RGB(70, 78, 94),
+             DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        UTxt(dc, c.verX, y, c.pubX - c.verX - 10, rowH, a.version.empty() ? L"—" : a.version, g_uiFont, RGB(122, 130, 148));
+        UTxt(dc, c.pubX, y, c.dateX - c.pubX - 10, rowH, a.publisher.empty() ? L"—" : a.publisher, g_uiFont, RGB(104, 114, 132));
+        UTxt(dc, c.dateX, y, c.typeX - c.dateX - 10, rowH, a.date.empty() ? L"—" : a.date, g_uiFont, RGB(126, 134, 150));
+        UTxt(dc, c.typeX, y, c.right - c.typeX + 4, rowH, UTypeText(a), g_uiFont, RGB(126, 134, 150));
+        if (!sel) UFill(dc, c.mainL + 12, y + rowH - 1, c.mainR - 12, y + rowH, kULine);
+    }
+    if (total == 0) {
+        const std::wstring empty = g_uAppxLoading && g_uCat == 1 ? L"正在读取商店应用列表…"
+                                  : (g_uQuery.empty() ? L"当前分类下没有软件" : L"没有找到匹配的软件");
+        UTxt(dc, c.mainL, rowsTop, c.mainW, rowsBot - rowsTop, empty, g_uiFont, kUText3,
+             DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+    RestoreDC(dc, saved);
+    UDrawScrollbar(dc, c.mainR - 12, rowsTop, rowsBot, contentH);
+
+    // 表头 / 底栏分隔线
+    UFill(dc, c.mainL + 1, headBot, c.mainR - 1, headBot + 1, kULine);
+    UFill(dc, c.mainL + 1, infoTop, c.mainR - 1, infoTop + 1, kULine);
+
+    // 底栏：安装位置 + 卸载命令
+    {
+        const UApp* sel = (g_uSel >= 0 && g_uSel < (int)g_uApps.size()) ? &g_uApps[(size_t)g_uSel] : nullptr;
+        int x = c.mainL + 16;
+        const int barY = infoTop + 1, barH = cardBot - infoTop - 1;
+        UTxt(dc, x, barY, 60, barH, L"安装位置", g_uiFont, kUText3);
+        x += UTxtW(dc, L"安装位置", g_uiFont) + 10;
+        std::wstring loc = L"—";
+        if (sel) {
+            if (!sel->installLoc.empty()) loc = sel->installLoc;
+            else if (sel->isAppx) loc = L"（系统商店应用）";
+        }
+        const int locW = std::min(UTxtW(dc, loc, g_uiFont) + 4, std::max(60, (int)(c.mainW * 0.22)));
+        UTxt(dc, x, barY, locW, barH, loc, g_uiFont, kUVal, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+        x += locW + 26;
+        UTxt(dc, x, barY, 60, barH, L"卸载命令", g_uiFont, kUText3);
+        x += UTxtW(dc, L"卸载命令", g_uiFont) + 10;
+        std::wstring cmd = L"—";
+        if (sel) {
+            cmd = UCommandOf(*sel);
+            if (cmd.empty()) cmd = sel->cat == 3 ? L"（无卸载命令，将清理注册表残留登记）" : L"—";
+        }
+        UTxt(dc, x, barY, std::max(0, c.right - x), barH, cmd, g_uiFont, kUVal,
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+    }
+
+    // 底部统计
+    {
+        wchar_t st[128] = {};
+        swprintf_s(st, L"共 %d 个程序 · 当前显示 %d", UCatCount(4), total);
+        UTxt(dc, 12, H - 24, 340, 22, st, g_uiFont, RGB(118, 126, 144));
+    }
+
+    UDrawToast(dc, W, H);
+
+    // 记录当前悬停项（供鼠标移动时判断是否需要重绘）
+    g_uHoverId = 0;
+    g_uHoverParam = 0;
+    if (g_uMouseOn) {
+        for (int i = (int)g_uHot.size() - 1; i >= 0; --i) {
+            if (PtInRect(&g_uHot[i].r, g_uMouse)) { g_uHoverId = g_uHot[i].id; g_uHoverParam = g_uHot[i].param; break; }
+        }
+    }
     mp.End();
     EndPaint(hwnd, &ps);
 }
 
+URegion* UHitHot(POINT p) {
+    for (int i = (int)g_uHot.size() - 1; i >= 0; --i)
+        if (PtInRect(&g_uHot[i].r, p)) return &g_uHot[i];
+    return nullptr;
+}
+
+void UScrollBy(int delta) {
+    g_uScroll = std::max(0, std::min(g_uScroll + delta, g_uScrollMax));
+    if (g_uHwnd) InvalidateRect(g_uHwnd, nullptr, FALSE);
+}
+
+bool UOnThumb(POINT p, int W, int H, int& thumbTop, int& thumbH, int& trackTop, int& trackBot) {
+    const UCols c = UGetCols(W);
+    trackTop = 72 + 39;
+    trackBot = (H - 24) - 36;
+    const int trackH = trackBot - trackTop;
+    if (g_uScrollMax <= 0 || trackH < 30) return false;
+    thumbH = std::max(30, trackH * trackH / (trackH + g_uScrollMax));
+    thumbTop = trackTop + (trackH - thumbH) * g_uScroll / g_uScrollMax;
+    return p.x >= c.mainR - 16 && p.x <= c.mainR - 2 && p.y >= trackTop && p.y <= trackBot;
+}
+
+void UPlaceSearchEdit(int W) {
+    if (!g_uSearch) return;
+    const RECT sb = URectSearch(W);
+    MoveWindow(g_uSearch, sb.left + 34, sb.top + 5, std::max(60, (int)(sb.right - sb.left) - 44), (int)(sb.bottom - sb.top) - 10, TRUE);
+}
+
+// ---------------------------------------------------------------- 窗口过程
 LRESULT CALLBACK UninstallerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE: {
@@ -763,55 +1542,56 @@ LRESULT CALLBACK UninstallerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         EnsureUiFonts();
         g_uPlaceholder = true;
         g_uQuery.clear();
-        g_uSearch = CreateWindowExW(0, L"EDIT", L"搜索软件名称 / 发布者", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0, 0, 0, hwnd, (HMENU)IDU_SEARCH, nullptr, nullptr);
-        g_uBtnRefresh = CreateWindowW(L"BUTTON", L"重新扫描", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, hwnd, (HMENU)IDU_REFRESH, nullptr, nullptr);
-        g_uList = CreateWindowExW(0, WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
-                                  0, 0, 0, 0, hwnd, (HMENU)IDU_LIST, nullptr, nullptr);
-        ListView_SetExtendedListViewStyle(g_uList, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
-        struct Col { const wchar_t* t; int w; };
-        static const Col kCols[] = { { L"程序名称", 250 }, { L"安装日期", 170 }, { L"大小", 82 }, { L"类型", 58 }, { L"版本", 96 }, { L"发布者", 160 } };
-        for (int i = 0; i < 6; ++i) {
-            LVCOLUMNW c = {};
-            c.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
-            c.fmt = LVCFMT_LEFT;
-            c.cx = kCols[i].w;
-            c.pszText = const_cast<wchar_t*>(kCols[i].t);
-            ListView_InsertColumn(g_uList, i, &c);
+        g_uCat = 0;
+        g_uSortCol = 0;
+        g_uSortAsc = true;
+        g_uSel = -1;
+        g_uScroll = 0;
+        g_uToast.clear();
+        g_uDraggingThumb = false;
+        g_uMouseOn = false;
+        g_uRefreshAt = 0;
+        g_uSearch = CreateWindowExW(0, L"EDIT", L"在已安装软件中搜索...", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                                    0, 0, 0, 0, hwnd, (HMENU)1001, nullptr, nullptr);
+        if (g_uSearch) {
+            SendMessageW(g_uSearch, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
+            SetFont(g_uSearch, g_uiFont);
         }
-        g_uBtnUninstall = CreateWindowW(L"BUTTON", L"卸载所选", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, hwnd, (HMENU)IDU_UNINSTALL, nullptr, nullptr);
-        g_uBtnForce = CreateWindowW(L"BUTTON", L"强制卸载并清理登记", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, hwnd, (HMENU)IDU_FORCE, nullptr, nullptr);
-        g_uBtnOpenLoc = CreateWindowW(L"BUTTON", L"打开安装位置", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, hwnd, (HMENU)IDU_OPENLOC, nullptr, nullptr);
-        g_uStatus = CreateWindowW(L"STATIC", L"", WS_CHILD | SS_RIGHT | SS_CENTERIMAGE, 0, 0, 0, 0, hwnd, (HMENU)IDU_STATUS, nullptr, nullptr);
-        SetFont(g_uSearch, g_uiFont);
-        SetFont(g_uList, g_uiFont);
-        SetFont(g_uStatus, g_uiSmall);
-        for (HWND b : { g_uBtnUninstall, g_uBtnForce, g_uBtnOpenLoc, g_uBtnRefresh }) SetFont(b, g_uiBold);
-        UninstallerLayout(hwnd);
+        RECT rc = {};
+        GetClientRect(hwnd, &rc);
+        UPlaceSearchEdit(std::max(900, (int)rc.right));
+        SetTimer(hwnd, 3, 250, nullptr);
         UninstallerScan();
         PostMessageW(hwnd, WM_APP + 20, 0, 0);
         return 0;
     }
     case WM_APP + 20:
-        if (g_uList) SetFocus(g_uList);
-        InvalidateRect(hwnd, &g_uSearchBox, FALSE);
+        InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
-    case WM_ACTIVATE:
-        if (LOWORD(wp) != WA_INACTIVE && g_uList) {
-            HWND f = GetFocus();
-            if (!f || f == g_uSearch) SetFocus(g_uList);
-            InvalidateRect(hwnd, &g_uSearchBox, FALSE);
-        }
+    case WM_APP + 21: {
+        g_uAppxLoading = false;
+        UApplyAppx();
+        URebuildView(true);
+        InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
-    case WM_SIZE:
+    }
+    case WM_APP + 22:
+        UToast(L"商店应用移除完成");
+        g_uRefreshAt = GetTickCount64() + 600;
+        return 0;
+    case WM_SIZE: {
         if (wp != SIZE_MINIMIZED) {
-            UninstallerLayout(hwnd);
+            RECT rc = {};
+            GetClientRect(hwnd, &rc);
+            UPlaceSearchEdit(std::max(900, (int)rc.right));
             InvalidateRect(hwnd, nullptr, FALSE);
         }
         return 0;
+    }
     case WM_GETMINMAXINFO: {
         auto* mmi = (MINMAXINFO*)lp;
-        mmi->ptMinTrackSize.x = 760;
-        mmi->ptMinTrackSize.y = 480;
+        mmi->ptMinTrackSize.x = 900;
+        mmi->ptMinTrackSize.y = 580;
         return 0;
     }
     case WM_ERASEBKGND:
@@ -819,102 +1599,167 @@ LRESULT CALLBACK UninstallerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT:
         UninstallerPaint(hwnd);
         return 0;
-    case WM_DRAWITEM: {
-        auto* di = (DRAWITEMSTRUCT*)lp;
-        if (!di) return FALSE;
-        if (di->CtlID == IDU_UNINSTALL) return DrawModernButton(di, 1);
-        if (di->CtlID == IDU_FORCE) return DrawModernButton(di, 2);
-        if (di->CtlID == IDU_OPENLOC) return DrawModernButton(di, 0);
-        if (di->CtlID == IDU_REFRESH) return DrawModernButton(di, 3);
-        return FALSE;
+    case WM_TIMER:
+        if (wp == 3) {
+            const ULONGLONG now = GetTickCount64();
+            bool dirty = false;
+            if (!g_uToast.empty() && now >= g_uToastUntil) { g_uToast.clear(); dirty = true; }
+            if (g_uRefreshAt && now >= g_uRefreshAt) {
+                g_uRefreshAt = 0;
+                if (!g_uAppxLoading) UninstallerScan();
+            }
+            if (dirty) InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+    case WM_MOUSEMOVE: {
+        POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        g_uMouse = p;
+        g_uMouseOn = true;
+        TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hwnd, 0 };
+        TrackMouseEvent(&tme);
+        if (g_uDraggingThumb) {
+            RECT rc = {};
+            GetClientRect(hwnd, &rc);
+            const int W = std::max(900, (int)rc.right), H = std::max(580, (int)rc.bottom);
+            int thumbTop = 0, thumbH = 0, tt = 0, tb = 0;
+            if (UOnThumb(p, W, H, thumbTop, thumbH, tt, tb) && (tb - tt - thumbH) > 0) {
+                const int ns = g_uDragStartScroll + (p.y - g_uDragStartY) * g_uScrollMax / (tb - tt - thumbH);
+                g_uScroll = std::max(0, std::min(ns, g_uScrollMax));
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
+        URegion* h = UHitHot(p);
+        const int nid = h ? h->id : 0, npar = h ? h->param : 0;
+        if (nid != g_uHoverId || npar != g_uHoverParam) InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        g_uMouseOn = false;
+        g_uMouse.x = g_uMouse.y = -1;
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) {
+            POINT p = {};
+            GetCursorPos(&p);
+            ScreenToClient(hwnd, &p);
+            if (UHitHot(p)) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
+        }
+        break;
+    case WM_LBUTTONDOWN: {
+        POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        RECT rc = {};
+        GetClientRect(hwnd, &rc);
+        const int W = std::max(900, (int)rc.right), H = std::max(580, (int)rc.bottom);
+        int thumbTop = 0, thumbH = 0, tt = 0, tb = 0;
+        if (UOnThumb(p, W, H, thumbTop, thumbH, tt, tb)) {
+            if (p.y >= thumbTop && p.y <= thumbTop + thumbH) {
+                g_uDraggingThumb = true;
+                g_uDragStartY = p.y;
+                g_uDragStartScroll = g_uScroll;
+                SetCapture(hwnd);
+            } else if (tb - tt - thumbH > 0) {
+                g_uScroll = std::max(0, std::min((p.y - tt - thumbH / 2) * g_uScrollMax / (tb - tt - thumbH), g_uScrollMax));
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
+        URegion* h = UHitHot(p);
+        if (!h) return 0;
+        const int id = h->id, par = h->param;
+        if (id == UID_BTN) {
+            switch (par) {
+            case UBTN_REFRESH: UninstallerScan(); UToast(L"正在刷新软件列表…"); break;
+            case UBTN_UNINSTALL: UninstallerDoUninstall(); break;
+            case UBTN_DESKTOP: UninstallerSendToDesktop(); break;
+            case UBTN_OPENLOC: UninstallerOpenLocation(); break;
+            case UBTN_COPYCMD: UninstallerCopyCommand(); break;
+            case UBTN_EXPORT: UninstallerExportList(); break;
+            default: break;
+            }
+        } else if (id == UID_NAV) {
+            if (g_uCat != par) { g_uCat = par; URebuildView(); }
+        } else if (id == UID_SORT) {
+            if (g_uSortCol == par) g_uSortAsc = !g_uSortAsc;
+            else { g_uSortCol = par; g_uSortAsc = true; }
+            URebuildView(true);
+        } else if (id == UID_CHK) {
+            if (par >= 0 && par < (int)g_uApps.size()) {
+                g_uApps[(size_t)par].checked = !g_uApps[(size_t)par].checked;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+        } else if (id == UID_ROW) {
+            if (par >= 0 && par < (int)g_uApps.size()) {
+                g_uSel = par;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+        }
+        return 0;
+    }
+    case WM_LBUTTONUP:
+        if (g_uDraggingThumb) {
+            g_uDraggingThumb = false;
+            if (GetCapture() == hwnd) ReleaseCapture();
+        }
+        return 0;
+    case WM_LBUTTONDBLCLK: {
+        POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        URegion* h = UHitHot(p);
+        if (h && h->id == UID_ROW) {
+            if (h->param >= 0 && h->param < (int)g_uApps.size()) g_uSel = h->param;
+            UninstallerOpenLocation();
+        }
+        return 0;
+    }
+    case WM_MOUSEWHEEL: {
+        const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        UScrollBy(-(delta / 120) * 34 * 3);
+        return 0;
     }
     case WM_CTLCOLOREDIT: {
         HDC dc = (HDC)wp;
         SetBkMode(dc, OPAQUE);
         SetBkColor(dc, RGB(255, 255, 255));
-        SetTextColor(dc, g_uPlaceholder ? RGB(158, 168, 182) : RGB(28, 36, 50));
-        return (LRESULT)(g_whiteBrush ? g_whiteBrush : GetStockObject(WHITE_BRUSH));
-    }
-    case WM_CTLCOLORSTATIC: {
-        HDC dc = (HDC)wp;
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, RGB(90, 102, 120));
+        SetTextColor(dc, g_uPlaceholder ? RGB(158, 166, 180) : RGB(28, 36, 50));
         return (LRESULT)(g_whiteBrush ? g_whiteBrush : GetStockObject(WHITE_BRUSH));
     }
     case WM_COMMAND: {
         const int id = LOWORD(wp);
-        if (id == IDU_REFRESH && HIWORD(wp) == BN_CLICKED) {
-            UninstallerScan();
-        } else if (id == IDU_UNINSTALL && HIWORD(wp) == BN_CLICKED) {
-            UninstallerDoUninstall(false);
-        } else if (id == IDU_FORCE && HIWORD(wp) == BN_CLICKED) {
-            UninstallerDoUninstall(true);
-        } else if (id == IDU_OPENLOC && HIWORD(wp) == BN_CLICKED) {
-            UninstallerOpenLocation();
-        } else if (id == IDU_SEARCH && HIWORD(wp) == EN_SETFOCUS) {
-            if (g_uPlaceholder) {
-                g_uPlaceholder = false;
-                SetWindowTextW(g_uSearch, L"");
-                InvalidateRect(g_uSearch, nullptr, TRUE);
-            }
-        } else if (id == IDU_SEARCH && HIWORD(wp) == EN_KILLFOCUS) {
-            wchar_t buf[64] = {};
-            GetWindowTextW(g_uSearch, buf, 64);
-            if (!buf[0]) {
-                g_uPlaceholder = true;
-                SetWindowTextW(g_uSearch, L"搜索软件名称 / 发布者");
-                InvalidateRect(g_uSearch, nullptr, TRUE);
-            }
-        } else if (id == IDU_SEARCH && HIWORD(wp) == EN_CHANGE) {
-            if (!g_uPlaceholder) {
-                wchar_t buf[256] = {};
-                GetWindowTextW(g_uSearch, buf, 256);
-                g_uQuery = buf;
-                UninstallerFillList();
-            }
-        }
-        return 0;
-    }
-    case WM_NOTIFY: {
-        auto* nm = (NMHDR*)lp;
-        if (nm->hwndFrom == g_uList) {
-            if (nm->code == NM_CUSTOMDRAW) {
-                auto* cd = (NMLVCUSTOMDRAW*)lp;
-                if (cd->nmcd.dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
-                if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
-                    const bool sel = ListView_GetNextItem(g_uList, -1, LVNI_SELECTED) == (int)cd->nmcd.dwItemSpec;
-                    const bool alt = ((int)cd->nmcd.dwItemSpec & 1) != 0;
-                    cd->clrTextBk = sel ? RGB(221, 238, 255) : (alt ? RGB(246, 250, 255) : RGB(255, 255, 255));
-                    cd->clrText = RGB(28, 36, 50);
-                    return CDRF_NOTIFYSUBITEMDRAW | CDRF_NEWFONT;
+        const int code = HIWORD(wp);
+        if (id == 1001) {
+            if (code == EN_SETFOCUS) {
+                if (g_uPlaceholder) {
+                    g_uPlaceholder = false;
+                    SetWindowTextW(g_uSearch, L"");
+                    InvalidateRect(g_uSearch, nullptr, TRUE);
                 }
-                if ((cd->nmcd.dwDrawStage & CDDS_SUBITEM) && (cd->nmcd.dwDrawStage & CDDS_ITEMPREPAINT)) {
-                    const bool sel = ListView_GetNextItem(g_uList, -1, LVNI_SELECTED) == (int)cd->nmcd.dwItemSpec;
-                    const bool alt = ((int)cd->nmcd.dwItemSpec & 1) != 0;
-                    cd->clrTextBk = sel ? RGB(221, 238, 255) : (alt ? RGB(246, 250, 255) : RGB(255, 255, 255));
-                    if (cd->iSubItem == 3 || cd->iSubItem == 2) cd->clrText = RGB(76, 92, 118);
-                    else if (cd->iSubItem == 5) cd->clrText = RGB(76, 92, 118);
-                    else cd->clrText = RGB(28, 36, 50);
-                    return CDRF_NEWFONT;
+                InvalidateRect(hwnd, nullptr, FALSE);   // 搜索框描边高亮
+            } else if (code == EN_KILLFOCUS) {
+                wchar_t buf[8] = {};
+                GetWindowTextW(g_uSearch, buf, 8);
+                if (!buf[0]) {
+                    g_uPlaceholder = true;
+                    SetWindowTextW(g_uSearch, L"在已安装软件中搜索...");
+                    InvalidateRect(g_uSearch, nullptr, TRUE);
                 }
-            } else if (nm->code == LVN_COLUMNCLICK) {
-                auto* nv = (NMLISTVIEW*)lp;
-                if (nv->iSubItem == g_uSortCol) g_uSortAsc = !g_uSortAsc;
-                else { g_uSortCol = nv->iSubItem; g_uSortAsc = true; }
-                UninstallerFillList();
-            } else if (nm->code == NM_DBLCLK) {
-                UninstallerOpenLocation();
-            } else if (nm->code == LVN_KEYDOWN) {
-                auto* kd = (NMLVKEYDOWN*)lp;
-                if (kd->wVKey == VK_DELETE) UninstallerDoUninstall(false);
-            } else if (nm->code == LVN_ITEMCHANGED) {
-                InvalidateRect(hwnd, &g_uInfoRect, FALSE);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            } else if (code == EN_CHANGE) {
+                if (!g_uPlaceholder) {
+                    wchar_t buf[256] = {};
+                    GetWindowTextW(g_uSearch, buf, 256);
+                    g_uQuery = buf;
+                    URebuildView();
+                }
             }
         }
         return 0;
     }
     case WM_DESTROY:
-        if (g_uIml) { ImageList_Destroy(g_uIml); g_uIml = nullptr; }
+        KillTimer(hwnd, 3);
+        UDestroyIcons();
+        g_uApps.clear();
+        if (g_uSearch) { g_uSearch = nullptr; }
         if (g_uHwnd == hwnd) g_uHwnd = nullptr;
         if (g_standaloneTool) PostQuitMessage(0);
         return 0;
@@ -1062,6 +1907,15 @@ bool DHot(int x, int y, int w, int h, int id, int param) {
 }
 
 void DCircle(HDC dc, int cx, int cy, int r, COLORREF fill) {
+    if (r <= 0) return;
+    if (DGpReady()) {
+        Gdiplus::Graphics g(dc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        Gdiplus::SolidBrush br(GpColor(fill));
+        g.FillEllipse(&br, (float)(cx - r), (float)(cy - r), (float)(r * 2), (float)(r * 2));
+        return;
+    }
     HBRUSH br = CreateSolidBrush(fill);
     HPEN pn = CreatePen(PS_SOLID, 1, fill);
     HGDIOBJ ob = SelectObject(dc, br), op = SelectObject(dc, pn);
@@ -1079,14 +1933,19 @@ void DCheck(HDC dc, int x, int y, bool on, bool enabled, bool hot) {
     }
     if (on) {
         FillRoundSolid(dc, r, 3, kDGreen);
-        StrokeRound(dc, r, 3, kDGreen);
-        HPEN wp = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
-        HPEN owp = (HPEN)SelectObject(dc, wp);
-        MoveToEx(dc, x + 4, y + 9, nullptr);
-        LineTo(dc, x + 8, y + 13);
-        LineTo(dc, x + 14, y + 5);
-        SelectObject(dc, owp);
-        DeleteObject(wp);
+        if (DGpReady()) {
+            Gdiplus::Graphics g(dc);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+            Gdiplus::Pen pen(Gdiplus::Color(255, 255, 255, 255), 2.0f);
+            pen.SetStartCap(Gdiplus::LineCapRound);
+            pen.SetEndCap(Gdiplus::LineCapRound);
+            pen.SetLineJoin(Gdiplus::LineJoinRound);
+            const Gdiplus::PointF ck[] = { { (float)x + 4.5f, (float)y + 9.0f },
+                                           { (float)x + 7.8f, (float)y + 12.6f },
+                                           { (float)x + 13.4f, (float)y + 5.6f } };
+            g.DrawLines(&pen, ck, 3);
+        }
     } else {
         FillRoundSolid(dc, r, 3, RGB(255, 255, 255));
         StrokeRound(dc, r, 3, hot ? kDGreen : RGB(196, 201, 210));
@@ -1134,103 +1993,134 @@ void DButton(HDC dc, int x, int y, int w, int h, const std::wstring& label, int 
 }
 
 // 圆形底 + 白色设备图标（kind：0 主板 1 声卡 2 显卡 3 网卡 4 蓝牙 5 打印机 6 摄像头 7 USB 8 键鼠 9 磁盘 10 其他）
+// 全部改用 GDI+ 抗锯齿描边（圆头圆角），消除 GDI 线条的阶梯毛边。
 void DGlyph(HDC dc, int kind, int cx, int cy, COLORREF circle) {
+    if (!DGpReady()) return;
     const int R = 19;
-    DCircle(dc, cx, cy, R, circle);
-    HPEN pen = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
-    HPEN open = (HPEN)SelectObject(dc, pen);
-    HBRUSH ob = (HBRUSH)SelectObject(dc, GetStockObject(NULL_BRUSH));
-    SetBkMode(dc, TRANSPARENT);
+    Gdiplus::Graphics g(dc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    {
+        Gdiplus::SolidBrush br(GpColor(circle));
+        g.FillEllipse(&br, (float)(cx - R), (float)(cy - R), (float)(R * 2), (float)(R * 2));
+    }
+    Gdiplus::Pen pen(Gdiplus::Color(255, 255, 255, 255), 2.0f);
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    pen.SetLineJoin(Gdiplus::LineJoinRound);
+    auto line = [&](float x1, float y1, float x2, float y2) { g.DrawLine(&pen, x1, y1, x2, y2); };
+    auto rrect = [&](float x, float y, float w, float h, float r) {
+        Gdiplus::GraphicsPath p;
+        GpRoundRect(p, x, y, w, h, r);
+        g.DrawPath(&pen, &p);
+    };
+    auto ell = [&](float x, float y, float w, float h) { g.DrawEllipse(&pen, x, y, w, h); };
+    auto poly = [&](const Gdiplus::PointF* pts, int n, bool closed) {
+        if (closed) g.DrawPolygon(&pen, pts, n);
+        else g.DrawLines(&pen, pts, n);
+    };
+    const float fx = (float)cx, fy = (float)cy;
     switch (kind) {
-    case 0:   // 主板
-        RoundRect(dc, cx - 8, cy - 8, cx + 8, cy + 8, 4, 4);
-        RoundRect(dc, cx - 3, cy - 3, cx + 3, cy + 3, 2, 2);
-        MoveToEx(dc, cx - 8, cy - 4, nullptr); LineTo(dc, cx - 11, cy - 4);
-        MoveToEx(dc, cx - 8, cy + 4, nullptr); LineTo(dc, cx - 11, cy + 4);
-        MoveToEx(dc, cx + 8, cy - 4, nullptr); LineTo(dc, cx + 11, cy - 4);
-        MoveToEx(dc, cx + 8, cy + 4, nullptr); LineTo(dc, cx + 11, cy + 4);
+    case 0:   // 主板：芯片 + 两侧引脚
+        rrect(fx - 8.5f, fy - 8.5f, 17, 17, 3.5f);
+        rrect(fx - 3.5f, fy - 3.5f, 7, 7, 2.0f);
+        line(fx - 8.5f, fy - 4.5f, fx - 11.5f, fy - 4.5f);
+        line(fx - 8.5f, fy + 4.5f, fx - 11.5f, fy + 4.5f);
+        line(fx + 8.5f, fy - 4.5f, fx + 11.5f, fy - 4.5f);
+        line(fx + 8.5f, fy + 4.5f, fx + 11.5f, fy + 4.5f);
         break;
-    case 1:   // 声卡：喇叭 + 声波
-        RoundRect(dc, cx - 9, cy - 3, cx - 4, cy + 3, 2, 2);
-        MoveToEx(dc, cx - 4, cy - 3, nullptr); LineTo(dc, cx + 1, cy - 8);
-        LineTo(dc, cx + 1, cy + 8); LineTo(dc, cx - 4, cy + 3);
-        Arc(dc, cx - 3, cy - 7, cx + 6, cy + 7, cx + 4, cy - 5, cx + 4, cy + 5);
-        Arc(dc, cx - 1, cy - 11, cx + 11, cy + 11, cx + 7, cy - 6, cx + 7, cy + 6);
+    case 1: { // 声卡：喇叭 + 声波
+        const Gdiplus::PointF spk[] = { { fx - 9.0f, fy - 3.0f }, { fx - 4.5f, fy - 3.0f }, { fx + 0.5f, fy - 8.0f },
+                                        { fx + 0.5f, fy + 8.0f }, { fx - 4.5f, fy + 3.0f } };
+        poly(spk, 5, true);
+        g.DrawArc(&pen, fx - 4.5f, fy - 6.0f, 9.0f, 12.0f, -48.0f, 96.0f);
+        g.DrawArc(&pen, fx - 7.0f, fy - 10.0f, 15.0f, 20.0f, -48.0f, 96.0f);
         break;
+    }
     case 2:   // 显卡：显示器
-        RoundRect(dc, cx - 10, cy - 8, cx + 10, cy + 4, 3, 3);
-        MoveToEx(dc, cx, cy + 4, nullptr); LineTo(dc, cx, cy + 8);
-        MoveToEx(dc, cx - 5, cy + 8, nullptr); LineTo(dc, cx + 5, cy + 8);
+        rrect(fx - 10.5f, fy - 8.5f, 21, 13, 3.0f);
+        line(fx, fy + 4.5f, fx, fy + 8.5f);
+        line(fx - 5.5f, fy + 8.5f, fx + 5.5f, fy + 8.5f);
         break;
     case 3:   // 网卡：地球
-        Ellipse(dc, cx - 8, cy - 8, cx + 9, cy + 9);
-        Ellipse(dc, cx - 4, cy - 8, cx + 5, cy + 9);
-        MoveToEx(dc, cx - 8, cy, nullptr); LineTo(dc, cx + 9, cy);
+        ell(fx - 8.5f, fy - 8.5f, 17, 17);
+        ell(fx - 4.2f, fy - 8.5f, 8.4f, 17);
+        line(fx - 8.5f, fy, fx + 8.5f, fy);
         break;
-    case 4:   // 蓝牙
-        MoveToEx(dc, cx - 4, cy - 4, nullptr); LineTo(dc, cx + 5, cy + 4);
-        LineTo(dc, cx, cy + 9); LineTo(dc, cx, cy - 9); LineTo(dc, cx + 5, cy - 4);
-        LineTo(dc, cx - 4, cy + 4);
+    case 4: { // 蓝牙
+        const Gdiplus::PointF bt[] = { { fx - 4.0f, fy - 4.5f }, { fx + 5.0f, fy + 4.0f }, { fx, fy + 9.0f },
+                                       { fx, fy - 9.0f }, { fx + 5.0f, fy - 4.0f }, { fx - 4.0f, fy + 4.5f } };
+        poly(bt, 6, false);
         break;
+    }
     case 5:   // 打印机
-        RoundRect(dc, cx - 9, cy - 1, cx + 9, cy + 6, 2, 2);
-        RoundRect(dc, cx - 5, cy - 8, cx + 5, cy - 1, 1, 1);
-        RoundRect(dc, cx - 5, cy + 3, cx + 5, cy + 8, 1, 1);
+        rrect(fx - 9.5f, fy - 1.5f, 19, 8.0f, 2.0f);
+        rrect(fx - 5.5f, fy - 8.5f, 11, 7.0f, 1.5f);
+        rrect(fx - 5.5f, fy + 3.0f, 11, 5.5f, 1.5f);
         break;
-    case 6:   // 摄像头
-        RoundRect(dc, cx - 9, cy - 5, cx + 9, cy + 7, 3, 3);
-        Ellipse(dc, cx - 4, cy - 3, cx + 4, cy + 5);
-        MoveToEx(dc, cx - 4, cy - 5, nullptr); LineTo(dc, cx - 2, cy - 8);
-        LineTo(dc, cx + 2, cy - 8); LineTo(dc, cx + 4, cy - 5);
+    case 6: { // 摄像头
+        rrect(fx - 9.5f, fy - 5.5f, 19, 12.5f, 3.5f);
+        ell(fx - 4.0f, fy - 3.5f, 8.0f, 8.0f);
+        const Gdiplus::PointF bump[] = { { fx - 4.0f, fy - 5.5f }, { fx - 2.0f, fy - 8.5f }, { fx + 2.0f, fy - 8.5f }, { fx + 4.0f, fy - 5.5f } };
+        poly(bump, 4, false);
         break;
-    case 7:   // USB
-        MoveToEx(dc, cx, cy + 9, nullptr); LineTo(dc, cx, cy - 9);
-        MoveToEx(dc, cx - 4, cy - 5, nullptr); LineTo(dc, cx, cy - 9);
-        LineTo(dc, cx + 4, cy - 5);
+    }
+    case 7: { // USB
+        line(fx, fy + 9.0f, fx, fy - 9.0f);
+        const Gdiplus::PointF ar[] = { { fx - 4.5f, fy - 4.5f }, { fx, fy - 9.0f }, { fx + 4.5f, fy - 4.5f } };
+        poly(ar, 3, false);
         break;
+    }
     case 8:   // 键盘
-        RoundRect(dc, cx - 10, cy - 6, cx + 10, cy + 6, 2, 2);
-        MoveToEx(dc, cx - 5, cy - 2, nullptr); LineTo(dc, cx + 5, cy - 2);
-        MoveToEx(dc, cx - 5, cy + 2, nullptr); LineTo(dc, cx + 5, cy + 2);
+        rrect(fx - 10.0f, fy - 6.5f, 20, 13, 2.5f);
+        line(fx - 5.0f, fy - 2.0f, fx + 5.0f, fy - 2.0f);
+        line(fx - 5.0f, fy + 2.0f, fx + 5.0f, fy + 2.0f);
         break;
     case 9:   // 磁盘
-        RoundRect(dc, cx - 9, cy - 7, cx + 9, cy + 7, 3, 3);
-        Ellipse(dc, cx - 3, cy - 3, cx + 3, cy + 3);
-        MoveToEx(dc, cx + 5, cy + 4, nullptr); LineTo(dc, cx + 7, cy + 4);
+        rrect(fx - 9.5f, fy - 7.5f, 19, 15, 3.5f);
+        ell(fx - 3.0f, fy - 3.0f, 6.0f, 6.0f);
+        line(fx + 5.0f, fy + 4.0f, fx + 7.0f, fy + 4.0f);
         break;
     default:  // 芯片 / 其他
-        RoundRect(dc, cx - 7, cy - 7, cx + 7, cy + 7, 3, 3);
-        RoundRect(dc, cx - 3, cy - 3, cx + 3, cy + 3, 1, 1);
-        MoveToEx(dc, cx - 11, cy - 3, nullptr); LineTo(dc, cx - 7, cy - 3);
-        MoveToEx(dc, cx - 11, cy + 3, nullptr); LineTo(dc, cx - 7, cy + 3);
-        MoveToEx(dc, cx + 7, cy - 3, nullptr); LineTo(dc, cx + 11, cy - 3);
-        MoveToEx(dc, cx + 7, cy + 3, nullptr); LineTo(dc, cx + 11, cy + 3);
+        rrect(fx - 7.5f, fy - 7.5f, 15, 15, 3.0f);
+        rrect(fx - 3.5f, fy - 3.5f, 7, 7, 1.5f);
+        line(fx - 7.5f, fy - 3.5f, fx - 11.0f, fy - 3.5f);
+        line(fx - 7.5f, fy + 3.5f, fx - 11.0f, fy + 3.5f);
+        line(fx + 7.5f, fy - 3.5f, fx + 11.0f, fy - 3.5f);
+        line(fx + 7.5f, fy + 3.5f, fx + 11.0f, fy + 3.5f);
         break;
     }
-    SelectObject(dc, ob);
-    SelectObject(dc, open);
-    DeleteObject(pen);
 }
 
-// 状态圆标：ok=true 绿色对勾；false 红色感叹号
+// 状态圆标：ok=true 绿色对勾；false 红色感叹号（GDI+ 抗锯齿）
 void DStatusRound(HDC dc, int cx, int cy, int r, bool ok, bool neutral = false) {
-    DCircle(dc, cx, cy, r, neutral ? RGB(168, 176, 188) : (ok ? RGB(34, 180, 110) : kDRed));
-    HPEN pen = CreatePen(PS_SOLID, std::max(2, r / 7), RGB(255, 255, 255));
-    HPEN open = (HPEN)SelectObject(dc, pen);
-    if (neutral) {
-        MoveToEx(dc, cx - r / 2, cy, nullptr); LineTo(dc, cx + r / 2, cy);
-    } else if (ok) {
-        MoveToEx(dc, cx - r * 44 / 100, cy + r * 2 / 100, nullptr);
-        LineTo(dc, cx - r * 10 / 100, cy + r * 36 / 100);
-        LineTo(dc, cx + r * 48 / 100, cy - r * 32 / 100);
-    } else {
-        MoveToEx(dc, cx, cy - r * 46 / 100, nullptr);
-        LineTo(dc, cx, cy + r * 12 / 100);
-        MoveToEx(dc, cx, cy + r * 40 / 100, nullptr);
-        LineTo(dc, cx, cy + r * 50 / 100);
+    if (!DGpReady() || r <= 0) return;
+    Gdiplus::Graphics g(dc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    const COLORREF bg = neutral ? RGB(168, 176, 188) : (ok ? RGB(34, 180, 110) : kDRed);
+    {
+        Gdiplus::SolidBrush br(GpColor(bg));
+        g.FillEllipse(&br, (float)(cx - r), (float)(cy - r), (float)(r * 2), (float)(r * 2));
     }
-    SelectObject(dc, open);
-    DeleteObject(pen);
+    Gdiplus::Pen pen(Gdiplus::Color(255, 255, 255, 255), (float)std::max(2, r / 7));
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    pen.SetLineJoin(Gdiplus::LineJoinRound);
+    const float fx = (float)cx, fy = (float)cy, fr = (float)r;
+    if (neutral) {
+        g.DrawLine(&pen, fx - fr * 0.5f, fy, fx + fr * 0.5f, fy);
+    } else if (ok) {
+        const Gdiplus::PointF pts[] = { { fx - fr * 0.44f, fy + fr * 0.02f },
+                                        { fx - fr * 0.10f, fy + fr * 0.36f },
+                                        { fx + fr * 0.48f, fy - fr * 0.32f } };
+        g.DrawLines(&pen, pts, 3);
+    } else {
+        g.DrawLine(&pen, fx, fy - fr * 0.46f, fx, fy + fr * 0.14f);
+        Gdiplus::SolidBrush wb(Gdiplus::Color(255, 255, 255, 255));
+        const float dr = std::max(1.4f, fr * 0.13f);
+        g.FillEllipse(&wb, fx - dr, fy + fr * 0.38f - dr, dr * 2, dr * 2);
+    }
 }
 
 void DTag(HDC dc, int x, int y, const std::wstring& text, COLORREF bg) {
@@ -2429,56 +3319,84 @@ void DPollTick() {
 }
 
 // ---------------------------------------------------------------- 页面绘制：侧栏
+// 3A 驱动大师 Logo：蓝色圆角方块 + 白色六边形芯片（GDI+ 抗锯齿）
 void DDrawLogo(HDC dc, int x, int y, int s) {
-    FillRoundSolid(dc, { x, y, x + s, y + s }, 8, kDBlue);
-    HPEN pen = CreatePen(PS_SOLID, std::max(2, s / 12), RGB(255, 255, 255));
-    HPEN op = (HPEN)SelectObject(dc, pen);
-    HBRUSH ob = (HBRUSH)SelectObject(dc, GetStockObject(NULL_BRUSH));
-    const int cx = x + s / 2, cy = y + s / 2, r = s * 30 / 100;
-    POINT pts[6];
-    for (int i = 0; i < 6; ++i) {
-        const double a = 3.14159265 * (60.0 * i - 90.0) / 180.0;
-        pts[i] = { cx + (int)(r * cos(a)), cy + (int)(r * sin(a)) };
+    if (!DGpReady() || s <= 0) return;
+    Gdiplus::Graphics g(dc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    {
+        Gdiplus::GraphicsPath p;
+        GpRoundRect(p, (float)x, (float)y, (float)s, (float)s, 8.0f);
+        Gdiplus::SolidBrush br(GpColor(kDBlue));
+        g.FillPath(&br, &p);
     }
-    Polygon(dc, pts, 6);
-    Ellipse(dc, cx - r / 3, cy - r / 3, cx + r / 3, cy + r / 3);
-    SelectObject(dc, ob); SelectObject(dc, op);
-    DeleteObject(pen);
+    Gdiplus::Pen pen(Gdiplus::Color(255, 255, 255, 255), (float)std::max(2, s / 13));
+    pen.SetLineJoin(Gdiplus::LineJoinRound);
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    const float cx = (float)x + s * 0.5f, cy = (float)y + s * 0.5f, r = s * 0.30f;
+    Gdiplus::PointF pts[6];
+    for (int i = 0; i < 6; ++i) {
+        const double a = 3.14159265358979 * (60.0 * i - 90.0) / 180.0;
+        pts[i] = { cx + (float)(r * cos(a)), cy + (float)(r * sin(a)) };
+    }
+    g.DrawPolygon(&pen, pts, 6);
+    const float ir = r * 0.36f;
+    g.DrawEllipse(&pen, cx - ir, cy - ir, ir * 2, ir * 2);
 }
 
+// 左侧导航线性图标（GDI+ 抗锯齿，圆头圆角）
 void DDrawNavIcon(HDC dc, int idx, int cx, int cy, COLORREF col) {
-    HPEN pen = CreatePen(PS_SOLID, 2, col);
-    HPEN op = (HPEN)SelectObject(dc, pen);
-    HBRUSH ob = (HBRUSH)SelectObject(dc, GetStockObject(NULL_BRUSH));
+    if (!DGpReady()) return;
+    Gdiplus::Graphics g(dc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    Gdiplus::Pen pen(GpColor(col), 1.9f);
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    pen.SetLineJoin(Gdiplus::LineJoinRound);
+    const float fx = (float)cx, fy = (float)cy;
     switch (idx) {
-    case 0:   // 全面诊断：波形
-        MoveToEx(dc, cx - 9, cy + 2, nullptr); LineTo(dc, cx - 5, cy + 2);
-        LineTo(dc, cx - 2, cy - 6); LineTo(dc, cx + 2, cy + 5); LineTo(dc, cx + 5, cy - 2);
-        LineTo(dc, cx + 9, cy - 2);
-        break;
-    case 1:   // 驱动安装：齿轮
-        Ellipse(dc, cx - 8, cy - 8, cx + 9, cy + 9);
-        Ellipse(dc, cx - 3, cy - 3, cx + 4, cy + 4);
-        break;
-    case 2:   // 驱动管理：列表
-        RoundRect(dc, cx - 8, cy - 8, cx + 9, cy + 9, 3, 3);
-        MoveToEx(dc, cx - 4, cy - 3, nullptr); LineTo(dc, cx + 5, cy - 3);
-        MoveToEx(dc, cx - 4, cy + 2, nullptr); LineTo(dc, cx + 5, cy + 2);
-        break;
-    case 3:   // 驱动搜索：放大镜
-        Ellipse(dc, cx - 8, cy - 8, cx + 4, cy + 4);
-        MoveToEx(dc, cx + 2, cy + 2, nullptr); LineTo(dc, cx + 8, cy + 8);
-        break;
-    default:  // 硬件信息：芯片
-        RoundRect(dc, cx - 6, cy - 6, cx + 7, cy + 7, 2, 2);
-        MoveToEx(dc, cx - 10, cy - 3, nullptr); LineTo(dc, cx - 6, cy - 3);
-        MoveToEx(dc, cx - 10, cy + 3, nullptr); LineTo(dc, cx - 6, cy + 3);
-        MoveToEx(dc, cx + 7, cy - 3, nullptr); LineTo(dc, cx + 11, cy - 3);
-        MoveToEx(dc, cx + 7, cy + 3, nullptr); LineTo(dc, cx + 11, cy + 3);
+    case 0: { // 全面诊断：波形
+        const Gdiplus::PointF pts[] = { { fx - 9.0f, fy + 2.0f }, { fx - 5.0f, fy + 2.0f }, { fx - 2.0f, fy - 6.0f },
+                                        { fx + 2.0f, fy + 5.0f }, { fx + 5.0f, fy - 2.0f }, { fx + 9.0f, fy - 2.0f } };
+        g.DrawLines(&pen, pts, 6);
         break;
     }
-    SelectObject(dc, ob); SelectObject(dc, op);
-    DeleteObject(pen);
+    case 1: { // 驱动安装：齿轮（外圈 + 8 个齿 + 中心孔）
+        g.DrawEllipse(&pen, fx - 5.5f, fy - 5.5f, 11.0f, 11.0f);
+        g.DrawEllipse(&pen, fx - 2.0f, fy - 2.0f, 4.0f, 4.0f);
+        for (int i = 0; i < 8; ++i) {
+            const double a = 3.14159265358979 * i / 4.0;
+            const float ca = (float)cos(a), sa = (float)sin(a);
+            g.DrawLine(&pen, fx + ca * 6.0f, fy + sa * 6.0f, fx + ca * 9.0f, fy + sa * 9.0f);
+        }
+        break;
+    }
+    case 2: { // 驱动管理：列表
+        Gdiplus::GraphicsPath p;
+        GpRoundRect(p, fx - 8.5f, fy - 8.5f, 17, 17, 3.5f);
+        g.DrawPath(&pen, &p);
+        g.DrawLine(&pen, fx - 4.5f, fy - 3.0f, fx + 5.0f, fy - 3.0f);
+        g.DrawLine(&pen, fx - 4.5f, fy + 2.5f, fx + 5.0f, fy + 2.5f);
+        break;
+    }
+    case 3: // 驱动搜索：放大镜
+        g.DrawEllipse(&pen, fx - 8.5f, fy - 8.5f, 12.0f, 12.0f);
+        g.DrawLine(&pen, fx + 1.8f, fy + 1.8f, fx + 8.0f, fy + 8.0f);
+        break;
+    default: { // 硬件信息：芯片
+        Gdiplus::GraphicsPath p;
+        GpRoundRect(p, fx - 6.5f, fy - 6.5f, 13, 13, 2.8f);
+        g.DrawPath(&pen, &p);
+        g.DrawLine(&pen, fx - 6.5f, fy - 3.5f, fx - 10.5f, fy - 3.5f);
+        g.DrawLine(&pen, fx - 6.5f, fy + 3.5f, fx - 10.5f, fy + 3.5f);
+        g.DrawLine(&pen, fx + 6.5f, fy - 3.5f, fx + 10.5f, fy - 3.5f);
+        g.DrawLine(&pen, fx + 6.5f, fy + 3.5f, fx + 10.5f, fy + 3.5f);
+        break;
+    }
+    }
 }
 
 void DDrawSidebar(HDC dc, int W, int H) {

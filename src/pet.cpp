@@ -149,7 +149,7 @@ struct WhaleAnimCfg {
     bool tail = true;         // 尾巴摆动
     bool blink = true;        // 自动眨眼
     bool fin = true;          // 鱼鳍扇动
-    bool steam = true;        // 咖啡热气 / 海洋气泡
+    bool steam = true;        // 海洋气泡（角色周围漂浮的气泡粒子）
 };
 
 struct AppState {
@@ -1989,7 +1989,7 @@ static void HandleCommand(int cmd) {
             L"· 你移动鼠标，它的爪子也跟着推鼠标\n"
             L"· 你看视频 / 全屏播放时，它也靠在椅子里吃爆米花看电视\n\n"
             L"蓝发鲸鱼女仆：纯代码矢量绘制（不依赖图片素材），\n"
-            L"会端着咖啡杯陪伴、眨眼、摆尾、扇动鱼鳍，还会转圈跳和摇摆舞。\n"
+            L"会在桌面上陪伴、眨眼、摆尾、扇动鱼鳍，还会捂嘴笑、转圈跳和摇摆舞。\n"
             L"「动画」子菜单可暂停 / 调速 / 调幅度 / 开关各部件动画，\n"
             L"主程序「桌面宠物」面板里也有同样的动画调节项。\n\n"
             L"右键菜单可以上传自己的 Logo，显示在办公桌前的整块挡板上；\n"
@@ -2071,7 +2071,7 @@ static void ShowMenu() {
         AppendMenuW(animMenu, MF_STRING | (s.anim.tail ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_TAIL, L"尾巴摆动");
         AppendMenuW(animMenu, MF_STRING | (s.anim.blink ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_BLINK, L"自动眨眼");
         AppendMenuW(animMenu, MF_STRING | (s.anim.fin ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_FIN, L"鱼鳍扇动");
-        AppendMenuW(animMenu, MF_STRING | (s.anim.steam ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_STEAM, L"咖啡热气 / 气泡");
+        AppendMenuW(animMenu, MF_STRING | (s.anim.steam ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_STEAM, L"海洋气泡");
         AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)animMenu, L"动画（蓝发鲸鱼女仆）");
     }
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
