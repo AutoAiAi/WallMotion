@@ -11928,6 +11928,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         extern int WINAPI WmRecorderMain(HINSTANCE, HINSTANCE, PWSTR, int);
         return WmRecorderMain(inst, nullptr, nullptr, 0);
     }
+    // 提权隐藏执行辅助进程：--elev-run "<退出结果文件>" "<exe>" [args...]
+    // 自身是 GUI 子系统程序（没有控制台），用 runas 启动自身不会弹黑窗，再在内部用 CREATE_NO_WINDOW 跑控制台程序
+    {
+        const wchar_t* cl = GetCommandLineW();
+        const wchar_t* er = wcsstr(cl, L"--elev-run");
+        if (er && (er == cl || er[-1] == L' ' || er[-1] == L'\t')) {
+            return components::RunElevatedHelper(std::wstring(er + wcslen(L"--elev-run")));
+        }
+    }
     // 电脑工具独立进程：--tool-uninstaller / --tool-driver / --tool-shutdown
     if (wcsstr(GetCommandLineW(), L"--tool-")) {
         const std::wstring cl = GetCommandLineW();

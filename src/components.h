@@ -27,4 +27,8 @@ void HideEmbeddedTools();
 bool LaunchToolProcess(const wchar_t* tool);
 int RunStandaloneTool(const std::wstring& tool);
 
+// 提权隐藏执行的内部辅助入口：主程序以 `--elev-run <退出结果文件> <exe> [args...]` 启动自身后调用，
+// 用 CREATE_NO_WINDOW 运行控制台程序（PowerShell / cmd / pnputil）并把退出码写入结果文件，全程不显示黑色控制台窗口
+int RunElevatedHelper(const std::wstring& cmdLine);
+
 } // namespace components

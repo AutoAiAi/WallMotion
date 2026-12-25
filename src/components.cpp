@@ -325,6 +325,39 @@ std::wstring TempFilePath(const wchar_t* name) {
     return std::wstring(tmp) + name;
 }
 
+// Windows 命令行参数加引号（处理参数内引号与结尾反斜杠）
+std::wstring WinQuoteArg(const std::wstring& a) {
+    if (!a.empty() && a.find_first_of(L" \t\"") == std::wstring::npos) return a;
+    std::wstring o = L"\"";
+    for (size_t i = 0; i < a.size(); ++i) {
+        size_t bs = 0;
+        while (i < a.size() && a[i] == L'\\') { ++bs; ++i; }
+        if (i == a.size()) { o.append(bs * 2, L'\\'); break; }
+        if (a[i] == L'"') { o.append(bs * 2 + 1, L'\\'); o += L'"'; }
+        else { o.append(bs, L'\\'); o += a[i]; }
+    }
+    o += L"\"";
+    return o;
+}
+
+// 以管理员身份隐藏运行控制台程序（PowerShell / cmd / pnputil）：
+// 不直接用 runas 启动控制台程序（那样会先弹出黑色控制台窗口），而是 runas 启动自身（GUI 子系统，无控制台），
+// 由自身的 --elev-run 分支用 CREATE_NO_WINDOW 创建子进程，并把退出码写入 exitFile。
+bool RunElevatedHidden(const std::wstring& exe, const std::wstring& params, const std::wstring& exitFile) {
+    DeleteFileW(exitFile.c_str());
+    const std::wstring self = SelfExePath();
+    std::wstring args = L"--elev-run " + WinQuoteArg(exitFile) + L" " + WinQuoteArg(exe);
+    if (!params.empty()) args += L" " + params;
+    SHELLEXECUTEINFOW sei = {};
+    sei.cbSize = sizeof(sei);
+    sei.hwnd = nullptr;
+    sei.lpVerb = L"runas";
+    sei.lpFile = self.c_str();
+    sei.lpParameters = args.c_str();
+    sei.nShow = SW_HIDE;
+    return ShellExecuteExW(&sei) != FALSE;
+}
+
 // ================================================================ 软件卸载（3A 卸载工具）
 // 界面参考 HiBit Uninstaller：
 //   顶部工具栏：刷新 / 卸载 / 发送到桌面 / 打开安装目录 / 复制卸载命令 / 导出清单 + 搜索框
@@ -1128,7 +1161,7 @@ void UDrawToolIcon(HDC dc, int icon, int cx, int cy, COLORREF col) {
     const float fx = (float)cx, fy = (float)cy;
     switch (icon) {
     case 0: { // 刷新：圆形箭头
-        g.DrawArc(&pen, fx - 6.5f, fy - 6.5f, 13, 13, -40.0f, 290.0f);
+        g.DrawArc(&pen, fx - 6.5f, fy - 6.5f, 13.0f, 13.0f, -40.0f, 290.0f);
         const Gdiplus::PointF a[] = { { fx + 2.0f, fy - 6.6f }, { fx + 6.2f, fy - 4.4f }, { fx + 2.2f, fy - 1.6f } };
         g.DrawLines(&pen, a, 3);
         break;
@@ -1660,7 +1693,7 @@ LRESULT CALLBACK UninstallerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 g_uDragStartScroll = g_uScroll;
                 SetCapture(hwnd);
             } else if (tb - tt - thumbH > 0) {
-                g_uScroll = std::max(0, std::min((p.y - tt - thumbH / 2) * g_uScrollMax / (tb - tt - thumbH), g_uScrollMax));
+                g_uScroll = std::max(0, std::min((int)((p.y - tt - thumbH / 2) * g_uScrollMax / (tb - tt - thumbH)), g_uScrollMax));
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
@@ -1857,6 +1890,10 @@ std::vector<int> g_dSearchRes;
 enum { OP_NONE = 0, OP_INSTALL, OP_BACKUP, OP_RESTORE, OP_UNINSTALL };
 int g_dOp = OP_NONE;
 std::wstring g_dOpLog, g_dOpDesc;
+std::wstring g_dOpExit;                 // 提权辅助进程写回的退出结果文件
+int g_dOpStage = 0;                     // 安装阶段：0 无 / 1 检索驱动更新 / 2 下载驱动 / 3 安装驱动
+unsigned long long g_dOpGot = 0;        // 下载已获取字节
+unsigned long long g_dOpTotal = 0;      // 下载总字节
 ULONGLONG g_dOpStart = 0;
 std::wstring g_dToast;
 ULONGLONG g_dToastUntil = 0;
@@ -2890,9 +2927,10 @@ std::wstring DOpLogPath() { return TempFilePath(L"wm_drv_op.log"); }
 
 void DStartOpPoll() {
     g_dOpStart = GetTickCount64();
-    if (g_dHwnd) SetTimer(g_dHwnd, 2, 450, nullptr);
+    if (g_dHwnd) SetTimer(g_dHwnd, 2, 200, nullptr);
 }
 
+// 通过提权的自身辅助进程隐藏执行 PowerShell 脚本（不弹黑色控制台窗口）
 bool DLaunchOpScript(const std::wstring& prefix, const std::wstring& scriptText) {
     const std::wstring script = TempFilePath(prefix.c_str());
     if (!WriteUtf8Bom(script, scriptText)) {
@@ -2900,10 +2938,33 @@ bool DLaunchOpScript(const std::wstring& prefix, const std::wstring& scriptText)
         return false;
     }
     const std::wstring ps = DPowerShellExe();
-    const bool ok = LaunchElevated(g_dHwnd, ps, L"-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + script + L"\"");
-    if (!ok) DToast(L"未获得管理员权限，操作已取消");
-    return ok;
+    const std::wstring exitf = TempFilePath(L"wm_drv_op.exit");
+    const bool ok = RunElevatedHidden(ps, L"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File " + WinQuoteArg(script), exitf);
+    if (!ok) { DToast(L"未获得管理员权限，操作已取消"); return false; }
+    g_dOpExit = exitf;
+    return true;
 }
+
+// 读取 UTF-16 结果文件（RunElevatedHelper 写入的 "EXIT <code>" / "FAIL <err>"）
+bool DReadExitFile(const std::wstring& path, std::wstring& out) {
+    out.clear();
+    if (path.empty() || GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+    FILE* f = _wfopen(path.c_str(), L"rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END);
+    const long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0) { fclose(f); return true; }
+    std::wstring buf((size_t)sz / sizeof(wchar_t), L'\0');
+    const size_t rd = fread(&buf[0], 1, (size_t)sz, f);
+    fclose(f);
+    buf.resize(rd / sizeof(wchar_t));
+    out = buf;
+    return true;
+}
+
+std::wstring DProgPath() { return TempFilePath(L"wm_drv_prog.txt"); }
+std::wstring DStopPath() { return TempFilePath(L"wm_drv_stop.txt"); }
 
 bool DStartInstallTitles(const std::vector<std::wstring>& titles) {
     if (titles.empty()) { DToast(L"请先勾选要升级的驱动"); return false; }
@@ -2913,31 +2974,71 @@ bool DStartInstallTitles(const std::vector<std::wstring>& titles) {
     if (!WriteUtf8Bom(tfile, ttxt)) { DToast(L"无法写入安装清单"); return false; }
     const std::wstring log = DOpLogPath();
     DeleteFileW(log.c_str());
+    DeleteFileW(DProgPath().c_str());
+    DeleteFileW(DStopPath().c_str());
+    unsigned long long totalHint = 0;
+    for (const auto& u : g_dUpd) {
+        for (const auto& t : titles) {
+            if (lstrcmpiW(u.title.c_str(), t.c_str()) == 0) { totalHint += u.sizeBytes; break; }
+        }
+    }
     std::wstring s;
     s += L"$ErrorActionPreference='Stop'\r\n";
     s += L"$log='" + PsEscape(log) + L"'\r\n";
+    s += L"$prog='" + PsEscape(DProgPath()) + L"'\r\n";
+    s += L"$stop='" + PsEscape(DStopPath()) + L"'\r\n";
     s += L"$titles = @(Get-Content -LiteralPath '" + PsEscape(tfile) + L"' -Encoding UTF8 | Where-Object { $_ -ne '' })\r\n";
+    s += L"function W($m) { $m | Out-File -FilePath $log -Append -Encoding utf8 }\r\n";
     s += L"'START' | Out-File -FilePath $log -Encoding utf8\r\n";
+    s += L"$total = 0; $baseline = 0; $job = $null\r\n";
+    s += L"$dlDir = Join-Path $env:WINDIR 'SoftwareDistribution\\Download'\r\n";
     s += L"try {\r\n";
+    s += L"  W 'STAGE SEARCH 0 0'\r\n";
     s += L"  $ses = New-Object -ComObject Microsoft.Update.Session\r\n";
     s += L"  $se = $ses.CreateUpdateSearcher()\r\n";
     s += L"  try { $se.ServerSelection = 2 } catch {}\r\n";
     s += L"  $r = $se.Search(\"Type='Driver' AND IsInstalled=0\")\r\n";
     s += L"  $coll = New-Object -ComObject Microsoft.Update.UpdateColl\r\n";
     s += L"  foreach ($u in $r.Updates) { if ($titles -contains [string]$u.Title) { [void]$coll.Add($u) } }\r\n";
-    s += L"  if ($coll.Count -eq 0) { 'ERROR 未找到可安装的驱动更新（可能已安装）' | Out-File -FilePath $log -Append -Encoding utf8 }\r\n";
+    s += L"  if ($coll.Count -eq 0) { W 'ERROR 未找到可安装的驱动更新（可能已安装）' }\r\n";
     s += L"  else {\r\n";
+    s += L"    foreach ($u in $coll) { try { $total += [int64]$u.MaxDownloadSize } catch {} }\r\n";
+    s += L"    W ('STAGE DOWNLOAD 0 ' + [string]$total)\r\n";
+    s += L"    ('DL|0|' + [string]$total) | Out-File -FilePath $prog -Encoding ascii -Force\r\n";
+    s += L"    try { foreach ($f in (Get-ChildItem -LiteralPath $dlDir -Recurse -File -ErrorAction SilentlyContinue)) { $baseline += $f.Length } } catch {}\r\n";
+    // 后台 runspace 每 500ms 统计 Windows Update 下载目录的新增体积，写入进度文件
+    s += L"    $job = [powershell]::Create()\r\n";
+    s += L"    [void]$job.AddScript({\r\n";
+    s += L"      param($p, $s, $b, $t, $dir)\r\n";
+    s += L"      while (-not (Test-Path -LiteralPath $s)) {\r\n";
+    s += L"        $cur = 0\r\n";
+    s += L"        try { foreach ($f in (Get-ChildItem -LiteralPath $dir -Recurse -File -ErrorAction SilentlyContinue)) { $cur += $f.Length } } catch {}\r\n";
+    s += L"        $got = $cur - $b\r\n";
+    s += L"        if ($got -lt 0) { $got = 0 }\r\n";
+    s += L"        if ($t -gt 0 -and $got -gt $t) { $got = $t }\r\n";
+    s += L"        ('DL|' + [string]$got + '|' + [string]$t) | Out-File -FilePath $p -Encoding ascii -Force\r\n";
+    s += L"        Start-Sleep -Milliseconds 500\r\n";
+    s += L"      }\r\n";
+    s += L"    }).AddArgument($prog).AddArgument($stop).AddArgument([int64]$baseline).AddArgument([int64]$total).AddArgument($dlDir)\r\n";
+    s += L"    [void]$job.BeginInvoke()\r\n";
     s += L"    $dl = $ses.CreateUpdateDownloader(); $dl.Updates = $coll; [void]$dl.Download()\r\n";
+    s += L"    $doneTotal = $total; if ($doneTotal -le 0) { $doneTotal = 1 }\r\n";
+    s += L"    ('DL|' + [string]$doneTotal + '|' + [string]$doneTotal) | Out-File -FilePath $prog -Encoding ascii -Force\r\n";
+    s += L"    W ('STAGE INSTALL ' + [string]$doneTotal + ' ' + [string]$doneTotal)\r\n";
     s += L"    $inst = $ses.CreateUpdateInstaller(); $inst.Updates = $coll\r\n";
     s += L"    $ir = $inst.Install()\r\n";
     s += L"    ('DONE ' + [string]$ir.ResultCode + ' ' + [string]$ir.RebootRequired + ' ' + [string]$coll.Count) | Out-File -FilePath $log -Append -Encoding utf8\r\n";
     s += L"  }\r\n";
     s += L"} catch { ('ERROR ' + (($_.Exception.Message) -replace '[\\r\\n]',' ')) | Out-File -FilePath $log -Append -Encoding utf8 }\r\n";
+    s += L"finally { try { [System.IO.File]::WriteAllText($stop, 'stop') } catch {}; try { if ($job) { $job.Stop(); $job.Dispose() } } catch {} }\r\n";
     s += L"'END' | Out-File -FilePath $log -Append -Encoding utf8\r\n";
     if (!DLaunchOpScript(L"wm_drv_install.ps1", s)) return false;
     g_dOp = OP_INSTALL;
     g_dOpLog = log;
     g_dOpDesc = L"正在安装所选驱动，请稍候…";
+    g_dOpStage = 1;
+    g_dOpGot = 0;
+    g_dOpTotal = totalHint;
     DStartOpPoll();
     DToast(L"已开始安装所选驱动，完成后会自动刷新");
     return true;
@@ -2985,6 +3086,7 @@ void DStartBackup(const std::vector<std::wstring>& oems) {
     g_dOp = OP_BACKUP;
     g_dOpLog = root + L"\\_op.done";
     g_dOpDesc = L"正在备份所选驱动…";
+    g_dOpStage = 0; g_dOpGot = 0; g_dOpTotal = 0;
     DStartOpPoll();
     DToast(L"正在备份所选驱动，完成后会自动刷新");
 }
@@ -3012,6 +3114,7 @@ void DStartRestore(int pkgIdx) {
     g_dOp = OP_RESTORE;
     g_dOpLog = log;
     g_dOpDesc = L"正在还原驱动 " + p.cls + L" · " + p.desc;
+    g_dOpStage = 0; g_dOpGot = 0; g_dOpTotal = 0;
     DStartOpPoll();
     DToast(L"正在还原所选驱动，完成后会自动刷新");
 }
@@ -3036,6 +3139,7 @@ void DStartUninstall(int pkgIdx) {
     g_dOp = OP_UNINSTALL;
     g_dOpLog = log;
     g_dOpDesc = L"正在卸载驱动包 " + p.cls + L" · " + p.desc;
+    g_dOpStage = 0; g_dOpGot = 0; g_dOpTotal = 0;
     DStartOpPoll();
     DToast(L"正在卸载所选驱动包，完成后会自动刷新");
 }
@@ -3198,7 +3302,7 @@ void DDiagFixEnv() {
     t += L"pnputil /scan-devices >nul 2>nul\r\n";
     t += L"exit /b 0\r\n";
     if (!WriteAnsiBat(bat, t)) { DToast(L"无法写入修复脚本"); return; }
-    if (LaunchElevated(g_dHwnd, L"cmd.exe", L"/c \"" + bat + L"\"")) {
+    if (RunElevatedHidden(L"cmd.exe", L"/c " + WinQuoteArg(bat), TempFilePath(L"wm_drv_envfix.exit"))) {
         g_diagRecheckAt = GetTickCount64() + 2500;
         DToast(L"已执行系统环境修复，稍后自动重新诊断");
     }
@@ -3264,14 +3368,27 @@ void DPollTick() {
         if (g_dHwnd) InvalidateRect(g_dHwnd, nullptr, FALSE);
     }
     if (g_dOp == OP_NONE) return;
-    if (now - g_dOpStart > 15 * 60 * 1000) {
+    // 安装进行中：每拍重绘，驱赶进度条流动动画与文案刷新
+    if (g_dOp == OP_INSTALL && g_dHwnd) InvalidateRect(g_dHwnd, nullptr, FALSE);
+    const ULONGLONG limit = (g_dOp == OP_INSTALL) ? 40ull * 60 * 1000 : 15ull * 60 * 1000;
+    if (now - g_dOpStart > limit) {
         g_dOp = OP_NONE;
+        g_dOpStage = 0;
         DToast(L"操作等待超时，请点击「重新检测」刷新状态");
         if (g_dHwnd) InvalidateRect(g_dHwnd, nullptr, FALSE);
         return;
     }
     if (g_dOp == OP_BACKUP) {
-        if (GetFileAttributesW(g_dOpLog.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+        if (GetFileAttributesW(g_dOpLog.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            // 提权辅助进程退出后仍没有完成标记 → 备份脚本异常结束（不再干等超时）
+            std::wstring ex;
+            if (DReadExitFile(g_dOpExit, ex)) {
+                g_dOp = OP_NONE;
+                DToast(L"驱动备份失败，请确认管理员权限后重试");
+                if (g_dHwnd) InvalidateRect(g_dHwnd, nullptr, FALSE);
+            }
+            return;
+        }
         DeleteFileW(g_dOpLog.c_str());
         g_dOp = OP_NONE;
         DScanPkgs();
@@ -3281,7 +3398,44 @@ void DPollTick() {
     }
     if (g_dOp == OP_INSTALL || g_dOp == OP_RESTORE || g_dOp == OP_UNINSTALL) {
         const std::wstring txt = WholeFile(g_dOpLog);
-        if (txt.find(L"END") == std::wstring::npos) return;
+        if (g_dOp == OP_INSTALL) {
+            // 1) 解析脚本写入的阶段行：STAGE SEARCH 0 0 / STAGE DOWNLOAD got total / STAGE INSTALL got total
+            for (auto ln : SplitStr(txt, L'\n')) {
+                ln = Trim(ln);
+                if (ln.rfind(L"STAGE SEARCH", 0) == 0) {
+                    g_dOpStage = 1;
+                } else if (ln.rfind(L"STAGE DOWNLOAD", 0) == 0) {
+                    if (g_dOpStage < 2) g_dOpStage = 2;
+                    const auto f = SplitStr(ln, L' ');
+                    if (f.size() > 2) {
+                        const unsigned long long gt = _wcstoui64(f[2].c_str(), nullptr, 10);
+                        const unsigned long long tt = f.size() > 3 ? _wcstoui64(f[3].c_str(), nullptr, 10) : 0;
+                        if (tt > 0) g_dOpTotal = tt;
+                        if (gt > g_dOpGot) g_dOpGot = gt;
+                    }
+                } else if (ln.rfind(L"STAGE INSTALL", 0) == 0) {
+                    g_dOpStage = 3;
+                    if (g_dOpTotal > 0) g_dOpGot = g_dOpTotal;
+                }
+            }
+            // 2) 下载阶段读取进度文件：DL|已下载字节|总字节
+            if (g_dOpStage == 2) {
+                const std::wstring ptxt = Trim(WholeFile(DProgPath()));
+                const auto pf = SplitStr(ptxt, L'|');
+                if (pf.size() >= 3 && pf[0] == L"DL") {
+                    const unsigned long long got = _wcstoui64(pf[1].c_str(), nullptr, 10);
+                    const unsigned long long tot = _wcstoui64(pf[2].c_str(), nullptr, 10);
+                    if (tot > 0) g_dOpTotal = tot;
+                    g_dOpGot = got;
+                }
+                if (g_dOpTotal > 0 && g_dOpGot > g_dOpTotal) g_dOpGot = g_dOpTotal;
+            }
+        }
+        const bool ended = txt.find(L"END") != std::wstring::npos;
+        std::wstring exitInfo;
+        bool helperDone = DReadExitFile(g_dOpExit, exitInfo);
+        if (g_dOp != OP_INSTALL) helperDone = false;   // 还原/卸载保持原有 END 判断
+        if (!ended && !helperDone) return;
         const auto lines = SplitStr(txt, L'\n');
         std::wstring result;
         for (auto ln : lines) {
@@ -3289,8 +3443,15 @@ void DPollTick() {
             if (ln.rfind(L"DONE ", 0) == 0) result = ln;
             else if (ln.rfind(L"ERROR ", 0) == 0) result = ln;
         }
+        if (result.empty() && helperDone && !ended)
+            result = L"ERROR 安装脚本异常退出（" + exitInfo + L"）";
         const int op = g_dOp;
         g_dOp = OP_NONE;
+        g_dOpStage = 0;
+        g_dOpGot = 0;
+        g_dOpTotal = 0;
+        DeleteFileW(DProgPath().c_str());
+        DeleteFileW(DStopPath().c_str());
         if (op == OP_INSTALL) {
             if (result.rfind(L"DONE", 0) == 0) {
                 // DONE ResultCode RebootRequired Count
@@ -3445,12 +3606,16 @@ void DDrawDiag(HDC dc, int W, int H) {
         // 绿色放大镜圆标
         const int cx = x0 + 66, cy = 88;
         DCircle(dc, cx, cy, 28, RGB(26, 180, 108));
-        HPEN pen = CreatePen(PS_SOLID, 3, RGB(255, 255, 255));
-        HPEN op = (HPEN)SelectObject(dc, pen);
-        Ellipse(dc, cx - 12, cy - 12, cx + 4, cy + 4);
-        MoveToEx(dc, cx + 3, cy + 3, nullptr); LineTo(dc, cx + 12, cy + 12);
-        SelectObject(dc, op);
-        DeleteObject(pen);
+        if (DGpReady()) {
+            Gdiplus::Graphics g(dc);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+            Gdiplus::Pen pen(Gdiplus::Color(255, 255, 255, 255), 3.0f);
+            pen.SetStartCap(Gdiplus::LineCapRound);
+            pen.SetEndCap(Gdiplus::LineCapRound);
+            g.DrawEllipse(&pen, (float)cx - 12.0f, (float)cy - 12.0f, 16.0f, 16.0f);
+            g.DrawLine(&pen, (float)cx + 3.0f, (float)cy + 3.0f, (float)cx + 12.0f, (float)cy + 12.0f);
+        }
         DTxt(dc, x0 + 110, 58, cw - 240, 30, L"正在诊断中...", g_uiH2 ? g_uiH2 : g_uiTitle, RGB(30, 36, 46));
         const int barL = x0 + 112, barR = W - 122, barY = 92;
         FillRoundSolid(dc, { barL, barY, barR, barY + 10 }, 5, RGB(226, 229, 234));
@@ -3500,24 +3665,24 @@ void DDrawDiag(HDC dc, int W, int H) {
         } else if (scanning) {
             const bool cur = (i == 0) || (i == 1 && g_diagProgress >= 22) || (i == 2 && g_diagProgress >= 52) || (i == 3 && g_diagProgress >= 80);
             if (cur) {
-                const int ang = (int)((GetTickCount64() / 8) % 360);
-                HPEN pen = CreatePen(PS_SOLID, 3, RGB(34, 180, 110));
-                HPEN op = (HPEN)SelectObject(dc, pen);
-                HBRUSH ob = (HBRUSH)SelectObject(dc, GetStockObject(NULL_BRUSH));
-                Arc(dc, icx - 10, cy - 10, icx + 11, cy + 11, icx - 10, cy - 10, icx + 10, cy - 10);
-                Arc(dc, icx - 10, cy - 10, icx + 11, cy + 11, icx + 10, cy - 10, icx + 10, cy + 10);
-                Arc(dc, icx - 10, cy - 10, icx + 11, cy + 11, icx + 10, cy + 10, icx - 10, cy + 10);
-                Arc(dc, icx - 10, cy - 10, icx + 11, cy + 11, icx - 10, cy + 10, icx - 10, cy - 4);
-                SelectObject(dc, ob); SelectObject(dc, op);
-                DeleteObject(pen);
-                (void)ang;
+                const float ang = (float)((GetTickCount64() / 6) % 360);
+                if (DGpReady()) {
+                    Gdiplus::Graphics g(dc);
+                    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+                    Gdiplus::Pen pen(GpColor(RGB(34, 180, 110)), 3.0f);
+                    pen.SetStartCap(Gdiplus::LineCapRound);
+                    pen.SetEndCap(Gdiplus::LineCapRound);
+                    g.DrawArc(&pen, (float)icx - 10.0f, (float)cy - 10.0f, 20.0f, 20.0f, ang, 260.0f);
+                }
             } else {
-                HPEN pen = CreatePen(PS_SOLID, 2, RGB(206, 211, 220));
-                HPEN op = (HPEN)SelectObject(dc, pen);
-                HBRUSH ob = (HBRUSH)SelectObject(dc, GetStockObject(NULL_BRUSH));
-                Ellipse(dc, icx - 9, cy - 9, icx + 10, cy + 10);
-                SelectObject(dc, ob); SelectObject(dc, op);
-                DeleteObject(pen);
+                if (DGpReady()) {
+                    Gdiplus::Graphics g(dc);
+                    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+                    Gdiplus::Pen pen(GpColor(RGB(206, 211, 220)), 2.0f);
+                    g.DrawEllipse(&pen, (float)icx - 9.0f, (float)cy - 9.0f, 18.0f, 18.0f);
+                }
             }
         }
         // 标题 + 描述
@@ -3588,11 +3753,8 @@ void DDrawUpdateRow(HDC dc, int x, int y, int w, const DUpd& u, int idx, bool cl
     // 展开箭头
     {
         const int ax = chevX, ay = cy - 2;
-        HPEN pen = CreatePen(PS_SOLID, 2, RGB(136, 152, 176));
-        HPEN op = (HPEN)SelectObject(dc, pen);
-        MoveToEx(dc, ax - 5, ay, nullptr); LineTo(dc, ax, ay + 5); LineTo(dc, ax + 5, ay);
-        SelectObject(dc, op);
-        DeleteObject(pen);
+        const Gdiplus::PointF pts[] = { { (float)ax - 5.0f, (float)ay }, { (float)ax, (float)ay + 5.0f }, { (float)ax + 5.0f, (float)ay } };
+        GpPolyline(dc, pts, 3, RGB(136, 152, 176), 2.0f);
     }
     // 大小
     if (!u.sizeText.empty())
@@ -3637,6 +3799,74 @@ int DVisibleUpdCount() {
     int n = 0;
     for (const auto& u : g_dUpd) if (DUpdVisible(u)) ++n;
     return n;
+}
+
+// ---- 驱动安装进度（阶段 + 百分比 + 已下载/总字节）
+// 返回进度文案；pct 输出 0..100（-1 表示当前阶段无确定百分比，进度条流动）
+std::wstring DOpProgressText(int& pct) {
+    pct = -1;
+    if (g_dOpStage == 1) return L"正在检索可安装的驱动更新…";
+    if (g_dOpStage == 2) {
+        if (g_dOpTotal > 0) {
+            pct = (int)std::min<unsigned long long>(100, g_dOpGot * 100 / g_dOpTotal);
+            return L"正在下载驱动 " + std::to_wstring(pct) + L"%  " + DFmtSize(g_dOpGot) + L" / " + DFmtSize(g_dOpTotal);
+        }
+        return L"正在下载驱动  " + DFmtSize(g_dOpGot);
+    }
+    if (g_dOpStage == 3) return L"正在安装驱动，请稍候…";
+    return L"正在等待管理员授权并启动安装…";
+}
+
+// 圆角进度条：pct >= 0 按百分比填充；pct < 0 时在轨道内往返流动
+void DDrawProgressBar(HDC dc, int x, int y, int w, int h, int pct) {
+    if (w <= 0 || h <= 0) return;
+    FillRoundSolid(dc, { x, y, x + w, y + h }, h / 2, RGB(224, 233, 246));
+    if (!DGpReady()) return;
+    Gdiplus::Graphics g(dc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    {
+        Gdiplus::GraphicsPath clip;
+        GpRoundRect(clip, (float)x, (float)y, (float)w, (float)h, (float)(h / 2));
+        g.SetClip(&clip);
+        Gdiplus::SolidBrush br(GpColor(kDBlue));
+        if (pct >= 0) {
+            const int fw = std::max(h, (int)((long long)w * std::max(0, std::min(100, pct)) / 100));
+            g.FillRectangle(&br, x, y, std::min(w, fw), h);
+        } else {
+            const int segW = std::max(h * 3, w * 3 / 10);
+            const int span = std::max(1, w - segW);
+            const int period = 1500;
+            const int t = (int)(GetTickCount64() % (ULONGLONG)period);
+            const int pos = (int)((long long)span * (t < period / 2 ? t : period - t) / (period / 2));
+            g.FillRectangle(&br, x + pos, y, segW, h);
+        }
+        g.ResetClip();
+    }
+}
+
+void DDrawInstallProgress(HDC dc, int x, int y, int right, int h) {
+    int pct = -1;
+    const std::wstring t = DOpProgressText(pct);
+    HFONT f = g_uiSmall ? g_uiSmall : g_uiFont;
+    const int tw = std::min(DTxtW(dc, t, f) + 4, std::max(60, right - x - 120));
+    DTxt(dc, x, y, tw, h, t, f, kDBlueTxt);
+    const int bx = x + tw + 12;
+    const int bw = right - bx;
+    if (bw >= 46) DDrawProgressBar(dc, bx, y + h / 2 - 4, bw, 8, pct);
+}
+
+// 非安装页时的右下角进度卡片（安装过程中切换到其他页面也能看到进度）
+void DDrawOpCard(HDC dc, int W, int H) {
+    const int w = 316, h = 56;
+    const int x = W - w - 16, y = H - h - 62;
+    RECT r = { x, y, x + w, y + h };
+    FillRoundSolid(dc, r, 8, RGB(255, 255, 255));
+    StrokeRound(dc, r, 8, RGB(214, 224, 240));
+    int pct = -1;
+    const std::wstring t = DOpProgressText(pct);
+    DTxt(dc, x + 16, y + 8, w - 32, 20, t, g_uiSmall ? g_uiSmall : g_uiFont, kDBlueTxt);
+    DDrawProgressBar(dc, x + 16, y + 34, w - 32, 8, pct);
 }
 
 void DDrawInstall(HDC dc, int W, int H) {
@@ -3706,6 +3936,7 @@ void DDrawInstall(HDC dc, int W, int H) {
         const bool hotL = DHot(x0 + 122, ry - 6, 96, 26, ID_MODE_LATEST, 0);
         DRadio(dc, x0 + 128, ry, g_dModeLatest, hotL);
         DTxt(dc, x0 + 148, ry - 5, 70, 24, L"最新模式", g_uiBody ? g_uiBody : g_uiFont, g_dModeLatest ? kDTxt : RGB(110, 118, 130));
+        if (g_dOp == OP_INSTALL) DDrawInstallProgress(dc, x0 + 240, ry - 5, W - 24, 24);
         return;
     }
     int cur = listTop - g_dScroll[1];
@@ -3789,7 +4020,7 @@ void DDrawInstall(HDC dc, int W, int H) {
                  g_uiSmall, RGB(150, 156, 166), DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
         }
         if (g_dOp == OP_INSTALL) {
-            DTxt(dc, x0 + 240, ry - 5, 360, 24, g_dOpDesc, g_uiSmall, kDBlueTxt);
+            DDrawInstallProgress(dc, x0 + 240, ry - 5, W - 24, 24);
         }
     }
 }
@@ -4046,13 +4277,10 @@ void DDrawSearch(HDC dc, int W, int H) {
         static const wchar_t* kCats[] = { L"全部驱动", L"打印机驱动", L"声卡驱动", L"显卡驱动", L"网卡驱动", L"主板驱动", L"蓝牙驱动", L"摄像头驱动", L"键鼠驱动" };
         const int ci = (g_dSearchCat >= 0 && g_dSearchCat < 9) ? g_dSearchCat : 0;
         DTxt(dc, cmbX + 14, by, cmbW - 36, bh, kCats[ci], g_uiBody ? g_uiBody : g_uiFont, RGB(52, 60, 72));
-        HPEN pen = CreatePen(PS_SOLID, 2, RGB(96, 104, 118));
-        HPEN op = (HPEN)SelectObject(dc, pen);
-        MoveToEx(dc, cmbX + cmbW - 22, by + bh / 2 - 2, nullptr);
-        LineTo(dc, cmbX + cmbW - 17, by + bh / 2 + 3);
-        LineTo(dc, cmbX + cmbW - 12, by + bh / 2 - 2);
-        SelectObject(dc, op);
-        DeleteObject(pen);
+        const Gdiplus::PointF arrows[] = { { (float)(cmbX + cmbW - 22), (float)(by + bh / 2 - 2) },
+                                           { (float)(cmbX + cmbW - 17), (float)(by + bh / 2 + 3) },
+                                           { (float)(cmbX + cmbW - 12), (float)(by + bh / 2 - 2) } };
+        GpPolyline(dc, arrows, 3, RGB(96, 104, 118), 2.0f);
     }
     // 输入框外框（真实的 EDIT 子控件覆盖在其上）
     {
@@ -4242,7 +4470,8 @@ void DDrawToast(HDC dc, int W, int H) {
     if (g_dToast.empty()) return;
     const int tw = DTxtW(dc, g_dToast, g_uiBody ? g_uiBody : g_uiFont);
     const int w = std::min(W - 40, tw + 32), h = 36;
-    const int x = W - w - 20, y = H - h - 20;
+    const bool card = (g_dOp == OP_INSTALL && g_dPage != 1);
+    const int x = W - w - 20, y = H - h - 20 - (card ? 66 : 0);
     RECT r = { x, y, x + w, y + h };
     FillRoundSolid(dc, r, 6, RGB(52, 58, 70));
     DTxt(dc, x + 16, y, w - 32, h, g_dToast, g_uiBody ? g_uiBody : g_uiFont, RGB(255, 255, 255));
@@ -4264,6 +4493,7 @@ void DDriverPaint(HWND hwnd) {
     case 3: DDrawSearch(dc, W, H); break;
     default: DDrawHardware(dc, W, H); break;
     }
+    if (g_dOp == OP_INSTALL && g_dPage != 1) DDrawOpCard(dc, W, H);
     DDrawToast(dc, W, H);
     // 记录当前悬停，用于鼠标变更时决定是否重绘
     g_dHoverId = 0; g_dHoverParam = 0;
@@ -4373,7 +4603,7 @@ void DOnClick(int id, int param) {
         DInstallSelected();
         break;
     case ID_DEV_FIX:
-        if (LaunchElevated(g_dHwnd, L"pnputil.exe", L"/scan-devices")) {
+        if (RunElevatedHidden(L"pnputil.exe", L"/scan-devices", TempFilePath(L"wm_drv_scan.exit"))) {
             DToast(L"已请求系统重新扫描硬件，稍后点击「重新检测」");
             g_diagRecheckAt = GetTickCount64() + 3000;
         }
@@ -4497,7 +4727,7 @@ LRESULT CALLBACK DriverProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         DRescanAll();
         DStartDiag();
         DStartWuQuery(false);
-        SetTimer(hwnd, 2, 450, nullptr);
+        SetTimer(hwnd, 2, 200, nullptr);
         return 0;
     }
     case WM_SIZE: {
@@ -5671,6 +5901,47 @@ HWND OpenToolWindow(HWND owner, const wchar_t* cls, WNDPROC proc, const wchar_t*
 
 } // namespace
 
+// 提权隐藏执行的辅助入口：把参数还原成命令行，用 CREATE_NO_WINDOW 运行目标控制台程序，
+// 等待结束后把 "EXIT <code>" / "FAIL <err>" 写入结果文件。自身无控制台窗口，避免弹黑窗。
+int RunElevatedHelper(const std::wstring& cmdLine) {
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(cmdLine.c_str(), &argc);
+    if (!argv || argc < 3) { if (argv) LocalFree(argv); return 2; }
+    if (HWND cw = GetConsoleWindow()) ShowWindow(cw, SW_HIDE);   // 调试控制台版也先隐藏
+    const std::wstring exitFile = argv[1];
+    const std::wstring exe = argv[2];
+    std::wstring cl = WinQuoteArg(exe);
+    for (int i = 3; i < argc; ++i) cl += L" " + std::wstring(argv[i]);
+    LocalFree(argv);
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+    std::vector<wchar_t> buf(cl.begin(), cl.end());
+    buf.push_back(0);
+    std::wstring result;
+    if (CreateProcessW(nullptr, buf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        const DWORD wr = WaitForSingleObject(pi.hProcess, 40 * 60 * 1000);
+        DWORD code = 0xFFFFFFFE;
+        if (wr == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &code);
+        else TerminateProcess(pi.hProcess, 0xFFFFFFFE);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        wchar_t line[64] = {};
+        swprintf_s(line, L"EXIT %lu", (unsigned long)code);
+        result = line;
+    } else {
+        wchar_t line[64] = {};
+        swprintf_s(line, L"FAIL %lu", (unsigned long)GetLastError());
+        result = line;
+    }
+    FILE* f = _wfopen(exitFile.c_str(), L"wb");
+    if (f) {
+        fwrite(result.data(), 1, result.size() * sizeof(wchar_t), f);
+        fclose(f);
+    }
+    return 0;
+}
+
 void OpenScreenRecorder(HWND owner, const std::wstring& saveDir) {
     std::wstring args = L"--recorder";
     if (!saveDir.empty()) args += L" --dir \"" + saveDir + L"\"";
@@ -5683,7 +5954,7 @@ void OpenScreenRecorder(HWND owner, const std::wstring& saveDir) {
 void OpenUninstaller(HWND owner) {
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_LISTVIEW_CLASSES };
     InitCommonControlsEx(&icc);
-    OpenToolWindow(owner, kUClass, UninstallerProc, L"3A动态桌面 · 软件卸载", 920, 620, g_uHwnd);
+    OpenToolWindow(owner, kUClass, UninstallerProc, L"3A动态桌面 · 软件卸载", 990, 668, g_uHwnd);
 }
 
 void OpenDriverInstaller(HWND owner) {
