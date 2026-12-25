@@ -5701,7 +5701,8 @@ static void TidyClick(const GLayout& L, float mx, float my)
             break;
         default:
             g.icons.Refresh(g.renderer.Device(), g.width, g.height);
-            SetMsg(L"已重新扫描桌面图标");
+            TidyRealDesktopIcons();
+            SetMsg(L"已刷新并重排桌面图标");
             break;
         }
         return;

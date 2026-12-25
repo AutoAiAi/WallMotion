@@ -1671,21 +1671,22 @@ void DesktopIcons::TextureStep(ID3D11Device* dev, int budgetMs)
 bool DesktopIcons::Refresh(ID3D11Device* dev, int screenW, int screenH)
 {
     const bool ok = RefreshBegin(dev, screenW, screenH);
-    // 手动刷新 = 用户明确要求「排一遍」：散放图标按排序规则重新排齐（新追加到末尾的文件也排进位置）。
+    // 手动刷新 = 用户明确要求「重排一下」：不管「自动排列 / 自动刷新」开关当前是勾是关，
+    // 都强制按当前排序键（Windows 桌面「排序方式」；没设则按名称升序）把
+    // ① 每个整理格子里的图标 ② 桌面散放图标（列优先紧凑填空、绕开格子） 整体排一遍，
+    // 排完写回 icons.ini；真桌面模式再让主循环把真图标按新坐标摆过去。
     // 平时桌面文件变化走的是 RefreshBegin（不重排，新文件只追加在图标最后），只有这里才整体重排。
-    // 不管自动排列开关当前是什么状态，手动点刷新图标 / F5 / 右键刷新都重排一次（自动排列勾着时按名称等排序键排）。
     if (ok && m_style == 0) {
-        if (!m_native) {
-            m_appendNewLayout = false;
-            ReflowLoose();
-            LayoutFences();
-            SaveMap();
-        } else {
-            ReflowLoose();
-            LayoutFences();
-            SaveMap();
-            m_layoutDirty = true;       // 真桌面：让主循环把真图标重新摆一遍
-        }
+        const bool savedAA = m_autoArrange;
+        m_autoArrange = true;                       // 强制启用排序键（AutoArrangeSortKey 默认名称升序）
+        m_appendNewLayout = false;
+        for (auto& fn : m_fences) fn.scroll = 0;    // 重排后内容回到顶部
+        ReflowLoose();
+        LayoutFences();
+        m_autoArrange = savedAA;
+        SaveMap();
+        if (m_native) m_layoutDirty = true;         // 真桌面：让主循环把真图标重新摆一遍
+        Dbg("manual refresh: sorted all fences + loose icons");
     } else if (ok && m_style == 1) {
         ArrangeMacAll();
     }
@@ -2222,8 +2223,15 @@ void DesktopIcons::Organize()
     // 否则上一次保存后所有图标都会被当成手动摆放（manual）而永远不再被整理移动。
     for (auto& it : m_items) if (!it.portal) it.manual = false;
     AssignByType();
-    if (m_style == 1) ArrangeMacAll();
-    else              LayoutFences();
+    if (m_style == 1) { ArrangeMacAll(); return; }
+    // 「整理桌面图标」= 明确要排一遍：同手动刷新，强制按排序键把格子内 + 散放图标整体排齐；
+    // 没勾自动排列时也排一次（否则只收空洞、不换位，看起来像没反应）。
+    const bool savedAA = m_autoArrange;
+    m_autoArrange = true;
+    for (auto& fn : m_fences) fn.scroll = 0;
+    ReflowLoose();
+    LayoutFences();
+    m_autoArrange = savedAA;
 }
 
 static int CompareDeskName(const DeskIcon& a, const DeskIcon& b);
