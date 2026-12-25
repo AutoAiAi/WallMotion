@@ -15,6 +15,8 @@ constexpr float kFenceGridBotGap = 10.0f;
 
 // 用指定软件打开一组文件（后台线程执行 ShellExecute，不阻塞桌面渲染）
 void EnqueueOpenFilesAsync(const std::wstring& app, const std::vector<std::wstring>& files);
+// 把外部拖进桌面回收站的一组文件移入回收站（可还原），返回实际处理的文件数
+int SendFilesToRecycleBin(const std::vector<std::wstring>& paths);
 
 // 自绘桌面：系统右键菜单里点了「重命名」（在自绘桌面下 shell 的重命名指向被隐藏的 explorer 列表视图），
 // 由 shell 菜单线程回调主线程弹出本程序的内联重命名框（main.cpp 实现）
@@ -187,6 +189,9 @@ public:
     bool ItemIsShortcut(int idx) const;                // .lnk 快捷方式（显示名不带 .lnk，改名时补回后缀）
     bool CanRenameItem(int idx) const;                 // 系统命名空间项（此电脑 / 回收站…）不可重命名
     bool RenameItem(int idx, const std::wstring& newName, std::wstring& errOut);   // 改名成功返回 true
+    // 原桌面式重命名：输入框直接盖在图标名称文字上（文字所在矩形，图层坐标系）
+    bool ItemLabelRect(int idx, RECT& out) const;
+    void SetRenaming(int idx) { m_renamingIdx = idx; }   // 重命名期间跳过绘制该图标原标签，-1 恢复
     // ---- 多选 / 框选 / 删除 / 新建 / 同步 / 滚动
     void ClearSelection();
     void SelectOnly(int idx);
@@ -215,6 +220,7 @@ public:
     bool DeleteAt(int idx, bool permanent = false);
     bool IsRecycleAt(float px, float py);       // 该位置是不是回收站（Dock 回收站 / 桌面回收站图标）
     bool IsRecycleItem(int idx) const;
+    bool ItemIsNamespace(int idx) const;        // 此电脑 / 回收站 / 网络等 Shell 命名空间项（不是真实文件）
     bool NewDesktopItem(int kind);              // 0=文件夹 1=文本文档
     bool AddFenceAt(float px, float py);        // 在指定位置新建一个整理格子
     bool AddFenceRect(float x, float y, float w, float h);  // 按给定矩形新建整理框（自定义尺寸，手动调用）
@@ -409,6 +415,7 @@ private:
     float m_mqX0 = 0, m_mqY0 = 0, m_mqX1 = 0, m_mqY1 = 0;
     int   m_keyFocus = -1;         // 键盘导航焦点项
     int   m_navAnchor = -1;        // Shift 连选锚点（上一次点击/导航的起点）
+    int   m_renamingIdx = -1;      // 正在原地重命名的图标（跳过绘制原标签，由输入框盖住文字位置）
     unsigned long long m_deskSig = 0;   // 桌面目录签名（检测桌面文件变化）
     unsigned long long m_pendingSig = 0;   // 稳定签名防抖：复制大文件时签名连续变化不刷新
     DWORD m_pendingSigTick = 0;            // 待确认签名首次出现时刻

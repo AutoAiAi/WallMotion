@@ -3331,7 +3331,7 @@ static std::wstring g_irResult;
 static std::wstring g_irInitial;
 static int       g_irSelEnd = 0;
 static int       g_irW = 200;
-static const int kIrH = 26;
+static int       g_irH = 20;
 static bool      g_irLbPrev = false;
 static HFONT     g_irFont = nullptr;
 
@@ -3383,14 +3383,15 @@ static LRESULT CALLBACK IrWndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     switch (m) {
     case WM_CREATE: {
-        g_irFont = CreateFontW(-15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
-                               CLEARTYPE_QUALITY, 0, L"Microsoft YaHei UI");
+        // 字体 / 字号和桌面图标名称贴图一致（Microsoft YaHei UI 12px）：输入框里的字和原标签一样大
+        g_irFont = CreateFontW(-12, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
+                               ANTIALIASED_QUALITY, 0, L"Microsoft YaHei UI");
         g_irEdit = CreateWindowExW(0, L"EDIT", g_irInitial.c_str(),
                                    WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-                                   5, 3, g_irW - 10, kIrH - 6, h, (HMENU)101, g.inst, nullptr);
+                                   1, 1, g_irW - 2, g_irH - 2, h, (HMENU)101, g.inst, nullptr);
         if (g_irEdit) {
             if (g_irFont) SendMessageW(g_irEdit, WM_SETFONT, (WPARAM)g_irFont, TRUE);
-            SendMessageW(g_irEdit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
+            SendMessageW(g_irEdit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(2, 2));
             g_irEditProc = (WNDPROC)SetWindowLongPtrW(g_irEdit, GWLP_WNDPROC, (LONG_PTR)IrEditProc);
             const int len = (int)g_irInitial.size();
             const int se = (g_irSelEnd >= 0 && g_irSelEnd <= len) ? g_irSelEnd : len;
@@ -3422,10 +3423,11 @@ static LRESULT CALLBACK IrWndProc(HWND h, UINT m, WPARAM w, LPARAM l)
         HDC dc = BeginPaint(h, &ps);
         RECT rc = {};
         GetClientRect(h, &rc);
+        // 原桌面重命名框：白底 + 1px 细灰边框（和 Windows 资源管理器在图标文字上的改名框一致）
         HBRUSH br = CreateSolidBrush(RGB(255, 255, 255));
         FillRect(dc, &rc, br);
         DeleteObject(br);
-        HPEN pen = CreatePen(PS_SOLID, 1, RGB(46, 138, 230));
+        HPEN pen = CreatePen(PS_SOLID, 1, RGB(120, 130, 144));
         HGDIOBJ op = SelectObject(dc, pen);
         HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
         Rectangle(dc, 0, 0, rc.right, rc.bottom);
@@ -3455,7 +3457,7 @@ static LRESULT CALLBACK IrWndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 }
 
 static bool PromptIconRename(HWND owner, const std::wstring& initial, int selEnd,
-                             int x, int y, int w, std::wstring& out)
+                             int x, int y, int w, int hgt, std::wstring& out)
 {
     static bool clsReg = false;
     if (!clsReg) {
@@ -3475,13 +3477,14 @@ static bool PromptIconRename(HWND owner, const std::wstring& initial, int selEnd
     g_irDone = false;
     g_irLbPrev = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;   // 打开前的按下不算「点别处」
     g_irW = w;
+    g_irH = hgt;
     const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
     if (x < 2) x = 2;
     if (y < 2) y = 2;
     if (x + g_irW > sw - 2) x = sw - 2 - g_irW;
-    if (y + kIrH > sh - 2) y = sh - 2 - kIrH;
+    if (y + g_irH > sh - 2) y = sh - 2 - g_irH;
     HWND h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"DynamicWallpaperInlineRename",
-                             L"", WS_POPUP | WS_VISIBLE, x, y, g_irW, kIrH,
+                             L"", WS_POPUP | WS_VISIBLE, x, y, g_irW, g_irH,
                              owner, nullptr, g.inst, nullptr);
     if (!h) return false;
     IrForceFocus(h);
@@ -3517,17 +3520,34 @@ static void RenameSelectedDesktopIcon(int ri = -1)
 
     const float ix = g.icons.ItemX(ri), iy = g.icons.ItemY(ri);
     const float cw = (float)g.icons.GridW();
-    float bw = cw + 96.0f;
-    if (bw < 160.0f) bw = 160.0f;
-    if (bw > 280.0f) bw = 280.0f;
     POINT origin = LayerOrigin();
-    const int bx = (int)(origin.x + ix + cw * 0.5f - bw * 0.5f);
-    const int by = (int)(origin.y + iy + 60.0f);
+    int bx, by, bw, bh;
+    RECT lr = {};
+    if (g.icons.ItemLabelRect(ri, lr)) {
+        // 原桌面式：输入框直接盖在图标名称文字上 —— 和标签同位置、同宽、同字号，原地改字
+        // （ItemLabelRect 是图层坐标，加图层原点到屏幕坐标；左右上下各多 1px 把标签贴图完整盖住）
+        bw = (int)(lr.right - lr.left) + 2;
+        bh = (int)(lr.bottom - lr.top) + 2;
+        if (bw < 40) bw = 40;          // 太短的名字（如「1」）留出可用的输入宽度，仍居中对齐图标
+        if (bh < 20) bh = 20;
+        bx = (int)(origin.x + (lr.left + lr.right) * 0.5f - bw * 0.5f);
+        by = (int)origin.y + (int)lr.top - 1;
+    } else {
+        bw = (int)cw + 96;
+        if (bw < 160) bw = 160;
+        if (bw > 280) bw = 280;
+        bh = 22;
+        bx = (int)(origin.x + ix + cw * 0.5f - bw * 0.5f);
+        by = (int)(origin.y + iy + 60.0f);
+    }
 
     std::wstring text = oldDisplay;
     for (;;) {
         std::wstring nm;
-        if (!PromptIconRename(g.hwnd, text, selEnd, bx, by, (int)bw, nm)) return;
+        g.icons.SetRenaming(ri);       // 期间不画该图标原标签（由白底输入框原地盖住）
+        const bool ok = PromptIconRename(g.hwnd, text, selEnd, bx, by, bw, bh, nm);
+        g.icons.SetRenaming(-1);
+        if (!ok) return;
         if (nm == oldDisplay) return;
         std::wstring err;
         if (g.icons.RenameItem(ri, nm, err)) {
@@ -3538,6 +3558,14 @@ static void RenameSelectedDesktopIcon(int ri = -1)
         MessageBoxW(g.hwnd, err.c_str(), L"重命名失败", MB_OK | MB_ICONWARNING | MB_TOPMOST);
         text = nm;
         selEnd = (int)nm.size();
+        if (g.icons.ItemLabelRect(ri, lr)) {     // 失败重试仍贴在文字上
+            bw = (int)(lr.right - lr.left) + 2;
+            bh = (int)(lr.bottom - lr.top) + 2;
+            if (bw < 40) bw = 40;
+            if (bh < 20) bh = 20;
+            bx = (int)(origin.x + (lr.left + lr.right) * 0.5f - bw * 0.5f);
+            by = (int)origin.y + (int)lr.top - 1;
+        }
     }
 }
 
@@ -7180,9 +7208,14 @@ static void DropFilesToFolder(const std::vector<std::wstring>& files, const std:
     std::wstring to = folder;
     to.push_back(0);
     to.push_back(0);
-    bool copyMode = !sameDrive || (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    bool copyMode = !sameDrive;
     if (mode == DROP_COPY) copyMode = true;
     else if (mode == DROP_MOVE) copyMode = false;
+    else {
+        // 松手时的真实按键状态（异步查询，不依赖本线程消息队列，避免拿到过期的键态）
+        if (GetAsyncKeyState(VK_CONTROL) & 0x8000) copyMode = true;
+        if (GetAsyncKeyState(VK_SHIFT) & 0x8000) copyMode = false;  // Shift 强制移动
+    }
     SHFILEOPSTRUCTW op = {};
     op.hwnd = g.hwnd;
     op.wFunc = copyMode ? FO_COPY : FO_MOVE;
@@ -10077,8 +10110,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         else if (wp == 4) { if (g.cfg.featWidgets) widgets::TriggerScreenshot(); }
         return 0;
     case WM_DROPFILES: {
-        // 文件拖到桌面：拖到图标上 = 用该图标程序打开（原版 Win 行为）；拖到整理框里 = 归进这个框；
-        // 拖到空白 = 同盘移动/跨盘复制
+        // 资源管理器把文件拖到桌面上松手：
+        //   拖到「回收站」图标 = 移入回收站（可还原，和原桌面一致）
+        //   拖到程序/快捷方式/文件夹图标 = 用该程序打开 / 移进该文件夹
+        //   拖到门户格子 = 移进格子映射的文件夹；拖到普通整理框 = 放到桌面并归进这个框
+        //   拖到空白 = 同盘移动 / 跨盘复制（Ctrl 复制、Shift 移动）
         HDROP hd = (HDROP)wp;
         const UINT n = DragQueryFileW(hd, 0xFFFFFFFF, nullptr, 0);
         std::vector<std::wstring> files;
@@ -10091,14 +10127,49 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         ClientToScreen(hwnd, &pt);
         bool handled = false;
         const int hit = g.icons.HitTest((float)pt.x, (float)pt.y);
-        if (hit >= 0 && !files.empty()) {
-            handled = OpenFilesWithIcon(g.icons.ItemPath(hit), files);
-            if (handled) g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
+        int dropFence = g.icons.FenceAt((float)pt.x, (float)pt.y);
+        if (dropFence >= 0 && !g.icons.FenceVisible(dropFence)) dropFence = -1;
+        {
+            char lb[512] = {};
+            char nm[160] = {};
+            if (hit >= 0) {
+                const std::wstring hn = g.icons.ItemName(hit);
+                WideCharToMultiByte(CP_UTF8, 0, hn.c_str(), -1, nm, sizeof(nm), nullptr, nullptr);
+            }
+            snprintf(lb, sizeof(lb), "external drop at (%ld,%ld) files=%d hit=%d name=%s fence=%d portal=%d ctrl=%d shift=%d",
+                     pt.x, pt.y, (int)files.size(), hit, hit >= 0 ? nm : "-", dropFence,
+                     (hit >= 0 && g.icons.ItemIsPortal(hit)) ? 1 : 0,
+                     (GetAsyncKeyState(VK_CONTROL) & 0x8000) ? 1 : 0,
+                     (GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 1 : 0);
+            LogA(lb);
+        }
+        if (!files.empty() && hit >= 0) {
+            if (g.icons.IsRecycleItem(hit)) {
+                // 拖到回收站图标：移入回收站（资源管理器原桌面行为：直接进回收站，不再弹确认）
+                const int cnt = SendFilesToRecycleBin(files);
+                LogA(cnt > 0 ? "drop -> recycle bin: moved files to Recycle Bin" : "drop -> recycle bin failed");
+                handled = true;
+                g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
+            } else {
+                handled = OpenFilesWithIcon(g.icons.ItemPath(hit), files);
+                if (handled) g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
+                if (!handled && g.icons.ItemIsNamespace(hit))
+                    handled = true;      // 此电脑 / 网络等系统图标：松手不处理（不能像空白那样丢到桌面）
+            }
+        }
+        if (!handled && !files.empty() && dropFence >= 0 && g.icons.FenceIsPortal(dropFence)) {
+            // 门户格子（映射的文件夹）：直接移进/复制进它映射的目录
+            std::wstring dir = g.icons.PortalView(dropFence);
+            if (dir.empty()) dir = g.icons.PortalPath(dropFence);
+            if (!dir.empty()) {
+                DropFilesToFolder(files, dir);
+                handled = true;
+                g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
+                LogA("drop -> portal fence folder");
+            }
         }
         if (!handled && !files.empty()) {
-            // 落在哪个整理框里（只认显示着的框），落进去的文件归到这个框
-            int dropFence = g.icons.FenceAt((float)pt.x, (float)pt.y);
-            if (dropFence >= 0 && !g.icons.FenceVisible(dropFence)) dropFence = -1;
+            // 普通整理框 / 空白桌面：放到桌面目录；落在整理框里则顺带归到这个框
             wchar_t desk[MAX_PATH] = {};
             if (SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desk) == S_OK) {
                 std::vector<std::wstring> destPaths;

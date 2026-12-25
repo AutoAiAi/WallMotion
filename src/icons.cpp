@@ -4906,6 +4906,34 @@ bool DesktopIcons::LabelHitAt(int idx, float px, float py) const
            py >= iy0 + iconSz + 1.0f && py <= it.y + (float)m_cellH;
 }
 
+// 图标名称文字在图层坐标系中的矩形（和实际绘制一致；标签纹理含 2px 内边距）。
+// 原桌面式重命名把 EDIT 框精确贴到这个矩形上，直接盖住图标文字原地编辑。
+bool DesktopIcons::ItemLabelRect(int idx, RECT& out) const
+{
+    SetRectEmpty(&out);
+    if (idx < 0 || idx >= (int)m_items.size()) return false;
+    const DeskIcon& it = m_items[idx];
+    const float lw = it.label.srv ? (float)it.label.w : (float)m_cellW;
+    const float lh = it.label.srv ? (float)it.label.h : 18.0f;
+    float lx, ly;
+    if (m_style == 0 && it.group >= 0 && it.group < (int)m_fences.size() && m_fences[it.group].viewMode == 1) {
+        // 紧凑列表：名称在 22px 小图标右侧，垂直居中于 30px 行
+        lx = it.x + 36.0f;
+        ly = it.y + (30.0f - lh) * 0.5f;
+    } else {
+        // Windows 风格：48px 图标画在 it.y+10，名称在 it.y+62；macOS 风格：64px 图标 it.y+1，名称 it.y+68
+        const float iconSz = (m_style == 1) ? 64.0f : 48.0f;
+        const float iy0 = (m_style == 1) ? (it.y + 1.0f) : (it.y + 10.0f);
+        lx = it.x + ((float)m_cellW - lw) * 0.5f;
+        ly = iy0 + iconSz + 4.0f;
+    }
+    out.left   = (LONG)floorf(lx);
+    out.top    = (LONG)floorf(ly);
+    out.right  = (LONG)ceilf(lx + lw);
+    out.bottom = (LONG)ceilf(ly + lh);
+    return (out.right > out.left && out.bottom > out.top);
+}
+
 // ---------------------------------------------------------------- 键盘导航（对齐原生 Windows 桌面）
 // 拼音首字母边界表：按 GB2312 区位，覆盖国标一级汉字（3755 字，按拼音排序）。
 // 每段的第一个字节序对应一个拼音首字母；用 WideChar→GB2312 的两字节码在区间内查表。
@@ -5191,6 +5219,11 @@ bool DesktopIcons::IsRecycleItem(int idx) const
     return idx >= 0 && idx < (int)m_items.size() && DesktopIcons_IsRecycleName(m_items[idx].name);
 }
 
+bool DesktopIcons::ItemIsNamespace(int idx) const
+{
+    return idx >= 0 && idx < (int)m_items.size() && IsNamespacePath(m_items[idx].path);
+}
+
 bool DesktopIcons::IsRecycleAt(float px, float py)
 {
     if (m_dockOn && DockSlotHit(px, py) == -4) return true;
@@ -5256,6 +5289,16 @@ bool DesktopIcons::DeleteAt(int idx, bool permanent)
     if (!DesktopIcons_RecyclePaths(paths, permanent)) return false;
     if (m_dev) RefreshBegin(m_dev, m_screenW, m_screenH);
     return true;
+}
+
+// 从资源管理器等外部拖入桌面「回收站」图标的文件：移入回收站（可还原，无确认框，和原桌面一致）
+int SendFilesToRecycleBin(const std::vector<std::wstring>& paths)
+{
+    std::vector<std::wstring> real;
+    for (const auto& p : paths) if (!p.empty() && !IsNamespacePath(p)) real.push_back(p);
+    if (real.empty()) return 0;
+    if (!DesktopIcons_RecyclePaths(real, false)) return 0;
+    return (int)real.size();
 }
 
 static std::wstring DesktopIcons_UserDesktop()
@@ -6090,7 +6133,7 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
                     r.DrawRoundRect(rowX, rowY + 1.0f, rowW, 28.0f, 6.0f,
                                     0.45f, 0.78f, 1.0f, 0.15f);
                 r.DrawTexture(it.srv, rowX + 6.0f, rowY + 4.0f, 22.0f, 22.0f, 1.0f);
-                if (it.label.srv)
+                if (it.label.srv && idx != m_renamingIdx)
                     r.DrawText(it.label, rowX + 36.0f, rowY + (30.0f - (float)it.label.h) * 0.5f, 0.94f);
             }
         } else {
@@ -6110,7 +6153,7 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
                                     1.0f, 0.62f, 0.86f, 1.0f, 0.65f);
 
                 DrawDeskIconFit(r, it, ix, iy, iconW);
-                if (it.label.srv)
+                if (it.label.srv && i != m_renamingIdx)
                     r.DrawText(it.label, it.x + (m_cellW - it.label.w) * 0.5f,
                                it.y + 10.0f + iconW + 4.0f, 0.94f);
             }
@@ -6136,7 +6179,8 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
     }
 
     // 散放在桌面上的图标（不属于任何框）
-    for (const DeskIcon& it : m_items) {
+    for (int mi = 0; mi < (int)m_items.size(); ++mi) {
+        const DeskIcon& it = m_items[(size_t)mi];
         if (it.group >= 0 || !it.srv) continue;
         if (m_native) break;   // 桌面分层：散放图标也是 explorer 的真图标，不再自绘
         if (it.dragging) continue;   // 拖拽中的图标留到 Draw 末尾统一画在最上层
@@ -6148,7 +6192,7 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
                             0.30f, 0.62f, 1.0f, 0.36f, 0.30f, 0.62f, 1.0f, 0.36f,
                             1.0f, 0.62f, 0.86f, 1.0f, 0.65f);
         DrawDeskIconFit(r, it, ix, iy, iconW);
-        if (it.label.srv)
+        if (it.label.srv && mi != m_renamingIdx)
             r.DrawText(it.label, it.x + (m_cellW - it.label.w) * 0.5f,
                        it.y + 10.0f + iconW + 4.0f, 0.94f);
     }
@@ -6193,7 +6237,8 @@ void DesktopIcons::DrawMacIcons(Renderer& r)
     GetCursorPos(&mp);
     const float mx = (float)mp.x, my = (float)mp.y;
 
-    for (const DeskIcon& it : m_items) {
+    for (int mi = 0; mi < (int)m_items.size(); ++mi) {
+        const DeskIcon& it = m_items[(size_t)mi];
         if (!it.srv) continue;
 
         const float ix = it.x + (m_cellW - iconS) * 0.5f;
@@ -6210,7 +6255,7 @@ void DesktopIcons::DrawMacIcons(Renderer& r)
 
         r.DrawTexture(it.srv, ix, iy, iconS, iconS, 1.0f);
 
-        if (it.label.srv) {
+        if (it.label.srv && mi != m_renamingIdx) {
             const float lx = it.x + (m_cellW - it.label.w) * 0.5f;
             const float ly = it.y + iconS + 4.0f;
             // 柔和暗影：1px 下偏移 + 轻微扩散
