@@ -16,7 +16,7 @@
 
 - **Official Website / 官网**：https://autoaiai.com/wallmotion/
 - **Source & Releases / 源码与发布**：https://github.com/AutoAiAi/WallMotion
-- **Current Version / 当前版本**：v1.2.9
+- **Current Version / 当前版本**：v1.3.0
 
 ## 八款动态壁纸，全是实时画的
 
