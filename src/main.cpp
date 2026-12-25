@@ -4154,8 +4154,9 @@ static void ShowFenceMenu(int idx)
     if (th) CloseHandle(th); else delete job;
 }
 
-// ---------------------------------------------------------------- 桌面空白处右键：新建格子 / 新建文件夹 / 文本文档 / 整理 / 刷新 / 原生菜单
-enum { DM_NEW_FENCE = 9201, DM_NEW_FOLDER, DM_NEW_TXT, DM_TIDY, DM_RESCAN, DM_NATIVE, DM_PORTAL = 9210, DM_RULE, DM_RULE_MGR };
+// ---------------------------------------------------------------- 桌面空白处右键：新建文件夹 / 文本文档 / 整理 / 刷新 / 原生菜单
+// （「新建格子」入口已取消：只保留托盘右键「桌面整理 ▸ 新建桌面格子」和格子右键）
+enum { DM_NEW_FOLDER = 9202, DM_NEW_TXT, DM_TIDY, DM_RESCAN, DM_NATIVE, DM_PORTAL = 9210, DM_RULE, DM_RULE_MGR };
 
 static void ShowDesktopMenu(POINT screenPt)
 {
@@ -4166,7 +4167,6 @@ static void ShowDesktopMenu(POINT screenPt)
         POINT pt = j->pt;
         delete j;
         HMENU m = CreatePopupMenu();
-        AppendMenuW(m, MF_STRING, DM_NEW_FENCE,  L"新建格子");
         AppendMenuW(m, MF_STRING, DM_NEW_FOLDER, L"新建文件夹");
         AppendMenuW(m, MF_STRING, DM_NEW_TXT,    L"新建文本文档");
         AppendMenuW(m, MF_STRING, DM_PORTAL,     L"新建文件夹抽屉（映射已有文件夹）…");
@@ -7443,7 +7443,6 @@ static bool DropFilesOnExternalWindow(HWND root, HWND at, const std::vector<std:
     return true;
 }
 
-// 在资源管理器的「桌面背景」右键菜单里挂一项「新建 3A 桌面格子」（走系统原版右键菜单）
 // Windows 原生右键「新建 → 文本文档」依赖 .txt\ShellNew。
 // 有些系统（本机就是）这条注册表丢了/被优化软件删了，新建就会弹
 // 「无法创建文件 '新建 文本文档.txt' 文件系统错误 (16389)」且之后一直失败。
@@ -7464,26 +7463,17 @@ static void RepairTxtShellNew()
     }
 }
 
-static void RegisterDesktopNewFenceVerb()
+// 桌面右键菜单里不再提供「新建 3A 桌面格子」（只保留托盘右键 / 格子右键入口）；
+// 旧版本往注册表挂过 Directory\Background\shell\3ANewFence，启动时清掉，菜单立刻恢复成系统原样。
+static void RemoveDesktopNewFenceVerb()
 {
-    wchar_t exe[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    HKEY k = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\Directory\\Background\\shell\\3ANewFence",
-                        0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) == ERROR_SUCCESS) {
-        const wchar_t* title = L"新建 3A 桌面格子";
-        RegSetValueExW(k, nullptr, 0, REG_SZ, (const BYTE*)title,
-                       (DWORD)((wcslen(title) + 1) * sizeof(wchar_t)));
-        RegCloseKey(k);
-        HKEY ik = nullptr;
-        if (RegCreateKeyExW(HKEY_CURRENT_USER,
-                            L"Software\\Classes\\Directory\\Background\\shell\\3ANewFence\\command",
-                            0, nullptr, 0, KEY_WRITE, nullptr, &ik, nullptr) == ERROR_SUCCESS) {
-            std::wstring cmd = L"\"" + std::wstring(exe) + L"\" --new-fence";
-            RegSetValueExW(ik, nullptr, 0, REG_SZ, (const BYTE*)cmd.c_str(),
-                           (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
-            RegCloseKey(ik);
-        }
+    static const wchar_t* kKeys[] = {
+        L"Software\\Classes\\Directory\\Background\\shell\\3ANewFence",
+        L"Software\\Classes\\DesktopBackground\\shell\\3ANewFence",
+    };
+    for (const wchar_t* k : kKeys) {
+        if (RegDeleteTreeW(HKEY_CURRENT_USER, k) == ERROR_SUCCESS)
+            LogA("shell: removed desktop right-click 'new fence' verb");
     }
 }
 
@@ -7532,7 +7522,6 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         return 0;
     case WM_APP + 80:          // 桌面空白处右键菜单选中项
         switch ((int)wp) {
-        case DM_NEW_FENCE:  g.icons.AddFenceAt((float)g.mousePos.x, (float)g.mousePos.y); break;
         case DM_NEW_FOLDER: g.icons.NewDesktopItem(0); break;
         case DM_NEW_TXT:    g.icons.NewDesktopItem(1); break;
         case DM_TIDY:       g.icons.Organize(); break;
@@ -11668,7 +11657,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         return 0;
     }
 
-    RegisterDesktopNewFenceVerb();
+    RemoveDesktopNewFenceVerb();
     RepairTxtShellNew();
     g.cfgPath = UserCfgFile(L"wallpaper.ini");
     LoadConfig(g.cfgPath, g.cfg);
@@ -11912,6 +11901,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
                 if (chrome::Visible()) chrome::Draw(g.renderer, g.width, g.height, g.time);
             } else {
                 SyncChromeLayer();
+                // 动态壁纸和桌面整理都关闭：Frame 不再运行，但小组件 / 网址导航仍是可用的桌面层窗口。
+                // 补上原 Frame 里的轻量守护（钩子记下的 z 序修复请求立刻处理 + 每 150ms 巡检一次），
+                // 否则点击桌面后 explorer 激活把桌面壳抬到前面，小组件会被压到桌面下面（看不见、点不到）。
+                PollKeys();          // 鼠标按键/修饰键状态照常刷新，避免 g_lbDown 等停在旧值
+                InterlockedExchange(&g_rmbEatByFence, 0);   // 此状态没有自绘整理框，别吞桌面右键
+                InterlockedExchange(&g_rmbFenceClick, 0);
+                static DWORD lastOffLayerGuard = 0;
+                const bool needLayerFix = InterlockedExchange(&g_layerFixReq, 0) != 0;
+                const DWORD tkOff = GetTickCount();
+                if (needLayerFix || (DWORD)(tkOff - lastOffLayerGuard) >= 150) {
+                    lastOffLayerGuard = tkOff;
+                    EnsureDesktopLayerWindows();     // 把可见的小组件 / 网址导航留在桌面壳正上方
+                }
             }
             WaitLoop(0.05);
             continue;
