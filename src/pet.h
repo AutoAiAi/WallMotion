@@ -1,7 +1,20 @@
 #pragma once
-// 内置桌面宠物（电脑桌前的小橘猫，和用户打字 / 鼠标 / 看视频同步）
+// 内置桌面宠物（电脑桌前的小橘猫 / 蓝发鲸鱼女仆，和用户打字 / 鼠标 / 看视频同步）
 // 由主程序 3A Wall Motion.exe 进程内启动，不再依赖单独的 DesktopPet.exe。
 namespace pet {
+
+// 蓝发鲸鱼女仆的动画参数（保存在 pet.ini 的 anim_* 键，宠物进程实时生效）
+struct AnimCfg {
+    float speed = 1.0f;       // 动画速度 0.3 ～ 2.5
+    float amp = 1.0f;         // 动作幅度 0.3 ～ 2.0
+    bool paused = false;      // 暂停动画（定格）
+    bool autoAct = true;      // 待机自动表演（转圈跳 / 摇摆舞）
+    bool hair = true;         // 头发飘动
+    bool tail = true;         // 尾巴摆动
+    bool blink = true;        // 自动眨眼
+    bool fin = true;          // 鱼鳍扇动
+    bool steam = true;        // 咖啡热气 / 海洋气泡
+};
 
 // 启动桌面宠物（已在运行则前置窗口）；成功启动或已运行返回 true。
 bool Start();
@@ -19,8 +32,12 @@ void Show();
 bool Enabled();
 void SetEnabled(bool on);
 
-// 宠物形象：0 = 小橘猫（默认），1 = 蓝发鲸鱼女仆。
+// 宠物形象：0 = 小橘猫（默认），1 = 蓝发鲸鱼女仆（纯代码矢量绘制）。
 int Skin();
 void SetSkin(int skin);
+
+// 蓝发鲸鱼女仆动画参数：读取 / 保存（写入 pet.ini 并通知宠物进程立刻生效）。
+AnimCfg Anim();
+void SetAnim(const AnimCfg& cfg);
 
 }  // namespace pet

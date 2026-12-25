@@ -3,4 +3,3 @@
 // 2 号图标为屏幕录像专用图标（红色摄像机，录像窗口/托盘使用）
 1 ICON "app.ico"
 2 ICON "recorder_icon.ico"
-101 RCDATA "pet_whale.png"

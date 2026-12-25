@@ -5485,7 +5485,7 @@ static const wchar_t* PageHintText(int page)
 {
     switch (page) {
     case 1: return L"点击卡片执行操作 · 开关即时生效 · Esc 或右上角 × 关闭";
-    case 2: return L"点击卡片切换宠物形象、启动 / 前置或退出 · Esc 或右上角 × 关闭";
+    case 2: return L"切换宠物形象 / 启停宠物 / 调节蓝发鲸鱼女仆动画 · Esc 或右上角 × 关闭";
     case 3: return L"点击卡片开关小组件 · 修改立即保存 · Esc 或右上角 × 关闭";
     case 4: return L"点击卡片切换动画状态 · Esc 或右上角 × 关闭";
     case 5: return L"左侧选择工具，右侧直接操作 · Esc 或右上角 × 关闭";
@@ -5500,6 +5500,15 @@ static const float kTidyBtnsOff = 428.0f, kTidyBtnH = 42.0f;
 static const float kPetStatusOff = 2.0f, kPetStatusH = 128.0f;
 static const float kPetActionsOff = 150.0f, kPetActionH = 108.0f;
 static const float kPetSkinOff = 302.0f, kPetSkinH = 118.0f;
+static const float kPetAnimOff = 432.0f, kPetAnimH = 124.0f;   // 蓝发鲸鱼女仆动画调节卡片
+enum PetAnimCtl {
+    PAC_SPD_MINUS = 0, PAC_SPD_PLUS, PAC_AMP_MINUS, PAC_AMP_PLUS,
+    PAC_RESET, PAC_PRE_SLOW, PAC_PRE_STD, PAC_PRE_FAST,
+    PAC_TOGGLES_BASE = 10,       // 10..16：播放/暂停、自动表演、头发、尾巴、眨眼、鱼鳍、热气
+    PAC_COUNT = 17
+};
+static void PetAnimRect(const GLayout& L, int ctl, float& x, float& y, float& w, float& h);
+static void PetAnimClick(const GLayout& L, float mx, float my);
 static const float kWidgetCardsOff = 26.0f, kWidgetCardH = 200.0f;
 static const float kPauseCardsOff = 128.0f, kPauseCardH = 280.0f, kPauseCardW = 440.0f, kPauseGap = 28.0f;
 
@@ -5793,6 +5802,144 @@ static void DrawPetPage(Renderer& r, const GLayout& L, float mx, float my)
             TextCenterAt(r, L"点击选择", 12, bx + bw * 0.5f, by + bh * 0.5f, hot ? 0.95f : 0.66f, true);
         }
     }
+
+    // ---- 动画调节（蓝发鲸鱼女仆的矢量动画：速度 / 幅度 / 暂停 / 自动表演 / 分部件开关）
+    {
+        const pet::AnimCfg ac = pet::Anim();
+        const float ax = L.cx, ay = L.cy + kPetAnimOff, aw = L.cw, ah = kPetAnimH;
+        DrawTileBg(r, ax, ay, aw, ah, false, curSkin == 1, true, 16.0f);
+        TextAt(r, L"动画调节", 15, ax + 20.0f, ay + 9.0f, 0.94f, true);
+        TextAt(r, curSkin == 1 ? L"蓝发鲸鱼女仆（代码矢量绘制）· 改动实时生效，自动记住"
+                               : L"蓝发鲸鱼女仆专属动画 · 切换到该形象后生效", 12, ax + 96.0f, ay + 12.0f, 0.56f);
+
+        auto drawBtn = [&](int ctl, const wchar_t* text, int fs, bool active, bool enabled) {
+            float bx = 0, by = 0, bw = 0, bh = 0;
+            PetAnimRect(L, ctl, bx, by, bw, bh);
+            const bool hot = enabled && InRect(mx, my, bx, by, bw, bh);
+            if (active)
+                r.DrawRoundRect(bx, by, bw, bh, 8.0f,
+                                0.20f, 0.62f, 0.42f, hot ? 0.95f : 0.82f,
+                                0.12f, 0.46f, 0.32f, hot ? 0.95f : 0.86f,
+                                1.0f, 0.55f, 0.95f, 0.78f, hot ? 0.70f : 0.45f);
+            else
+                r.DrawRoundRect(bx, by, bw, bh, 8.0f,
+                                1, 1, 1, !enabled ? 0.03f : (hot ? 0.20f : 0.10f),
+                                1, 1, 1, !enabled ? 0.03f : (hot ? 0.20f : 0.10f),
+                                1.0f, 1, 1, 1, !enabled ? 0.06f : (hot ? 0.36f : 0.18f));
+            TextCenterAt(r, text, fs, bx + bw * 0.5f, by + bh * 0.5f - 1.0f,
+                         !enabled ? 0.34f : (active ? 0.98f : (hot ? 0.96f : 0.80f)), active);
+        };
+        auto centerY = [&](int ctl) { float bx = 0, by = 0, bw = 0, bh = 0; PetAnimRect(L, ctl, bx, by, bw, bh); return by + bh * 0.5f; };
+
+        wchar_t vbuf[32];
+        // 速度
+        TextAt(r, L"速度", 13, ax + 22.0f, ay + 45.0f, 0.66f);
+        drawBtn(PAC_SPD_MINUS, L"−", 16, false, ac.speed > 0.31f);
+        drawBtn(PAC_SPD_PLUS, L"+", 16, false, ac.speed < 2.49f);
+        swprintf_s(vbuf, L"%.1f×", (double)ac.speed);
+        TextCenterAt(r, vbuf, 14, ax + 128.0f, centerY(PAC_SPD_MINUS) - 1.0f, 0.94f, true);
+        // 幅度
+        TextAt(r, L"幅度", 13, ax + 206.0f, ay + 45.0f, 0.66f);
+        drawBtn(PAC_AMP_MINUS, L"−", 16, false, ac.amp > 0.31f);
+        drawBtn(PAC_AMP_PLUS, L"+", 16, false, ac.amp < 1.99f);
+        swprintf_s(vbuf, L"%d%%", (int)(ac.amp * 100.0f + 0.5f));
+        TextCenterAt(r, vbuf, 14, ax + 317.0f, centerY(PAC_AMP_MINUS) - 1.0f, 0.94f, true);
+        // 重置 + 速度预设
+        drawBtn(PAC_RESET, L"重置默认", 12, false, true);
+        drawBtn(PAC_PRE_SLOW, L"慢 0.6×", 12, std::fabs(ac.speed - 0.6f) < 0.05f, true);
+        drawBtn(PAC_PRE_STD, L"标准 1.0×", 12, std::fabs(ac.speed - 1.0f) < 0.05f, true);
+        drawBtn(PAC_PRE_FAST, L"快 1.6×", 12, std::fabs(ac.speed - 1.6f) < 0.05f, true);
+
+        // 分部件 / 播放开关
+        struct TogDef { const wchar_t* onText; const wchar_t* offText; bool on; };
+        const TogDef togs[7] = {
+            { L"● 播放中", L"○ 已暂停", !ac.paused },
+            { L"● 自动表演", L"○ 自动表演", ac.autoAct },
+            { L"● 头发飘动", L"○ 头发飘动", ac.hair },
+            { L"● 尾巴摆动", L"○ 尾巴摆动", ac.tail },
+            { L"● 自动眨眼", L"○ 自动眨眼", ac.blink },
+            { L"● 鱼鳍扇动", L"○ 鱼鳍扇动", ac.fin },
+            { L"● 咖啡热气", L"○ 咖啡热气", ac.steam },
+        };
+        for (int i = 0; i < 7; ++i)
+            drawBtn(PAC_TOGGLES_BASE + i, togs[i].on ? togs[i].onText : togs[i].offText, 12, togs[i].on, true);
+    }
+}
+
+// 动画调节卡片的控件几何（绘制 / 命中 / 点击共用一套坐标）
+static void PetAnimRect(const GLayout& L, int ctl, float& x, float& y, float& w, float& h)
+{
+    const float x0 = L.cx, y0 = L.cy + kPetAnimOff;
+    h = 30.0f;
+    y = y0 + 38.0f;
+    if (ctl == PAC_SPD_MINUS)      { x = x0 + 66.0f;  w = 30.0f; }
+    else if (ctl == PAC_SPD_PLUS)  { x = x0 + 160.0f; w = 30.0f; }
+    else if (ctl == PAC_AMP_MINUS) { x = x0 + 252.0f; w = 30.0f; }
+    else if (ctl == PAC_AMP_PLUS)  { x = x0 + 352.0f; w = 30.0f; }
+    else if (ctl == PAC_RESET)     { x = x0 + 402.0f; w = 70.0f; }
+    else if (ctl == PAC_PRE_SLOW)  { x = x0 + 492.0f; w = 68.0f; }
+    else if (ctl == PAC_PRE_STD)   { x = x0 + 566.0f; w = 78.0f; }
+    else if (ctl == PAC_PRE_FAST)  { x = x0 + 650.0f; w = 68.0f; }
+    else {
+        const int i = ctl - PAC_TOGGLES_BASE;
+        const float gap = 8.0f;
+        w = (L.cw - 40.0f - gap * 6.0f) / 7.0f;
+        x = x0 + 20.0f + (float)i * (w + gap);
+        y = y0 + 84.0f;
+    }
+}
+
+static void PetAnimClick(const GLayout& L, float mx, float my)
+{
+    pet::AnimCfg c = pet::Anim();
+    bool changed = false;
+    std::wstring msg;
+    wchar_t buf[64];
+    float x = 0, y = 0, w = 0, h = 0;
+    auto hit = [&](int ctl) {
+        PetAnimRect(L, ctl, x, y, w, h);
+        return InRect(mx, my, x, y, w, h);
+    };
+    if (hit(PAC_SPD_MINUS)) {
+        c.speed = std::max(0.3f, std::min(2.5f, c.speed - 0.1f)); changed = true;
+        swprintf_s(buf, L"动画速度 %.1f×", (double)c.speed); msg = buf;
+    } else if (hit(PAC_SPD_PLUS)) {
+        c.speed = std::max(0.3f, std::min(2.5f, c.speed + 0.1f)); changed = true;
+        swprintf_s(buf, L"动画速度 %.1f×", (double)c.speed); msg = buf;
+    } else if (hit(PAC_AMP_MINUS)) {
+        c.amp = std::max(0.3f, std::min(2.0f, c.amp - 0.1f)); changed = true;
+        swprintf_s(buf, L"动作幅度 %d%%", (int)(c.amp * 100.0f + 0.5f)); msg = buf;
+    } else if (hit(PAC_AMP_PLUS)) {
+        c.amp = std::max(0.3f, std::min(2.0f, c.amp + 0.1f)); changed = true;
+        swprintf_s(buf, L"动作幅度 %d%%", (int)(c.amp * 100.0f + 0.5f)); msg = buf;
+    } else if (hit(PAC_RESET)) {
+        c = pet::AnimCfg(); changed = true;
+        msg = L"已重置为默认动画（标准速度 · 100% 幅度）";
+    } else if (hit(PAC_PRE_SLOW)) {
+        c.speed = 0.6f; changed = true; msg = L"动画速度 0.6×（慢）";
+    } else if (hit(PAC_PRE_STD)) {
+        c.speed = 1.0f; changed = true; msg = L"动画速度 1.0×（标准）";
+    } else if (hit(PAC_PRE_FAST)) {
+        c.speed = 1.6f; changed = true; msg = L"动画速度 1.6×（快）";
+    } else if (hit(PAC_TOGGLES_BASE + 0)) {
+        c.paused = !c.paused; changed = true; msg = c.paused ? L"动画已暂停（定格）" : L"动画继续播放";
+    } else if (hit(PAC_TOGGLES_BASE + 1)) {
+        c.autoAct = !c.autoAct; changed = true; msg = c.autoAct ? L"已开启待机自动表演" : L"已关闭待机自动表演（点击仍会表演）";
+    } else if (hit(PAC_TOGGLES_BASE + 2)) {
+        c.hair = !c.hair; changed = true; msg = c.hair ? L"头发飘动：开" : L"头发飘动：关";
+    } else if (hit(PAC_TOGGLES_BASE + 3)) {
+        c.tail = !c.tail; changed = true; msg = c.tail ? L"尾巴摆动：开" : L"尾巴摆动：关";
+    } else if (hit(PAC_TOGGLES_BASE + 4)) {
+        c.blink = !c.blink; changed = true; msg = c.blink ? L"自动眨眼：开" : L"自动眨眼：关";
+    } else if (hit(PAC_TOGGLES_BASE + 5)) {
+        c.fin = !c.fin; changed = true; msg = c.fin ? L"鱼鳍扇动：开" : L"鱼鳍扇动：关";
+    } else if (hit(PAC_TOGGLES_BASE + 6)) {
+        c.steam = !c.steam; changed = true; msg = c.steam ? L"咖啡热气 / 气泡：开" : L"咖啡热气 / 气泡：关";
+    }
+    if (changed) {
+        pet::SetAnim(c);
+        if (!msg.empty()) SetMsg(msg);
+    }
 }
 
 static bool PetHandAt(const GLayout& L, float mx, float my)
@@ -5805,6 +5952,11 @@ static bool PetHandAt(const GLayout& L, float mx, float my)
     for (int i = 0; i < 2; ++i) {
         GridCellRect(L, L.cy + kPetSkinOff, 2, i, kPetSkinH, x, y, w);
         if (InRect(mx, my, x, y, w, kPetSkinH)) return true;
+    }
+    for (int ctl = 0; ctl < PAC_COUNT; ++ctl) {
+        float bh = 0;
+        PetAnimRect(L, ctl, x, y, w, bh);
+        if (InRect(mx, my, x, y, w, bh)) return true;
     }
     return false;
 }
@@ -5834,6 +5986,7 @@ static void PetClick(const GLayout& L, float mx, float my)
             return;
         }
     }
+    PetAnimClick(L, mx, my);
 }
 
 // ---- 小组件页

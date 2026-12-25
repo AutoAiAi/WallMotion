@@ -34,6 +34,7 @@ struct IAudioMeterInformation : public IUnknown {
 #include <cwchar>
 #include <algorithm>
 #include "pet.h"
+#include "whale_art.h"     // 蓝发鲸鱼女仆：纯代码绘制的矢量角色（340x310 逻辑画布）
 
 using namespace Gdiplus;
 using std::min;
@@ -129,7 +130,26 @@ enum PetCmd {
     CMD_SKIN_CAT,
     CMD_SKIN_WHALE,
     CMD_ABOUT,
-    CMD_EXIT
+    CMD_EXIT,
+    // 动画调节（右键菜单；与主程序面板共用 pet.ini 里的 anim_* 配置）
+    CMD_ANIM_PAUSE = 200,
+    CMD_ANIM_AUTOACT,
+    CMD_ANIM_SPD0, CMD_ANIM_SPD1, CMD_ANIM_SPD2, CMD_ANIM_SPD3,
+    CMD_ANIM_AMP0, CMD_ANIM_AMP1, CMD_ANIM_AMP2,
+    CMD_ANIM_HAIR, CMD_ANIM_TAIL, CMD_ANIM_BLINK, CMD_ANIM_FIN, CMD_ANIM_STEAM
+};
+
+// 蓝发鲸鱼女仆的动画参数（pet.ini 的 anim_* 键；主程序面板与宠物右键菜单都可调整，实时生效）
+struct WhaleAnimCfg {
+    float speed = 1.0f;       // 动画速度 0.3 ～ 2.5
+    float amp = 1.0f;         // 动作幅度 0.3 ～ 2.0
+    bool paused = false;      // 暂停动画（定格）
+    bool autoAct = true;      // 待机自动表演（转圈跳 / 摇摆舞）
+    bool hair = true;         // 头发飘动
+    bool tail = true;         // 尾巴摆动
+    bool blink = true;        // 自动眨眼
+    bool fin = true;          // 鱼鳍扇动
+    bool steam = true;        // 咖啡热气 / 海洋气泡
 };
 
 struct AppState {
@@ -151,6 +171,8 @@ struct AppState {
     int   whaleJumpKind = 0;     // 0 转圈跳，1 摇摆舞
     float whaleNextAct = 2.8f;   // 待机自动表演倒计时
     float whaleDragVel = 0.0f;   // 拖动时横向速度，给立绘摆动惯性
+    WhaleAnimCfg anim;           // 矢量动画参数（可调）
+    float whaleAnimT = 0.0f;     // 已乘速度的动画时间（暂停时冻结）
 
     // 拖动
     bool dragging = false;
@@ -545,41 +567,15 @@ static void DrawScreen(Graphics& g, float x, float y, float w, float h) {
     g.Restore(st);
 }
 
-// ---------------------------------------------------------------- 新形象：蓝发鲸鱼女仆（1:1 参考图透明立绘）
-static Bitmap* g_whaleSprite = nullptr;
-static IStream* g_whaleStream = nullptr;
-static void LoadWhaleSprite() {
-    if (g_whaleSprite) return;
-    HRSRC hr = FindResourceW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101), RT_RCDATA);
-    if (!hr) return;
-    HGLOBAL hg = LoadResource(GetModuleHandleW(nullptr), hr);
-    const DWORD sz = SizeofResource(GetModuleHandleW(nullptr), hr);
-    void* data = hg ? LockResource(hg) : nullptr;
-    if (!data || sz == 0) return;
-    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, sz);
-    if (!mem) return;
-    void* dst = GlobalLock(mem);
-    if (!dst) { GlobalFree(mem); return; }
-    memcpy(dst, data, sz);
-    GlobalUnlock(mem);
-    if (FAILED(CreateStreamOnHGlobal(mem, TRUE, &g_whaleStream)) || !g_whaleStream) {
-        GlobalFree(mem);
-        return;
-    }
-    g_whaleSprite = Bitmap::FromStream(g_whaleStream, FALSE);
-    if (g_whaleSprite && g_whaleSprite->GetLastStatus() != Ok) {
-        delete g_whaleSprite;
-        g_whaleSprite = nullptr;
-    }
-}
-
+// ---------------------------------------------------------------- 蓝发鲸鱼女仆（纯代码矢量绘制，见 whale_art.h）
+// 不再加载任何位图立绘：角色由 GDI+ 路径/渐变逐层绘制，所有动作都由可调的动画参数驱动。
 static void DrawWhalePet(Graphics& g) {
-    LoadWhaleSprite();
-    if (!g_whaleSprite || g_whaleSprite->GetWidth() <= 0 || g_whaleSprite->GetHeight() <= 0) return;
-    const float t = s.time;
+    const float t = s.whaleAnimT;                 // 已乘速度、暂停时冻结的动画时间
+    const float amp = s.anim.amp;
     const float wt = s.wt, wm = s.wm, wv = s.wv;
     const float petW = s.petW, sleepW = s.sleepW, feedW = s.feedW;
-    const float breath = std::sin(t * 2.2f);
+    const bool paused = s.anim.paused;
+    const float breath = paused ? 0.0f : std::sin(t * 2.2f);
     auto tapWave = [](float ph) {
         return ph >= 1.0f ? 0.0f : std::sin(kPi * ClampF(ph, 0.0f, 1.0f));
     };
@@ -587,10 +583,11 @@ static void DrawWhalePet(Graphics& g) {
     const float tapPulse = max(tapWave(s.tapPhaseL), tapWave(s.tapPhaseR)) * wt * boost;
 
     // ---- 动作表演（点击/摸头/喂食/定时自动触发）：转圈跳 or 摇摆舞
-    const bool acting = s.whaleJumpT < 1.0f;
+    const bool acting = !paused && s.whaleJumpT < 1.0f;
     const float jp = acting ? ClampF(s.whaleJumpT, 0.0f, 1.0f) : 0.0f;
     const float arc = acting ? std::sin(kPi * jp) : 0.0f;
-    float jumpY = -20.0f * arc;
+    const float jumpAmp = min(amp, 1.3f);         // 跳太高会顶出画布，略作限幅
+    float jumpY = -20.0f * arc * jumpAmp;
     float spinDeg = 0.0f;
     float danceDeg = 0.0f;
     float squash = 0.0f;
@@ -603,45 +600,43 @@ static void DrawWhalePet(Graphics& g) {
             spinScale = 1.0f - 0.22f * arc;
             const float edge = jp < 0.12f ? (1.0f - jp / 0.12f)
                              : (jp > 0.88f ? (jp - 0.88f) / 0.12f : 0.0f);
-            squash = -0.10f * arc + 0.13f * edge;   // 落地压扁、腾空拉长
+            squash = (-0.10f * arc + 0.13f * edge) * jumpAmp;   // 落地压扁、腾空拉长
         } else {
             // 开心摇摆舞：左右大幅摆动 + 两次小跳
-            danceDeg = 11.0f * std::sin(jp * 4.0f * kPi) * (1.0f - 0.3f * jp);
-            jumpY = -(9.0f + 10.0f * std::abs(std::sin(jp * 2.0f * kPi))) * (1.0f - jp * 0.15f);
-            squash = -0.08f * arc;
+            danceDeg = 11.0f * std::sin(jp * 4.0f * kPi) * (1.0f - 0.3f * jp) * amp;
+            jumpY = -(9.0f + 10.0f * std::abs(std::sin(jp * 2.0f * kPi))) * (1.0f - jp * 0.15f) * jumpAmp;
+            squash = -0.08f * arc * jumpAmp;
         }
     }
 
     // ---- 待机/互动姿态：呼吸、轻摆、打字弹跳、看视频摇晃、睡觉歪头
-    const float swayDeg = 2.8f * std::sin(t * 1.35f) + 1.1f * std::sin(t * 2.75f)
-                        - 1.8f * wm * (s.lookX / 2.6f)
-                        + 1.8f * wv * std::sin(t * 2.8f)
-                        + 5.5f * wt * std::sin(t * 7.0f)
-                        + 7.0f * petW * std::sin(t * 10.0f)
-                        - 9.0f * sleepW
-                        + ClampF(-s.whaleDragVel * 1.2f, -14.0f, 14.0f);
-    const float bob = breath * 2.0f;
-    const float tapBounce = -6.0f * tapPulse;
-    const float happyBounce = -5.0f * petW * std::abs(std::sin(t * 9.0f))
-                            - 4.0f * feedW * std::abs(std::sin(t * 8.0f))
-                            - 2.5f * wv * std::abs(std::sin(t * 2.8f));
-    const float sc = 1.0f + 0.018f * breath + 0.025f * petW
-                   - 0.010f * sleepW + 0.016f * tapPulse;
+    float swayDeg = 2.8f * std::sin(t * 1.35f) + 1.1f * std::sin(t * 2.75f)
+                  - 1.8f * wm * (s.lookX / 2.6f)
+                  + 1.8f * wv * std::sin(t * 2.8f)
+                  + 5.5f * wt * std::sin(t * 7.0f)
+                  + 7.0f * petW * std::sin(t * 10.0f)
+                  - 9.0f * sleepW
+                  + ClampF(-s.whaleDragVel * 1.2f, -14.0f, 14.0f);
+    swayDeg = ClampF(swayDeg * amp, -14.0f, 14.0f) + danceDeg * 0.35f;
+    const float bob = breath * 2.0f * amp;
+    const float tapBounce = -6.0f * tapPulse * amp;
+    const float happyBounce = (-5.0f * petW * std::abs(std::sin(t * 9.0f))
+                              - 4.0f * feedW * std::abs(std::sin(t * 8.0f))
+                              - 2.5f * wv * std::abs(std::sin(t * 2.8f))) * amp;
+    const float sc = 1.0f + 0.018f * breath * amp + 0.025f * petW
+                   - 0.010f * sleepW + 0.016f * tapPulse * amp;
     const float sxScale = sc * (1.0f - squash * 0.55f);
     const float syScale = sc * (1.0f + squash);
     const float dx = s.lookX * 2.2f * wm + s.mouseVecX * 0.14f * wm
                    + 1.5f * wv * std::sin(t * 2.8f) + 2.0f * wt * std::sin(t * 6.5f);
-    const float sw = (float)g_whaleSprite->GetWidth();
-    const float sh = (float)g_whaleSprite->GetHeight();
     const float H = 270.0f;
-    const float W = H * sw / sh;
 
-    // ---- 海洋气泡：待机缓缓上浮，表演/摸头时更密集
-    {
+    // ---- 海洋气泡：待机缓缓上浮，表演/摸头时更密集（随动画暂停/热气开关一起冻结/关闭）
+    if (s.anim.steam && !paused) {
         static const float kBaseX[6] = { 62.0f, 258.0f, 96.0f, 238.0f, 282.0f, 46.0f };
         for (int i = 0; i < 6; ++i) {
             const float ph = std::fmod(t * 0.26f + (float)i * 0.19f, 1.0f);
-            const float bx = kBaseX[i] + std::sin(t * 1.6f + (float)i * 1.7f) * 9.0f;
+            const float bx = kBaseX[i] + std::sin(t * 1.6f + (float)i * 1.7f) * 9.0f * amp;
             const float by = 252.0f - ph * 210.0f;
             const float br = 3.5f + (float)((i * 3) % 5) + 2.0f * arc;
             const float ba = ClampF(std::sin(kPi * ph) * (0.34f + 0.46f * arc + 0.22f * petW), 0.0f, 1.0f);
@@ -653,18 +648,47 @@ static void DrawWhalePet(Graphics& g) {
         }
     }
 
+    // ---- 把运行时状态翻译成矢量角色的姿态参数
+    whaleart::Pose p;
+    p.t = t;
+    p.amp = amp;
+    p.tilt = 0.0f;                                 // 整体倾斜在外层变换里做（含转圈）
+    p.squash = 0.0f;                               // 压扁/拉长也在外层变换里做
+    p.headTilt = (-8.0f * sleepW + 1.4f * (s.lookX / 2.6f) + 5.0f * petW * std::sin(t * 4.5f)
+                  + 2.2f * wv * std::sin(t * 2.8f) + 2.4f * wt * std::sin(t * 6.5f) * (tapWave(s.tapPhaseL) - tapWave(s.tapPhaseR))
+                  + ClampF(-s.whaleDragVel * 0.8f, -8.0f, 8.0f)) * min(amp, 1.4f);
+    p.lookX = ClampF(s.lookX / 2.6f + s.mouseVecX * 0.02f * wm, -1.0f, 1.0f);
+    p.lookY = ClampF(s.lookY / 2.2f + s.mouseVecY * 0.02f * wm, -1.0f, 1.0f);
+    p.blink = (!paused && s.anim.blink && s.blinkT > 0.0f) ? 1.0f : 0.0f;
+    p.happy = max(petW, feedW) > 0.5f ? 1.0f : 0.0f;
+    p.sleep = sleepW > 0.5f ? 1.0f : 0.0f;
+    p.mouth = ClampF(0.5f * petW + 0.4f * feedW + 0.55f * tapPulse + 0.25f * max(wt, wv), 0.0f, 1.0f);
+    p.arm = (0.65f * std::sin(t * 2.8f) + 0.9f * wv * std::sin(t * 2.9f) + 0.8f * petW * std::sin(t * 9.0f)) * amp
+          + 0.9f * tapPulse + (feedW > 0.3f ? 0.9f : 0.0f);
+    p.arm = ClampF(p.arm, -1.4f, 1.4f);
+    p.tail = std::sin(t * 2.2f + 0.6f) * amp + 0.5f * arc * (s.whaleJumpKind == 1 ? 1.0f : 0.3f);
+    p.hair = std::sin(t * 1.6f) * amp;
+    p.fin = std::sin(t * 1.9f + 0.4f) * amp + 0.6f * arc;
+    p.steam = 0.55f + 0.35f * std::sin(t * 1.8f);
+    p.breath = !paused;
+    p.hairOn = s.anim.hair;
+    p.tailOn = s.anim.tail;
+    p.finOn = s.anim.fin;
+    p.steamOn = s.anim.steam && !paused;
+    p.blinkOn = s.anim.blink;
+    (void)wm;
+
     GraphicsState gs = g.Save();
     g.TranslateTransform(170.0f + dx, 297.0f + bob + tapBounce + happyBounce + jumpY);
-    g.RotateTransform(swayDeg + danceDeg);
+    g.RotateTransform(swayDeg);
     if (spinDeg != 0.0f) {      // 绕身体中部转圈，不绕脚底甩出去
         g.TranslateTransform(0.0f, -H * 0.53f);
         g.RotateTransform(spinDeg);
         g.TranslateTransform(0.0f, H * 0.53f);
     }
     g.ScaleTransform(sxScale * spinScale, syScale * spinScale);
-    g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-    g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
-    g.DrawImage(g_whaleSprite, RectF(-W * 0.5f, -H, W, H), 0.0f, 0.0f, sw, sh, UnitPixel);
+    g.TranslateTransform(-170.0f, -297.0f);
+    whaleart::Draw(g, p);
     g.Restore(gs);
 }
 
@@ -1440,33 +1464,43 @@ static void Tick(float dt) {
     s.petW += ((s.petTimer > 0.0f ? 1.0f : 0.0f) - s.petW) * (1.0f - std::exp(-dt * 8.0f));
     s.feedW += ((s.feedTimer > 0.0f ? 1.0f : 0.0f) - s.feedW) * (1.0f - std::exp(-dt * 8.0f));
 
-    // 鲸鱼女仆：动作表演推进 + 待机自动跳舞/转圈 + 打字时飘音符 + 拖动惯性
+    // 鲸鱼女仆：矢量动画时间（乘速度；暂停时冻结）+ 动作表演推进 + 待机自动表演 + 打字时飘音符 + 拖动惯性
     s.whaleDragVel *= std::exp(-dt * 6.0f);
-    if (s.skin == 1) {
-        if (s.whaleJumpT < 1.0f) {
-            s.whaleJumpT += dt / 0.85f;
-            if (s.whaleJumpT >= 1.0f) s.whaleJumpT = 9.0f;
+    {
+        const WhaleAnimCfg& wa = s.anim;
+        if (!wa.paused) {
+            s.whaleAnimT += dt * wa.speed;
+            if (s.whaleAnimT > 3600.0f) s.whaleAnimT -= 3600.0f;   // 长时间运行保持浮点精度
         }
-        if (!s.sleeping && s.petTimer <= 0.0f && s.feedTimer <= 0.0f && s.whaleJumpT >= 1.0f) {
-            s.whaleNextAct -= dt;
-            if (s.whaleNextAct <= 0.0f) {
-                s.whaleNextAct = 5.5f + (float)(rand() % 35) / 10.0f;
-                s.whaleJumpT = 0.0f;
-                s.whaleJumpKind = rand() % 2;
+        if (s.skin == 1) {
+            const float actSpd = ClampF(wa.speed, 0.55f, 1.8f);
+            if (!wa.paused && s.whaleJumpT < 1.0f) {
+                s.whaleJumpT += dt * actSpd / 0.85f;
+                if (s.whaleJumpT >= 1.0f) s.whaleJumpT = 9.0f;
             }
-        }
-        if (s.wt > 0.35f && !s.sleeping) {
-            s.noteSpawn -= dt;
-            if (s.noteSpawn <= 0.0f) {
-                s.noteSpawn = 0.42f;
-                PushChar(L'♪', 170.0f + (float)(rand() % 76 - 38),
-                         70.0f + (float)(rand() % 24), -19.0f, 15.0f, 1.15f, 128, 196, 255);
+            if (!wa.paused && wa.autoAct && !s.sleeping && s.petTimer <= 0.0f && s.feedTimer <= 0.0f && s.whaleJumpT >= 1.0f) {
+                s.whaleNextAct -= dt * actSpd;
+                if (s.whaleNextAct <= 0.0f) {
+                    s.whaleNextAct = 5.5f + (float)(rand() % 35) / 10.0f;
+                    s.whaleJumpT = 0.0f;
+                    s.whaleJumpKind = rand() % 2;
+                }
+            }
+            if (s.wt > 0.35f && !s.sleeping) {
+                s.noteSpawn -= dt;
+                if (s.noteSpawn <= 0.0f) {
+                    s.noteSpawn = 0.42f;
+                    PushChar(L'♪', 170.0f + (float)(rand() % 76 - 38),
+                             70.0f + (float)(rand() % 24), -19.0f, 15.0f, 1.15f, 128, 196, 255);
+                }
             }
         }
     }
 
-    // 眨眼
-    if (s.blinkT > 0.0f) {
+    // 眨眼（动画暂停 / 关闭「眨眼」开关时保持睁眼）
+    if (s.anim.paused || !s.anim.blink) {
+        s.blinkT = 0.0f;
+    } else if (s.blinkT > 0.0f) {
         s.blinkT -= dt;
     } else {
         s.blinkTimer -= dt;
@@ -1636,6 +1670,43 @@ static void ChooseDeskLogo() {
         MessageBoxW(s.hwnd, L"这张图片无法识别，请选择 PNG / JPG / BMP / GIF。", L"设置桌牌 Logo", MB_OK | MB_ICONWARNING);
 }
 
+// ---------------------------------------------------------------- pet.ini 读写小工具
+// 所有配置都放在 %LOCALAPPDATA%\DesktopPet\pet.ini：主程序写「形象 / 启用 / 动画参数」，
+// 宠物进程写「位置 / 大小 / 置顶 / 心情」。统一按「键」合并写回 + 临时文件替换，彼此不覆盖。
+static void WriteIniPairs(const std::vector<std::pair<std::string, std::string>>& kvs) {
+    const std::wstring p = DataDir() + L"\\pet.ini";
+    const std::wstring tmp = p + L".tmp";
+    std::vector<std::string> lines;
+    std::vector<bool> done(kvs.size(), false);
+    if (FILE* f = _wfopen(p.c_str(), L"rb")) {
+        char line[512];
+        while (fgets(line, sizeof(line), f)) {
+            bool hit = false;
+            for (size_t i = 0; i < kvs.size(); ++i) {
+                const std::string prefix = kvs[i].first + "=";
+                if (strncmp(line, prefix.c_str(), prefix.size()) == 0) {
+                    lines.push_back(kvs[i].first + "=" + kvs[i].second + "\n");
+                    done[i] = true;
+                    hit = true;
+                    break;
+                }
+            }
+            if (!hit) lines.push_back(line);
+        }
+        fclose(f);
+    }
+    for (size_t i = 0; i < kvs.size(); ++i)
+        if (!done[i]) lines.push_back(kvs[i].first + "=" + kvs[i].second + "\n");
+    FILE* f = _wfopen(tmp.c_str(), L"wb");
+    if (!f) return;
+    for (const auto& l : lines) fwrite(l.data(), 1, l.size(), f);
+    fclose(f);
+    for (int attempt = 0; attempt < 12; ++attempt) {
+        if (MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING)) break;
+        Sleep(4);
+    }
+}
+
 // 主程序启动时是否自动带出宠物（pet.ini 的 enabled= 行；默认开启）
 static bool ReadEnabled() {
     std::wstring p = DataDir() + L"\\pet.ini";
@@ -1652,26 +1723,7 @@ static bool ReadEnabled() {
 }
 
 static void WriteEnabled(bool on) {
-    const std::wstring p = DataDir() + L"\\pet.ini";
-    std::vector<std::string> lines;
-    bool replaced = false;
-    if (FILE* f = _wfopen(p.c_str(), L"rb")) {
-        char line[512];
-        while (fgets(line, sizeof(line), f)) {
-            if (strncmp(line, "enabled=", 8) == 0) {
-                lines.push_back(std::string("enabled=") + (on ? "1" : "0") + "\n");
-                replaced = true;
-            } else {
-                lines.push_back(line);
-            }
-        }
-        fclose(f);
-    }
-    if (!replaced) lines.push_back(std::string("enabled=") + (on ? "1" : "0") + "\n");
-    if (FILE* f = _wfopen(p.c_str(), L"wb")) {
-        for (const auto& l : lines) fwrite(l.data(), 1, l.size(), f);
-        fclose(f);
-    }
+    WriteIniPairs({ { "enabled", on ? "1" : "0" } });
 }
 
 // 宠物形象（pet.ini 的 skin= 行；0 小橘猫，1 蓝发鲸鱼女仆）
@@ -1694,27 +1746,55 @@ static void WriteSkin(int skin) {
     skin = (skin == 1) ? 1 : 0;
     g_skinCache = skin;
     g_skinCacheTick = GetTickCount();
-    const std::wstring p = DataDir() + L"\\pet.ini";
-    std::vector<std::string> lines;
-    bool replaced = false;
-    if (FILE* f = _wfopen(p.c_str(), L"rb")) {
-        char line[512];
-        while (fgets(line, sizeof(line), f)) {
-            if (strncmp(line, "skin=", 5) == 0) {
-                lines.push_back(std::string("skin=") + (skin == 1 ? "1" : "0") + "\n");
-                replaced = true;
-            } else {
-                lines.push_back(line);
-            }
-        }
-        fclose(f);
-    }
-    if (!replaced) lines.push_back(std::string("skin=") + (skin == 1 ? "1" : "0") + "\n");
-    if (FILE* f = _wfopen(p.c_str(), L"wb")) {
-        for (const auto& l : lines) fwrite(l.data(), 1, l.size(), f);
-        fclose(f);
-    }
+    WriteIniPairs({ { "skin", skin == 1 ? "1" : "0" } });
 }
+
+// ---- 蓝发鲸鱼女仆动画参数（pet.ini 的 anim_* 键，主程序面板与宠物右键菜单共用）
+static float ClampAnimSpeed(float v) { return ClampF(v, 0.3f, 2.5f); }
+static float ClampAnimAmp(float v) { return ClampF(v, 0.3f, 2.0f); }
+
+static WhaleAnimCfg ReadAnim() {
+    WhaleAnimCfg a;
+    std::wstring p = DataDir() + L"\\pet.ini";
+    FILE* f = _wfopen(p.c_str(), L"rb");
+    if (!f) return a;
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        int v = 0;
+        float fl = 0.0f;
+        if (sscanf(line, "anim_speed=%f", &fl) == 1) a.speed = ClampAnimSpeed(fl);
+        else if (sscanf(line, "anim_amp=%f", &fl) == 1) a.amp = ClampAnimAmp(fl);
+        else if (sscanf(line, "anim_paused=%d", &v) == 1) a.paused = v != 0;
+        else if (sscanf(line, "anim_autoact=%d", &v) == 1) a.autoAct = v != 0;
+        else if (sscanf(line, "anim_hair=%d", &v) == 1) a.hair = v != 0;
+        else if (sscanf(line, "anim_tail=%d", &v) == 1) a.tail = v != 0;
+        else if (sscanf(line, "anim_blink=%d", &v) == 1) a.blink = v != 0;
+        else if (sscanf(line, "anim_fin=%d", &v) == 1) a.fin = v != 0;
+        else if (sscanf(line, "anim_steam=%d", &v) == 1) a.steam = v != 0;
+    }
+    fclose(f);
+    return a;
+}
+
+static void WriteAnim(const WhaleAnimCfg& raw) {
+    WhaleAnimCfg a = raw;
+    a.speed = ClampAnimSpeed(a.speed);
+    a.amp = ClampAnimAmp(a.amp);
+    char bs[32], ba[32];
+    snprintf(bs, sizeof(bs), "%.2f", a.speed);
+    snprintf(ba, sizeof(ba), "%.2f", a.amp);
+    WriteIniPairs({
+        { "anim_speed", bs }, { "anim_amp", ba },
+        { "anim_paused", a.paused ? "1" : "0" }, { "anim_autoact", a.autoAct ? "1" : "0" },
+        { "anim_hair", a.hair ? "1" : "0" }, { "anim_tail", a.tail ? "1" : "0" },
+        { "anim_blink", a.blink ? "1" : "0" }, { "anim_fin", a.fin ? "1" : "0" },
+        { "anim_steam", a.steam ? "1" : "0" },
+    });
+}
+
+static WhaleAnimCfg g_animCache;
+static DWORD g_animCacheTick = 0;
+static bool g_animCacheValid = false;
 
 // 应用尺寸档位（只更新全局缩放/输出尺寸，窗口和绘制缓冲区由调用方同步）
 static void ApplyPetSize(int idx) {
@@ -1728,17 +1808,21 @@ static void ApplyPetSize(int idx) {
 
 static void SaveIni() {
     if (!s.hwnd) return;
-    const bool en = ReadEnabled();      // 保留主程序写入的启用开关
-    std::wstring p = DataDir() + L"\\pet.ini";
-    FILE* f = _wfopen(p.c_str(), L"wb");
-    if (!f) return;
-    fprintf(f, "x=%d\ny=%d\nw=%d\nsize=%d\ntopmost=%d\nsync=%d\nmood=%.1f\nenabled=%d\nskin=%d\n",
-            s.winX, s.winY, g_outW, g_sizeIdx, s.topmost ? 1 : 0, s.syncOn ? 1 : 0,
-            s.mood, en ? 1 : 0, s.skin);
-    fclose(f);
+    char bx[24], by[24], bw[24], bs[24], bt[24], bsy[24], bm[32];
+    snprintf(bx, sizeof(bx), "%d", s.winX);
+    snprintf(by, sizeof(by), "%d", s.winY);
+    snprintf(bw, sizeof(bw), "%d", g_outW);
+    snprintf(bs, sizeof(bs), "%d", g_sizeIdx);
+    snprintf(bt, sizeof(bt), "%d", s.topmost ? 1 : 0);
+    snprintf(bsy, sizeof(bsy), "%d", s.syncOn ? 1 : 0);
+    snprintf(bm, sizeof(bm), "%.1f", s.mood);
+    // 只更新宠物进程自己的字段，主程序写的 enabled / skin / anim_* 原样保留
+    WriteIniPairs({ { "x", bx }, { "y", by }, { "w", bw }, { "size", bs },
+                    { "topmost", bt }, { "sync", bsy }, { "mood", bm } });
     g_skinCache = s.skin;
     g_skinCacheTick = GetTickCount();
 }
+
 
 static void LoadIni() {
     std::wstring p = DataDir() + L"\\pet.ini";
@@ -1768,6 +1852,7 @@ static void LoadIni() {
         s.winY += kH - g_outH;
     }
     s.hasSavedPos = hx && hy;
+    s.anim = ReadAnim();     // 蓝发鲸鱼女仆的动画参数（速度/幅度/暂停/分部件开关）
 }
 
 static void MoveWindowTo(int x, int y, bool clamp);   // 定义在本函数之后，先声明
@@ -1881,13 +1966,32 @@ static void HandleCommand(int cmd) {
         SaveIni();
         if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
         break;
+    // ---- 动画调节（蓝发鲸鱼女仆的矢量动画；与主程序面板共用 pet.ini，实时生效）
+    case CMD_ANIM_PAUSE:  s.anim.paused = !s.anim.paused; WriteAnim(s.anim); break;
+    case CMD_ANIM_AUTOACT: s.anim.autoAct = !s.anim.autoAct; WriteAnim(s.anim); break;
+    case CMD_ANIM_SPD0: s.anim.speed = 0.6f; WriteAnim(s.anim); break;
+    case CMD_ANIM_SPD1: s.anim.speed = 1.0f; WriteAnim(s.anim); break;
+    case CMD_ANIM_SPD2: s.anim.speed = 1.6f; WriteAnim(s.anim); break;
+    case CMD_ANIM_SPD3: s.anim.speed = 2.2f; WriteAnim(s.anim); break;
+    case CMD_ANIM_AMP0: s.anim.amp = 0.6f; WriteAnim(s.anim); break;
+    case CMD_ANIM_AMP1: s.anim.amp = 1.0f; WriteAnim(s.anim); break;
+    case CMD_ANIM_AMP2: s.anim.amp = 1.5f; WriteAnim(s.anim); break;
+    case CMD_ANIM_HAIR:  s.anim.hair  = !s.anim.hair;  WriteAnim(s.anim); break;
+    case CMD_ANIM_TAIL:  s.anim.tail  = !s.anim.tail;  WriteAnim(s.anim); break;
+    case CMD_ANIM_BLINK: s.anim.blink = !s.anim.blink; WriteAnim(s.anim); break;
+    case CMD_ANIM_FIN:   s.anim.fin   = !s.anim.fin;   WriteAnim(s.anim); break;
+    case CMD_ANIM_STEAM: s.anim.steam = !s.anim.steam; WriteAnim(s.anim); break;
     case CMD_ABOUT:
         MessageBoxW(s.hwnd,
-            L"桌面宠物 · 小橘猫\n\n"
-            L"它坐在电脑桌前陪你，和你同步做事：\n"
+            L"桌面宠物\n\n"
+            L"小橘猫（默认）：坐在电脑桌前陪你，和你同步做事：\n"
             L"· 你敲键盘，它也噼里啪啦敲键盘\n"
             L"· 你移动鼠标，它的爪子也跟着推鼠标\n"
             L"· 你看视频 / 全屏播放时，它也靠在椅子里吃爆米花看电视\n\n"
+            L"蓝发鲸鱼女仆：纯代码矢量绘制（不依赖图片素材），\n"
+            L"会端着咖啡杯陪伴、眨眼、摆尾、扇动鱼鳍，还会转圈跳和摇摆舞。\n"
+            L"「动画」子菜单可暂停 / 调速 / 调幅度 / 开关各部件动画，\n"
+            L"主程序「桌面宠物」面板里也有同样的动画调节项。\n\n"
             L"右键菜单可以上传自己的 Logo，显示在办公桌前的整块挡板上；\n"
             L"「大小」子菜单可切换 小 / 中 / 大，选择会自动记住。\n\n"
             L"左键点它：摸摸头  ·  按住拖动：换个位置  ·  右键：菜单",
@@ -1927,6 +2031,48 @@ static void ShowMenu() {
                     CMD_SKIN_WHALE, L"蓝发鲸鱼女仆");
         std::wstring skinLabel = std::wstring(L"形象（当前：") + (s.skin == 1 ? L"蓝发鲸鱼女仆" : L"小橘猫") + L"）";
         AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)skinMenu, skinLabel.c_str());
+    }
+    {
+        // 蓝发鲸鱼女仆动画调节（速度 / 幅度 / 暂停 / 自动表演 / 分部件开关）
+        HMENU animMenu = CreatePopupMenu();
+        AppendMenuW(animMenu, MF_STRING | (s.anim.paused ? MF_CHECKED : MF_UNCHECKED),
+                    CMD_ANIM_PAUSE, L"暂停动画");
+        AppendMenuW(animMenu, MF_STRING | (s.anim.autoAct ? MF_CHECKED : MF_UNCHECKED),
+                    CMD_ANIM_AUTOACT, L"待机自动表演（转圈 / 跳舞）");
+        AppendMenuW(animMenu, MF_SEPARATOR, 0, nullptr);
+        {
+            HMENU spd = CreatePopupMenu();
+            static const wchar_t* kSpdName[4] = { L"0.6×（慢）", L"1.0×（标准）", L"1.6×（快）", L"2.2×（很快）" };
+            static const float kSpdVals[4] = { 0.6f, 1.0f, 1.6f, 2.2f };
+            int curSpd = 1;
+            for (int i = 0; i < 4; ++i) if (std::fabs(s.anim.speed - kSpdVals[i]) < 0.31f) curSpd = i;
+            for (int i = 0; i < 4; ++i)
+                AppendMenuW(spd, MF_STRING | MFT_RADIOCHECK | (i == curSpd ? MF_CHECKED : MF_UNCHECKED),
+                            CMD_ANIM_SPD0 + i, kSpdName[i]);
+            wchar_t sb[48];
+            swprintf(sb, 48, L"速度（当前 %.1f×）", s.anim.speed);
+            AppendMenuW(animMenu, MF_POPUP | MF_STRING, (UINT_PTR)spd, sb);
+        }
+        {
+            HMENU ampM = CreatePopupMenu();
+            static const wchar_t* kAmpName[3] = { L"0.6（小）", L"1.0（标准）", L"1.5（大）" };
+            static const float kAmpVals[3] = { 0.6f, 1.0f, 1.5f };
+            int curAmp = 1;
+            for (int i = 0; i < 3; ++i) if (std::fabs(s.anim.amp - kAmpVals[i]) < 0.24f) curAmp = i;
+            for (int i = 0; i < 3; ++i)
+                AppendMenuW(ampM, MF_STRING | MFT_RADIOCHECK | (i == curAmp ? MF_CHECKED : MF_UNCHECKED),
+                            CMD_ANIM_AMP0 + i, kAmpName[i]);
+            wchar_t ab[48];
+            swprintf(ab, 48, L"幅度（当前 %.1f）", s.anim.amp);
+            AppendMenuW(animMenu, MF_POPUP | MF_STRING, (UINT_PTR)ampM, ab);
+        }
+        AppendMenuW(animMenu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(animMenu, MF_STRING | (s.anim.hair ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_HAIR, L"头发飘动");
+        AppendMenuW(animMenu, MF_STRING | (s.anim.tail ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_TAIL, L"尾巴摆动");
+        AppendMenuW(animMenu, MF_STRING | (s.anim.blink ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_BLINK, L"自动眨眼");
+        AppendMenuW(animMenu, MF_STRING | (s.anim.fin ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_FIN, L"鱼鳍扇动");
+        AppendMenuW(animMenu, MF_STRING | (s.anim.steam ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_STEAM, L"咖啡热气 / 气泡");
+        AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)animMenu, L"动画（蓝发鲸鱼女仆）");
     }
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, CMD_SET_LOGO, L"设置办公桌 Logo…");
@@ -2015,6 +2161,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         s.heartSpawn = 0.0f;
         return 0;
     }
+    case WM_APP + 102: {       // 主程序改了动画参数：立刻重读 pet.ini 生效
+        s.anim = ReadAnim();
+        if (!s.anim.blink || s.anim.paused) s.blinkT = 0.0f;
+        if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+        return 0;
+    }
     case WM_CLOSE:
         DestroyWindow(hwnd);
         return 0;
@@ -2069,7 +2221,7 @@ static DWORD WINAPI PetThreadProc(LPVOID) {
     RegisterClassExW(&wc);      // 重启时类已存在（ERROR_CLASS_ALREADY_EXISTS），忽略即可
 
     const DWORD ex = WS_EX_LAYERED | WS_EX_TOOLWINDOW | (s.topmost ? WS_EX_TOPMOST : 0);
-    s.hwnd = CreateWindowExW(ex, kClass, L"桌面宠物 · 小橘猫", WS_POPUP,
+    s.hwnd = CreateWindowExW(ex, kClass, s.skin == 1 ? L"桌面宠物 · 蓝发鲸鱼女仆" : L"桌面宠物 · 小橘猫", WS_POPUP,
                              s.winX, s.winY, g_outW, g_outH, nullptr, nullptr, inst, nullptr);
     if (!s.hwnd) return 1;
     s.taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
@@ -2165,6 +2317,45 @@ void SetSkin(int skin) {
     WriteSkin(skin);
     if (HWND ex = FindWindowW(kClass, nullptr))
         PostMessageW(ex, WM_COMMAND, (WPARAM)(CMD_SKIN_CAT + skin), 0);
+}
+
+AnimCfg Anim() {
+    const DWORD now = GetTickCount();
+    if (!g_animCacheValid || now - g_animCacheTick > 250) {
+        g_animCache = ReadAnim();
+        g_animCacheTick = now;
+        g_animCacheValid = true;
+    }
+    AnimCfg c;
+    c.speed = g_animCache.speed;
+    c.amp = g_animCache.amp;
+    c.paused = g_animCache.paused;
+    c.autoAct = g_animCache.autoAct;
+    c.hair = g_animCache.hair;
+    c.tail = g_animCache.tail;
+    c.blink = g_animCache.blink;
+    c.fin = g_animCache.fin;
+    c.steam = g_animCache.steam;
+    return c;
+}
+
+void SetAnim(const AnimCfg& cfg) {
+    WhaleAnimCfg a;
+    a.speed = ClampAnimSpeed(cfg.speed);
+    a.amp = ClampAnimAmp(cfg.amp);
+    a.paused = cfg.paused;
+    a.autoAct = cfg.autoAct;
+    a.hair = cfg.hair;
+    a.tail = cfg.tail;
+    a.blink = cfg.blink;
+    a.fin = cfg.fin;
+    a.steam = cfg.steam;
+    WriteAnim(a);
+    g_animCache = a;
+    g_animCacheTick = GetTickCount();
+    g_animCacheValid = true;
+    if (HWND ex = FindWindowW(kClass, nullptr))
+        PostMessageW(ex, WM_APP + 102, 0, 0);
 }
 
 }  // namespace pet
