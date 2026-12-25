@@ -632,6 +632,19 @@ static void ApplyScene(int index)
     const int n = (int)g.scenes.size();
     g.sceneIndex = ((index % n) + n) % n;
     g.cfg.scene  = g.sceneIndex;
+    // 视频解码器很吃内存：4K 视频源（H.264 参考帧池 + MF 转换器）实测常驻 ~700MB。
+    // 只在真正使用「视频壁纸」时保持打开，切到其它壁纸立刻关闭释放；切回视频壁纸时按配置路径按需重开。
+    if (g_videoScene) {
+        if (g.sceneIndex == 2) {
+            if (!g_videoScene->IsOpen() && !g.cfg.video.empty()) {
+                LogA(g_videoScene->Open(Utf8ToWide(g.cfg.video)) ? "video wallpaper ok (on demand)"
+                                                                 : "video wallpaper on-demand open FAILED");
+            }
+        } else if (g_videoScene->IsOpen()) {
+            g_videoScene->Close();
+            LogA("video wallpaper closed (scene changed -> decoder released)");
+        }
+    }
     g.scenes[g.sceneIndex]->SetDensity(g.cfg.density);
     g.autoWpTimer = 0.0f;      // 刚切过壁纸，自动轮换重新计时
     g.autoOnlineWait = 0.0f;
@@ -2356,8 +2369,11 @@ static void HandleWallpaperMenuCommand(int cmd)
         return;
     }
     if (cmd == WP_VIDEO) {
-        if (g.cfg.video.empty() || !g_videoScene || !g_videoScene->IsOpen()) ChooseVideoAndApply();
-        else { ApplyScene(2); SaveConfig(g.cfgPath, g.cfg); UpdateTrayTip(); }
+        if (!g_videoScene) return;
+        if (g.sceneIndex == 2 && g_videoScene->IsOpen()) return;
+        if (g.cfg.video.empty()) { ChooseVideoAndApply(); return; }
+        if (!g_videoScene->IsOpen() && !g_videoScene->Open(Utf8ToWide(g.cfg.video))) { ChooseVideoAndApply(); return; }
+        ApplyScene(2); SaveConfig(g.cfgPath, g.cfg); UpdateTrayTip();
         return;
     }
     if (cmd == WP_PICK_VIDEO) { ChooseVideoAndApply(); return; }
@@ -11687,8 +11703,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     {
         bool videoOk = false;
         if (!g.cfg.video.empty()) {
-            videoOk = g_videoScene->Open(Utf8ToWide(g.cfg.video));
-            LogA(videoOk ? "video wallpaper ok" : "video wallpaper open FAILED");
+            if (g.cfg.scene == 2) {
+                videoOk = g_videoScene->Open(Utf8ToWide(g.cfg.video));
+                LogA(videoOk ? "video wallpaper ok" : "video wallpaper open FAILED");
+            } else {
+                // 其它壁纸用不到视频解码器：不打开，等用户真的切到「视频壁纸」时再按需打开（ApplyScene 里处理）
+                videoOk = true;
+                LogA("video wallpaper lazy (decoder not opened: active scene is not video)");
+            }
         }
         bool imageOk = false;
         if (g.cfg.scene == 3 && !g.cfg.autoPhoto.empty()) {

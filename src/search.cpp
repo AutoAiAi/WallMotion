@@ -19,70 +19,154 @@ namespace dwsearch {
 
 // ---------------------------------------------------------------- 索引
 
-// 索引条目（内部用）：只存完整路径，名字就是路径的尾巴，省一半内存。
-// 参考 Everything：全盘索引 + 边打边出结果 + 空格分词的与匹配。
-struct Rec {
-    std::wstring path;
-    uint16_t nameLen = 0;
-    uint8_t  cat = 8;
-    uint8_t  isDir = 0;
-    uint8_t  onDesk = 0;
+// 索引条目（内部用）：所有路径按 UTF-8 拼进同一个连续缓冲区（arena），每条记录只存 12 字节元数据。
+// 之前是用 std::vector<Rec>（每条一个 std::wstring 单独堆分配，~190 字节/条），120 万条约 230MB
+// 常驻私有内存。现在缓存文件本身就是「头 + Idx 数组 + arena」，启动时 mmap 只读映射、零拷贝直接查，
+// 常驻私有内存 ≈ 0（文件页是干净的共享页，系统随时可回收）。
+// 8 字节压缩成 12 字节定长 + 每条路径后带 '\0'，查询时代码按指针遍历，构建/查询共用同一套逻辑。
+struct Idx {
+    uint32_t off;       // 路径在 arena 里的字节偏移
+    uint16_t len;       // 路径 UTF-8 字节数（不含结尾 0）
+    uint16_t nameLen;   // 名字（路径最后一段）的字节数
+    uint8_t  cat;
+    uint8_t  isDir;
+    uint8_t  onDesk;    // 保留位（查询时按当前桌面目录实时判断，避免改写只读映射）
+    uint8_t  pad;
 };
+static_assert(sizeof(Idx) == 12, "Idx must be 12 bytes");
 
 static CRITICAL_SECTION g_cs;
 static bool   g_csInit = false;
-static std::vector<Rec> g_items;
 static volatile LONG g_ready = 0;
 static volatile LONG g_started = 0;
 static volatile LONG g_busy = 0;         // 正在扫描
 static volatile LONG g_scanned = 0;      // 已扫描条目数（状态栏显示）
 static const size_t kMaxItems = 1200000;
-static std::wstring g_deskLow;           // 桌面目录（小写，结尾带反斜杠）
+
+// 索引在内存里的视图：正常来自 mmap 的只读缓存文件；缓存写盘失败时退化成 ownIdx/ownArena 两块堆内存
+struct IndexStore {
+    const Idx*  idx = nullptr;
+    size_t      count = 0;
+    const char* arena = nullptr;
+    std::vector<Idx> ownIdx;
+    std::string      ownArena;
+    HANDLE hFile = INVALID_HANDLE_VALUE;
+    HANDLE hMap  = nullptr;
+    void*  mapBase = nullptr;
+
+    void Reset() {
+        idx = nullptr; count = 0; arena = nullptr;
+        if (mapBase) { UnmapViewOfFile(mapBase); mapBase = nullptr; }
+        if (hMap) { CloseHandle(hMap); hMap = nullptr; }
+        if (hFile != INVALID_HANDLE_VALUE) { CloseHandle(hFile); hFile = INVALID_HANDLE_VALUE; }
+        if (!ownIdx.empty()) { std::vector<Idx>().swap(ownIdx); }
+        if (!ownArena.empty()) { std::string().swap(ownArena); }
+    }
+    void FromOwn() {
+        if (ownIdx.empty()) { idx = nullptr; count = 0; arena = nullptr; return; }
+        idx = ownIdx.data(); count = ownIdx.size(); arena = ownArena.c_str();
+    }
+};
+static IndexStore g_store;
+static std::string g_deskLowUtf8;        // 桌面目录（UTF-8、ASCII 小写、结尾带反斜杠）
 
 static void Lock()   { if (!g_csInit) { InitializeCriticalSection(&g_cs); g_csInit = true; } EnterCriticalSection(&g_cs); }
 static void Unlock() { LeaveCriticalSection(&g_cs); }
 
-static inline const wchar_t* NameOf(const Rec& r)
+static inline int AsciiLower(int c) { return (c >= 'A' && c <= 'Z') ? c + 32 : c; }
+
+// UTF-8 字节串的大小写不敏感子串/前缀匹配：只折叠 ASCII 字母（UTF-8 里 ASCII 字节永不作为多字节序列的
+// 续字节出现，所以逐字节折叠对中文等非 ASCII 内容是精确匹配、不会误伤）。
+static bool Utf8Contains(const char* s, size_t len, const std::string& needle)
 {
-    if (r.nameLen == 0 || r.nameLen > r.path.size()) return r.path.c_str();
-    return r.path.c_str() + (r.path.size() - r.nameLen);
+    const size_t m = needle.size();
+    if (m == 0) return true;
+    if (len < m) return false;
+    const char* end = s + len - m;
+    const int first = AsciiLower((unsigned char)needle[0]);
+    for (const char* p = s; p <= end; ++p) {
+        if (AsciiLower((unsigned char)*p) != first) continue;
+        size_t i = 1;
+        for (; i < m; ++i)
+            if (AsciiLower((unsigned char)p[i]) != AsciiLower((unsigned char)needle[i])) break;
+        if (i == m) return true;
+    }
+    return false;
+}
+static inline bool Utf8StartsWith(const char* s, size_t len, const std::string& t)
+{
+    if (len < t.size()) return false;
+    for (size_t i = 0; i < t.size(); ++i)
+        if (AsciiLower((unsigned char)s[i]) != AsciiLower((unsigned char)t[i])) return false;
+    return true;
+}
+static inline bool Utf8Equals(const char* s, size_t len, const std::string& t)
+{
+    return len == t.size() && Utf8StartsWith(s, len, t);
 }
 
-static std::wstring LowerStr(std::wstring s)
+static std::string ToUtf8(const wchar_t* s, int n)
 {
-    for (wchar_t& c : s) c = (wchar_t)towlower(c);
-    return s;
+    if (!s || n <= 0) return std::string();
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, s, n, nullptr, 0, nullptr, nullptr);
+    if (bytes <= 0) return std::string();
+    std::string out((size_t)bytes, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s, n, &out[0], bytes, nullptr, nullptr);
+    return out;
+}
+static std::wstring FromUtf8(const char* s, int bytes)
+{
+    if (!s || bytes <= 0) return std::wstring();
+    const int wn = MultiByteToWideChar(CP_UTF8, 0, s, bytes, nullptr, 0);
+    if (wn <= 0) return std::wstring();
+    std::wstring out((size_t)wn, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s, bytes, &out[0], wn);
+    return out;
 }
 
-static bool IsUnderDesk(const std::wstring& path)
+static inline const char* NameOf(const char* arena, const Idx& r)
 {
-    if (g_deskLow.empty() || path.size() < g_deskLow.size()) return false;
-    return _wcsnicmp(path.c_str(), g_deskLow.c_str(), g_deskLow.size()) == 0;
+    const char* p = arena + r.off;
+    if (r.nameLen == 0 || r.nameLen > r.len) return p;
+    return p + (r.len - r.nameLen);
+}
+static inline size_t NameLenOf(const Idx& r)
+{
+    return (r.nameLen == 0 || r.nameLen > r.len) ? (size_t)r.len : (size_t)r.nameLen;
 }
 
-static bool EndsWithNoCase(const std::wstring& s, const wchar_t* tail)
+static bool IsUnderDeskUtf8(const char* p, size_t len)
 {
-    const size_t n = wcslen(tail);
-    if (s.size() < n) return false;
-    return _wcsicmp(s.c_str() + s.size() - n, tail) == 0;
+    const size_t n = g_deskLowUtf8.size();
+    if (n == 0 || len < n) return false;
+    for (size_t i = 0; i < n; ++i)
+        if (AsciiLower((unsigned char)p[i]) != (unsigned char)g_deskLowUtf8[i]) return false;
+    return true;
 }
 
-static int CatOf(const std::wstring& path, bool isDir)
+static bool EndsWithNoCaseUtf8(const char* s, size_t len, const char* tail)
+{
+    const size_t n = strlen(tail);
+    if (len < n) return false;
+    return Utf8Equals(s + len - n, n, std::string(tail, n));
+}
+
+static int CatOf(const char* path, size_t len, bool isDir)
 {
     if (isDir) return 7;
-    static const wchar_t* kImg[] = { L".png", L".jpg", L".jpeg", L".gif", L".bmp", L".webp",
-                                     L".psd", L".ai", L".tif", L".tiff", L".svg", L".ico", L".heic", nullptr };
-    static const wchar_t* kMed[] = { L".mp4", L".mkv", L".avi", L".mov", L".wmv", L".flv", L".webm",
-                                     L".mp3", L".wav", L".flac", L".m4a", L".aac", L".wma", nullptr };
-    static const wchar_t* kDoc[] = { L".doc", L".docx", L".xls", L".xlsx", L".ppt", L".pptx", L".pdf",
-                                     L".txt", L".md", L".csv", L".rtf", L".wps", L".et", L".dps", nullptr };
-    static const wchar_t* kPrg[] = { L".exe", L".lnk", L".msi", L".bat", L".cmd", L".url", nullptr };
-    static const wchar_t* kArc[] = { L".zip", L".rar", L".7z", L".tar", L".gz", L".bz2", L".xz", L".iso", nullptr };
-    for (int i = 0; kImg[i]; ++i) if (EndsWithNoCase(path, kImg[i])) return 4;
-    for (int i = 0; kMed[i]; ++i) if (EndsWithNoCase(path, kMed[i])) return 5;
-    for (int i = 0; kDoc[i]; ++i) if (EndsWithNoCase(path, kDoc[i])) return 2;
-    for (int i = 0; kPrg[i]; ++i) if (EndsWithNoCase(path, kPrg[i])) return 3;
-    for (int i = 0; kArc[i]; ++i) if (EndsWithNoCase(path, kArc[i])) return 6;
+    static const char* kImg[] = { ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp",
+                                  ".psd", ".ai", ".tif", ".tiff", ".svg", ".ico", ".heic", nullptr };
+    static const char* kMed[] = { ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm",
+                                  ".mp3", ".wav", ".flac", ".m4a", ".aac", ".wma", nullptr };
+    static const char* kDoc[] = { ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".pdf",
+                                  ".txt", ".md", ".csv", ".rtf", ".wps", ".et", ".dps", nullptr };
+    static const char* kPrg[] = { ".exe", ".lnk", ".msi", ".bat", ".cmd", ".url", nullptr };
+    static const char* kArc[] = { ".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".iso", nullptr };
+    for (int i = 0; kImg[i]; ++i) if (EndsWithNoCaseUtf8(path, len, kImg[i])) return 4;
+    for (int i = 0; kMed[i]; ++i) if (EndsWithNoCaseUtf8(path, len, kMed[i])) return 5;
+    for (int i = 0; kDoc[i]; ++i) if (EndsWithNoCaseUtf8(path, len, kDoc[i])) return 2;
+    for (int i = 0; kPrg[i]; ++i) if (EndsWithNoCaseUtf8(path, len, kPrg[i])) return 3;
+    for (int i = 0; kArc[i]; ++i) if (EndsWithNoCaseUtf8(path, len, kArc[i])) return 6;
     return 8;
 }
 
@@ -97,28 +181,39 @@ static bool SkipDir(const wchar_t* name)
     return name[0] == L'.' && name[1] != 0;
 }
 
-static void AddRec(std::vector<Rec>& out, const std::wstring& full, const wchar_t* name, bool isDir)
-{
-    if (out.size() >= kMaxItems) return;
-    Rec r;
-    r.path = full;
-    const size_t nl = wcslen(name);
-    r.nameLen = (uint16_t)(nl > 60000 ? 0 : nl);
-    r.isDir = isDir ? 1 : 0;
-    r.cat = (uint8_t)CatOf(full, isDir);
-    r.onDesk = IsUnderDesk(full) ? 1 : 0;
-    out.push_back(std::move(r));
-}
+// 扫描期的构建器：直接往 12 字节定长数组 + UTF-8 arena 追加，不再给每条路径做一次堆分配
+struct IndexBuilder {
+    std::vector<Idx> idx;
+    std::string arena;
+
+    void Add(const std::wstring& full, const wchar_t* name, bool isDir)
+    {
+        if (idx.size() >= kMaxItems) return;
+        const std::string u8 = ToUtf8(full.c_str(), (int)full.size());
+        if (u8.empty() || u8.size() > 60000) return;        // 极深路径（>60KB）不入索引，保证 uint16 不溢出
+        const std::string nu8 = ToUtf8(name, (int)wcslen(name));
+        Idx r = {};
+        r.off = (uint32_t)arena.size();
+        r.len = (uint16_t)u8.size();
+        r.nameLen = (uint16_t)(nu8.size() > u8.size() ? u8.size() : nu8.size());
+        r.isDir = isDir ? 1 : 0;
+        r.cat = (uint8_t)CatOf(u8.c_str(), u8.size(), isDir);
+        r.onDesk = IsUnderDeskUtf8(u8.c_str(), u8.size()) ? 1 : 0;
+        arena.append(u8);
+        arena.push_back('\0');
+        idx.push_back(r);
+    }
+};
 
 // 用显式栈扫整棵树（不递归：全盘扫描树深可能上万，递归会爆栈）
-static void ScanTree(const std::wstring& root, std::vector<Rec>& out)
+static void ScanTree(const std::wstring& root, IndexBuilder& out)
 {
     struct Item { std::wstring dir; int depth; };
     std::vector<Item> stack;
     stack.push_back({ root, 0 });
     int tick = 0;
     while (!stack.empty()) {
-        if (out.size() >= kMaxItems) return;
+        if (out.idx.size() >= kMaxItems) return;
         Item cur = std::move(stack.back());
         stack.pop_back();
         if (cur.depth > 16) continue;
@@ -138,9 +233,9 @@ static void ScanTree(const std::wstring& root, std::vector<Rec>& out)
             const bool isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
             if (isDir && SkipDir(nm)) continue;
             std::wstring full = base + L"\\" + nm;
-            AddRec(out, full, nm, isDir);
+            out.Add(full, nm, isDir);
             if (isDir) stack.push_back({ std::move(full), cur.depth + 1 });
-            if ((++tick & 2047) == 0) InterlockedExchange(&g_scanned, (LONG)out.size());
+            if ((++tick & 2047) == 0) InterlockedExchange(&g_scanned, (LONG)out.idx.size());
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     }
@@ -156,70 +251,75 @@ static std::wstring CachePath()
 }
 
 static const unsigned kCacheMagic = 0x33415353;   // 'SSA3'
-static const unsigned kCacheVer   = 1;
+static const unsigned kCacheVer   = 2;            // v2：UTF-8 arena + 定长 Idx 数组，可整文件 mmap 直接查询
+// 文件布局：[magic 4][ver 4][stamp 8][count 4][arenaBytes 8] [Idx × count] [arena（每条路径以 '\0' 结尾）]
+static const unsigned long long kCacheHdr = 28;
 
-static void SaveCache()
+static bool SaveCache(const std::vector<Idx>& idx, const std::string& arena)
 {
     const std::wstring p = CachePath();
-    if (p.empty()) return;
-    std::vector<Rec> snap;
-    { Lock(); snap = g_items; Unlock(); }
-    FILE* f = _wfopen(p.c_str(), L"wb");
-    if (!f) return;
+    if (p.empty()) return false;
+    const std::wstring tmp = p + L".tmp";
+    FILE* f = _wfopen(tmp.c_str(), L"wb");
+    if (!f) return false;
     const unsigned long long stamp = (unsigned long long)time(nullptr);
-    const unsigned count = (unsigned)snap.size();
-    fwrite(&kCacheMagic, 4, 1, f);
-    fwrite(&kCacheVer, 4, 1, f);
-    fwrite(&stamp, 8, 1, f);
-    fwrite(&count, 4, 1, f);
-    for (const Rec& r : snap) {
-        const uint16_t pl = (uint16_t)r.path.size();
-        fwrite(&pl, 2, 1, f);
-        fwrite(&r.nameLen, 2, 1, f);
-        fwrite(&r.cat, 1, 1, f);
-        fwrite(&r.isDir, 1, 1, f);
-        fwrite(&r.onDesk, 1, 1, f);
-        if (pl) fwrite(r.path.c_str(), sizeof(wchar_t), pl, f);
-    }
-    fclose(f);
+    const unsigned count = (unsigned)idx.size();
+    const unsigned long long arenaBytes = (unsigned long long)arena.size();
+    bool ok = fwrite(&kCacheMagic, 4, 1, f) == 1 && fwrite(&kCacheVer, 4, 1, f) == 1 &&
+              fwrite(&stamp, 8, 1, f) == 1 && fwrite(&count, 4, 1, f) == 1 &&
+              fwrite(&arenaBytes, 8, 1, f) == 1;
+    if (ok && count) ok = fwrite(idx.data(), sizeof(Idx), count, f) == count;
+    if (ok && arenaBytes) ok = fwrite(arena.data(), 1, (size_t)arenaBytes, f) == (size_t)arenaBytes;
+    if (fclose(f) != 0) ok = false;
+    if (!ok) { DeleteFileW(tmp.c_str()); return false; }
+    if (!MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING)) { DeleteFileW(tmp.c_str()); return false; }
+    return true;
 }
 
 // 缓存是「开机就能搜」的关键：全盘扫一遍要几十秒到几分钟，不能每次启动都等。
+// v2 直接 mmap 只读映射：不拷贝、不分配堆内存，文件页由系统按需读入、随时可回收（不计入私有内存）。
 static bool LoadCache(int maxAgeHours)
 {
     const std::wstring p = CachePath();
     if (p.empty()) return false;
-    FILE* f = _wfopen(p.c_str(), L"rb");
-    if (!f) return false;
+    HANDLE hf = CreateFileW(p.c_str(), GENERIC_READ,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER fsz = {};
+    if (!GetFileSizeEx(hf, &fsz) || fsz.QuadPart < (LONGLONG)kCacheHdr) { CloseHandle(hf); return false; }
+    const unsigned long long size = (unsigned long long)fsz.QuadPart;
+    HANDLE hm = CreateFileMappingW(hf, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    if (!hm) { CloseHandle(hf); return false; }
+    const void* base = MapViewOfFile(hm, FILE_MAP_READ, 0, 0, 0);
+    if (!base) { CloseHandle(hm); CloseHandle(hf); return false; }
+
+    const char* b = (const char*)base;
     unsigned magic = 0, ver = 0, count = 0;
-    unsigned long long stamp = 0;
-    bool ok = fread(&magic, 4, 1, f) == 1 && magic == kCacheMagic &&
-              fread(&ver, 4, 1, f) == 1 && ver == kCacheVer &&
-              fread(&stamp, 8, 1, f) == 1 &&
-              fread(&count, 4, 1, f) == 1 && count <= kMaxItems;
+    unsigned long long stamp = 0, arenaBytes = 0;
+    memcpy(&magic, b, 4); memcpy(&ver, b + 4, 4); memcpy(&stamp, b + 8, 8);
+    memcpy(&count, b + 16, 4); memcpy(&arenaBytes, b + 20, 8);
+    bool ok = magic == kCacheMagic && ver == kCacheVer && count > 0 && count <= kMaxItems;
     if (ok) {
         const unsigned long long now = (unsigned long long)time(nullptr);
         if (stamp > now || now - stamp > (unsigned long long)maxAgeHours * 3600ull) ok = false;
     }
-    if (!ok) { fclose(f); return false; }
-
-    std::vector<Rec> v;
-    v.reserve(count);
-    for (unsigned i = 0; i < count; ++i) {
-        uint16_t pl = 0;
-        Rec r;
-        if (fread(&pl, 2, 1, f) != 1 || fread(&r.nameLen, 2, 1, f) != 1 ||
-            fread(&r.cat, 1, 1, f) != 1 || fread(&r.isDir, 1, 1, f) != 1 ||
-            fread(&r.onDesk, 1, 1, f) != 1) break;
-        r.path.resize(pl);
-        if (pl && fread(&r.path[0], sizeof(wchar_t), pl, f) != pl) break;
-        if (r.nameLen == 0 || r.nameLen > pl) r.nameLen = (uint16_t)pl;
-        r.onDesk = IsUnderDesk(r.path) ? 1 : 0;      // 桌面位置可能被用户改过，重算
-        v.push_back(std::move(r));
+    const unsigned long long idxBytes = (unsigned long long)count * sizeof(Idx);
+    if (ok && (size - kCacheHdr < idxBytes || size - kCacheHdr - idxBytes < arenaBytes)) ok = false;
+    const Idx* ix = ok ? (const Idx*)(b + kCacheHdr) : nullptr;
+    const char* ar = ok ? (b + kCacheHdr + idxBytes) : nullptr;
+    for (unsigned i = 0; ok && i < count; ++i) {
+        const unsigned long long endOff = (unsigned long long)ix[i].off + ix[i].len + 1ull;
+        if (!ix[i].len || (unsigned long long)ix[i].off > arenaBytes || endOff > arenaBytes ||
+            ix[i].nameLen > ix[i].len || ar[ix[i].off + ix[i].len] != '\0') ok = false;
     }
-    fclose(f);
-    if (v.size() != count || v.empty()) return false;
-    { Lock(); g_items.swap(v); Unlock(); }
+    if (!ok) { UnmapViewOfFile(base); CloseHandle(hm); CloseHandle(hf); return false; }
+
+    Lock();
+    g_store.Reset();
+    g_store.idx = ix; g_store.count = count; g_store.arena = ar;
+    g_store.hFile = hf; g_store.hMap = hm; g_store.mapBase = (void*)base;
+    Unlock();
     InterlockedExchange(&g_ready, 1);
     return true;
 }
@@ -230,17 +330,18 @@ static void InitDesktopPrefix()
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &p)) && p) {
         std::wstring s = p;
         if (!s.empty() && s.back() != L'\\') s += L'\\';
-        g_deskLow = LowerStr(s);
+        for (wchar_t& c : s) c = (wchar_t)towlower(c);
+        g_deskLowUtf8 = ToUtf8(s.c_str(), (int)s.size());
+        for (char& c : g_deskLowUtf8) if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
         CoTaskMemFree(p);
     }
 }
 
 static void BuildIndex()
 {
-    static std::vector<Rec> fresh;
-    fresh.clear();
-    fresh.reserve(300000);
-    if (g_deskLow.empty()) InitDesktopPrefix();
+    IndexBuilder fresh;
+    fresh.idx.reserve(300000);
+    if (g_deskLowUtf8.empty()) InitDesktopPrefix();
     InterlockedExchange(&g_scanned, 0);
 
     // 所有固定磁盘（Everything 那样全盘搜；Windows/AppData 这类噪声目录在 SkipDir 里跳过）
@@ -250,7 +351,7 @@ static void BuildIndex()
         wchar_t root[8] = { (wchar_t)(L'A' + i), L':', L'\\', 0 };
         if (GetDriveTypeW(root) != DRIVE_FIXED) continue;
         ScanTree(std::wstring(root, 3), fresh);
-        if (fresh.size() >= kMaxItems) break;
+        if (fresh.idx.size() >= kMaxItems) break;
     }
 
     // 开始菜单里的程序（AppData 被跳过了，这里补回来）
@@ -262,14 +363,21 @@ static void BuildIndex()
         ScanTree(std::wstring(buf) + L"\\Microsoft\\Windows\\Start Menu\\Programs", fresh);
     }
 
+    const bool saved = SaveCache(fresh.idx, fresh.arena);
+    size_t total = 0;
     {
         Lock();
-        g_items.swap(fresh);
+        g_store.Reset();
+        g_store.ownIdx.swap(fresh.idx);
+        g_store.ownArena.swap(fresh.arena);
+        g_store.FromOwn();
+        total = g_store.count;
         Unlock();
     }
-    InterlockedExchange(&g_scanned, (LONG)g_items.size());
+    InterlockedExchange(&g_scanned, (LONG)total);
     InterlockedExchange(&g_ready, 1);
-    SaveCache();
+    // 写盘成功就改用 mmap 只读视图，把构建期这 ~90MB 堆内存立刻释放掉
+    if (saved) LoadCache(24);
 }
 
 void EnsureIndex()
@@ -293,8 +401,7 @@ void RebuildIndex()
     DeleteFileW(CachePath().c_str());
     {
         Lock();
-        g_items.clear();
-        g_items.shrink_to_fit();
+        g_store.Reset();
         Unlock();
     }
     InterlockedExchange(&g_ready, 0);
@@ -314,15 +421,9 @@ int  ScannedCount() { return g_scanned; }
 int IndexCount()
 {
     Lock();
-    const int n = (int)g_items.size();
+    const int n = (int)g_store.count;
     Unlock();
     return n;
-}
-
-static bool HasNoCase(const std::wstring& s, const std::wstring& q)
-{
-    if (q.empty()) return true;
-    return StrStrIW(s.c_str(), q.c_str()) != nullptr;
 }
 
 // 空格分词：每个词都要命中（与匹配），和 Everything 的默认行为一致。
@@ -354,6 +455,9 @@ std::vector<Entry> Query(const std::wstring& q, int filter, int maxN)
     bool pathOnly = false;
     SplitTerms(q, terms, pathOnly);
     if (terms.empty()) return out;
+    std::vector<std::string> u8terms;
+    u8terms.reserve(terms.size());
+    for (const std::wstring& t : terms) u8terms.push_back(ToUtf8(t.c_str(), (int)t.size()));
 
     // 关键：不再整份拷贝索引。锁内只挑出命中下标，出锁后再组装结果。
     struct Hit { int score; uint16_t nl; unsigned idx; };
@@ -361,10 +465,14 @@ std::vector<Entry> Query(const std::wstring& q, int filter, int maxN)
     hits.reserve(512);
 
     Lock();
-    const size_t total = g_items.size();
+    const Idx* ix = g_store.idx;
+    const size_t total = g_store.count;
+    const char* arena = g_store.arena;
+    if (!ix || !arena || total == 0) { Unlock(); return out; }
     for (unsigned i = 0; i < total; ++i) {
-        const Rec& r = g_items[i];
-        if (filter == 1 && !r.onDesk) continue;
+        const Idx& r = ix[i];
+        const char* p = arena + r.off;
+        if (filter == 1 && !IsUnderDeskUtf8(p, r.len)) continue;
         if (filter == 2 && r.cat != 2) continue;
         if (filter == 3 && r.cat != 3) continue;
         if (filter == 4 && r.cat != 4) continue;
@@ -373,31 +481,29 @@ std::vector<Entry> Query(const std::wstring& q, int filter, int maxN)
         if (filter == 7 && !r.isDir) continue;
         if (filter == 8 && r.cat != 8) continue;
 
-        const wchar_t* nm = NameOf(r);
+        const char* nm = NameOf(arena, r);
+        const size_t nmlen = NameLenOf(r);
         bool all = true;
-        for (const std::wstring& t : terms) {
-            if (!HasNoCase(nm, t)) { all = false; break; }
+        for (const std::string& t : u8terms) {
+            if (!Utf8Contains(nm, nmlen, t)) { all = false; break; }
         }
         int score = -1;
         if (all) {
-            score = 1;
-            const std::wstring& t0 = terms[0];
-            if (t0.size() == r.nameLen && _wcsnicmp(nm, t0.c_str(), t0.size()) == 0) score = 0;
-            else if (r.nameLen >= t0.size() && _wcsnicmp(nm, t0.c_str(), t0.size()) == 0) score = 1;
+            const std::string& t0 = u8terms[0];
+            if (nmlen == t0.size() && Utf8Equals(nm, nmlen, t0)) score = 0;
+            else if (Utf8StartsWith(nm, nmlen, t0)) score = 1;
             else score = 2;
-        } else if (!all && pathOnly) {
-            score = -1;
         }
         if (score < 0) {
             // 名字里没有：再按整条路径碰一次（path: 时必走这一支）
             bool allPath = true;
-            for (const std::wstring& t : terms) {
-                if (!HasNoCase(r.path, t)) { allPath = false; break; }
+            for (const std::string& t : u8terms) {
+                if (!Utf8Contains(p, r.len, t)) { allPath = false; break; }
             }
             if (allPath) score = 3;
             else continue;
         }
-        hits.push_back({ score, r.nameLen, i });
+        hits.push_back({ score, (uint16_t)nmlen, i });
         if (hits.size() >= 8000) break;
     }
     Unlock();
@@ -411,14 +517,17 @@ std::vector<Entry> Query(const std::wstring& q, int filter, int maxN)
     const int n = std::min((int)hits.size(), maxN);
     out.reserve(n);
     Lock();
-    for (int i = 0; i < n; ++i) {
-        if (hits[i].idx >= g_items.size()) continue;
-        const Rec& r = g_items[hits[i].idx];
+    ix = g_store.idx; arena = g_store.arena;
+    for (int i = 0; ix && arena && i < n; ++i) {
+        if (hits[i].idx >= g_store.count) continue;
+        const Idx& r = ix[hits[i].idx];
+        const char* p = arena + r.off;
+        const char* nm = NameOf(arena, r);
         Entry e;
-        e.name = NameOf(r);
-        e.path = r.path;
+        e.name = FromUtf8(nm, (int)NameLenOf(r));
+        e.path = FromUtf8(p, (int)r.len);
         e.isDir = r.isDir != 0;
-        e.onDesktop = r.onDesk != 0;
+        e.onDesktop = IsUnderDeskUtf8(p, r.len);
         e.cat = r.cat;
         out.push_back(std::move(e));
     }
