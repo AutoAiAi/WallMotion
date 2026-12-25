@@ -174,7 +174,7 @@ public:
     void BeginDrag(int idx, float px, float py);
     void DragTo(float px, float py);
     int  EndDrag(float px, float py);      // 松手吸附（可跨栅栏换分类）
-    void CancelDrag();                     // 取消拖拽：图标回到起拖前位置（拖到外部软件/文件夹打开后不留在半路）
+    void CancelDrag(bool relayout = true); // 取消拖拽：图标回到起拖前位置（relayout=false：单击/双击不触发任何重排）
     std::vector<std::wstring> DraggedPaths() const;   // 正在拖拽的真实桌面文件路径（门户项 / 系统命名空间项排除）
     std::vector<std::wstring> SelectedPaths() const;  // 当前选中的真实桌面文件路径（供 Ctrl+C/X 剪贴板用）
     void Launch(int idx);
@@ -389,7 +389,8 @@ private:
     int m_cellW = 104, m_cellH = 104;    // RDI 默认：48px 图标 + 两行标签 = 104×104 格子
     int m_gridOX = 0, m_gridOY = 0;      // explorer 图标吸附格网原点（对格距的余数，实测本机 (14,2)）
     bool m_gridValid = false;            // 是否已从 explorer 实测到格网（未实测前按 0 原点、不吸附框）
-    int m_gridVer = 0;                   // 自绘桌面格网版本（0/1 = 旧 76×101；2 = RDI 104×104）
+    int m_gridVer = 0;                   // 自绘桌面格网版本（0/1 = 旧 76×101；2 = RDI 104×104；3 = 对齐原桌面 explorer 格网）
+    int m_savedGridW = 0, m_savedGridH = 0;   // 上次存盘时的格网间距（@grid|3|w|h），用来发现 DPI/任务栏变化导致的间距改变
     int m_perRow = 4;
     // 对标腾讯桌面整理：框允许贴到屏幕最右/最上（留 4px 边），不再强制内缩 18/16
     int m_pad = 24, m_titleH = 32, m_gap = 14, m_marginX = 24, m_marginY = 14;

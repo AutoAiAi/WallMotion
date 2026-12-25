@@ -1020,9 +1020,13 @@ void DesktopIcons::LoadMap(ID3D11Device* dev)
             continue;
         }
 
-        // "@grid|2" —— RDI 104×104 自绘格网版本（缺省=旧 76×101 坐标，加载后迁移一次）
+        // "@grid|3|w|h" —— 自绘桌面格网版本 + 当时的格网间距
+        // （0/1 = 旧 76×101 坐标；2 = 104×104；3 = 对齐 explorer 真实图标间距，w/h 是当时实测的间距）
         if (s.rfind("@grid|", 0) == 0) {
-            m_gridVer = atoi(s.c_str() + 6);
+            int ver = 0, sw = 0, sh = 0;
+            const int nf = sscanf_s(s.c_str() + 6, "%d|%d|%d", &ver, &sw, &sh);
+            m_gridVer = ver;
+            if (nf >= 3) { m_savedGridW = sw; m_savedGridH = sh; }
             continue;
         }
 
@@ -1145,7 +1149,7 @@ void DesktopIcons::SaveMap() const
     fprintf(f, "@auto|%d\n", m_autoLoose ? 1 : 0);
     fprintf(f, "@autoarrange|%d\n", m_autoArrange ? 1 : 0);
     fprintf(f, "@style|%d\n", m_style);
-    fprintf(f, "@grid|2\n");
+    fprintf(f, "@grid|%d|%d|%d\n", m_gridVer < 2 ? 2 : m_gridVer, m_cellW, m_cellH);
     fprintf(f, "@searchbox|%d\n", m_searchBox ? 1 : 0);
     if (m_sbPosSet && m_screenW > 0 && m_screenH > 0)
         fprintf(f, "@searchboxpos|%.6f|%.6f\n", m_sbX / (float)m_screenW, m_sbY / (float)m_screenH);
@@ -1454,17 +1458,8 @@ bool DesktopIcons::RefreshBegin(ID3D11Device* dev, int screenW, int screenH)
         if (m_style == 1) ArrangeMacAll();
     } else {
         LoadMap(dev);
-        // 旧 76×101 散放坐标迁移到 RDI 104×104 格网（只迁移非真桌面自绘模式，一次）
-        if (!m_native && m_gridVer < 2) {
-            for (auto& it : m_items) {
-                if (it.group >= 0 || !it.hasPos) continue;
-                const int col = (int)llround((it.x - (float)m_marginX) / 76.0f);
-                const int row = (int)llround((it.y - (float)m_marginY) / 101.0f);
-                it.x = (float)m_marginX + col * 104.0f;
-                it.y = (float)m_marginY + row * 104.0f;
-            }
-            m_gridVer = 2;
-        }
+        // 旧格网（76×101 / 104×104）→ explorer 真实图标间距的迁移放在 ApplyExplorerGridMetrics → SetExplorerGrid 里：
+        // 那里能实测到当前系统的图标间距，并且只在第一次迁移时整排一次（之后启动不重排）。
         ScanPortals();             // 文件夹门户：按配置读入源目录当前内容（归属已加载后才排进去）
         // 桌面上新出现的文件 / 图标（icons.ini 里没有记录、还没有摆放位置的）：
         // 不再自动归类进框，也不重排整个桌面 —— 统一散放并追加到「桌面图标最后一个」位置。
@@ -1638,10 +1633,18 @@ void DesktopIcons::TextureStep(ID3D11Device* dev, int budgetMs)
     } while (Pending() && (int)(GetTickCount() - t0) < budgetMs);
 }
 
-// 一次性全量刷新（菜单「重新扫描」等场景用）
+// 一次性全量刷新（菜单「刷新桌面图标」/ F5 / 右键刷新 / 重新扫描等明确的手动刷新场景用）
 bool DesktopIcons::Refresh(ID3D11Device* dev, int screenW, int screenH)
 {
     const bool ok = RefreshBegin(dev, screenW, screenH);
+    // 手动刷新 = 用户明确要求「排一遍」：散放图标按排序规则重新排齐（新追加到末尾的文件也排进位置）。
+    // 平时桌面文件变化走的是 RefreshBegin（不重排，新文件只追加在图标最后），只有这里才整体重排。
+    if (ok && m_style == 0 && !m_native) {
+        m_appendNewLayout = false;
+        if (m_autoArrange || m_autoLoose) ReflowLoose();
+        LayoutFences();
+        SaveMap();
+    }
     while (Pending()) TextureStep(dev, 8);
     return ok;
 }
@@ -2239,18 +2242,32 @@ void DesktopIcons::SetExplorerGrid(int ox, int oy, int gw, int gh)
     if (gw < 48 || gw > 240 || gh < 48 || gh > 260) return;
     const int nox = ((ox % gw) + gw) % gw;
     const int noy = ((oy % gh) + gh) % gh;
-    const bool sizeChanged = (!m_gridValid || m_cellW != gw || m_cellH != gh);
+    const bool firstAlign = !m_gridValid;
+    const bool sizeChanged = firstAlign || m_cellW != gw || m_cellH != gh;
+    // 上次保存格网时记下的间距（0 = 老配置没记）和这次实测不一致 → 系统图标间距真的变了
+    const bool spacingChanged = (m_savedGridW > 0 && m_savedGridH > 0 &&
+                                 (m_savedGridW != gw || m_savedGridH != gh));
     m_cellW = gw;
     m_cellH = gh;
     m_gridOX = nox;
     m_gridOY = noy;
     m_gridValid = true;
-    // 只有格子尺寸变化（76x98 → 106x160 等）才需要重排；原点只是余数相位，变了不影响布局，
-    // 之前原点变化也会触发 ReflowLoose，导致启动时散放图标按枚举顺序被重新分槽（图标位置互换/乱跳）。
-    if (!sizeChanged) return;
-    if (m_style == 0) {
-        ReflowLoose();     // 先按新格网重排散放图标（旧坐标这时已不可信，不能再拿来给框避让）
-        LayoutFences();    // 再重算框的尺寸、位置和框内图标格点
+    if (m_style != 0) return;
+    if (m_native) {
+        if (sizeChanged) {
+            ReflowLoose();     // 先按新格网重排散放图标（旧坐标这时已不可信，不能再拿来给框避让）
+            LayoutFences();    // 再重算框的尺寸、位置和框内图标格点
+        }
+        return;
+    }
+    // 自绘桌面：格网间距和原桌面一致（LVM_GETITEMSPACING 实测，如 76×98），不再用偏大的 104×104。
+    // 只在「第一次从旧格网迁移」或「系统间距真的变了（改 DPI / 任务栏高度）」时整体重排一次；
+    // 之后每次启动保留 icons.ini 里的坐标（新文件只追加在末尾，只有手动刷新才排齐）。
+    if (m_gridVer < 3 || (sizeChanged && spacingChanged)) {
+        m_gridVer = 3;
+        ReflowLoose();
+        LayoutFences();
+        SaveMap();
     }
 }
 
@@ -2633,8 +2650,11 @@ void DesktopIcons::LayoutFences()
     if (draggingIcon || m_dragFence >= 0) return;
     // 桌面文件变化触发的同步刷新：不重排已有散放图标，只把新出现的追加到最后一个位置
     if (m_appendNewLayout) { AppendNewLoose(); if (m_native) m_layoutDirty = true; return; }
-    if (m_autoArrange) ReflowLoose();       // 自动排列：散放图标也按排序键紧凑排齐（绕开整理框）
-    else if (m_autoLoose) ArrangeLoose();   // 手动模式：只给新出现的散放图标找空位
+    // 平时只给「还没有位置」的散放图标找空位，已有图标一个都不挪（点击、拖放、进出框都不重排桌面）。
+    // 整体重排（ReflowLoose：按自动排列/排序规则收拢）只在用户明确刷新/整理时做，
+    // 否则桌面上来了新文件后随便点一下图标，全部图标就会被重新排一遍（用户反馈的问题）。
+    if (m_native && m_autoArrange) ReflowLoose();   // 真桌面「自动排列」仍保持整体排齐
+    else if (m_autoLoose || m_autoArrange) ArrangeLoose();
     if (m_native) m_layoutDirty = true;     // 框/散放位置重算过：让主循环补一次 Tidy 同步真图标
 }
 
@@ -4655,8 +4675,9 @@ int DesktopIcons::EndDrag(float px, float py)
         }
     }
 
-    if (m_style == 0 && !m_autoLoose) {
-        // 手动模式：吸附到最近的空格子，不让图标叠在一起（多选则逐个找相邻空位）
+    if (m_style == 0) {
+        // 和原桌面一样：松手落到桌面空白处就吸附到离落点最近的空图标格（多选则逐个找相邻空位），
+        // 不留在鼠标松开时的任意像素位置，也不叠到别的图标上
         for (int i : dragged)
             if (m_items[i].group < 0) PlaceLooseAt(i, px, py);
     }
@@ -4665,7 +4686,7 @@ int DesktopIcons::EndDrag(float px, float py)
     return idx;
 }
 
-void DesktopIcons::CancelDrag()
+void DesktopIcons::CancelDrag(bool relayout)
 {
     bool any = false;
     for (auto& it : m_items) {
@@ -4675,7 +4696,7 @@ void DesktopIcons::CancelDrag()
         it.y = it.dragOrigY;
         any = true;
     }
-    if (any) LayoutFences();
+    if (any && relayout) LayoutFences();
 }
 
 std::vector<std::wstring> DesktopIcons::DraggedPaths() const

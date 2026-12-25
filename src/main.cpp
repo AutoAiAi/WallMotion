@@ -8245,6 +8245,14 @@ static void HandleHotkeys()
         !g.icons.LaunchpadOpen() && !g.icons.DockDragActive() && g.icons.SelectedCount() > 0) {
         RenameSelectedDesktopIcon();
     }
+    // F5：刷新桌面图标（和原版桌面一样）。自绘桌面平时来了新文件只追加到图标最后、不重排；
+    // 只有这里（以及右键菜单「刷新桌面图标」）才真正重扫文件并把散放图标按排序规则排齐。
+    if (KeyPressed(VK_F5) && !g.icons.NativeDesktop() && g.overWallpaper && !OtherAppForeground() &&
+        !g.icons.LaunchpadOpen() && !g.icons.DockDragActive() && !DesktopContextMenuOpen() && !g_irEdit &&
+        !wpgal::IsPanelActive()) {
+        if (g.renderer.Device()) g.icons.Refresh(g.renderer.Device(), g.width, g.height);
+        LogA("desktop refresh (F5)");
+    }
     // F8：Launchpad
     if (KeyPressed(VK_F8)) {
         if (g.icons.LaunchpadOpen()) g.icons.CloseLaunchpad();
@@ -9795,10 +9803,43 @@ static void Frame(float dt, bool renderFrame)
                     dragY = (float)((LONG)g_lbCurY - origin.y);
                 }
             }
-            g.icons.DragTo(dragX, dragY);
-            if (!g.mouseDown) {
-                const int moved = abs((int)dragX - g.pressPos.x) + abs((int)dragY - g.pressPos.y);
-                const int idx = g.dragIdx;
+            const int moved = abs((int)dragX - g.pressPos.x) + abs((int)dragY - g.pressPos.y);
+            const int idx = g.dragIdx;
+            // 位移超过拖拽阈值才真的挪图标：只是单击/双击（含手抖几个像素）时图标一动不动
+            if (moved >= 6) g.icons.DragTo(dragX, dragY);
+            if (!g.mouseDown && moved < 6) {
+                // ---- 单击 / 双击（没有拖动）：图标原地不动、不落位、不重排桌面，只处理选中 / 打开 / 重命名 ----
+                g.icons.CancelDrag(false);   // 清 dragging、坐标复原；不调用 LayoutFences（否则会把整桌图标重排）
+                const DWORD now = g_clickEvTick ? g_clickEvTick : GetTickCount();
+                if (g.ctrlClickDeselect == idx) {
+                    // Ctrl+点击已选中的图标、而且没拖动 → 取消选中
+                    g.icons.ToggleSelection(idx);
+                    g.ctrlClickDeselect = -1;
+                    g.lastClickIdx = -1;
+                } else if (g_dropCtrl || g_dropShift) {
+                    // Ctrl/Shift+点击只是多选/连选，不触发双击打开
+                    g.lastClickIdx = -1;
+                } else if (s_renameArm == idx &&
+                           !(g.lastClickIdx == idx && (DWORD)(now - g.lastClickTick) < GetDoubleClickTime())) {
+                    // 单击已选中图标的名称 → 原地重命名（原版桌面同款）；快速双击的第二击仍按打开处理
+                    g.lastClickIdx = -1;
+                    g.icons.SelectOnly(idx);
+                    g.icons.SetKeyboardFocus(idx);
+                    g.icons.SetNavAnchor(idx);
+                    RenameSelectedDesktopIcon(idx);
+                } else if (g.lastClickIdx == idx && (DWORD)(now - g.lastClickTick) < GetDoubleClickTime()) {
+                    g.icons.Launch(idx);
+                    if (g_peek) TogglePeek(false);     // 速览里双击打开文件：自动收回速览
+                    g.lastClickIdx = -1;
+                } else {
+                    // 多选里只点了一下某个已选图标（没拖动）→ 收敛成只选它
+                    if (g.icons.SelectedCount() > 1 && g.icons.IsSelected(idx)) g.icons.SelectOnly(idx);
+                    g.lastClickIdx = idx;
+                    g.lastClickTick = now;
+                }
+                g.dragIdx = -1;
+                s_renameArm = -1;
+            } else if (!g.mouseDown) {
                 // 松手点（屏幕坐标）以及光标底下是谁：桌面（我们 / explorer 桌面壳）还是别的软件窗口。
                 // 窗口可能盖着底下的自绘图标和整理框，所以必须先分辨这个，不能直接拿 wallpaper 坐标去命中测试。
                 LONG dsx = 0, dsy = 0;
@@ -9889,34 +9930,6 @@ static void Frame(float dt, bool renderFrame)
                         LogA("desktop move to recycle bin");
                     } else if (onDock && g.icons.AddToDock(idx, dragX, dragY)) {
                         LogA("dock add");
-                    } else if (moved < 6) {
-                        const DWORD now = g_clickEvTick ? g_clickEvTick : GetTickCount();
-                        if (g.ctrlClickDeselect == idx) {
-                            // Ctrl+点击已选中的图标、而且没拖动 → 取消选中
-                            g.icons.ToggleSelection(idx);
-                            g.ctrlClickDeselect = -1;
-                            g.lastClickIdx = -1;
-                        } else if (g_dropCtrl || g_dropShift) {
-                            // Ctrl/Shift+点击只是多选/连选，不触发双击打开
-                            g.lastClickIdx = -1;
-                        } else if (s_renameArm == idx &&
-                                   !(g.lastClickIdx == idx && (DWORD)(now - g.lastClickTick) < GetDoubleClickTime())) {
-                            // 单击已选中图标的名称 → 原地重命名（原版桌面同款）；快速双击的第二击仍按打开处理
-                            g.lastClickIdx = -1;
-                            g.icons.SelectOnly(idx);
-                            g.icons.SetKeyboardFocus(idx);
-                            g.icons.SetNavAnchor(idx);
-                            RenameSelectedDesktopIcon(idx);
-                        } else if (g.lastClickIdx == idx && (DWORD)(now - g.lastClickTick) < GetDoubleClickTime()) {
-                            g.icons.Launch(idx);
-                            if (g_peek) TogglePeek(false);     // 速览里双击打开文件：自动收回速览
-                            g.lastClickIdx = -1;
-                        } else {
-                            // 多选里只点了一下某个已选图标（没拖动）→ 收敛成只选它
-                            if (g.icons.SelectedCount() > 1 && g.icons.IsSelected(idx)) g.icons.SelectOnly(idx);
-                            g.lastClickIdx = idx;
-                            g.lastClickTick = now;
-                        }
                     }
                 }
                 g.dragIdx = -1;
@@ -10840,7 +10853,9 @@ static void SyncWindowsAutoArrange()
         LogA(b);
     }
     g.icons.SetAutoArrange(on);
-    if (on) {
+    // 只有用户刚刚把「自动排列图标」勾上（0 → 1）才整体排一次；启动时（prev < 0）只记录状态不重排，
+    // 桌面上已有的布局 / 追加在末尾的新文件都保持原样（用户：不要重新排布，除非刷新）
+    if (on && prev == 0) {
         g.icons.AutoArrangeAll();
         g.icons.SaveMap();
         LogA("auto-arrange: every fence + loose icons arranged");
@@ -10857,8 +10872,11 @@ static void ApplyExplorerGridMetrics()
 {
     HWND lv = FindDesktopListView();
     if (!lv) return;
-    EnsureDesktopAutoArrangeOff();
-    {
+    // 真桌面模式才去关 explorer 自己的「自动排列 / 对齐网格」；自绘桌面（覆盖层）只读取它的图标间距，
+    // 不动用户的 Windows 桌面设置（自动排列图标勾选状态由 SyncWindowsAutoArrange 镜像）
+    const bool nativeMode = g.cfg.nativeDesk && g.icons.NativeDesktop();
+    if (nativeMode) {
+        EnsureDesktopAutoArrangeOff();
         const LONG st = GetWindowLongW(lv, GWL_STYLE);
         if (st & kExplorerRelayoutStyles) {
             SetWindowLongW(lv, GWL_STYLE, st & ~kExplorerRelayoutStyles);
@@ -10900,8 +10918,8 @@ static void ApplyExplorerGridMetrics()
     g.icons.SetExplorerGrid(ox, oy, cx, cy);   // 内部会按新格网重排模型（框 + 散放图标）
     if (!g_gridLogged) {
         g_gridLogged = true;
-        char b[128];
-        sprintf(b, "native grid: explorer cell %dx%d origin (%d,%d)", cx, cy, ox, oy);
+        char b[144];
+        sprintf(b, "grid: explorer cell %dx%d origin (%d,%d) native=%d", cx, cy, ox, oy, nativeMode ? 1 : 0);
         LogA(b);
     }
 }
@@ -11805,14 +11823,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         char buf[128];
         sprintf(buf, "icons begin n=%d apps=%d", g.icons.Count(), g.icons.AppCount());
         LogA(buf);
+        // 图标格网对齐原桌面（explorer 的 LVM_GETITEMSPACING 实测间距，如 76×98）：
+        // 自绘桌面以前用 104×104 的格子，比原桌面疏一大截，现在两种模式共用同一套真实间距。
+        // 自绘模式只有第一次从旧格网迁移 / 系统间距变化时才整排一次（SetExplorerGrid 内部处理）。
+        if (g.icons.Style() == 0) ApplyExplorerGridMetrics();
         if (g.icons.NativeDesktop()) {
-            // 网格对齐 explorer 的真实图标格（76x101），再按它重算框内/散放坐标
-            ApplyExplorerGridMetrics();
+            // 再按实测格网重算框内/散放坐标
             g.icons.Relayout();
             // 启动时把散放图标收进绕开整理框的空网格（之前遗留的旧坐标会和框重叠）
             g.icons.ReflowLoose();
             g.icons.SaveMap();
             TidyRealDesktopIcons();   // 把真图标摆回各自的栅栏
+        } else if (g.icons.Style() == 0) {
+            g.icons.SaveMap();
         }
     } else {
         char buf[96];
