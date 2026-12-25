@@ -43,6 +43,40 @@ static void FenceDbg(const char* fmt, ...)
     fclose(f);
 }
 
+// Windows 11（build >= 22000）？决定原桌面选中块用 4px 圆角（Fluent 页面内元素圆角）还是直角
+static bool IsWin11OrLater()
+{
+    static int cached = -1;
+    if (cached < 0) {
+        cached = 0;
+        HKEY k = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
+                          0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+            wchar_t buf[32] = {};
+            DWORD sz = sizeof(buf), type = 0;
+            if (RegQueryValueExW(k, L"CurrentBuildNumber", nullptr, &type, (LPBYTE)buf, &sz) == ERROR_SUCCESS &&
+                type == REG_SZ)
+                cached = (_wtoi(buf) >= 22000) ? 1 : 0;
+            RegCloseKey(k);
+        }
+    }
+    return cached == 1;
+}
+
+// 原桌面（explorer）选中项样式：系统高亮色（COLOR_HIGHLIGHT，默认 #0078D7）的浅色半透明圆角块，
+// 没有渐变、没有亮色描边 —— 只是把图标 + 名字整块罩上一层淡蓝（Win11 圆角 4px / Win10 直角）。
+static void DrawDesktopItemSelection(Renderer& r, float x, float y, float w, float h)
+{
+    const COLORREF hl = GetSysColor(COLOR_HIGHLIGHT);
+    float cr = (float)GetRValue(hl) / 255.0f;
+    float cg = (float)GetGValue(hl) / 255.0f;
+    float cb = (float)GetBValue(hl) / 255.0f;
+    cr += (1.0f - cr) * 0.20f;      // 提亮一档，和原桌面的浅蓝选中块一致
+    cg += (1.0f - cg) * 0.20f;
+    cb += (1.0f - cb) * 0.20f;
+    r.DrawRoundRect(x, y, w, h, IsWin11OrLater() ? 4.0f : 0.0f, cr, cg, cb, 0.42f);
+}
+
 // ---------------------------------------------------------------- 分类
 
 // 桌面上的「系统命名空间项」（此电脑 / 回收站 / 网络 …）：解析路径是 ::{CLSID}，
@@ -6317,7 +6351,7 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
                 const float rowW = fn.w - (float)(m_pad * 2);
                 if (!it.dragging && (rowY + 30.0f <= clipTop || rowY >= clipBot)) continue;
                 if (it.selected && !it.dragging)
-                    r.DrawRoundRect(rowX, rowY + 1.0f, rowW, 28.0f, 6.0f, 0.30f, 0.62f, 1.0f, 0.34f);
+                    DrawDesktopItemSelection(r, rowX, rowY + 1.0f, rowW, 28.0f);
                 if (it.dragging) continue;   // 拖拽中的图标留到 Draw 末尾统一画在最上层
                 if (!it.srv) continue;
                 const bool rowHot = mx >= fn.x && mx <= fn.x + fn.w &&
@@ -6341,9 +6375,8 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
 
                 if (it.dragging) continue;   // 拖拽中的图标留到 Draw 末尾统一画在最上层
                 if (it.selected)
-                    r.DrawRoundRect(it.x - 1.0f, it.y - 1.0f, (float)m_cellW - 2.0f, (float)m_cellH - 2.0f, 8.0f,
-                                    0.30f, 0.62f, 1.0f, 0.36f, 0.30f, 0.62f, 1.0f, 0.36f,
-                                    1.0f, 0.62f, 0.86f, 1.0f, 0.65f);
+                    DrawDesktopItemSelection(r, it.x - 1.0f, it.y - 1.0f,
+                                             (float)m_cellW - 2.0f, (float)m_cellH - 2.0f);
 
                 DrawDeskIconFit(r, it, ix, iy, iconW);
                 if (it.label.srv && i != m_renamingIdx)
@@ -6381,9 +6414,8 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
         const float ix = it.x + (m_cellW - iconW) * 0.5f;
         const float iy = it.y + 10.0f;
         if (it.selected)
-            r.DrawRoundRect(it.x - 1.0f, it.y - 1.0f, (float)m_cellW - 2.0f, (float)m_cellH - 2.0f, 8.0f,
-                            0.30f, 0.62f, 1.0f, 0.36f, 0.30f, 0.62f, 1.0f, 0.36f,
-                            1.0f, 0.62f, 0.86f, 1.0f, 0.65f);
+            DrawDesktopItemSelection(r, it.x - 1.0f, it.y - 1.0f,
+                                     (float)m_cellW - 2.0f, (float)m_cellH - 2.0f);
         DrawDeskIconFit(r, it, ix, iy, iconW);
         if (it.label.srv && mi != m_renamingIdx)
             r.DrawText(it.label, it.x + (m_cellW - it.label.w) * 0.5f,
