@@ -4549,18 +4549,18 @@ int DesktopIcons::HitVisualAt(float px, float py) const
             }
             if (it.y + (float)m_cellH <= clipTop || it.y >= clipBot) continue;
         }
-        // 图标本体：居中 54x54（macOS 风格 64x64）；标签：图标下方一行文字的实际宽高
+        // 命中区必须和真实绘制位置一致（原版桌面：整个图标图形 + 名称文字都能右键）：
+        // Windows 风格图标画在 it.y+10（顶部 10px 留白），名称在 it.y+62；macOS 风格图标在 it.y+1、名称在 it.y+68。
         const float iconSz = (m_style == 1) ? 64.0f : 48.0f;
-        const float ix0 = it.x + (m_cellW - iconSz) * 0.5f;
-        const float iy0 = it.y + 1.0f;
-        const float pad = 4.0f;
-        if (px >= ix0 - pad && px <= ix0 + iconSz + pad && py >= iy0 - pad && py <= iy0 + iconSz + pad)
+        const float ix0 = it.x + ((float)m_cellW - iconSz) * 0.5f;
+        const float iy0 = (m_style == 1) ? (it.y + 1.0f) : (it.y + 10.0f);
+        if (px >= ix0 - 6.0f && px <= ix0 + iconSz + 6.0f && py >= iy0 - 4.0f && py <= iy0 + iconSz + 4.0f)
             return i;
         if (it.label.srv) {
             const float lw = (float)it.label.w, lh = (float)it.label.h;
-            const float lx0 = it.x + (m_cellW - lw) * 0.5f;
-            const float ly0 = it.y + iconSz + 4.0f;
-            if (px >= lx0 - 2.0f && px <= lx0 + lw + 2.0f && py >= ly0 - 1.0f && py <= ly0 + lh + 2.0f)
+            const float lx0 = it.x + ((float)m_cellW - lw) * 0.5f;
+            const float ly0 = iy0 + iconSz + 4.0f;
+            if (px >= lx0 - 4.0f && px <= lx0 + lw + 4.0f && py >= ly0 - 3.0f && py <= ly0 + lh + 4.0f)
                 return i;
         }
     }
@@ -4877,6 +4877,35 @@ int DesktopIcons::FirstSelected() const
     return -1;
 }
 
+int DesktopIcons::SelectedOrFocused() const
+{
+    // 原版桌面：键盘焦点在选中组内时，F2 / Enter / 右键菜单都作用于焦点项；否则退回首个选中项
+    if (m_keyFocus >= 0 && m_keyFocus < (int)m_items.size() && m_items[(size_t)m_keyFocus].selected)
+        return m_keyFocus;
+    return FirstSelected();
+}
+
+bool DesktopIcons::LabelHitAt(int idx, float px, float py) const
+{
+    if (idx < 0 || idx >= (int)m_items.size() || m_native) return false;
+    const DeskIcon& it = m_items[(size_t)idx];
+    if (px < it.x || px > it.x + (float)m_cellW) return false;
+    if (it.group >= 0 && it.group < (int)m_fences.size() && m_fences[it.group].viewMode == 1) {
+        // 紧凑列表：名称在 22px 小图标右侧
+        return px >= it.x + 30.0f && px <= it.x + (float)m_cellW && py >= it.y && py <= it.y + 28.0f;
+    }
+    // 和绘制一致：Windows 风格 48px 图标画在 it.y+10，名称从 it.y+62 开始；macOS 风格 64px 图标在 it.y+1，名称在 it.y+68
+    const float iconSz = (m_style == 1) ? 64.0f : 48.0f;
+    const float iy0 = (m_style == 1) ? (it.y + 1.0f) : (it.y + 10.0f);
+    float lx0 = it.x, lx1 = it.x + (float)m_cellW;
+    if (it.label.srv) {
+        lx0 = it.x + ((float)m_cellW - (float)it.label.w) * 0.5f;
+        lx1 = lx0 + (float)it.label.w;
+    }
+    return px >= lx0 - 6.0f && px <= lx1 + 6.0f &&
+           py >= iy0 + iconSz + 1.0f && py <= it.y + (float)m_cellH;
+}
+
 // ---------------------------------------------------------------- 键盘导航（对齐原生 Windows 桌面）
 // 拼音首字母边界表：按 GB2312 区位，覆盖国标一级汉字（3755 字，按拼音排序）。
 // 每段的第一个字节序对应一个拼音首字母；用 WideChar→GB2312 的两字节码在区间内查表。
@@ -5038,13 +5067,43 @@ int DesktopIcons::NavByInitial(wchar_t ch, bool shiftHeld)
     return -1;
 }
 
+int DesktopIcons::NavEdge(bool end, bool shiftHeld)
+{
+    if (m_native) return -1;
+    std::vector<int> order = BuildNavOrder();
+    if (order.empty()) return -1;
+    const int idx = end ? order.back() : order.front();
+    if (shiftHeld) {
+        if (m_navAnchor < 0) m_navAnchor = m_keyFocus >= 0 ? m_keyFocus : idx;
+        NavRangeTo(idx);
+    } else {
+        SelectOnly(idx);
+        m_keyFocus = idx;
+        m_navAnchor = idx;
+    }
+    return idx;
+}
+
 int DesktopIcons::NavOpenFocus()
 {
     if (m_native) return -1;
-    int idx = m_keyFocus >= 0 ? m_keyFocus : FirstSelected();
-    if (idx < 0 || idx >= (int)m_items.size()) return -1;
-    Launch(idx);
-    return idx;
+    // 原版桌面：多选后按 Enter = 打开所有选中项；单选 / 无选区时打开焦点项
+    std::vector<int> targets;
+    if (SelectedCount() > 1) {
+        for (int i = 0; i < (int)m_items.size(); ++i)
+            if (m_items[i].selected) targets.push_back(i);
+        // 按视觉顺序打开，和资源管理器一致
+        std::vector<int> order = BuildNavOrder();
+        std::vector<int> sorted;
+        for (int i : order) if (m_items[i].selected) sorted.push_back(i);
+        if (!sorted.empty()) targets = sorted;
+    } else {
+        const int idx = SelectedOrFocused();
+        if (idx >= 0) targets.push_back(idx);
+    }
+    if (targets.empty()) return -1;
+    for (int idx : targets) Launch(idx);
+    return targets[0];
 }
 
 bool DesktopIcons::BeginMarquee(float px, float py)
@@ -5072,10 +5131,10 @@ bool DesktopIcons::EndMarquee(bool add)
     float x0 = std::min(m_mqX0, m_mqX1), x1 = std::max(m_mqX0, m_mqX1);
     float y0 = std::min(m_mqY0, m_mqY1), y1 = std::max(m_mqY0, m_mqY1);
     if (x1 - x0 < 3.0f && y1 - y0 < 3.0f) {        // 只是点了一下空白：清空选择
-        if (!add) ClearSelection();
+        if (!add) { ClearSelection(); m_keyFocus = -1; m_navAnchor = -1; }
         return false;
     }
-    if (!add) ClearSelection();
+    if (!add) { ClearSelection(); m_keyFocus = -1; m_navAnchor = -1; }
     bool any = false;
     for (int i = 0; i < (int)m_items.size(); ++i) {
         DeskIcon& it = m_items[i];
@@ -5090,6 +5149,12 @@ bool DesktopIcons::EndMarquee(bool add)
         if (ix0 < x1 && ix0 + iw > x0 && iy0 < y1 && iy0 + ih > y0) {
             it.selected = true;
             any = true;
+        }
+    }
+    // 框选后：焦点 / 锚点落在视觉顺序的第一个选中项上，之后 Shift+方向键、F2、Enter 的行为与原版桌面一致
+    if (any) {
+        for (int i : BuildNavOrder()) {
+            if (m_items[i].selected) { m_keyFocus = i; m_navAnchor = i; break; }
         }
     }
     // 不再「拖出矩形自动新建格子」：框选没碰到图标时松手就是普通空白框选，不创建任何框
@@ -5141,7 +5206,8 @@ bool DesktopIcons::IsRecycleAt(float px, float py)
     return false;
 }
 
-static bool DesktopIcons_RecyclePaths(const std::vector<std::wstring>& paths)
+// permanent=true：Shift+Delete 永久删除 —— 不带 FOF_ALLOWUNDO，带 FOF_WANTNUKEWARNING 让系统弹「永久删除」确认框（原版桌面一致）
+static bool DesktopIcons_RecyclePaths(const std::vector<std::wstring>& paths, bool permanent = false)
 {
     std::vector<wchar_t> from;
     int count = 0;
@@ -5157,11 +5223,15 @@ static bool DesktopIcons_RecyclePaths(const std::vector<std::wstring>& paths)
     op.hwnd   = nullptr;
     op.wFunc  = FO_DELETE;
     op.pFrom  = from.data();
-    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
-    return SHFileOperationW(&op) == 0;
+    op.fFlags = permanent ? (FOF_WANTNUKEWARNING | FOF_NOERRORUI)
+                          : (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT);
+    const int r = SHFileOperationW(&op);
+    if (r != 0) return false;
+    if (op.fAnyOperationsAborted) return false;   // 永久删除确认框里点了「否」
+    return true;
 }
 
-int DesktopIcons::DeleteSelected()
+int DesktopIcons::DeleteSelected(bool permanent)
 {
     std::vector<std::wstring> paths;
     for (const auto& it : m_items) {
@@ -5170,20 +5240,20 @@ int DesktopIcons::DeleteSelected()
         paths.push_back(it.path);
     }
     if (paths.empty()) return 0;
-    if (!DesktopIcons_RecyclePaths(paths)) return 0;
+    if (!DesktopIcons_RecyclePaths(paths, permanent)) return 0;
     // 增量：只重新枚举+布局（毫秒级），图标纹理由主循环每帧 TextureStep 补，
     // 不再同步重建所有图标（原来在这里卡住主线程，按 Delete 明显卡一下）
     if (m_dev) RefreshBegin(m_dev, m_screenW, m_screenH);
     return (int)paths.size();
 }
 
-bool DesktopIcons::DeleteAt(int idx)
+bool DesktopIcons::DeleteAt(int idx, bool permanent)
 {
     if (idx < 0 || idx >= (int)m_items.size()) return false;
     if (m_items[idx].portal) return false;
     if (IsNamespacePath(m_items[idx].path)) return false;
     std::vector<std::wstring> paths{ m_items[idx].path };
-    if (!DesktopIcons_RecyclePaths(paths)) return false;
+    if (!DesktopIcons_RecyclePaths(paths, permanent)) return false;
     if (m_dev) RefreshBegin(m_dev, m_screenW, m_screenH);
     return true;
 }
@@ -5485,7 +5555,12 @@ HWND CreateIconPopupHost()
                            0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
 }
 
-struct ShellMenuJob { std::vector<std::wstring> paths; };
+struct ShellMenuJob {
+    std::vector<std::wstring> paths;
+    int idx = -1;          // 触发菜单的图标下标（点「重命名」时回调主线程用）
+    POINT pt = {};         // 键盘呼出时指定的屏幕坐标
+    bool hasPt = false;
+};
 
 // 把要「剪切 / 复制」的文件路径写进剪贴板：标准 CF_HDROP + "Preferred DropEffect"，
 // 与 Windows 资源管理器互通（桌面 / 文件夹窗口里 Ctrl+V 都能直接粘贴，剪切 = 移动）。
@@ -5575,122 +5650,196 @@ static void PrepareCutCopyItems(IContextMenu* cm, HMENU m, UINT& cutCmd, UINT& c
     if (hasCopy) EnableMenuItem(m, copyCmd, MF_ENABLED | MF_BYCOMMAND);
 }
 
+// 在 shell 菜单里按规范动词（跨语言最稳）或菜单文字找一项命令 id；找不到返回 0
+static UINT FindShellCommandId(IContextMenu* cm, HMENU m, const wchar_t* verbW, const wchar_t* zh, const wchar_t* en)
+{
+    if (!cm || !m) return 0;
+    const int n = GetMenuItemCount(m);
+    for (int i = 0; i < n; ++i) {
+        MENUITEMINFOW mi = {};
+        mi.cbSize = sizeof(mi);
+        wchar_t txt[128] = {};
+        mi.fMask = MIIM_STRING | MIIM_ID | MIIM_FTYPE;
+        mi.dwTypeData = txt;
+        mi.cch = 127;
+        if (!GetMenuItemInfoW(m, i, TRUE, &mi)) continue;
+        if (mi.fType & (MFT_SEPARATOR | MFT_OWNERDRAW)) continue;
+        const UINT id = mi.wID;
+        if (id == 0) continue;
+        wchar_t verb[64] = {};
+        if (SUCCEEDED(cm->GetCommandString((UINT_PTR)(id - 1), GCS_VERBW, nullptr, (LPSTR)verb, 64)) && verb[0]) {
+            std::wstring v(verb);
+            const size_t semi = v.find(L';');      // 复合动词如 "rename;linkname" 取第一段
+            if (semi != std::wstring::npos) v.resize(semi);
+            if (verbW && _wcsicmp(v.c_str(), verbW) == 0) return id;
+            continue;   // 有规范动词但不是目标：别被同名中文文本误判（如「复制文件地址」「打开文件位置」）
+        }
+        if ((zh && wcsstr(txt, zh)) || (en && wcsstr(txt, en))) return id;
+    }
+    return 0;
+}
+
 DWORD WINAPI ShellMenuWorker(LPVOID param)
 {
     ShellMenuJob* job = (ShellMenuJob*)param;
-    const std::vector<std::wstring> paths = std::move(job->paths);
+    std::vector<std::wstring> paths = std::move(job->paths);
+    const int itemIdx = job->idx;
+    POINT pt = {};
+    const bool hasPt = job->hasPt;
+    if (hasPt) pt = job->pt;
     delete job;
     if (paths.empty()) return 0;
-    const std::wstring& path = paths[0];
+    // Shift+右键 = 扩展菜单（多出「打开方式…」等，和原版桌面一致）
+    const bool extended = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
 
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    PIDLIST_ABSOLUTE pidl = PidlOfPath(path);
-    if (pidl) {
-        IShellFolder* parent = nullptr;
-        PCUITEMID_CHILD child = nullptr;
-        if (SUCCEEDED(SHBindToParent(pidl, IID_IShellFolder, (void**)&parent, &child)) && parent) {
-            IContextMenu* cm = nullptr;
-            if (SUCCEEDED(parent->GetUIObjectOf(nullptr, 1, &child, IID_IContextMenu, nullptr, (void**)&cm)) && cm) {
-                HMENU m = CreatePopupMenu();
-                if (SUCCEEDED(cm->QueryContextMenu(m, 0, 1, 0x7FFF, CMF_NORMAL))) {
-                    // 剪切 / 复制：强制启用并走我们自己的剪贴板写入（鼠标右键那两项被 shell 置灰时也能用）
-                    UINT cutCmd = 0, copyCmd = 0;
-                    bool hasCut = false, hasCopy = false;
-                    const bool fsItem = !IsNamespacePath(path);
-                    if (fsItem) PrepareCutCopyItems(cm, m, cutCmd, copyCmd, hasCut, hasCopy);
-                    // 极少数环境里 shell 菜单根本没有这两项：给真实文件系统项补上，位置放在「创建快捷方式 / 属性」前
-                    if (fsItem && (!hasCut || !hasCopy)) {
-                        const UINT kMyCut = 0x5E10, kMyCopy = 0x5E11;
-                        int insertAt = GetMenuItemCount(m);
-                        for (int i = 0; i < GetMenuItemCount(m); ++i) {
-                            MENUITEMINFOW mi = {}; mi.cbSize = sizeof(mi);
-                            wchar_t t[128] = {};
-                            mi.fMask = MIIM_STRING | MIIM_FTYPE; mi.dwTypeData = t; mi.cch = 127;
-                            if (!GetMenuItemInfoW(m, i, TRUE, &mi)) continue;
-                            if (mi.fType & (MFT_SEPARATOR | MFT_OWNERDRAW)) continue;
-                            if (wcsstr(t, L"创建快捷方式") || wcsstr(t, L"Create &shortcut") || wcsstr(t, L"属性") || wcsstr(t, L"Propert")) {
-                                insertAt = i;
-                                break;
-                            }
-                        }
-                        auto ins = [&](UINT id, const wchar_t* text) {
-                            MENUITEMINFOW mii = {};
-                            mii.cbSize = sizeof(mii);
-                            mii.fMask = MIIM_ID | MIIM_STRING | MIIM_FTYPE | MIIM_STATE;
-                            mii.fType = MFT_STRING;
-                            mii.fState = MFS_ENABLED;
-                            mii.wID = id;
-                            mii.dwTypeData = (LPWSTR)text;
-                            InsertMenuItemW(m, insertAt++, TRUE, &mii);
-                        };
-                        if (!hasCut)  { ins(kMyCut,  L"剪切(&T)"); cutCmd = kMyCut; }
-                        if (!hasCopy) { ins(kMyCopy, L"复制(&C)"); copyCmd = kMyCopy; }
-                    }
-                    // 找到「属性(R) / Properties」这一项的命令 id。
-                    // 走 IContextMenu::InvokeCommand(偏移) 调它，shell 会弹「此项目的属性未知。」
-                    // （快捷方式几乎全都这样，Edge 偶尔能碰巧成功）。改为我们自己调 SHObjectProperties。
-                    UINT propCmd = 0;
-                    int mcnt = GetMenuItemCount(m);
-                    for (int i = 0; i < mcnt; ++i) {
-                        MENUITEMINFOW mi = {};
-                        mi.cbSize = sizeof(mi);
-                        wchar_t txt[128] = {};
-                        mi.fMask = MIIM_STRING | MIIM_ID | MIIM_FTYPE;
-                        mi.dwTypeData = txt;
-                        mi.cch = 127;
-                        if (!GetMenuItemInfoW(m, i, TRUE, &mi)) continue;
-                        if (mi.fType & MFT_SEPARATOR) continue;
-                        if (wcsstr(txt, L"属性") || wcsstr(txt, L"Propert")) { propCmd = mi.wID; break; }
-                    }
-                    HWND host = CreateIconPopupHost();
-                    UINT cmd = 0;
-                    if (host) {
-                        POINT pt = {};
-                        GetCursorPos(&pt);
-                        IconPopupState st = { false, GetTickCount() };
-                        SetWindowLongPtrW(host, GWLP_USERDATA, (LONG_PTR)&st);
-                        SetForegroundWindow(host);
-                        SetTimer(host, 1, 40, nullptr);
-                        cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, host, nullptr);
-                        KillTimer(host, 1);
-                        PostMessageW(host, WM_NULL, 0, 0);
-                        SetWindowLongPtrW(host, GWLP_USERDATA, 0);
-                        DestroyWindow(host);
-                    }
-                    if (cmd > 0) {
-                        bool handled = false;
-                        if (fsItem && cutCmd && (UINT)cmd == cutCmd) {
-                            // 剪切：写剪贴板（移动语义）。多个图标被选中时对整组生效，和原生桌面一致
-                            MenuWritePathsToClipboard(paths, true);
-                            handled = true;
-                        } else if (fsItem && copyCmd && (UINT)cmd == copyCmd) {
-                            MenuWritePathsToClipboard(paths, false);
-                            handled = true;
-                        }
-                        if (!handled) {
-                            if (propCmd && (UINT)cmd == propCmd && !IsNamespacePath(path)) {
-                                // 文件/快捷方式/文件夹：直接走 shell 的「属性」入口，稳定弹出属性框
-                                SHObjectProperties(nullptr, SHOP_FILEPATH, path.c_str(), nullptr);
-                            } else {
-                                CMINVOKECOMMANDINFOEX ci = {};
-                                ci.cbSize = sizeof(ci);
-                                ci.hwnd   = nullptr;
-                                ci.lpVerb = MAKEINTRESOURCEA(cmd - 1);
-                                ci.nShow  = SW_SHOWNORMAL;
-                                ci.fMask  = CMIC_MASK_UNICODE;
-                                ci.lpVerbW = MAKEINTRESOURCEW(cmd - 1);
-                                cm->InvokeCommand((LPCMINVOKECOMMANDINFO)&ci);
-                            }
-                        }
-                    }
-                }
-                DestroyMenu(m);
-                cm->Release();
-            }
-            parent->Release();
-        }
-        CoTaskMemFree(pidl);
+
+    // 收集 PIDL。只有同一父文件夹下的多项才能合成一个「多选菜单」——原版桌面右键多选时，
+    // 「打开 / 删除 / 剪切 / 复制 / 属性」对整个选区生效；这里对齐同样的语义。
+    std::vector<PIDLIST_ABSOLUTE> pidls;
+    for (const auto& p : paths) {
+        if (PIDLIST_ABSOLUTE d = PidlOfPath(p)) pidls.push_back(d);
     }
+    IShellFolder* parent = nullptr;
+    std::vector<PCUITEMID_CHILD> children;
+    if (!pidls.empty()) {
+        PIDLIST_ABSOLUTE parentPidl = ILClone(pidls[0]);
+        bool sameParent = parentPidl != nullptr;
+        if (parentPidl) {
+            ILRemoveLastID(parentPidl);
+            for (size_t k = 1; k < pidls.size() && sameParent; ++k) {
+                PIDLIST_ABSOLUTE pk = ILClone(pidls[k]);
+                bool eq = false;
+                if (pk) {
+                    ILRemoveLastID(pk);
+                    eq = ILIsEqual(parentPidl, pk) != FALSE;
+                    CoTaskMemFree(pk);
+                }
+                if (!eq) sameParent = false;
+            }
+            CoTaskMemFree(parentPidl);
+        }
+        PCUITEMID_CHILD c0 = nullptr;
+        if (SUCCEEDED(SHBindToParent(pidls[0], IID_IShellFolder, (void**)&parent, &c0)) && parent && c0) {
+            children.push_back(c0);
+            if (sameParent) {
+                for (size_t k = 1; k < pidls.size(); ++k) children.push_back(ILFindLastID(pidls[k]));
+            }
+        } else if (parent) {
+            parent->Release();
+            parent = nullptr;
+            children.clear();
+        }
+    }
+    IContextMenu* cm = nullptr;
+    if (parent && !children.empty()) {
+        if (FAILED(parent->GetUIObjectOf(nullptr, (UINT)children.size(), children.data(),
+                                         IID_IContextMenu, nullptr, (void**)&cm)))
+            cm = nullptr;
+    }
+
+    HMENU m = CreatePopupMenu();
+    if (cm && m && SUCCEEDED(cm->QueryContextMenu(m, 0, 1, 0x7FFF, CMF_NORMAL | (extended ? CMF_EXTENDEDVERBS : 0)))) {
+        std::vector<std::wstring> fsPaths;
+        for (const auto& p : paths) if (!IsNamespacePath(p)) fsPaths.push_back(p);
+
+        // 剪切 / 复制：强制启用并走我们自己的剪贴板写入（鼠标右键那两项被 shell 置灰时也能用），对整组选区生效
+        UINT cutCmd = 0, copyCmd = 0;
+        bool hasCut = false, hasCopy = false;
+        if (!fsPaths.empty()) PrepareCutCopyItems(cm, m, cutCmd, copyCmd, hasCut, hasCopy);
+        // 极少数环境里 shell 菜单根本没有这两项：给真实文件系统项补上，位置放在「创建快捷方式 / 属性」前
+        if (!fsPaths.empty() && (!hasCut || !hasCopy)) {
+            const UINT kMyCut = 0x5E10, kMyCopy = 0x5E11;
+            int insertAt = GetMenuItemCount(m);
+            for (int i = 0; i < GetMenuItemCount(m); ++i) {
+                MENUITEMINFOW mi = {}; mi.cbSize = sizeof(mi);
+                wchar_t t[128] = {};
+                mi.fMask = MIIM_STRING | MIIM_FTYPE; mi.dwTypeData = t; mi.cch = 127;
+                if (!GetMenuItemInfoW(m, i, TRUE, &mi)) continue;
+                if (mi.fType & (MFT_SEPARATOR | MFT_OWNERDRAW)) continue;
+                if (wcsstr(t, L"创建快捷方式") || wcsstr(t, L"Create &shortcut") || wcsstr(t, L"属性") || wcsstr(t, L"Propert")) {
+                    insertAt = i;
+                    break;
+                }
+            }
+            auto ins = [&](UINT id, const wchar_t* text) {
+                MENUITEMINFOW mii = {};
+                mii.cbSize = sizeof(mii);
+                mii.fMask = MIIM_ID | MIIM_STRING | MIIM_FTYPE | MIIM_STATE;
+                mii.fType = MFT_STRING;
+                mii.fState = MFS_ENABLED;
+                mii.wID = id;
+                mii.dwTypeData = (LPWSTR)text;
+                InsertMenuItemW(m, insertAt++, TRUE, &mii);
+            };
+            if (!hasCut)  { ins(kMyCut,  L"剪切(&T)"); cutCmd = kMyCut; }
+            if (!hasCopy) { ins(kMyCopy, L"复制(&C)"); copyCmd = kMyCopy; }
+        }
+
+        // 「属性」：单个文件系统项走 SHObjectProperties（快捷方式稳定弹框），其余交给 shell 自己调
+        const UINT propCmd = FindShellCommandId(cm, m, L"properties", L"属性", L"Propert");
+        // 「重命名」：只对单选的文件系统项有效
+        const bool singleItem = paths.size() == 1 && children.size() == 1;
+        const UINT renameCmd = singleItem ? FindShellCommandId(cm, m, L"rename", L"重命名", L"Rena") : 0;
+
+        HWND host = CreateIconPopupHost();
+        UINT cmd = 0;
+        if (host) {
+            if (!hasPt) GetCursorPos(&pt);
+            IconPopupState st = { false, GetTickCount() };
+            SetWindowLongPtrW(host, GWLP_USERDATA, (LONG_PTR)&st);
+            SetForegroundWindow(host);
+            SetTimer(host, 1, 40, nullptr);
+            cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, host, nullptr);
+            KillTimer(host, 1);
+            PostMessageW(host, WM_NULL, 0, 0);
+            SetWindowLongPtrW(host, GWLP_USERDATA, 0);
+            DestroyWindow(host);
+        }
+        if (cmd > 0) {
+            bool handled = false;
+            if (!fsPaths.empty() && cutCmd && (UINT)cmd == cutCmd) {
+                MenuWritePathsToClipboard(fsPaths, true);
+                handled = true;
+            } else if (!fsPaths.empty() && copyCmd && (UINT)cmd == copyCmd) {
+                MenuWritePathsToClipboard(fsPaths, false);
+                handled = true;
+            } else if (renameCmd && (UINT)cmd == renameCmd) {
+                // 自绘桌面模式下 explorer 的图标列表被隐藏，shell 的「重命名」弹不出输入框：
+                // 改为通知主线程弹本程序的内联重命名框（Enter 确定 / Esc 取消，体验同原版桌面）
+                handled = true;
+                if (itemIdx >= 0) DesktopUiRequestRename(itemIdx);
+            } else if (propCmd && (UINT)cmd == propCmd) {
+                handled = true;
+                if (children.size() == 1 && !IsNamespacePath(paths[0])) {
+                    SHObjectProperties(nullptr, SHOP_FILEPATH, paths[0].c_str(), nullptr);
+                } else {
+                    CMINVOKECOMMANDINFOEX ci = {};
+                    ci.cbSize = sizeof(ci);
+                    ci.hwnd   = nullptr;
+                    ci.lpVerb = MAKEINTRESOURCEA(cmd - 1);
+                    ci.nShow  = SW_SHOWNORMAL;
+                    ci.fMask  = CMIC_MASK_UNICODE;
+                    ci.lpVerbW = MAKEINTRESOURCEW(cmd - 1);
+                    cm->InvokeCommand((LPCMINVOKECOMMANDINFO)&ci);
+                }
+            }
+            if (!handled) {
+                CMINVOKECOMMANDINFOEX ci = {};
+                ci.cbSize = sizeof(ci);
+                ci.hwnd   = nullptr;
+                ci.lpVerb = MAKEINTRESOURCEA(cmd - 1);
+                ci.nShow  = SW_SHOWNORMAL;
+                ci.fMask  = CMIC_MASK_UNICODE;
+                ci.lpVerbW = MAKEINTRESOURCEW(cmd - 1);
+                cm->InvokeCommand((LPCMINVOKECOMMANDINFO)&ci);
+            }
+        }
+    }
+    if (m) DestroyMenu(m);
+    if (cm) cm->Release();
+    if (parent) parent->Release();
+    for (PIDLIST_ABSOLUTE d : pidls) if (d) CoTaskMemFree(d);
     CoUninitialize();
     return 0;
 }
@@ -5701,13 +5850,54 @@ void DesktopIcons::ShowShellMenu(int idx, HWND owner)
     (void)owner;
     if (idx < 0 || idx >= (int)m_items.size()) return;
     if (m_items[(size_t)idx].path.empty()) return;
-    // 右键点在多选中的某一项上：剪切/复制对整组选中项生效（与原生桌面一致）
+    // 右键点在多选中的某一项上：整个菜单对整组选中项生效（打开 / 删除 / 剪切 / 复制 / 属性，与原版桌面一致）
     std::vector<std::wstring> paths;
     const DeskIcon& hit = m_items[(size_t)idx];
     if (hit.selected && SelectedCount() > 1) paths = SelectedPaths();
     if (paths.empty()) paths.push_back(hit.path);
-    ShellMenuJob* job = new ShellMenuJob{ std::move(paths) };
+    ShellMenuJob* job = new ShellMenuJob{ std::move(paths), idx, {}, false };
     HANDLE th = CreateThread(nullptr, 0, ShellMenuWorker, job, 0, nullptr);
+    if (th) CloseHandle(th); else delete job;
+}
+
+void DesktopIcons::ShowShellMenuAt(int idx, HWND owner, POINT screenPt)
+{
+    (void)owner;
+    if (idx < 0 || idx >= (int)m_items.size()) return;
+    if (m_items[(size_t)idx].path.empty()) return;
+    std::vector<std::wstring> paths;
+    const DeskIcon& hit = m_items[(size_t)idx];
+    if (hit.selected && SelectedCount() > 1) paths = SelectedPaths();
+    if (paths.empty()) paths.push_back(hit.path);
+    ShellMenuJob* job = new ShellMenuJob{ std::move(paths), idx, screenPt, true };
+    HANDLE th = CreateThread(nullptr, 0, ShellMenuWorker, job, 0, nullptr);
+    if (th) CloseHandle(th); else delete job;
+}
+
+// Alt+Enter：打开当前选中项的「属性」。
+// 单个文件系统项走 SHObjectProperties（和原版桌面一致）；命名空间项（此电脑 / 回收站）没有文件路径，
+// 退回弹它的 shell 右键菜单由用户选「属性」。
+void DesktopIcons::ShowPropertiesSelected()
+{
+    const int idx = SelectedOrFocused();
+    if (idx < 0 || idx >= (int)m_items.size()) return;
+    const std::wstring path = m_items[(size_t)idx].path;
+    if (path.empty()) return;
+    if (IsNamespacePath(path)) {
+        ShowShellMenu(idx, nullptr);
+        return;
+    }
+    struct PropJob { std::wstring path; };
+    PropJob* job = new PropJob{ path };
+    HANDLE th = CreateThread(nullptr, 0, [](LPVOID p) -> DWORD {
+        PropJob* j = (PropJob*)p;
+        const std::wstring path = j->path;
+        delete j;
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        SHObjectProperties(nullptr, SHOP_FILEPATH, path.c_str(), nullptr);
+        CoUninitialize();
+        return 0;
+    }, job, 0, nullptr);
     if (th) CloseHandle(th); else delete job;
 }
 

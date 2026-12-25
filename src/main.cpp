@@ -3495,11 +3495,13 @@ static bool PromptIconRename(HWND owner, const std::wstring& initial, int selEnd
     return true;
 }
 
-// F2 重命名选中的桌面图标：贴着图标标签弹出内联输入框，回车确定
-static void RenameSelectedDesktopIcon()
+// F2 / 单击已选中图标名称 / 右键菜单「重命名」：贴着图标标签弹出内联输入框，回车确定。
+// ri < 0 时取当前键盘焦点项（在选中组内），否则首个选中项。
+static void RenameSelectedDesktopIcon(int ri = -1)
 {
-    const int ri = g.icons.FirstSelected();
-    if (ri < 0 || g.icons.NativeDesktop()) return;
+    if (g.icons.NativeDesktop()) return;
+    if (ri < 0 || ri >= g.icons.Count()) ri = g.icons.SelectedOrFocused();
+    if (ri < 0 || ri >= g.icons.Count()) return;
     if (!g.icons.CanRenameItem(ri)) {
         LogA("desktop rename: system namespace icon cannot be renamed");
         MessageBeep(MB_OK);
@@ -3537,6 +3539,13 @@ static void RenameSelectedDesktopIcon()
         text = nm;
         selEnd = (int)nm.size();
     }
+}
+
+// 自绘桌面：原生右键菜单里点「重命名」→ shell 菜单线程回调这里（icons.cpp），
+// 投递回主线程弹内联重命名框（菜单线程不能直接跑模态输入框）
+void DesktopUiRequestRename(int idx)
+{
+    if (g.trayHost) PostMessageW(g.trayHost, WM_APP + 84, (WPARAM)idx, 0);
 }
 
 // 右键“格子”（整理框）上的菜单：菜单在后台线程弹出（TrackPopupMenu 模态，不能在主线程阻塞），
@@ -7446,6 +7455,17 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
             if (m) { ShowUpdateToast(m->title, m->skipKey); delete m; }
         }
         return 0;
+    case WM_APP + 84:          // 图标右键菜单「重命名」（shell 菜单线程投递）→ 自绘内联重命名框
+        {
+            const int ri = (int)wp;
+            if (!g.icons.NativeDesktop() && ri >= 0 && ri < g.icons.Count()) {
+                g.icons.SelectOnly(ri);
+                g.icons.SetKeyboardFocus(ri);
+                g.icons.SetNavAnchor(ri);
+                RenameSelectedDesktopIcon(ri);
+            }
+        }
+        return 0;
     case WM_APP + 81:          // 资源管理器桌面右键「新建 3A 桌面格子」/ --new-fence
         {
             POINT cp = {};
@@ -8108,6 +8128,20 @@ static void DesktopPasteToDesktop(const std::vector<std::wstring>& paths, bool c
     if (g.renderer.Device()) g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
 }
 
+// 键盘呼出图标右键菜单（Shift+F10 / 菜单键）：在焦点图标处弹出，等同原版桌面
+static void ShowIconContextMenuForKeyboard()
+{
+    const int idx = g.icons.SelectedOrFocused();
+    if (idx < 0) return;
+    if (!g.icons.IsSelected(idx)) g.icons.SelectOnly(idx);
+    g.icons.SetKeyboardFocus(idx);
+    g.icons.SetNavAnchor(idx);
+    const POINT org = LayerOrigin();
+    POINT pt = { org.x + (LONG)(g.icons.ItemX(idx) + g.icons.GridW() * 0.5f),
+                 org.y + (LONG)(g.icons.ItemY(idx) + 24.0f) };
+    g.icons.ShowShellMenuAt(idx, g.trayHost, pt);
+}
+
 static void HandleHotkeys()
 {
     if (wpgal::IsOpen() && !wpgal::IsMinimized()) {   // 面板展开：只响应 Esc / 退出热键
@@ -8135,11 +8169,12 @@ static void HandleHotkeys()
     if (KeyPressed(VK_SPACE)) g.paused = !g.paused;
     if (g_peek && KeyPressed(VK_ESCAPE)) TogglePeek(false);
     if (KeyPressed(VK_F9)) g.running = false;
-    // Delete 键：把选中的桌面图标移到回收站（可还原）
+    // Delete：移到回收站（可还原）；按住 Shift = 永久删除（弹系统确认框，与原版桌面一致）
     if (KeyPressed(VK_DELETE) && g.overWallpaper && !g.icons.LaunchpadOpen() &&
         !g.icons.DockDragActive() && g.icons.SelectedCount() > 0) {
-        const int nd = g.icons.DeleteSelected();
-        if (nd > 0) LogA("desktop delete (Delete key)");
+        const bool shiftDel = g.keyNow[VK_SHIFT] || g.keyNow[VK_LSHIFT] || g.keyNow[VK_RSHIFT];
+        const int nd = g.icons.DeleteSelected(shiftDel);
+        if (nd > 0) LogA(shiftDel ? "desktop delete (Shift+Delete permanent)" : "desktop delete (Delete key)");
     }
 
     // Ctrl+Z：撤销上一步自动整理 / 规则归类（桌面归属快照恢复；会话内有效）
@@ -8179,11 +8214,21 @@ static void HandleHotkeys()
         !DesktopContextMenuOpen() && !g_irEdit) {
         const bool shift = g.keyNow[VK_SHIFT] || g.keyNow[VK_LSHIFT] || g.keyNow[VK_RSHIFT];
         const bool ctrl  = g.keyNow[VK_CONTROL] || g.keyNow[VK_LCONTROL] || g.keyNow[VK_RCONTROL];
+        const bool alt   = g.keyNow[VK_MENU] || g.keyNow[VK_LMENU] || g.keyNow[VK_RMENU] ||
+                           (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
 
-        if (KeyPressed(VK_LEFT))       g.icons.NavNext(0, shift);
+        if (alt && KeyPressed(VK_RETURN)) {
+            // Alt+Enter：打开选中项「属性」（原版桌面同款快捷键）
+            g.icons.ShowPropertiesSelected();
+        } else if ((shift && KeyPressed(VK_F10)) || KeyPressed(VK_APPS)) {
+            // Shift+F10 / 菜单键：对焦点图标弹出右键菜单
+            ShowIconContextMenuForKeyboard();
+        } else if (KeyPressed(VK_LEFT))       g.icons.NavNext(0, shift);
         else if (KeyPressed(VK_UP))    g.icons.NavNext(2, shift);
         else if (KeyPressed(VK_RIGHT)) g.icons.NavNext(1, shift);
         else if (KeyPressed(VK_DOWN))  g.icons.NavNext(3, shift);
+        else if (KeyPressed(VK_HOME))  g.icons.NavEdge(false, shift);
+        else if (KeyPressed(VK_END))   g.icons.NavEdge(true, shift);
         else if (ctrl && KeyPressed('A')) {
             g.icons.NavSelectAll();
             LogA("desktop nav: Ctrl+A select all");
@@ -9431,6 +9476,7 @@ static void Frame(float dt, bool renderFrame)
         const bool useHookPress = g.mouseClicked && g.hookPressValid;
         const float px = useHookPress ? (float)g.hookPress.x : mx;
         const float py = useHookPress ? (float)g.hookPress.y : my;
+        static int s_renameArm = -1;   // 单击「已单独选中的图标名称」→ 松手进入重命名（原版桌面行为）
         if (g.mouseClicked) {
             g.pressPos = useHookPress ? g.hookPress : g.mousePos;
             g.hookPressValid = false;
@@ -9438,6 +9484,7 @@ static void Frame(float dt, bool renderFrame)
             g.fenceIdx = -1;
             g.fenceMode = 0;
             g.ctrlClickDeselect = -1;
+            s_renameArm = -1;
             if (g.icons.SearchBoxFocused() && !g.icons.SearchBoxHitTest(px, py))
                 g.icons.SetSearchBoxFocus(false);   // 点到搜索框外面：退出编辑并清空
 
@@ -9498,6 +9545,10 @@ static void Frame(float dt, bool renderFrame)
                         // 这样 Ctrl+拖动已有多选的一组会整组一起复制。
                         const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
                         const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                        // 原版桌面：在「已单独选中的图标的名称文字」上单击 → 进入重命名（Ctrl/Shift 点击不触发）
+                        if (!ctrl && !shift && g.icons.SelectedCount() == 1 && g.icons.IsSelected(hit) &&
+                            g.icons.LabelHitAt(hit, px, py))
+                            s_renameArm = hit;
                         if (shift) {
                             // Shift+点击：从上一个锚点到 hit 的区间连选（对齐原生桌面）
                             g.icons.NavRangeTo(hit);
@@ -9754,6 +9805,14 @@ static void Frame(float dt, bool renderFrame)
                         } else if (g_dropCtrl || g_dropShift) {
                             // Ctrl/Shift+点击只是多选/连选，不触发双击打开
                             g.lastClickIdx = -1;
+                        } else if (s_renameArm == idx &&
+                                   !(g.lastClickIdx == idx && (DWORD)(now - g.lastClickTick) < GetDoubleClickTime())) {
+                            // 单击已选中图标的名称 → 原地重命名（原版桌面同款）；快速双击的第二击仍按打开处理
+                            g.lastClickIdx = -1;
+                            g.icons.SelectOnly(idx);
+                            g.icons.SetKeyboardFocus(idx);
+                            g.icons.SetNavAnchor(idx);
+                            RenameSelectedDesktopIcon(idx);
                         } else if (g.lastClickIdx == idx && (DWORD)(now - g.lastClickTick) < GetDoubleClickTime()) {
                             g.icons.Launch(idx);
                             if (g_peek) TogglePeek(false);     // 速览里双击打开文件：自动收回速览
@@ -9767,6 +9826,7 @@ static void Frame(float dt, bool renderFrame)
                     }
                 }
                 g.dragIdx = -1;
+                s_renameArm = -1;
             }
         }
     }
@@ -9836,16 +9896,35 @@ static void Frame(float dt, bool renderFrame)
                 // （否则格子内的真图标会同时出 explorer 文件菜单 + 本程序格子菜单两份）。
                 const bool onRealIcon = g.cfg.nativeDesk &&
                                         PointOnRealDesktopIcon(g.mousePos.x, g.mousePos.y);
+                {
+                    char rb[240];
+                    sprintf_s(rb, sizeof(rb), "desktop rmb at (%d,%d) hit=%d hitTest=%d fence=%d dock=%d sel=%d over=%d style=%d",
+                              (int)g.mousePos.x, (int)g.mousePos.y, hit,
+                              g.icons.HitTest((float)g.mousePos.x, (float)g.mousePos.y), fence, dock,
+                              g.icons.SelectedCount(), (int)g.overWallpaper, g.icons.Style());
+                    LogA(rb);
+                }
                 if (onRealIcon) {
                     // 交给 explorer
                 } else if (hit >= 0) {
+                    // 对齐原版桌面：右键未选中的图标 → 先单选它；右键多选组内的图标 → 保持整组选中，
+                    // 菜单里的「打开 / 删除 / 剪切 / 复制 / 属性」对整个选区生效（见 ShowShellMenu 多选菜单）
+                    if (!g.icons.IsSelected(hit)) {
+                        g.icons.SelectOnly(hit);
+                        g.icons.SetKeyboardFocus(hit);
+                        g.icons.SetNavAnchor(hit);
+                    } else if (g.icons.SelectedOrFocused() != hit) {
+                        g.icons.SetKeyboardFocus(hit);
+                        g.icons.SetNavAnchor(hit);
+                    }
                     g.icons.ShowShellMenu(hit, g.trayHost);   // 图标右键 = 系统原生菜单
                 } else if (fence >= 0) {
                     if (!g.cfg.nativeDesk) ShowFenceMenu(fence); // 真桌面分层下由钩子事件路径弹出，避免重复弹两份
                 } else if (dock >= 0) {
                     g.icons.ShowShellMenu(dock, g.trayHost);  // Dock 图标右键同样是原生菜单
                 } else {
-                    // 桌面空白处右键：默认就是 Windows 原版右键菜单（新建格子已加入菜单项/格子菜单/托盘菜单）
+                    // 桌面空白处右键：对齐原版桌面，先清空当前选区，再弹 Windows 原版右键菜单
+                    g.icons.ClearSelection();
                     PostDesktopContextMenu(g.mousePos);
                 }
             }
@@ -10079,9 +10158,10 @@ static void PollKeys()
     // 只轮询真正会被读取的键（HandleHotkeys / KeyPressed）：原来每轮 256 次 GetAsyncKeyState，
     // 空闲等待被子窗口 WM_TIMER 唤醒时白调 250 多次；现在缩到热键 + 配色键 + 桌面导航键。
     static const int kPolled[] = {
-        VK_ESCAPE, VK_F2, VK_F3, VK_F4, VK_F8, VK_F9, VK_SPACE, VK_DELETE,
-        VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_RETURN, VK_TAB, VK_BACK,
-        VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL
+        VK_ESCAPE, VK_F2, VK_F3, VK_F4, VK_F8, VK_F9, VK_F10, VK_SPACE, VK_DELETE,
+        VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_HOME, VK_END, VK_RETURN, VK_TAB, VK_BACK,
+        VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL,
+        VK_MENU, VK_LMENU, VK_RMENU, VK_APPS
     };
     for (int vk : kPolled) {
         if (GetAsyncKeyState(vk) & 0x8000) g.keyNow[vk] = 0x80;

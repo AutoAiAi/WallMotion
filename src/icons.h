@@ -16,6 +16,10 @@ constexpr float kFenceGridBotGap = 10.0f;
 // 用指定软件打开一组文件（后台线程执行 ShellExecute，不阻塞桌面渲染）
 void EnqueueOpenFilesAsync(const std::wstring& app, const std::vector<std::wstring>& files);
 
+// 自绘桌面：系统右键菜单里点了「重命名」（在自绘桌面下 shell 的重命名指向被隐藏的 explorer 列表视图），
+// 由 shell 菜单线程回调主线程弹出本程序的内联重命名框（main.cpp 实现）
+void DesktopUiRequestRename(int idx);
+
 struct DeskIcon {
     std::wstring name;      // 显示名
     std::wstring path;      // 解析路径
@@ -172,7 +176,11 @@ public:
     std::wstring ItemPath(int idx) const;
     std::wstring ItemName(int idx) const { return (idx >= 0 && idx < (int)m_items.size()) ? m_items[idx].name : std::wstring(); }
     void ShowItemMenu(int idx);            // 右键菜单：移动分类 / 打开
-    void ShowShellMenu(int idx, HWND owner);   // 右键：系统原生文件菜单
+    void ShowShellMenu(int idx, HWND owner);   // 右键：系统原生文件菜单（多选时对整个选区生效）
+    void ShowShellMenuAt(int idx, HWND owner, POINT screenPt);   // 键盘呼出右键菜单：在指定屏幕坐标弹出
+    void ShowPropertiesSelected();         // Alt+Enter：打开选中项属性
+    bool LabelHitAt(int idx, float px, float py) const;   // 点是否落在图标名称文字上（已选中图标单击名称 → 重命名）
+    int  SelectedOrFocused() const;        // 当前键盘焦点项（焦点项被选中时），否则首个选中项
     void DetachIcon(int idx, float px, float py);   // 放到桌面上（不属于任何框）
     // ---- 桌面图标重命名（F2）：自绘桌面模式下由本程序完成文件改名
     bool ItemIsFolder(int idx) const { return idx >= 0 && idx < (int)m_items.size() && m_items[idx].isFolder; }
@@ -196,14 +204,15 @@ public:
     int  KeyboardFocus() const { return m_keyFocus; }        // 当前键盘焦点项（-1 无）
     void SetKeyboardFocus(int idx) { m_keyFocus = idx; }      // 点击/选中时由 main 同步
     int  NavNext(int dir, bool shiftHeld);   // 方向键移动焦点：dir 0=左 1=右 2=上 3=下；shiftHeld=扩展选区
+    int  NavEdge(bool end, bool shiftHeld);  // Home / End：跳到首个 / 最后一个可见图标
     void NavSelectAll();                      // Ctrl+A：按视觉顺序全选所有可见图标
     int  NavByInitial(wchar_t ch, bool shiftHeld);  // 首字母跳转：跳到名称拼音/字母首字母匹配的项
     int  NavRangeTo(int idx);                 // Shift+点击：从上一个锚点到 idx 的区间连选（按视觉顺序）
     void SetNavAnchor(int idx) { m_navAnchor = idx; }
     int  NavAnchor() const { return m_navAnchor; }
-    int  NavOpenFocus();                      // Enter：打开当前键盘焦点/选中项
-    int  DeleteSelected();                     // 移到回收站（可撤销），返回删除数量
-    bool DeleteAt(int idx);
+    int  NavOpenFocus();                      // Enter：打开当前键盘焦点/选中项（多选时打开全部选中项）
+    int  DeleteSelected(bool permanent = false);   // 移到回收站（可撤销）；permanent=Shift+Delete 永久删除（带系统确认）
+    bool DeleteAt(int idx, bool permanent = false);
     bool IsRecycleAt(float px, float py);       // 该位置是不是回收站（Dock 回收站 / 桌面回收站图标）
     bool IsRecycleItem(int idx) const;
     bool NewDesktopItem(int kind);              // 0=文件夹 1=文本文档
