@@ -2680,7 +2680,7 @@ void DesktopIcons::LayoutFences()
 
     // 桌面上的散放图标也一起排整齐
     bool draggingIcon = false;
-    for (const auto& it : m_items) if (it.dragging) { draggingIcon = true; break; }
+    for (const auto& it : m_items) if (it.dragging && it.dragLift) { draggingIcon = true; break; }
     if (draggingIcon || m_dragFence >= 0) return;
     // 桌面文件变化触发的同步刷新：不重排已有散放图标，只把新出现的追加到最后一个位置
     if (m_appendNewLayout) { AppendNewLoose(); if (m_native) m_layoutDirty = true; return; }
@@ -4356,7 +4356,7 @@ void DesktopIcons::DissolveFence(int idx)
     if (m_dragFence == idx) { m_dragFence = -1; m_dragMode = 0; }
     ClearPortalItems();                     // 门户映射项是只读显示项，跟着框一起消失
     for (auto& it : m_items) {
-        if (it.group == idx) { it.group = -1; it.manual = false; it.selected = false; it.dragging = false; }
+        if (it.group == idx) { it.group = -1; it.manual = false; it.selected = false; it.dragging = false; it.dragLift = false; }
         else if (it.group > idx) --it.group;
     }
     m_fences.erase(m_fences.begin() + idx);
@@ -4627,13 +4627,14 @@ void DesktopIcons::BeginDrag(int idx, float px, float py)
     if (m_native) return;
     if (idx < 0 || idx >= (int)m_items.size()) return;
     if (m_items[idx].portal) return;   // 文件夹门户里的项目只读映射，不支持拖进/拖出框
-    for (auto& it : m_items) it.dragging = false;
+    for (auto& it : m_items) { it.dragging = false; it.dragLift = false; }
     // 多选状态下按住任一已选中的图标 → 整组一起拖（保持相互位置）；否则只拖按下的那个
     const bool batch = m_items[idx].selected && SelectedCount() > 1;
     if (batch) {
         for (auto& it : m_items) {
             if (!it.selected || it.portal) continue;
             it.dragging = true;
+            it.dragLift = false;
             it.dragOrigX = it.x;
             it.dragOrigY = it.y;
             it.dragDX = px - it.x;
@@ -4642,6 +4643,7 @@ void DesktopIcons::BeginDrag(int idx, float px, float py)
     } else {
         DeskIcon& it = m_items[idx];
         it.dragging = true;
+        it.dragLift = false;
         it.dragOrigX = it.x;
         it.dragOrigY = it.y;
         it.dragDX = px - it.x;
@@ -4655,6 +4657,7 @@ void DesktopIcons::DragTo(float px, float py)
     const float maxY = (float)m_screenH - m_cellH;
     for (auto& it : m_items) {
         if (!it.dragging) continue;
+        it.dragLift = true;            // 真的开始拖了：从这一刻起才用「提起」样式画
         it.x = ClampF(px - it.dragDX, 0.0f, maxX > 0.0f ? maxX : 0.0f);
         it.y = ClampF(py - it.dragDY, 0.0f, maxY > 0.0f ? maxY : 0.0f);
     }
@@ -4682,6 +4685,7 @@ int DesktopIcons::EndDrag(float px, float py)
         for (int i : dragged) {
             DeskIcon& it = m_items[i];
             it.dragging = false;
+            it.dragLift = false;
             const float gx = right - floorf((right - it.x) / m_cellW + 0.5f) * m_cellW;
             const float gy = T + m_marginY + floorf((it.y - (T + m_marginY)) / m_cellH + 0.5f) * m_cellH;
             it.x = ClampF(gx, L, L + W - m_cellW);
@@ -4698,6 +4702,7 @@ int DesktopIcons::EndDrag(float px, float py)
     for (int i : dragged) {
         DeskIcon& it = m_items[i];
         it.dragging = false;
+        it.dragLift = false;
         if (f >= 0) {
             if (f != it.group) { it.group = f; it.manual = true; changedGroup = true; }
         } else {
@@ -4726,6 +4731,7 @@ void DesktopIcons::CancelDrag(bool relayout)
     for (auto& it : m_items) {
         if (!it.dragging) continue;
         it.dragging = false;
+        it.dragLift = false;
         it.x = it.dragOrigX;
         it.y = it.dragOrigY;
         any = true;
@@ -6349,10 +6355,12 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
                 const float rowX = fn.x + (float)m_pad;
                 const float rowY = fn.y + (float)m_titleH + 4.0f + idx * 30.0f - (float)fn.scroll;
                 const float rowW = fn.w - (float)(m_pad * 2);
-                if (!it.dragging && (rowY + 30.0f <= clipTop || rowY >= clipBot)) continue;
-                if (it.selected && !it.dragging)
+                // 只有真的拖起来了（dragLift）才从原位挪去 Draw 末尾；按下/点击瞬间图标留在原地不跳
+                const bool lifted = it.dragging && it.dragLift;
+                if (!lifted && (rowY + 30.0f <= clipTop || rowY >= clipBot)) continue;
+                if (it.selected && !lifted)
                     DrawDesktopItemSelection(r, rowX, rowY + 1.0f, rowW, 28.0f);
-                if (it.dragging) continue;   // 拖拽中的图标留到 Draw 末尾统一画在最上层
+                if (lifted) continue;   // 拖拽中的图标留到 Draw 末尾统一画在最上层
                 if (!it.srv) continue;
                 const bool rowHot = mx >= fn.x && mx <= fn.x + fn.w &&
                                     my >= rowY && my < rowY + 30.0f;
@@ -6368,12 +6376,13 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
                 const DeskIcon& it = m_items[i];
                 if (m_native && !it.portal) continue;   // 桌面分层：真图标由 explorer 画
                 if (!it.srv) continue;
-                if (!it.dragging && (it.y + (float)m_cellH <= clipTop || it.y >= clipBot)) continue;
+                const bool lifted = it.dragging && it.dragLift;
+                if (!lifted && (it.y + (float)m_cellH <= clipTop || it.y >= clipBot)) continue;
                 const float iconW = 48.0f;
                 const float ix = it.x + (m_cellW - iconW) * 0.5f;
                 const float iy = it.y + 10.0f;
 
-                if (it.dragging) continue;   // 拖拽中的图标留到 Draw 末尾统一画在最上层
+                if (lifted) continue;   // 拖拽中的图标留到 Draw 末尾统一画在最上层
                 if (it.selected)
                     DrawDesktopItemSelection(r, it.x - 1.0f, it.y - 1.0f,
                                              (float)m_cellW - 2.0f, (float)m_cellH - 2.0f);
@@ -6409,7 +6418,7 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
         const DeskIcon& it = m_items[(size_t)mi];
         if (it.group >= 0 || !it.srv) continue;
         if (m_native) break;   // 桌面分层：散放图标也是 explorer 的真图标，不再自绘
-        if (it.dragging) continue;   // 拖拽中的图标留到 Draw 末尾统一画在最上层
+        if (it.dragging && it.dragLift) continue;   // 真拖起来的图标留到 Draw 末尾统一画在最上层；单纯按住不挪走
         const float iconW = 48.0f;
         const float ix = it.x + (m_cellW - iconW) * 0.5f;
         const float iy = it.y + 10.0f;
@@ -6437,7 +6446,7 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
     // 拖拽中的图标最后画：盖在所有毛玻璃卡片和其他图标之上（对齐原生桌面“拖起的图标在最上层”）。
     // 带提起阴影 + 轻微放大，让“抓起来”的层次感明确。
     for (const DeskIcon& it : m_items) {
-        if (!it.dragging || !it.srv) continue;
+        if (!it.dragging || !it.dragLift || !it.srv) continue;
         const float iconW = 62.0f, iconH = 62.0f;
         const float ix = it.x + (m_cellW - iconW) * 0.5f;
         const float iy = it.y - 4.0f;

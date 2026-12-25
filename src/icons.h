@@ -39,6 +39,7 @@ struct DeskIcon {
     float x = 0, y = 0;     // 图标左上角（像素）
     bool  manual  = false;   // 用户手工归类的项，整理时不动
     bool  dragging = false;
+    bool  dragLift = false;  // 按住后真的拖动超过阈值才置位：只有这时才用「提起」样式画（放大+阴影），单击/双击按下瞬间图标保持原样不跳
     bool  selected = false;  // 多选 / 框选选中
     float dragDX = 0, dragDY = 0;
     float dragOrigX = 0, dragOrigY = 0;   // 起拖前的位置（拖到外部软件打开后取消拖拽要还原）

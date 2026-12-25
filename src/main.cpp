@@ -28,6 +28,8 @@
 #include <wininet.h>
 #include <windowsx.h>
 #include <commctrl.h>
+#include <objidl.h>
+#include <gdiplus.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -406,6 +408,7 @@ static bool IsShellDesktopWindow(HWND h)
 // 所以想放在桌面壳的正上方，要传「壳上面紧邻的那个窗口」；没有（或紧邻的是 topmost 任务栏）就用 HWND_TOP。
 // 之前那套「沉底再逐格往上顶」的循环其实每步都是原地不动，Win+D 把 Progman 顶到前面后就再也回不来。
 static void FastLiftDesktopLayer();   // 见下方：立刻把小组件 / 网址导航等桌面层窗口插回桌面壳正上方
+static void EnsureDesktopLayerWindows();   // 见下方：确保小组件 / 网址导航等桌面层窗口都已创建且可见
 
 static bool SinkAboveDesktop()
 {
@@ -439,6 +442,8 @@ static bool SinkAboveDesktop()
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     // 把壁纸窗口重新插回桌面壳上方时（Win+D / 桌面刷新 / 3s 守护），它可能被插到了小组件、网址导航之上：
     // 同一步里立刻把它们放回壁纸窗口之上，避免「桌面刷新后小组件被壁纸盖住闪一下」。
+    // 先确保小组件 / 网址导航窗口都在（如果刚才被桌面壳抬起时短暂藏掉，这里同步拉回来，不留 1 帧空档）。
+    EnsureDesktopLayerWindows();
     FastLiftDesktopLayer();
     return true;
 }
@@ -850,7 +855,7 @@ static void ShowHelpBox()
         L"左上或右下托盘图标右键：点 Windows 桌面 / macOS 桌面 一键切换整套界面\n"
         L"  · Windows 桌面：原有桌面 + 文件整理框 + 捕鱼达人壁纸\n"
         L"  · macOS 桌面：图标靠右 + Dock + 顶部菜单栏 + 星云磁场壁纸\n"
-        L"热键：F1 形态  F2 重命名选中图标  F8 Launchpad  F3 减密  F4 加密  Ctrl+Alt+F 本地搜索  Ctrl+Alt+Space 速览桌面栅栏  空格 暂停  F9 退出";
+        L"热键：F1 形态  F2 重命名选中图标  F8 Launchpad  F3 减密  F4 加密  Ctrl+Alt+F 本地搜索  Ctrl+Alt+A 截图  Ctrl+Alt+Q 屏幕录像  Ctrl+Alt+Space 速览桌面栅栏  空格 暂停  F9 退出";
     ShowMessageAsync(msg, L"3A动态桌面 · 使用说明", MB_ICONINFORMATION);
 }
 
@@ -2116,7 +2121,7 @@ static void OpenTransferPanel()
 struct FeatRowDef { int id; const wchar_t* label; bool hasSub; bool hasSwitch; };
 static const FeatRowDef kFeatRows[] = {
     { IDM_FEAT_WALLPAPER, L"动态壁纸",  false, true  },
-    { IDM_FEAT_TIDY,      L"桌面整理",  false, true  },
+    { IDM_FEAT_TIDY,      L"桌面整理",  true,  true  },   // 胶囊开关 + 二级级联分类（不再弹窗）
     { IDM_FEAT_PET,       L"桌面宠物",  false, true  },
     { IDM_FEAT_WIDGETS,   L"小组件",    false, true  },
     { IDM_FEAT_TOOLS,     L"电脑工具",  true,  false },   // 无开关：二级导航级联子菜单
@@ -2170,34 +2175,6 @@ static bool FeatRowOn(UINT id)
     }
 }
 
-static HMENU BuildTidySubMenu()
-{
-    HMENU tidyMenu = CreatePopupMenu();
-    AppendMenuW(tidyMenu, MF_STRING, IDM_NEW_FENCE, L"新建桌面格子");
-    AppendMenuW(tidyMenu, MF_STRING, IDM_PORTAL, L"新建文件夹抽屉（映射已有文件夹）…");
-    AppendMenuW(tidyMenu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(tidyMenu, MF_STRING, IDM_RULE, L"自动归类规则…");
-    AppendMenuW(tidyMenu, MF_STRING, IDM_RULE_MGR, L"管理自动归类规则…");
-    AppendMenuW(tidyMenu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(tidyMenu, MF_STRING | (g.icons.IconsHidden() ? MF_CHECKED : 0), IDM_HIDE_ICONS,
-                L"隐藏桌面图标");
-    AppendMenuW(tidyMenu, MF_STRING, IDM_TIDY, L"整理桌面图标");
-    AppendMenuW(tidyMenu, MF_STRING, IDM_RESCAN, L"刷新桌面图标");
-    AppendMenuW(tidyMenu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(tidyMenu, MF_STRING, IDM_SEARCH, L"本地搜索");
-    AppendMenuW(tidyMenu, MF_STRING | (g.icons.SearchBoxOn() ? MF_CHECKED : 0), IDM_SEARCHBOX, L"桌面搜索框");
-    AppendMenuW(tidyMenu, MF_STRING, IDM_SEARCHBOX_RESET, L"搜索框位置复位");
-    AppendMenuW(tidyMenu, MF_STRING, IDM_SEARCHBOX_BIGGER, L"搜索框放大");
-    AppendMenuW(tidyMenu, MF_STRING, IDM_SEARCHBOX_SMALLER, L"搜索框缩小");
-    if (!g.cfg.featTidy) {
-        for (int i = 0; i < GetMenuItemCount(tidyMenu); ++i) {
-            UINT id = GetMenuItemID(tidyMenu, i);
-            if (id) EnableMenuItem(tidyMenu, id, MF_BYCOMMAND | MF_GRAYED);
-        }
-    }
-    return tidyMenu;
-}
-
 static HMENU BuildPetSubMenu()
 {
     HMENU petMenu = CreatePopupMenu();
@@ -2233,7 +2210,7 @@ static HMENU BuildWidgetSubMenu()
                     IDM_WIDGET_SHOT, shotItem.c_str());
     }
     // 屏幕录像：可选组件，首次使用时按需单独下载（不进安装包）；截图保存位置在每次截图时于「另存为」里选
-    AppendMenuW(widgetMenu, MF_STRING, IDM_RECORDER, L"屏幕录像");
+    AppendMenuW(widgetMenu, MF_STRING, IDM_RECORDER, L"屏幕录像\tCtrl+Alt+Q");
     if (!g.cfg.featWidgets) {
         for (int i = 0; i < GetMenuItemCount(widgetMenu); ++i) {
             UINT id = GetMenuItemID(widgetMenu, i);
@@ -2252,10 +2229,29 @@ static const ToolMenuRowDef kToolRows[] = {
     { IDM_TOOL_DRIVER,    L"驱动安装", 10 },
     { IDM_TOOL_SHUTDOWN,  L"定时关机", 11 },
 };
+// 「桌面整理」二级分类行：与「电脑工具」同一套自绘样式（同字号 + 前置矢量图标），不再弹桌面面板
+static const ToolMenuRowDef kTidyRows[] = {
+    { IDM_NEW_FENCE,        L"新建桌面格子",       12 },
+    { IDM_PORTAL,           L"新建文件夹抽屉…",     13 },
+    { 0, nullptr, 0 },   // 分隔
+    { IDM_RULE,             L"自动归类规则…",       14 },
+    { IDM_RULE_MGR,         L"管理自动归类规则…",   15 },
+    { 0, nullptr, 0 },
+    { IDM_HIDE_ICONS,       L"隐藏桌面图标",        16 },
+    { IDM_TIDY,             L"整理桌面图标",        17 },
+    { IDM_RESCAN,           L"刷新桌面图标",        18 },
+    { 0, nullptr, 0 },
+    { IDM_SEARCH,           L"本地搜索",            19 },
+    { IDM_SEARCHBOX,        L"桌面搜索框",          20 },
+    { IDM_SEARCHBOX_RESET,  L"搜索框位置复位",      21 },
+    { IDM_SEARCHBOX_BIGGER, L"搜索框放大",          22 },
+    { IDM_SEARCHBOX_SMALLER, L"搜索框缩小",         23 },
+};
 static const ToolMenuRowDef* FindToolRowByData(ULONG_PTR d)
 {
     if (!d) return nullptr;
     for (const ToolMenuRowDef& r : kToolRows) if ((ULONG_PTR)&r == d) return &r;
+    for (const ToolMenuRowDef& r : kTidyRows) if ((ULONG_PTR)&r == d) return &r;
     return nullptr;
 }
 
@@ -2265,6 +2261,25 @@ static HMENU BuildComputerToolsMenu()
     for (const ToolMenuRowDef& r : kToolRows) {
         AppendMenuW(m, MF_OWNERDRAW, (UINT_PTR)r.id, (LPCWSTR)&r);
         if (r.id == IDM_TOOL_RECORDER) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    }
+    return m;
+}
+
+static HMENU BuildTidySubMenu()
+{
+    HMENU m = CreatePopupMenu();
+    for (const ToolMenuRowDef& r : kTidyRows) {
+        if (r.id == 0) { AppendMenuW(m, MF_SEPARATOR, 0, nullptr); continue; }
+        UINT flags = MF_OWNERDRAW;
+        if (r.id == IDM_HIDE_ICONS && g.icons.IconsHidden()) flags |= MF_CHECKED;
+        if (r.id == IDM_SEARCHBOX && g.icons.SearchBoxOn()) flags |= MF_CHECKED;
+        AppendMenuW(m, flags, (UINT_PTR)r.id, (LPCWSTR)&r);
+    }
+    if (!g.cfg.featTidy) {
+        for (int i = 0; i < GetMenuItemCount(m); ++i) {
+            UINT id = GetMenuItemID(m, i);
+            if (id) EnableMenuItem(m, id, MF_BYCOMMAND | MF_GRAYED);
+        }
     }
     return m;
 }
@@ -2280,19 +2295,19 @@ static HMENU BuildTrayMenu()
     //  • 已关闭的行 = 置灰不可点（只能通过左侧胶囊开关重新开启）
     for (int i = 0; i < (int)(sizeof(kFeatRows) / sizeof(kFeatRows[0])); ++i) {
         const FeatRowDef& fr = kFeatRows[i];
-        if (fr.id == IDM_FEAT_TOOLS) {
-            // 电脑工具：自绘行 + 级联二级子菜单（与系统右键菜单一致的两级导航）
-            HMENU toolsMenu = BuildComputerToolsMenu();
+        if (fr.hasSub) {
+            // 二级级联分类行：电脑工具 / 桌面整理（自带胶囊开关的行，左侧开关由低级鼠标钩子拦截）
+            HMENU subMenu = (fr.id == IDM_FEAT_TIDY) ? BuildTidySubMenu() : BuildComputerToolsMenu();
             MENUITEMINFOW mii = {};
             mii.cbSize = sizeof(mii);
             mii.fMask = MIIM_ID | MIIM_FTYPE | MIIM_SUBMENU | MIIM_DATA;
             mii.fType = MFT_OWNERDRAW;
             mii.wID = (UINT)fr.id;
-            mii.hSubMenu = toolsMenu;
+            mii.hSubMenu = subMenu;
             mii.dwItemData = (ULONG_PTR)&fr;
             if (!InsertMenuItemW(m, GetMenuItemCount(m), TRUE, &mii)) {
-                DestroyMenu(toolsMenu);
-                AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)BuildComputerToolsMenu(), L"电脑工具");
+                DestroyMenu(subMenu);
+                AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)(fr.id == IDM_FEAT_TIDY ? BuildTidySubMenu() : BuildComputerToolsMenu()), fr.label);
             }
         } else {
             AppendMenuW(m, MF_OWNERDRAW, (UINT_PTR)fr.id, (LPCWSTR)&fr);   // 保持可绘制；关闭态由自绘置灰 + 钩子拦截点击
@@ -2442,107 +2457,206 @@ static int RowIconId(UINT id)
     }
 }
 
+// ---- 菜单自绘用 GDI+ 抗锯齿工具：GDI 的 Ellipse / RoundRect / 斜线不做抗锯齿，圆角和斜线全是锯齿，
+// 菜单里的胶囊开关、矢量小图标统一改用 GDI+（和小组件卡片同一套渲染）画。
+namespace mdraw {
+static bool Ensure() {
+    static int st = -1;
+    if (st < 0) {
+        Gdiplus::GdiplusStartupInput si;
+        ULONG_PTR tok = 0;
+        st = (Gdiplus::GdiplusStartup(&tok, &si, nullptr) == Gdiplus::Ok) ? 1 : 0;
+    }
+    return st == 1;
+}
+static void AddRoundRect(Gdiplus::GraphicsPath& p, float x, float y, float w, float h, float r) {
+    if (r > w * 0.5f) r = w * 0.5f;
+    if (r > h * 0.5f) r = h * 0.5f;
+    const float d = r * 2.0f;
+    p.AddArc(x, y, d, d, 180.0f, 90.0f);
+    p.AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
+    p.AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
+    p.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
+    p.CloseFigure();
+}
+static void FillRound(Gdiplus::Graphics& g, float x, float y, float w, float h, float r, const Gdiplus::Color& c) {
+    Gdiplus::GraphicsPath p;
+    AddRoundRect(p, x, y, w, h, r);
+    Gdiplus::SolidBrush b(c);
+    g.FillPath(&b, &p);
+}
+static void StrokeRound(Gdiplus::Graphics& g, float x, float y, float w, float h, float r, const Gdiplus::Color& c, float lw) {
+    Gdiplus::GraphicsPath p;
+    AddRoundRect(p, x, y, w, h, r);
+    Gdiplus::Pen pen(c, lw);
+    g.DrawPath(&pen, &p);
+}
+static Gdiplus::Color FromCOLORREF(COLORREF c, int a = 255) {
+    return Gdiplus::Color(a, GetRValue(c), GetGValue(c), GetBValue(c));
+}
+}  // namespace mdraw
+
 static void DrawRowIcon(HDC dc, int kind, const RECT& r, COLORREF col)
 {
-    const int saved = SaveDC(dc);
-    const int cx = r.left + 23;
-    const int cy = (r.top + r.bottom) / 2;
-    const int s = 7;
-    SetBkMode(dc, TRANSPARENT);
-    HPEN pen = CreatePen(PS_SOLID, 1, col);
-    SelectObject(dc, pen);
-    SelectObject(dc, GetStockObject(NULL_BRUSH));
+    if (!mdraw::Ensure()) return;
+    const float cx = (float)r.left + 23.0f;
+    const float cy = ((float)r.top + (float)r.bottom) * 0.5f;
+    const float s = 7.0f;
+    Gdiplus::Graphics g(dc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    const Gdiplus::Color c = mdraw::FromCOLORREF(col);
+    Gdiplus::Pen pen(c, 1.5f);
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    pen.SetLineJoin(Gdiplus::LineJoinRound);
+    Gdiplus::SolidBrush br(c);
     if (kind == 1) {
         // 地球：外圆 + 经线椭圆 + 赤道
-        Ellipse(dc, cx - s, cy - s, cx + s, cy + s);
-        Ellipse(dc, cx - s / 2, cy - s, cx + s / 2, cy + s);
-        MoveToEx(dc, cx - s, cy, nullptr);
-        LineTo(dc, cx + s, cy);
+        g.DrawEllipse(&pen, cx - s, cy - s, s * 2.0f, s * 2.0f);
+        g.DrawEllipse(&pen, cx - s * 0.5f, cy - s, s, s * 2.0f);
+        g.DrawLine(&pen, cx - s, cy, cx + s, cy);
     } else if (kind == 2) {
         // 文件互传：上下两条反向箭头
-        MoveToEx(dc, cx - s, cy - 3, nullptr); LineTo(dc, cx + s, cy - 3);
-        MoveToEx(dc, cx + s - 3, cy - 6, nullptr); LineTo(dc, cx + s, cy - 3); LineTo(dc, cx + s - 3, cy);
-        MoveToEx(dc, cx + s, cy + 3, nullptr); LineTo(dc, cx - s, cy + 3);
-        MoveToEx(dc, cx - s + 3, cy, nullptr); LineTo(dc, cx - s, cy + 3); LineTo(dc, cx - s + 3, cy + 6);
+        g.DrawLine(&pen, cx - s, cy - 3.4f, cx + s, cy - 3.4f);
+        Gdiplus::PointF a1[3] = { { cx + s - 3.0f, cy - 6.4f }, { cx + s, cy - 3.4f }, { cx + s - 3.0f, cy - 0.4f } };
+        g.DrawLines(&pen, a1, 3);
+        g.DrawLine(&pen, cx + s, cy + 3.4f, cx - s, cy + 3.4f);
+        Gdiplus::PointF a2[3] = { { cx - s + 3.0f, cy + 0.4f }, { cx - s, cy + 3.4f }, { cx - s + 3.0f, cy + 6.4f } };
+        g.DrawLines(&pen, a2, 3);
     } else if (kind == 3) {
         // Launchpad：2x2 圆角小方块
-        HBRUSH br = CreateSolidBrush(col);
-        HGDIOBJ ob = SelectObject(dc, br);
-        RoundRect(dc, cx - 7, cy - 7, cx - 2, cy - 2, 2, 2);
-        RoundRect(dc, cx + 2, cy - 7, cx + 7, cy - 2, 2, 2);
-        RoundRect(dc, cx - 7, cy + 2, cx - 2, cy + 7, 2, 2);
-        RoundRect(dc, cx + 2, cy + 2, cx + 7, cy + 7, 2, 2);
-        SelectObject(dc, ob);
-        DeleteObject(br);
+        mdraw::FillRound(g, cx - 7.5f, cy - 7.5f, 5.0f, 5.0f, 1.6f, c);
+        mdraw::FillRound(g, cx + 2.5f, cy - 7.5f, 5.0f, 5.0f, 1.6f, c);
+        mdraw::FillRound(g, cx - 7.5f, cy + 2.5f, 5.0f, 5.0f, 1.6f, c);
+        mdraw::FillRound(g, cx + 2.5f, cy + 2.5f, 5.0f, 5.0f, 1.6f, c);
     } else if (kind == 4) {
         // 关于：圆圈 i
-        Ellipse(dc, cx - s, cy - s, cx + s, cy + s);
-        HBRUSH br = CreateSolidBrush(col);
-        HGDIOBJ ob = SelectObject(dc, br);
-        Ellipse(dc, cx - 1, cy - 5, cx + 1, cy - 3);
-        SelectObject(dc, ob);
-        DeleteObject(br);
-        MoveToEx(dc, cx, cy - 1, nullptr);
-        LineTo(dc, cx, cy + 4);
+        g.DrawEllipse(&pen, cx - s, cy - s, s * 2.0f, s * 2.0f);
+        g.FillEllipse(&br, cx - 1.1f, cy - 5.2f, 2.2f, 2.2f);
+        g.DrawLine(&pen, cx, cy - 1.0f, cx, cy + 4.0f);
     } else if (kind == 5) {
         // 退出：门框 + 向外箭头
-        MoveToEx(dc, cx - 1, cy - s, nullptr);
-        LineTo(dc, cx - s, cy - s);
-        LineTo(dc, cx - s, cy + s);
-        LineTo(dc, cx - 1, cy + s);
-        MoveToEx(dc, cx - 2, cy, nullptr);
-        LineTo(dc, cx + s, cy);
-        MoveToEx(dc, cx + s - 3, cy - 3, nullptr);
-        LineTo(dc, cx + s, cy);
-        LineTo(dc, cx + s - 3, cy + 3);
+        Gdiplus::PointF door[4] = { { cx - 1.0f, cy - s }, { cx - s, cy - s }, { cx - s, cy + s }, { cx - 1.0f, cy + s } };
+        g.DrawLines(&pen, door, 4);
+        g.DrawLine(&pen, cx - 2.0f, cy, cx + s, cy);
+        Gdiplus::PointF ar[3] = { { cx + s - 3.0f, cy - 3.2f }, { cx + s, cy }, { cx + s - 3.0f, cy + 3.2f } };
+        g.DrawLines(&pen, ar, 3);
     } else if (kind == 6) {
         // 电脑工具：工具箱（箱体 + 提手 + 锁扣）
-        RoundRect(dc, cx - s - 1, cy - 2, cx + s + 1, cy + s, 3, 3);
-        MoveToEx(dc, cx - 4, cy - 2, nullptr);
-        LineTo(dc, cx - 4, cy - 5);
-        LineTo(dc, cx + 4, cy - 5);
-        LineTo(dc, cx + 4, cy - 2);
-        MoveToEx(dc, cx, cy + 2, nullptr);
-        LineTo(dc, cx, cy + 5);
+        mdraw::StrokeRound(g, cx - s - 1.0f, cy - 2.0f, s * 2.0f + 2.0f, s + 2.0f, 3.0f, c, 1.5f);
+        Gdiplus::PointF hd[4] = { { cx - 4.0f, cy - 2.0f }, { cx - 4.0f, cy - 5.0f }, { cx + 4.0f, cy - 5.0f }, { cx + 4.0f, cy - 2.0f } };
+        g.DrawLines(&pen, hd, 4);
+        g.DrawLine(&pen, cx, cy + 2.0f, cx, cy + 5.0f);
     } else if (kind == 7) {
         // 截图：裁剪框（两条 L 形角线 + 内框）
-        MoveToEx(dc, cx - 7, cy - 3, nullptr); LineTo(dc, cx - 3, cy - 3); LineTo(dc, cx - 3, cy - 7);
-        MoveToEx(dc, cx + 7, cy + 3, nullptr); LineTo(dc, cx + 3, cy + 3); LineTo(dc, cx + 3, cy + 7);
-        MoveToEx(dc, cx - 3, cy - 3, nullptr); LineTo(dc, cx + 3, cy - 3);
-        LineTo(dc, cx + 3, cy + 3); LineTo(dc, cx - 3, cy + 3); LineTo(dc, cx - 3, cy - 3);
+        Gdiplus::PointF l1[3] = { { cx - 7.0f, cy - 3.0f }, { cx - 3.0f, cy - 3.0f }, { cx - 3.0f, cy - 7.0f } };
+        Gdiplus::PointF l2[3] = { { cx + 7.0f, cy + 3.0f }, { cx + 3.0f, cy + 3.0f }, { cx + 3.0f, cy + 7.0f } };
+        g.DrawLines(&pen, l1, 3);
+        g.DrawLines(&pen, l2, 3);
+        Gdiplus::PointF box[5] = { { cx - 3.0f, cy - 3.0f }, { cx + 3.0f, cy - 3.0f }, { cx + 3.0f, cy + 3.0f }, { cx - 3.0f, cy + 3.0f }, { cx - 3.0f, cy - 3.0f } };
+        g.DrawLines(&pen, box, 5);
     } else if (kind == 8) {
         // 屏幕录像：圆角机身 + 镜头三角
-        RoundRect(dc, cx - 7, cy - 4, cx + 2, cy + 4, 2, 2);
-        POINT lens[3] = { { cx + 2, cy }, { cx + 7, cy - 4 }, { cx + 7, cy + 4 } };
-        Polyline(dc, lens, 3);
-        MoveToEx(dc, cx + 7, cy - 4, nullptr); LineTo(dc, cx + 7, cy + 4);
+        mdraw::StrokeRound(g, cx - 7.0f, cy - 4.0f, 9.0f, 8.0f, 2.2f, c, 1.5f);
+        Gdiplus::PointF lens[4] = { { cx + 2.0f, cy }, { cx + 7.0f, cy - 4.0f }, { cx + 7.0f, cy + 4.0f }, { cx + 2.0f, cy } };
+        g.DrawLines(&pen, lens, 4);
     } else if (kind == 9) {
         // 卸载插件：垃圾桶（盖 + 提手 + 桶身 + 两条竖线）
-        MoveToEx(dc, cx - 6, cy - 4, nullptr); LineTo(dc, cx + 6, cy - 4);
-        MoveToEx(dc, cx - 2, cy - 4, nullptr); LineTo(dc, cx - 2, cy - 6);
-        LineTo(dc, cx + 2, cy - 6); LineTo(dc, cx + 2, cy - 4);
-        MoveToEx(dc, cx - 5, cy - 4, nullptr); LineTo(dc, cx - 4, cy + 6);
-        LineTo(dc, cx + 4, cy + 6); LineTo(dc, cx + 5, cy - 4);
-        MoveToEx(dc, cx - 2, cy - 1, nullptr); LineTo(dc, cx - 2, cy + 3);
-        MoveToEx(dc, cx + 2, cy - 1, nullptr); LineTo(dc, cx + 2, cy + 3);
+        g.DrawLine(&pen, cx - 6.0f, cy - 4.0f, cx + 6.0f, cy - 4.0f);
+        Gdiplus::PointF hd[4] = { { cx - 2.0f, cy - 4.0f }, { cx - 2.0f, cy - 6.2f }, { cx + 2.0f, cy - 6.2f }, { cx + 2.0f, cy - 4.0f } };
+        g.DrawLines(&pen, hd, 4);
+        Gdiplus::PointF body[4] = { { cx - 5.0f, cy - 4.0f }, { cx - 4.0f, cy + 6.0f }, { cx + 4.0f, cy + 6.0f }, { cx + 5.0f, cy - 4.0f } };
+        g.DrawLines(&pen, body, 4);
+        g.DrawLine(&pen, cx - 2.0f, cy - 1.0f, cx - 2.0f, cy + 3.0f);
+        g.DrawLine(&pen, cx + 2.0f, cy - 1.0f, cx + 2.0f, cy + 3.0f);
     } else if (kind == 10) {
         // 驱动安装：芯片（方框 + 内核 + 四边引脚）
-        Rectangle(dc, cx - 5, cy - 5, cx + 5, cy + 5);
-        Rectangle(dc, cx - 2, cy - 2, cx + 2, cy + 2);
+        g.DrawRectangle(&pen, cx - 5.0f, cy - 5.0f, 10.0f, 10.0f);
+        g.DrawRectangle(&pen, cx - 2.0f, cy - 2.0f, 4.0f, 4.0f);
         for (int k = -3; k <= 3; k += 3) {
-            MoveToEx(dc, cx + k, cy - 5, nullptr); LineTo(dc, cx + k, cy - 8);
-            MoveToEx(dc, cx + k, cy + 5, nullptr); LineTo(dc, cx + k, cy + 8);
-            MoveToEx(dc, cx - 5, cy + k, nullptr); LineTo(dc, cx - 8, cy + k);
-            MoveToEx(dc, cx + 5, cy + k, nullptr); LineTo(dc, cx + 8, cy + k);
+            g.DrawLine(&pen, cx + (float)k, cy - 5.0f, cx + (float)k, cy - 8.0f);
+            g.DrawLine(&pen, cx + (float)k, cy + 5.0f, cx + (float)k, cy + 8.0f);
+            g.DrawLine(&pen, cx - 5.0f, cy + (float)k, cx - 8.0f, cy + (float)k);
+            g.DrawLine(&pen, cx + 5.0f, cy + (float)k, cx + 8.0f, cy + (float)k);
         }
     } else if (kind == 11) {
         // 定时关机：电源符号（顶部开口的圆弧 + 竖线）
-        Arc(dc, cx - 6, cy - 4, cx + 6, cy + 8, cx + 4, cy - 2, cx - 4, cy - 2);
-        MoveToEx(dc, cx, cy - 7, nullptr);
-        LineTo(dc, cx, cy + 1);
+        g.DrawArc(&pen, cx - 6.0f, cy - 4.0f, 12.0f, 12.0f, -45.0f, 270.0f);
+        g.DrawLine(&pen, cx, cy - 7.0f, cx, cy + 1.0f);
+    } else if (kind == 12) {
+        // 新建桌面格子：圆角方框 + 加号
+        mdraw::StrokeRound(g, cx - 8.0f, cy - 8.0f, 16.0f, 16.0f, 3.5f, c, 1.5f);
+        g.DrawLine(&pen, cx - 3.6f, cy, cx + 3.6f, cy);
+        g.DrawLine(&pen, cx, cy - 3.6f, cx, cy + 3.6f);
+    } else if (kind == 13) {
+        // 新建文件夹抽屉：文件夹
+        Gdiplus::PointF fd[6] = { { cx - 8.0f, cy - 5.0f }, { cx - 2.0f, cy - 5.0f }, { cx, cy - 3.0f },
+                                  { cx + 8.0f, cy - 3.0f }, { cx + 8.0f, cy + 6.0f }, { cx - 8.0f, cy + 6.0f } };
+        g.DrawPolygon(&pen, fd, 6);
+    } else if (kind == 14) {
+        // 自动归类规则：漏斗
+        Gdiplus::PointF fn[5] = { { cx - 8.0f, cy - 6.0f }, { cx + 8.0f, cy - 6.0f }, { cx + 2.0f, cy },
+                                  { cx + 2.0f, cy + 6.0f }, { cx - 2.0f, cy + 4.0f } };
+        g.DrawPolygon(&pen, fn, 5);
+        g.DrawLine(&pen, cx - 2.0f, cy, cx - 2.0f, cy - 0.5f);
+    } else if (kind == 15) {
+        // 管理自动归类规则：三条滑杆
+        const float ys[3] = { cy - 5.0f, cy, cy + 5.0f };
+        const float kx[3] = { cx + 3.0f, cx - 3.0f, cx + 1.5f };
+        for (int k = 0; k < 3; ++k) g.DrawLine(&pen, cx - 8.0f, ys[k], cx + 8.0f, ys[k]);
+        Gdiplus::SolidBrush kb(c);
+        Gdiplus::SolidBrush bg(c);
+        for (int k = 0; k < 3; ++k) g.FillEllipse(&kb, kx[k] - 2.2f, ys[k] - 2.2f, 4.4f, 4.4f);
+        (void)bg;
+    } else if (kind == 16) {
+        // 隐藏桌面图标：眼睛
+        Gdiplus::GraphicsPath eye;
+        eye.AddArc(cx - 8.0f, cy - 4.5f, 16.0f, 9.0f, 180.0f, 180.0f);
+        eye.AddArc(cx - 8.0f, cy - 4.5f, 16.0f, 9.0f, 0.0f, 180.0f);
+        eye.CloseFigure();
+        g.DrawPath(&pen, &eye);
+        g.FillEllipse(&br, cx - 2.6f, cy - 2.6f, 5.2f, 5.2f);
+    } else if (kind == 17) {
+        // 整理桌面图标：对齐的横线
+        g.DrawLine(&pen, cx - 8.0f, cy - 5.0f, cx + 2.0f, cy - 5.0f);
+        g.DrawLine(&pen, cx - 8.0f, cy, cx + 8.0f, cy);
+        g.DrawLine(&pen, cx - 8.0f, cy + 5.0f, cx - 1.0f, cy + 5.0f);
+    } else if (kind == 18) {
+        // 刷新桌面图标：圆形箭头
+        g.DrawArc(&pen, cx - 6.0f, cy - 6.0f, 12.0f, 12.0f, 40.0f, 280.0f);
+        const float ang = 320.0f * 3.14159265f / 180.0f;
+        const float pex = cx + 6.0f * cosf(ang), pey = cy + 6.0f * sinf(ang);
+        const float tx = -sinf(ang), ty = cosf(ang);
+        const float nx = -ty, ny = tx;
+        Gdiplus::PointF tri[3] = { { pex + 2.8f * tx, pey + 2.8f * ty },
+                                   { pex - 1.2f * tx - 3.0f * nx, pey - 1.2f * ty - 3.0f * ny },
+                                   { pex - 1.2f * tx + 3.0f * nx, pey - 1.2f * ty + 3.0f * ny } };
+        g.FillPolygon(&br, tri, 3);
+    } else if (kind == 19 || kind == 22 || kind == 23) {
+        // 本地搜索 / 搜索框放大 / 搜索框缩小：放大镜（± 号）
+        g.DrawEllipse(&pen, cx - 6.6f, cy - 6.6f, 10.0f, 10.0f);
+        g.DrawLine(&pen, cx + 1.8f, cy + 1.8f, cx + 7.0f, cy + 7.0f);
+        if (kind == 22) {
+            g.DrawLine(&pen, cx - 4.2f, cy - 1.6f, cx + 1.0f, cy - 1.6f);
+            g.DrawLine(&pen, cx - 1.6f, cy - 4.2f, cx - 1.6f, cy + 1.0f);
+        } else if (kind == 23) {
+            g.DrawLine(&pen, cx - 4.2f, cy - 1.6f, cx + 1.0f, cy - 1.6f);
+        }
+    } else if (kind == 20) {
+        // 桌面搜索框：圆角输入框 + 框内小放大镜
+        mdraw::StrokeRound(g, cx - 8.0f, cy - 5.5f, 16.0f, 11.0f, 3.0f, c, 1.4f);
+        g.DrawEllipse(&pen, cx - 5.0f, cy - 3.2f, 5.2f, 5.2f);
+        g.DrawLine(&pen, cx - 0.6f, cy + 1.4f, cx + 2.4f, cy + 3.6f);
+    } else if (kind == 21) {
+        // 搜索框位置复位：准星
+        g.DrawEllipse(&pen, cx - 5.6f, cy - 5.6f, 11.2f, 11.2f);
+        g.DrawLine(&pen, cx, cy - 8.5f, cx, cy - 3.6f);
+        g.DrawLine(&pen, cx, cy + 3.6f, cx, cy + 8.5f);
+        g.DrawLine(&pen, cx - 8.5f, cy, cx - 3.6f, cy);
+        g.DrawLine(&pen, cx + 3.6f, cy, cx + 8.5f, cy);
+        g.FillEllipse(&br, cx - 1.4f, cy - 1.4f, 2.8f, 2.8f);
     }
-    DeleteObject(pen);
-    RestoreDC(dc, saved);
 }
 static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
 {
@@ -2565,21 +2679,24 @@ static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
     SetBkMode(dc, TRANSPARENT);
     RECT lr;
     if (fr.hasSwitch) {
-        const int pw = 46, ph = 22;
-        const int px = r.left + 14;
-        const int py = r.top + (r.bottom - r.top - ph) / 2;
+        const float pw = 46.0f, ph = 22.0f;
+        const float px = (float)r.left + 14.0f;
+        const float py = (float)r.top + ((float)(r.bottom - r.top) - ph) * 0.5f;
 
-        // 胶囊底
-        HBRUSH tb = CreateSolidBrush(on ? RGB(158, 204, 42) : RGB(104, 108, 108));
-        HPEN   tp = CreatePen(PS_SOLID, 1, on ? RGB(124, 170, 24) : RGB(78, 82, 82));
-        HGDIOBJ ob = SelectObject(dc, tb), op = SelectObject(dc, tp);
-        RoundRect(dc, px, py, px + pw, py + ph, ph, ph);
-        SelectObject(dc, ob); SelectObject(dc, op);
-        DeleteObject(tb); DeleteObject(tp);
+        // 胶囊底（GDI+ 抗锯齿，圆角/圆边不再有锯齿）
+        if (mdraw::Ensure()) {
+            Gdiplus::Graphics g(dc);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+            mdraw::FillRound(g, px, py, pw, ph, ph * 0.5f,
+                             on ? Gdiplus::Color(255, 158, 204, 42) : Gdiplus::Color(255, 104, 108, 108));
+            mdraw::StrokeRound(g, px + 0.5f, py + 0.5f, pw - 1.0f, ph - 1.0f, (ph - 1.0f) * 0.5f,
+                               on ? Gdiplus::Color(255, 124, 170, 24) : Gdiplus::Color(255, 78, 82, 82), 1.0f);
+        }
 
         // ON / OFF 字样
         HGDIOBJ of = SelectObject(dc, g_featPillFont);
-        RECT tr = { px, py, px + pw, py + ph };
+        RECT tr = { (int)px, (int)py, (int)(px + pw), (int)(py + ph) };
         if (on) {
             SetTextColor(dc, RGB(250, 255, 226));
             tr.left += 7; tr.right -= 18;
@@ -2590,22 +2707,25 @@ static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
             DrawTextW(dc, L"OFF", -1, &tr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
         }
 
-        // 圆形滑块
-        const int kr = 8;
-        const int kx = on ? (px + pw - kr - 3) : (px + kr + 3);
-        const int ky = py + ph / 2;
-        HBRUSH kb = CreateSolidBrush(RGB(238, 240, 234));
-        HPEN   kp = CreatePen(PS_SOLID, 2, on ? RGB(86, 120, 16) : RGB(54, 58, 58));
-        HGDIOBJ ob2 = SelectObject(dc, kb), op2 = SelectObject(dc, kp);
-        Ellipse(dc, kx - kr, ky - kr, kx + kr, ky + kr);
-        SelectObject(dc, ob2); SelectObject(dc, op2);
-        DeleteObject(kb); DeleteObject(kp);
+        // 圆形滑块（GDI+ 抗锯齿）
+        if (mdraw::Ensure()) {
+            const float kr = 8.0f;
+            const float kx = on ? (px + pw - kr - 3.0f) : (px + kr + 3.0f);
+            const float ky = py + ph * 0.5f;
+            Gdiplus::Graphics g(dc);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+            Gdiplus::SolidBrush kb(Gdiplus::Color(255, 238, 240, 234));
+            Gdiplus::Pen kp(on ? Gdiplus::Color(255, 86, 120, 16) : Gdiplus::Color(255, 54, 58, 58), 2.0f);
+            g.FillEllipse(&kb, kx - kr, ky - kr, kr * 2.0f, kr * 2.0f);
+            g.DrawEllipse(&kp, kx - kr, ky - kr, kr * 2.0f, kr * 2.0f);
+        }
 
         // 标签（顶部功能行关闭时变灰，表示分类不可用；暂停/开机启动等独立开关行保持正常颜色）
         SelectObject(dc, g_featRowFont);
         const bool topFeat = FindFeatRow((UINT)fr.id) != nullptr;
         SetTextColor(dc, (topFeat && !on) ? RGB(166, 169, 176) : (sel ? RGB(16, 20, 28) : RGB(32, 36, 46)));
-        lr = { px + pw + 12, r.top, r.right - (fr.hasSub ? 28 : 8), r.bottom };
+        lr = { (int)(px + pw) + 12, r.top, r.right - (fr.hasSub ? 28 : 8), r.bottom };
         DrawTextW(dc, fr.label, -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         SelectObject(dc, of);
     } else {
@@ -2621,18 +2741,7 @@ static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
         }
         DrawTextW(dc, fr.label, -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     }
-    if (fr.hasSub) {
-        // 二级菜单箭头
-        const int cy = (r.top + r.bottom) / 2;
-        const int ax = r.right - 20;
-        HPEN ap = CreatePen(PS_SOLID, 1, sel ? RGB(16, 20, 28) : RGB(104, 112, 126));
-        HPEN oap = (HPEN)SelectObject(dc, ap);
-        MoveToEx(dc, ax, cy - 4, nullptr);
-        LineTo(dc, ax + 4, cy);
-        LineTo(dc, ax, cy + 4);
-        SelectObject(dc, oap);
-        DeleteObject(ap);
-    }
+    // 二级菜单箭头：系统对带子菜单的 owner-draw 项会自己画（▶），这里不再自绘，避免出现两个箭头
 }
 
 // 电脑工具二级菜单自绘行：与一级菜单同一字体（Microsoft YaHei UI -15px）、同样行高，前置矢量图标；截图行右侧显示快捷键
@@ -2651,17 +2760,38 @@ static void DrawToolMenuRow(const DRAWITEMSTRUCT* di, const ToolMenuRowDef& tr)
         g_modeFont = CreateFontW(-12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
     SetBkMode(dc, TRANSPARENT);
+    const bool dis = (di->itemState & ODS_DISABLED) != 0;
+    const COLORREF tcol = dis ? RGB(162, 166, 174) : (sel ? RGB(16, 20, 28) : RGB(32, 36, 46));
     SelectObject(dc, g_featRowFont);
-    SetTextColor(dc, sel ? RGB(16, 20, 28) : RGB(32, 36, 46));
-    DrawRowIcon(dc, tr.icon, r, sel ? RGB(16, 20, 28) : RGB(72, 78, 92));
+    SetTextColor(dc, tcol);
+    DrawRowIcon(dc, tr.icon, r, dis ? RGB(178, 182, 190) : (sel ? RGB(16, 20, 28) : RGB(72, 78, 92)));
     RECT lr = { r.left + 40, r.top, r.right - 12, r.bottom };
     DrawTextW(dc, tr.label, -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    // 勾选态（隐藏桌面图标 / 桌面搜索框）：右侧画个小勾
+    if ((di->itemState & ODS_CHECKED) && mdraw::Ensure()) {
+        Gdiplus::Graphics g(dc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        Gdiplus::Pen ckp(Gdiplus::Color(255, 40, 120, 235), 2.0f);
+        ckp.SetStartCap(Gdiplus::LineCapRound);
+        ckp.SetEndCap(Gdiplus::LineCapRound);
+        ckp.SetLineJoin(Gdiplus::LineJoinRound);
+        const float kx = (float)r.right - 18.0f;
+        const float ky = ((float)r.top + (float)r.bottom) * 0.5f;
+        Gdiplus::PointF chk[3] = { { kx - 4.0f, ky }, { kx - 1.0f, ky + 3.0f }, { kx + 4.0f, ky - 4.0f } };
+        g.DrawLines(&ckp, chk, 3);
+    }
     if (tr.id == IDM_TOOL_SHOT) {
         const std::wstring hk = widgets::ShotHotkey();
         SelectObject(dc, g_modeFont);
         SetTextColor(dc, sel ? RGB(52, 60, 76) : RGB(120, 126, 138));
         RECT hr = { r.left + 40, r.top, r.right - 14, r.bottom };
         DrawTextW(dc, hk.c_str(), -1, &hr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    } else if (tr.id == IDM_TOOL_RECORDER) {
+        SelectObject(dc, g_modeFont);
+        SetTextColor(dc, sel ? RGB(52, 60, 76) : RGB(120, 126, 138));
+        RECT hr = { r.left + 40, r.top, r.right - 14, r.bottom };
+        DrawTextW(dc, L"Ctrl+Alt+Q", -1, &hr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     }
 }
 
@@ -2688,86 +2818,71 @@ static void DrawModeMenuRow(const DRAWITEMSTRUCT* di)
     const int gap = 8, pad = 8, top = r.top + 6;
     const int tw = (r.right - r.left - pad * 2 - gap) / 2;
     const int th = (r.bottom - r.top) - 12;
+    if (mdraw::Ensure()) {
+        Gdiplus::Graphics g(dc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        for (int i = 0; i < 2; ++i) {
+            const bool active = (i == 1) ? mac : !mac;
+            const float tx = (float)(r.left + pad + i * (tw + gap)), ty = (float)top;
+            const float twf = (float)tw, thf = (float)th;
+            const Gdiplus::Color fill = active ? Gdiplus::Color(255, 229, 240, 255)
+                                               : (sel ? Gdiplus::Color(255, 242, 245, 250) : Gdiplus::Color(255, 246, 247, 249));
+            const Gdiplus::Color edge = active ? Gdiplus::Color(255, 72, 132, 238)
+                                               : (sel ? Gdiplus::Color(255, 206, 214, 227) : Gdiplus::Color(255, 232, 235, 240));
+            Gdiplus::GraphicsPath path;
+            mdraw::AddRoundRect(path, tx + 0.5f, ty + 0.5f, twf - 1.0f, thf - 1.0f, 6.0f);
+            Gdiplus::SolidBrush tb(fill);
+            g.FillPath(&tb, &path);
+            Gdiplus::Pen tp(edge, active ? 2.0f : 1.0f);
+            g.DrawPath(&tp, &path);
+
+            const float cx = tx + twf * 0.5f;
+            const float iy = (float)top + 9.0f;
+            if (i == 0) {
+                // Windows：四格蓝窗
+                const float s = 11.0f, gg = 3.0f;
+                const float x0 = cx - s - gg * 0.5f, y0 = iy;
+                Gdiplus::SolidBrush wb(Gdiplus::Color(255, 0, 120, 215));
+                g.FillRectangle(&wb, x0, y0, s, s);
+                g.FillRectangle(&wb, x0 + s + gg, y0, s, s);
+                g.FillRectangle(&wb, x0, y0 + s + gg, s, s);
+                g.FillRectangle(&wb, x0 + s + gg, y0 + s + gg, s, s);
+            } else {
+                // macOS：Finder 蓝底笑脸
+                const float s = 27.0f;
+                const float x0 = cx - s * 0.5f, y0 = iy;
+                mdraw::FillRound(g, x0, y0, s, s, 6.5f, Gdiplus::Color(255, 64, 156, 255));
+                mdraw::StrokeRound(g, x0 + 0.5f, y0 + 0.5f, s - 1.0f, s - 1.0f, 6.0f, Gdiplus::Color(255, 38, 130, 230), 1.0f);
+                Gdiplus::SolidBrush eb(Gdiplus::Color(255, 24, 66, 124));
+                g.FillEllipse(&eb, cx - 7.0f, y0 + 8.0f, 3.4f, 3.4f);
+                g.FillEllipse(&eb, cx + 3.6f, y0 + 8.0f, 3.4f, 3.4f);
+                Gdiplus::Pen sp(Gdiplus::Color(240, 240, 248, 255), 2.0f);
+                sp.SetStartCap(Gdiplus::LineCapRound);
+                sp.SetEndCap(Gdiplus::LineCapRound);
+                g.DrawArc(&sp, cx - 8.5f, y0 + 9.0f, 17.0f, 12.0f, 25.0f, 130.0f);
+            }
+        }
+        // 选中项右上角小勾
+        const int ci = mac ? 1 : 0;
+        const float kx = (float)(r.left + pad + ci * (tw + gap) + tw - 11);
+        const float ky = (float)(top + 11);
+        Gdiplus::Pen ckp(Gdiplus::Color(255, 40, 120, 235), 2.0f);
+        ckp.SetStartCap(Gdiplus::LineCapRound);
+        ckp.SetEndCap(Gdiplus::LineCapRound);
+        ckp.SetLineJoin(Gdiplus::LineJoinRound);
+        Gdiplus::PointF chk[3] = { { kx - 4.0f, ky }, { kx - 1.0f, ky + 3.0f }, { kx + 4.0f, ky - 4.0f } };
+        g.DrawLines(&ckp, chk, 3);
+    }
     for (int i = 0; i < 2; ++i) {
         const bool active = (i == 1) ? mac : !mac;
         RECT t = { r.left + pad + i * (tw + gap), top, r.left + pad + i * (tw + gap) + tw, top + th };
-        const COLORREF fill = active ? RGB(229, 240, 255) : (sel ? RGB(242, 245, 250) : RGB(246, 247, 249));
-        const COLORREF edge = active ? RGB(72, 132, 238) : (sel ? RGB(206, 214, 227) : RGB(232, 235, 240));
-        HBRUSH tb = CreateSolidBrush(fill);
-        HPEN tp = CreatePen(PS_SOLID, active ? 2 : 1, edge);
-        HGDIOBJ ob = SelectObject(dc, tb), op = SelectObject(dc, tp);
-        RoundRect(dc, t.left, t.top, t.right, t.bottom, 10, 10);
-        SelectObject(dc, ob); SelectObject(dc, op);
-        DeleteObject(tb); DeleteObject(tp);
-
-        const int cx = (t.left + t.right) / 2;
-        const int iy = t.top + 9;
-        if (i == 0) {
-            // Windows：四格蓝窗
-            const int s = 11, g = 3;
-            const int x0 = cx - s - g / 2, y0 = iy;
-            HBRUSH wb = CreateSolidBrush(RGB(0, 120, 215));
-            HGDIOBJ owb = SelectObject(dc, wb);
-            HPEN wp = CreatePen(PS_SOLID, 1, RGB(0, 120, 215));
-            HGDIOBJ owp = SelectObject(dc, wp);
-            RECT q1 = { x0, y0, x0 + s, y0 + s };
-            RECT q2 = { x0 + s + g, y0, x0 + 2 * s + g, y0 + s };
-            RECT q3 = { x0, y0 + s + g, x0 + s, y0 + 2 * s + g };
-            RECT q4 = { x0 + s + g, y0 + s + g, x0 + 2 * s + g, y0 + 2 * s + g };
-            FillRect(dc, &q1, wb);
-            FillRect(dc, &q2, wb);
-            FillRect(dc, &q3, wb);
-            FillRect(dc, &q4, wb);
-            SelectObject(dc, owb); SelectObject(dc, owp);
-            DeleteObject(wb); DeleteObject(wp);
-        } else {
-            // macOS：Finder 蓝底笑脸
-            const int s = 27;
-            const int x0 = cx - s / 2, y0 = iy;
-            HBRUSH fb = CreateSolidBrush(RGB(64, 156, 255));
-            HPEN fp = CreatePen(PS_SOLID, 1, RGB(38, 130, 230));
-            HGDIOBJ ofb = SelectObject(dc, fb), ofp = SelectObject(dc, fp);
-            RoundRect(dc, x0, y0, x0 + s, y0 + s, 7, 7);
-            SelectObject(dc, ofb); SelectObject(dc, ofp);
-            DeleteObject(fb); DeleteObject(fp);
-            HBRUSH eb = CreateSolidBrush(RGB(24, 66, 124));
-            HGDIOBJ oeb = SelectObject(dc, eb);
-            HPEN ep = CreatePen(PS_SOLID, 1, RGB(24, 66, 124));
-            HGDIOBJ oep = SelectObject(dc, ep);
-            Ellipse(dc, cx - 7, y0 + 8, cx - 4, y0 + 11);
-            Ellipse(dc, cx + 4, y0 + 8, cx + 7, y0 + 11);
-            SelectObject(dc, oeb); SelectObject(dc, oep);
-            DeleteObject(eb); DeleteObject(ep);
-            // 白色微笑（折线拟弧）
-            POINT smile[7];
-            for (int k = 0; k < 7; ++k) {
-                double u = (double)k / 6.0 * 2.0 - 1.0;
-                smile[k].x = cx + (LONG)(u * 8.0);
-                smile[k].y = y0 + 16 + (LONG)(u * u * 5.0);
-            }
-            HPEN sp = CreatePen(PS_SOLID, 2, RGB(240, 248, 255));
-            HGDIOBJ osp = SelectObject(dc, sp);
-            Polyline(dc, smile, 7);
-            SelectObject(dc, osp);
-            DeleteObject(sp);
-        }
-
         SelectObject(dc, g_modeFont);
         SetTextColor(dc, active ? RGB(24, 70, 150) : RGB(45, 50, 60));
         RECT tr = { t.left + 2, t.bottom - 24, t.right - 2, t.bottom - 4 };
         DrawTextW(dc, i == 0 ? L"Windows 桌面" : L"macOS 桌面", -1, &tr,
                   DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
-    // 选中项右上角小勾
-    const int ci = mac ? 1 : 0;
-    const int cx = r.left + pad + ci * (tw + gap) + tw - 11;
-    const int cy = top + 11;
-    HPEN ckp = CreatePen(PS_SOLID, 2, RGB(40, 120, 235));
-    HGDIOBJ ockp = SelectObject(dc, ckp);
-    POINT chk[3] = { { cx - 4, cy }, { cx - 1, cy + 3 }, { cx + 4, cy - 4 } };
-    Polyline(dc, chk, 3);
-    SelectObject(dc, ockp);
-    DeleteObject(ckp);
 }
 
 // 菜单打开期间（WM_TIMER 运行时）缓存的每个功能行屏幕矩形：供关闭后判断点击是否落在左侧开关区
@@ -2782,32 +2897,44 @@ static bool  g_trayMenuRectOk = false;
 static RECT  g_modeRowRect = {};
 static volatile LONG g_modeRowRectOk = 0;
 
-static BOOL CALLBACK FindOwnPopupProc(HWND w, LPARAM lp)
-{
-    wchar_t cls[32] = {};
-    GetClassNameW(w, cls, 32);
-    if (wcscmp(cls, L"#32768") != 0 || !IsWindowVisible(w)) return TRUE;
-    DWORD pid = 0;
-    GetWindowThreadProcessId(w, &pid);
-    if (pid != GetCurrentProcessId()) return TRUE;
-    *(HWND*)lp = w;
-    return FALSE;
-}
+// 一级托盘菜单窗口的弹出锚点（菜单左上角）：用来在 #32768 窗口里认出主菜单（二级子菜单不含该点）
+static POINT g_trayMenuAnchor = {};
+static volatile LONG g_trayMenuAnchorOk = 0;
 
 static void CaptureTrayMenuRects()
 {
-    HWND pop = nullptr;
-    EnumWindows(FindOwnPopupProc, (LPARAM)&pop);
-    if (!pop) return;
-    RECT mr = {};
-    if (GetWindowRect(pop, &mr)) { g_trayMenuRect = mr; g_trayMenuRectOk = true; }
-    if (!g_trayMenuRectOk) return;
+    if (!g_menuRectSrc) return;
+    // 一级托盘菜单窗口：含弹出锚点的那个 #32768（二级子菜单不含锚点）；
+    // 不能按类名随便取一个：#32768 也可能是电脑工具 / 桌面整理的二级子菜单，
+    // 用子菜单窗口算功能行会把菜单项点击误判成胶囊开关。
+    struct Ctx { HWND best; RECT br; POINT anchor; bool haveAnchor; } ctx = { nullptr, {}, g_trayMenuAnchor, g_trayMenuAnchorOk != 0 };
+    EnumWindows([](HWND w, LPARAM lp) -> BOOL {
+        Ctx* c = (Ctx*)lp;
+        wchar_t cls[32] = {};
+        if (!GetClassNameW(w, cls, 32) || wcscmp(cls, L"#32768") != 0 || !IsWindowVisible(w)) return TRUE;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(w, &pid);
+        if (pid != GetCurrentProcessId()) return TRUE;
+        RECT r = {};
+        if (!GetWindowRect(w, &r) || r.right - r.left < 200) return TRUE;
+        if (c->haveAnchor) {
+            if (PtInRect(&r, c->anchor)) { c->best = w; c->br = r; return FALSE; }   // 含锚点的一定是一级菜单
+            return TRUE;
+        }
+        if (!c->best || r.left < c->br.left) { c->best = w; c->br = r; }
+        return TRUE;
+    }, (LPARAM)&ctx);
+    if (!ctx.best) return;
+    HWND pop = ctx.best;
+    g_trayMenuRect = ctx.br;
+    g_trayMenuRectOk = true;
     // 功能行在菜单顶部纵向排列：行高 38，无内部分隔条
     static const int kRowOff[kFeatRowCount] = { 3, 41, 79, 117, 155, 193, 231 };
-    bool gotAll = g_menuRectSrc != nullptr;
     for (int i = 0; i < kFeatRowCount; ++i) {
         RECT r = {};
-        bool ok = gotAll && GetMenuItemRect(pop, g_menuRectSrc, (UINT)kFeatRows[i].id, &r) && r.right > r.left;
+        bool ok = (GetMenuItemRect(pop, g_menuRectSrc, (UINT)kFeatRows[i].id, &r) ||
+                   (g_menuHostHwnd && GetMenuItemRect(g_menuHostHwnd, g_menuRectSrc, (UINT)kFeatRows[i].id, &r))) &&
+                  r.right > r.left;
         if (!ok) {
             r.left = g_trayMenuRect.left + 2;
             r.right = g_trayMenuRect.right - 2;
@@ -2820,7 +2947,8 @@ static void CaptureTrayMenuRects()
     InterlockedExchange(&g_modeRowRectOk, 0);
     {
         RECT mr2 = {};
-        if (gotAll && GetMenuItemRect(pop, g_menuRectSrc, IDM_MODE_ROW, &mr2) &&
+        if ((GetMenuItemRect(pop, g_menuRectSrc, IDM_MODE_ROW, &mr2) ||
+             (g_menuHostHwnd && GetMenuItemRect(g_menuHostHwnd, g_menuRectSrc, IDM_MODE_ROW, &mr2))) &&
             mr2.right > mr2.left && mr2.bottom > mr2.top) {
             g_modeRowRect = mr2;
             InterlockedExchange(&g_modeRowRectOk, 1);
@@ -2884,10 +3012,9 @@ static LRESULT CALLBACK MenuHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 if (id == IDM_FEAT_WALLPAPER)      g_pendingTrayCmd = IDM_WP_GALLERY;
                 else if (id == IDM_FEAT_TRANSFER)  g_pendingTrayCmd = IDM_TRANSFER;
                 else if (id == IDM_FEAT_NAV)       g_pendingTrayCmd = IDM_NAV;
-                else if (id == IDM_FEAT_TIDY)      g_pendingTrayCmd = IDM_TIDY_PANEL;
                 else if (id == IDM_FEAT_PET)       g_pendingTrayCmd = IDM_PET_PANEL;
                 else if (id == IDM_FEAT_WIDGETS)   g_pendingTrayCmd = IDM_WIDGETS_PANEL;
-                // 电脑工具由级联子菜单直接返回子项命令，父行不再映射旧面板
+                // 电脑工具 / 桌面整理都是级联子菜单：点击父行进入子菜单，子项直接返回子项命令，不再弹面板
             }
         } else if (id == IDM_MODE_ROW) {
             // 键盘回车选中图标行：切换到另一个桌面模式
@@ -2970,11 +3097,14 @@ static DWORD WINAPI MenuThreadProc(LPVOID param)
         g_menuRectSrc = menu;
         g_pendingTrayCmd = 0;
         g_menuHostHwnd = host;
+        g_trayMenuAnchor = pt;                 // 菜单左上角：CaptureTrayMenuRects 用它区分一级菜单和二级子菜单
+        InterlockedExchange(&g_trayMenuAnchorOk, 1);
         SetTimer(host, 1, 40, nullptr);
         InterlockedExchange(&g_trayMenuOpen, 1);
         const UINT flags = TPM_RETURNCMD | TPM_RIGHTBUTTON | (upward ? TPM_BOTTOMALIGN : TPM_TOPALIGN);
         cmd = (int)TrackPopupMenu(menu, flags, pt.x, pt.y, 0, host, nullptr);
         InterlockedExchange(&g_trayMenuOpen, 0);
+        InterlockedExchange(&g_trayMenuAnchorOk, 0);
         KillTimer(host, 1);
         PostMessageW(host, WM_NULL, 0, 0);
         g_menuHostHwnd = nullptr;
@@ -2986,10 +3116,9 @@ static DWORD WINAPI MenuThreadProc(LPVOID param)
             if (cmd == IDM_FEAT_WALLPAPER)      cmd = IDM_WP_GALLERY;
             else if (cmd == IDM_FEAT_TRANSFER)  cmd = IDM_TRANSFER;
             else if (cmd == IDM_FEAT_NAV)       cmd = IDM_NAV;
-            else if (cmd == IDM_FEAT_TIDY)      cmd = IDM_TIDY_PANEL;
             else if (cmd == IDM_FEAT_PET)       cmd = IDM_PET_PANEL;
             else if (cmd == IDM_FEAT_WIDGETS)   cmd = IDM_WIDGETS_PANEL;
-            // 电脑工具是级联子菜单，点击其子项会直接返回子项命令；父行本身不映射为面板
+            // 电脑工具 / 桌面整理 是级联子菜单，点击其子项会直接返回子项命令；父行本身不映射为面板
             // IDM_PAUSE 直接交给主线程切换暂停/播放，不再打开暂停面板
         }
         DestroyMenu(menu);
@@ -8245,14 +8374,8 @@ static void HandleHotkeys()
         !g.icons.LaunchpadOpen() && !g.icons.DockDragActive() && g.icons.SelectedCount() > 0) {
         RenameSelectedDesktopIcon();
     }
-    // F5：刷新桌面图标（和原版桌面一样）。自绘桌面平时来了新文件只追加到图标最后、不重排；
-    // 只有这里（以及右键菜单「刷新桌面图标」）才真正重扫文件并把散放图标按排序规则排齐。
-    if (KeyPressed(VK_F5) && !g.icons.NativeDesktop() && g.overWallpaper && !OtherAppForeground() &&
-        !g.icons.LaunchpadOpen() && !g.icons.DockDragActive() && !DesktopContextMenuOpen() && !g_irEdit &&
-        !wpgal::IsPanelActive()) {
-        if (g.renderer.Device()) g.icons.Refresh(g.renderer.Device(), g.width, g.height);
-        LogA("desktop refresh (F5)");
-    }
+    // F5：刷新桌面图标（和原版桌面一样）统一由 RefreshKeyProc 键盘钩子拦截（见 SyncRefreshHook），
+    // 这里不再重复处理（PollKeys 里没有 VK_F5，原来这段其实是死代码）。
     // F8：Launchpad
     if (KeyPressed(VK_F8)) {
         if (g.icons.LaunchpadOpen()) g.icons.CloseLaunchpad();
@@ -8833,27 +8956,14 @@ static DWORD WINAPI MouseHookThread(LPVOID)
 // 托盘菜单展开时，判断光标是否落在六个功能行之一；isPill = 落在左侧胶囊开关区
 static bool HitTrayFeatureRow(POINT pt, UINT* outId, bool* isPill)
 {
-    struct Ctx { POINT pt; RECT found; bool ok; } ctx = { pt, {}, false };
-    EnumWindows([](HWND h, LPARAM lp) -> BOOL {
-        Ctx* c = (Ctx*)lp;
-        DWORD pid = 0;
-        GetWindowThreadProcessId(h, &pid);
-        if (pid != GetCurrentProcessId()) return TRUE;
-        wchar_t cls[32] = {};
-        if (!GetClassNameW(h, cls, 32) || wcscmp(cls, L"#32768") != 0) return TRUE;
-        RECT r = {};
-        if (!GetWindowRect(h, &r)) return TRUE;
-        if (r.right - r.left < 200 || r.bottom - r.top < 200) return TRUE;
-        if (!PtInRect(&r, c->pt)) return TRUE;
-        c->found = r; c->ok = true;
-        return FALSE;
-    }, (LPARAM)&ctx);
-    if (!ctx.ok) return false;
-    const RECT wr = ctx.found;
-    static const int kRowOff[kFeatRowCount] = { 3, 41, 79, 117, 155, 193, 231 };
+    // 用已捕获的一级菜单矩形与功能行矩形判定（不按类名枚举窗口：#32768 也可能是
+    // 电脑工具 / 桌面整理的二级子菜单窗口，逐行偏移会误判成胶囊开关）
+    if (!g_trayMenuRectOk || !PtInRect(&g_trayMenuRect, pt)) return false;
+    const RECT wr = g_trayMenuRect;
     for (int i = 0; i < kFeatRowCount; ++i) {
-        const int top = wr.top + kRowOff[i];
-        if (pt.y >= top && pt.y < top + 38 && pt.x >= wr.left + 2 && pt.x < wr.right - 2) {
+        if (!g_featRowRectOk[i]) continue;
+        const RECT& r = g_featRowRect[i];
+        if (pt.y >= r.top && pt.y < r.bottom && pt.x >= wr.left + 2 && pt.x < wr.right - 2) {
             if (outId) *outId = (UINT)kFeatRows[i].id;
             if (isPill)
                 *isPill = kFeatRows[i].hasSwitch && pt.x >= wr.left + 8 && pt.x < wr.left + 78;
@@ -8995,7 +9105,8 @@ static bool DesktopOwnsForeground()
     wchar_t cls[32] = {};
     GetClassNameW(fg, cls, 32);
     return !wcscmp(cls, L"SysListView32") || !wcscmp(cls, L"SHELLDLL_DefView") ||
-           !wcscmp(cls, L"WallMotionChrome") || !wcscmp(cls, L"WmDesktopWidget");
+           !wcscmp(cls, L"WallMotionChrome") || !wcscmp(cls, L"WmDesktopWidget") ||
+           !wcscmp(cls, L"DynamicWallpaperWnd");   // 自绘桌面模式下前台常是壁纸窗口本身
 }
 
 // 桌面右键菜单是否正开着：前台是菜单窗 #32768，且菜单属主和桌面图标列表同属一个顶层窗口
@@ -9053,8 +9164,9 @@ static void EnsureDesktopLayerWindows()
 
 static void SyncRefreshHook()
 {
-    // 只要原生桌面在用就挂钩：图标隐藏/暂未扫到图标时，桌面刷新同样会影响壁纸挂载和小组件层级
-    const bool want = g.cfg.nativeDesk && g.icons.Style() == 0 && !g.icons.LaunchpadOpen();
+    // Windows 风格桌面（真图标/自绘都算）都挂钩：F5 和右键菜单刷新统一走本程序的软刷新，
+    // 不让 explorer 自己去刷新桌面（explorer 刷新会抬起桌面壳 → 壁纸/小组件被盖一下又回来，看着就是“跳动”）
+    const bool want = g.icons.Style() == 0 && !g.icons.LaunchpadOpen();
     if (want && !g_refreshHook)
         g_refreshHook = SetWindowsHookExW(WH_KEYBOARD_LL, RefreshKeyProc, nullptr, 0);
     else if (!want && g_refreshHook) {
@@ -10182,6 +10294,17 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == 2) dwsearch::OpenWindow(g.inst, nullptr);
         else if (wp == 3) TogglePeek(!g_peek);
         else if (wp == 4) { if (g.cfg.featWidgets) widgets::TriggerScreenshot(); }
+        else if (wp == 5) {   // Ctrl+Alt+Q：打开屏幕录像（已开着就直接前置，不重复开一个窗口）
+            HWND rw = FindWindowW(L"WmScreenRecorder", nullptr);
+            if (rw && IsWindow(rw)) {
+                if (IsIconic(rw)) ShowWindow(rw, SW_RESTORE);
+                ShowWindow(rw, SW_SHOW);
+                SetForegroundWindow(rw);
+            } else {
+                components::OpenScreenRecorder(g.trayHost, Utf8ToWide(g.cfg.shotDir));
+            }
+            LogA("recorder hotkey (Ctrl+Alt+Q)");
+        }
         return 0;
     case WM_DROPFILES: {
         // 资源管理器把文件拖到桌面上松手：
@@ -11577,6 +11700,7 @@ static void RecoverWindow()
             widgets::SetShotHotkey(L"Alt+A");
         } else LogA("shot hotkey: register FAILED");
     }
+    if (!RegisterHotKey(g.hwnd, 5, MOD_CONTROL | MOD_ALT, 'Q')) LogA("recorder hotkey: Ctrl+Alt+Q register FAILED");
 
     // 桌面被重建（explorer 重启）后，新 explorer 把图标放回它自己的默认位置，
     // 「自动排列」也可能从注册表恢复成开。新的桌面视图（SysListView32）要等一两秒才建好，
@@ -11865,6 +11989,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             widgets::SetShotHotkey(L"Alt+A");
         } else LogA("shot hotkey: register FAILED");
     }
+    if (!RegisterHotKey(g.hwnd, 5, MOD_CONTROL | MOD_ALT, 'Q')) LogA("recorder hotkey: Ctrl+Alt+Q register FAILED");
     dwsearch::EnsureIndex();                                 // 开机就在后台把索引备好（有缓存则秒开）
     // 内置桌面宠物：随主程序一起启动；在「桌面宠物 ▸ 退出桌面宠物」关掉后，下次启动不再自动带出
     if (g.cfg.featPet && pet::Enabled()) LogA(pet::Start() ? "pet ok" : "pet start FAILED");
