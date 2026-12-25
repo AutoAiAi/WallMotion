@@ -2486,7 +2486,7 @@ void DDrawSidebar(HDC dc, int W, int H) {
     DFill(dc, kDNavW, 0, kDNavW + 1, H, RGB(236, 238, 242));
     DDrawLogo(dc, 18, 16, 34);
     DTxt(dc, 60, 12, 126, 24, L"3A 驱动大师", g_uiH1 ? g_uiH1 : g_uiBold, RGB(28, 34, 44));
-    DTxt(dc, 61, 36, 126, 18, L"版本: 1.3.0", g_uiSmall, RGB(142, 148, 158));
+    DTxt(dc, 61, 36, 126, 18, L"版本: 1.3.1", g_uiSmall, RGB(142, 148, 158));
 
     static const wchar_t* kNav[] = { L"全面诊断", L"驱动安装", L"驱动管理", L"驱动搜索", L"硬件信息" };
     for (int i = 0; i < 5; ++i) {
