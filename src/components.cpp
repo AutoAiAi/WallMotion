@@ -1,4 +1,4 @@
-// components.cpp —— 内置小组件工具：屏幕录像 / 卸载插件 / 驱动安装
+// components.cpp —— 内置小组件工具：屏幕录像 / 软件卸载 / 驱动安装
 #include "components.h"
 #include <commctrl.h>
 #include <windowsx.h>
@@ -255,7 +255,7 @@ std::wstring TempFilePath(const wchar_t* name) {
     return std::wstring(tmp) + name;
 }
 
-// ================================================================ 卸载插件
+// ================================================================ 软件卸载
 struct UApp {
     std::wstring name, publisher, version, date, sizeText, iconPath;
     std::wstring uninstall, quietUninstall, installLoc;
@@ -551,7 +551,7 @@ bool RunUninstallCommand(HWND owner, std::wstring cmd) {
 void UninstallerDoUninstall(bool forceClean) {
     const int idx = UninstallerSelected();
     if (idx < 0) {
-        MessageBoxW(g_uHwnd, L"请先在列表中选中要处理的软件。", L"卸载插件", MB_OK | MB_ICONINFORMATION);
+        MessageBoxW(g_uHwnd, L"请先在列表中选中要处理的软件。", L"软件卸载", MB_OK | MB_ICONINFORMATION);
         return;
     }
     const UApp a = g_uApps[(size_t)idx];
@@ -570,13 +570,13 @@ void UninstallerDoUninstall(bool forceClean) {
     if (!cmd.empty()) {
         if (!RunUninstallCommand(g_uHwnd, cmd)) {
             if (!forceClean) {
-                MessageBoxW(g_uHwnd, L"未能启动卸载程序（可能取消了管理员授权）。", L"卸载插件", MB_OK | MB_ICONWARNING);
+                MessageBoxW(g_uHwnd, L"未能启动卸载程序（可能取消了管理员授权）。", L"软件卸载", MB_OK | MB_ICONWARNING);
                 return;
             }
         }
     } else if (!forceClean) {
         MessageBoxW(g_uHwnd, L"该软件没有登记卸载命令，无法自动启动卸载程序。\n可使用「强制卸载并清理登记」移除控制面板登记。",
-                    L"卸载插件", MB_OK | MB_ICONINFORMATION);
+                    L"软件卸载", MB_OK | MB_ICONINFORMATION);
         return;
     }
     if (forceClean && a.regRoot) {
@@ -584,10 +584,10 @@ void UninstallerDoUninstall(bool forceClean) {
         UninstallerScan();
         if (r == ERROR_SUCCESS)
             MessageBoxW(g_uHwnd, L"已清理该软件的注册表登记。\n如安装程序仍在运行，请在其界面中完成卸载；安装目录可手动删除。",
-                        L"卸载插件", MB_OK | MB_ICONINFORMATION);
+                        L"软件卸载", MB_OK | MB_ICONINFORMATION);
         else
             MessageBoxW(g_uHwnd, L"卸载程序已启动，但注册表登记删除失败（可能权限不足或已被卸载程序移除）。",
-                        L"卸载插件", MB_OK | MB_ICONINFORMATION);
+                        L"软件卸载", MB_OK | MB_ICONINFORMATION);
     } else {
         if (g_uStatus) SetWindowTextW(g_uStatus, (L"已启动卸载程序：" + a.name + L"，完成后请点击「重新扫描」").c_str());
     }
@@ -596,7 +596,7 @@ void UninstallerDoUninstall(bool forceClean) {
 void UninstallerOpenLocation() {
     const int idx = UninstallerSelected();
     if (idx < 0) {
-        MessageBoxW(g_uHwnd, L"请先在列表中选中一个软件。", L"卸载插件", MB_OK | MB_ICONINFORMATION);
+        MessageBoxW(g_uHwnd, L"请先在列表中选中一个软件。", L"软件卸载", MB_OK | MB_ICONINFORMATION);
         return;
     }
     const UApp& a = g_uApps[(size_t)idx];
@@ -605,7 +605,7 @@ void UninstallerOpenLocation() {
         return;
     }
     MessageBoxW(g_uHwnd, L"该软件没有登记安装目录（InstallLocation 为空或目录已不存在）。",
-                L"卸载插件", MB_OK | MB_ICONINFORMATION);
+                L"软件卸载", MB_OK | MB_ICONINFORMATION);
 }
 
 void UninstallerLayout(HWND hwnd) {
@@ -675,7 +675,7 @@ void UninstallerPaint(HWND hwnd) {
     SelectObject(dc, g_uiBig ? g_uiBig : g_uiTitle);
     SetTextColor(dc, RGB(255, 255, 255));
     RECT tr = { 72, 10, W - 340, 48 };
-    DrawTextW(dc, L"3A 卸载插件", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(dc, L"3A 软件卸载", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     SelectObject(dc, g_uiSmall ? g_uiSmall : g_uiFont);
     SetTextColor(dc, RGB(224, 246, 255));
     wchar_t sub[200] = {};
@@ -3698,13 +3698,18 @@ HWND g_sLblMin = nullptr, g_sLblMinUnit = nullptr, g_sLblTime = nullptr, g_sLblT
 HWND g_sMinEdit = nullptr, g_sTimeEdit = nullptr;
 HWND g_sBtnMin = nullptr, g_sBtnTime = nullptr, g_sBtnCancel = nullptr;
 HWND g_sBtnQuick[4] = {};
-long long g_sAt = 0;   // 定时关机 Unix 时间戳（0 = 未设置）
+long long g_sAt = 0;   // 定时关机/重启 Unix 时间戳（一次性任务，0 = 未设置）
+int g_sAction = 0;     // 0 = 关机  1 = 重启
+bool g_sRepeat = false; // 每日循环开关：界面上的「每日循环」是否勾选
+bool g_sDailyOn = false; // 每日循环计划任务是否已创建并生效
+int g_sRepH = 3, g_sRepM = 0;
 
 enum {
     IDS_TITLE = 1201, IDS_SUB, IDS_NOTE, IDS_MSG,
     IDS_LBL_MIN, IDS_LBL_MIN_UNIT, IDS_LBL_TIME, IDS_LBL_TIME_HINT,
     IDS_MIN_EDIT, IDS_TIME_EDIT, IDS_BTN_MIN, IDS_BTN_TIME, IDS_BTN_CANCEL,
-    IDS_QUICK_BASE = 1220
+    IDS_QUICK_BASE = 1220,
+    IDS_SEG_SHUT, IDS_SEG_REST, IDS_REPEAT_TOGGLE
 };
 
 long long NowUnix() {
@@ -3751,14 +3756,18 @@ std::wstring ShutdownStatePath() {
     return cfg + L"\\shutdown_at.txt";
 }
 
+// 状态文件：at|action|repeatToggle|dailyOn|hh|mm
 void SaveShutdownAt(long long at) {
     const std::wstring path = ShutdownStatePath();
     if (path.empty()) return;
-    if (at <= 0) {
+    if (at <= 0 && !g_sDailyOn && g_sAction == 0 && !g_sRepeat) {
         DeleteFileW(path.c_str());
         return;
     }
-    const std::string s = std::to_string(at);
+    char buf[128] = {};
+    snprintf(buf, sizeof(buf), "%lld|%d|%d|%d|%d|%d", at, g_sAction, g_sRepeat ? 1 : 0,
+             g_sDailyOn ? 1 : 0, g_sRepH, g_sRepM);
+    const std::string s(buf);
     HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return;
@@ -3767,26 +3776,66 @@ void SaveShutdownAt(long long at) {
     CloseHandle(h);
 }
 
-long long LoadShutdownAt() {
+void LoadShutdownState() {
+    g_sAt = 0; g_sAction = 0; g_sRepeat = false; g_sDailyOn = false; g_sRepH = 3; g_sRepM = 0;
     const std::wstring path = ShutdownStatePath();
-    if (path.empty()) return 0;
+    if (path.empty()) return;
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    char buf[64] = {};
+    if (h == INVALID_HANDLE_VALUE) return;
+    char buf[128] = {};
     DWORD rd = 0;
     ReadFile(h, buf, sizeof(buf) - 1, &rd, nullptr);
     CloseHandle(h);
-    if (rd == 0) return 0;
-    const long long v = _strtoi64(buf, nullptr, 10);
-    return v > 0 ? v : 0;
+    if (rd == 0) return;
+    std::string s(buf);
+    std::vector<std::string> tok;
+    size_t p = 0;
+    while (p <= s.size()) {
+        const size_t q = s.find('|', p);
+        tok.push_back(s.substr(p, q == std::string::npos ? std::string::npos : q - p));
+        if (q == std::string::npos) break;
+        p = q + 1;
+    }
+    const long long v = _strtoi64(tok[0].c_str(), nullptr, 10);
+    if (v > 0) g_sAt = v;
+    if (tok.size() > 1) g_sAction = (_strtoi64(tok[1].c_str(), nullptr, 10) != 0) ? 1 : 0;
+    if (tok.size() > 2) g_sRepeat = (_strtoi64(tok[2].c_str(), nullptr, 10) != 0);
+    if (tok.size() > 3) g_sDailyOn = (_strtoi64(tok[3].c_str(), nullptr, 10) != 0);
+    if (tok.size() > 4) { const long long hh = _strtoi64(tok[4].c_str(), nullptr, 10); if (hh >= 0 && hh <= 23) g_sRepH = (int)hh; }
+    if (tok.size() > 5) { const long long mm = _strtoi64(tok[5].c_str(), nullptr, 10); if (mm >= 0 && mm <= 59) g_sRepM = (int)mm; }
 }
 
-// 调用系统 shutdown.exe，返回其退出码（0 成功）；CreateProcess 失败时返回 0xFFFFFFFE
-DWORD RunShutdownCmd(const std::wstring& args) {
-    wchar_t sys[MAX_PATH] = {};
-    if (GetSystemDirectoryW(sys, MAX_PATH) == 0) return 0xFFFFFFFE;
-    const std::wstring exe = std::wstring(sys) + L"\\shutdown.exe";
+// 下一次出现 hh:mm（本地时间）的 Unix 时间戳：今天已过就顺延到明天
+long long NextDailyUnix(int hh, int mm) {
+    SYSTEMTIME now = {};
+    GetLocalTime(&now);
+    SYSTEMTIME tgt = now;
+    tgt.wHour = (WORD)hh;
+    tgt.wMinute = (WORD)mm;
+    tgt.wSecond = 0;
+    tgt.wMilliseconds = 0;
+    FILETIME fn = {}, ft = {};
+    SystemTimeToFileTime(&now, &fn);
+    SystemTimeToFileTime(&tgt, &ft);
+    ULARGE_INTEGER un = {}, ut = {};
+    un.LowPart = fn.dwLowDateTime; un.HighPart = fn.dwHighDateTime;
+    ut.LowPart = ft.dwLowDateTime; ut.HighPart = ft.dwHighDateTime;
+    long long diff = (long long)((ut.QuadPart - un.QuadPart) / 10000000ULL);
+    if (diff < 1) diff += 86400;
+    return NowUnix() + diff;
+}
+
+const wchar_t* kDailyTaskName = L"WallMotion_DailyPower";
+bool ShutdownActive() { return g_sDailyOn || g_sAt > NowUnix(); }
+long long ShutdownTargetUnix() {
+    if (g_sDailyOn) return NextDailyUnix(g_sRepH, g_sRepM);
+    return g_sAt;
+}
+const wchar_t* ShutdownVerb() { return g_sAction == 1 ? L"重启" : L"关机"; }
+
+// 调用系统程序（Created without window）并等待退出，返回退出码；CreateProcess 失败时返回 0xFFFFFFFE
+DWORD RunExeWait(const std::wstring& exe, const std::wstring& args) {
     std::wstring cmd = L"\"" + exe + L"\" " + args;
     std::vector<wchar_t> cmdbuf(cmd.begin(), cmd.end());
     cmdbuf.push_back(0);
@@ -3802,6 +3851,20 @@ DWORD RunShutdownCmd(const std::wstring& args) {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return code;
+}
+
+// 调用系统 shutdown.exe，返回其退出码（0 成功）；CreateProcess 失败时返回 0xFFFFFFFE
+DWORD RunShutdownCmd(const std::wstring& args) {
+    wchar_t sys[MAX_PATH] = {};
+    if (GetSystemDirectoryW(sys, MAX_PATH) == 0) return 0xFFFFFFFE;
+    return RunExeWait(std::wstring(sys) + L"\\shutdown.exe", args);
+}
+
+// 调用 schtasks.exe（每日循环的长期任务落到 Windows 计划任务里，本程序退出后仍会按时执行）
+DWORD RunSchtasks(const std::wstring& args) {
+    wchar_t sys[MAX_PATH] = {};
+    if (GetSystemDirectoryW(sys, MAX_PATH) == 0) return 0xFFFFFFFE;
+    return RunExeWait(std::wstring(sys) + L"\\schtasks.exe", args);
 }
 
 bool ParseIntExact(const std::wstring& s, int& out) {
@@ -3820,6 +3883,9 @@ struct ShutdownUIState {
     RECT cardMin = {}, cardTime = {};
     RECT fieldMin = {}, fieldTime = {};
     RECT btnMin = {}, btnTime = {}, btnCancel = {}, msg = {};
+    RECT seg[2] = {};        // 顶部「关机 / 重启」分段选择
+    RECT repeatRow = {};     // 每日循环（长期任务）设置行
+    RECT repeatToggle = {};  // 该行右侧开关
     bool tracking = false;
     int hover = 0;
     int press = 0;
@@ -3929,6 +3995,9 @@ int ShutdownHitTest(int x, int y) {
     POINT pt = { x, y };
     for (int i = 0; i < 4; ++i)
         if (PtInRect(&g_sUI.quick[i], pt)) return IDS_QUICK_BASE + i;
+    if (PtInRect(&g_sUI.seg[0], pt)) return IDS_SEG_SHUT;
+    if (PtInRect(&g_sUI.seg[1], pt)) return IDS_SEG_REST;
+    if (PtInRect(&g_sUI.repeatRow, pt)) return IDS_REPEAT_TOGGLE;
     if (PtInRect(&g_sUI.btnMin, pt)) return IDS_BTN_MIN;
     if (PtInRect(&g_sUI.btnTime, pt)) return IDS_BTN_TIME;
     if (PtInRect(&g_sUI.btnCancel, pt)) return IDS_BTN_CANCEL;
@@ -3941,24 +4010,66 @@ void ShutdownSetStatus(const std::wstring& msg, int kind = 0) {
     if (g_sHwnd) InvalidateRect(g_sHwnd, nullptr, FALSE);
 }
 
+// 设置一次性定时（延时 sec 秒后关机/重启）；会顺带清掉每日循环任务，避免两套计划互相打架
 void ShutdownApplySeconds(long long sec) {
     if (sec < 1) return;
-    // 覆盖已有系统关机计划：先撤销旧计划，再提交新计划
+    // 覆盖已有系统计划：先撤销旧计划，再提交新计划
     RunShutdownCmd(L"/a");
-    const std::wstring args = L"/s /f /t " + std::to_wstring(sec) + L" /c \"3A动态桌面：定时关机\"";
+    if (g_sDailyOn) {
+        RunSchtasks(std::wstring(L"/Delete /TN \"") + kDailyTaskName + L"\" /F");
+        g_sDailyOn = false;
+    }
+    const std::wstring verb = ShutdownVerb();
+    const std::wstring args = std::wstring(L"/") + (g_sAction == 1 ? L"r" : L"s") + L" /f /t " + std::to_wstring(sec) +
+                              L" /c \"3A动态桌面：定时" + verb + L"\"";
     const DWORD code = RunShutdownCmd(args);
     if (code == 0) {
         g_sAt = NowUnix() + sec;
         SaveShutdownAt(g_sAt);
-        ShutdownSetStatus(L"已设置定时关机：" + FormatLocalUnix(g_sAt), 2);
+        ShutdownSetStatus(L"已设置定时" + verb + L"：" + FormatLocalUnix(g_sAt), 2);
         ShutdownRefresh();
         return;
     }
     wchar_t msg[256] = {};
     if (code == 0xFFFFFFFE) {
-        swprintf_s(msg, L"设置定时关机失败：无法启动系统关机程序。");
+        swprintf_s(msg, L"设置定时%ls失败：无法启动系统关机程序。", verb.c_str());
     } else {
-        swprintf_s(msg, L"设置定时关机失败（系统返回代码 %lu），请确认当前账户有权限关机。", (unsigned long)code);
+        swprintf_s(msg, L"设置定时%ls失败（系统返回代码 %lu），请确认当前账户有权限关机/重启。", verb.c_str(), (unsigned long)code);
+    }
+    ShutdownSetStatus(msg, 1);
+}
+
+// 每日循环（长期任务）：注册 Windows 计划任务，每天 hh:mm 执行关机 / 重启
+void ShutdownApplyDaily(int hh, int mm) {
+    wchar_t sys[MAX_PATH] = {};
+    if (GetSystemDirectoryW(sys, MAX_PATH) == 0) { ShutdownSetStatus(L"创建每日任务失败：找不到系统目录。", 1); return; }
+    const std::wstring exe = std::wstring(sys) + L"\\shutdown.exe";
+    const std::wstring verb = ShutdownVerb();
+    wchar_t st[16] = {};
+    swprintf_s(st, L"%02d:%02d", hh, mm);
+    const std::wstring tr = exe + (g_sAction == 1 ? L" /r /f /t 0" : L" /s /f /t 0");
+    // 覆盖旧任务：先撤销一次性系统计划 & 删除同名任务，再创建
+    RunShutdownCmd(L"/a");
+    RunSchtasks(std::wstring(L"/Delete /TN \"") + kDailyTaskName + L"\" /F");
+    const std::wstring args = std::wstring(L"/Create /TN \"") + kDailyTaskName + L"\" /TR \"" + tr +
+                              L"\" /SC DAILY /ST " + st + L" /F";
+    const DWORD code = RunSchtasks(args);
+    if (code == 0) {
+        g_sAt = 0;
+        g_sDailyOn = true;
+        g_sRepeat = true;
+        g_sRepH = hh;
+        g_sRepM = mm;
+        SaveShutdownAt(0);
+        ShutdownSetStatus(L"已创建每日定时" + verb + L"任务：每天 " + st + L" 自动" + verb + L"（长期任务）", 2);
+        ShutdownRefresh();
+        return;
+    }
+    wchar_t msg[256] = {};
+    if (code == 0xFFFFFFFE) {
+        swprintf_s(msg, L"创建每日任务失败：无法启动系统计划任务程序。");
+    } else {
+        swprintf_s(msg, L"创建每日任务失败（系统返回代码 %lu），请确认当前账户有权限创建计划任务。", (unsigned long)code);
     }
     ShutdownSetStatus(msg, 1);
 }
@@ -3998,6 +4109,10 @@ void ShutdownSetAtClock() {
         if (g_sTimeEdit) { SetFocus(g_sTimeEdit); SendMessageW(g_sTimeEdit, EM_SETSEL, 0, -1); }
         return;
     }
+    if (g_sRepeat) {   // 每日循环：注册长期计划任务
+        ShutdownApplyDaily(h, m);
+        return;
+    }
     SYSTEMTIME now = {};
     GetLocalTime(&now);
     SYSTEMTIME tgt = now;
@@ -4017,12 +4132,17 @@ void ShutdownSetAtClock() {
 }
 
 void ShutdownCancel() {
-    const bool had = g_sAt > 0;
+    const bool hadAt = g_sAt > 0;
+    const bool hadDaily = g_sDailyOn;
+    const std::wstring verb = ShutdownVerb();
     const DWORD code = RunShutdownCmd(L"/a");
+    if (hadDaily) RunSchtasks(std::wstring(L"/Delete /TN \"") + kDailyTaskName + L"\" /F");
     g_sAt = 0;
+    g_sDailyOn = false;
     SaveShutdownAt(0);
-    if (had) ShutdownSetStatus(L"已取消定时关机", 0);
-    else ShutdownSetStatus(code == 0 ? L"已取消系统关机计划" : L"当前没有正在进行的定时关机", 0);
+    if (hadDaily) ShutdownSetStatus(L"已取消每日定时" + verb + L"任务", 0);
+    else if (hadAt) ShutdownSetStatus(L"已取消定时" + verb, 0);
+    else ShutdownSetStatus(code == 0 ? L"已取消系统关机计划" : L"当前没有正在进行的定时任务", 0);
     g_sQuickSel = -1;
     ShutdownRefresh();
 }
@@ -4030,10 +4150,10 @@ void ShutdownCancel() {
 void ShutdownRefresh() {
     if (!g_sHwnd) return;
     const long long now = NowUnix();
-    if (g_sAt > 0 && g_sAt <= now) {
+    if (!g_sDailyOn && g_sAt > 0 && g_sAt <= now) {
         g_sAt = 0;
         SaveShutdownAt(0);
-        g_sStatusMsg = L"关机时间已到，Windows 正在执行关机。";
+        g_sStatusMsg = std::wstring(L"定时") + ShutdownVerb() + L"时间已到，Windows 正在执行。";
         g_sStatusKind = 0;
         g_sQuickSel = -1;
     }
@@ -4048,22 +4168,36 @@ void ShutdownLayout(HWND hwnd) {
     const int m = (W < 640) ? 20 : 26;
     const int inner = std::max(280, W - m * 2);
 
+    // 顶部「关机 / 重启」分段切换
+    {
+        const int sy = 16, sh = 32, sw = 72, sgap = 4;
+        const int sx = m + inner - (sw * 2 + sgap);
+        g_sUI.seg[0] = { sx, sy, sx + sw, sy + sh };
+        g_sUI.seg[1] = { sx + sw + sgap, sy, sx + sw * 2 + sgap, sy + sh };
+    }
+
     const int bottomY = H - 48;
     g_sUI.btnCancel = { m, bottomY, m + 150, bottomY + 34 };
     g_sUI.msg = { g_sUI.btnCancel.right + 16, bottomY + 6, m + inner, bottomY + 34 };
 
     const int rowsBottom = bottomY - 14;
-    const int rowH = 66, rowGap = 10;
+    const int rowH = 64, rowGap = 9;
     const int timeY = rowsBottom - rowH;
     const int minY = timeY - rowGap - rowH;
+    const int repH = 44;
+    const int repY = minY - rowGap - repH;
 
     const int chipsH = 52, chipGap = 12;
-    const int chipsY = minY - 14 - chipsH;
+    const int chipsY = repY - 12 - chipsH;
     const int cw = std::max(88, (inner - chipGap * 3) / 4);
     for (int i = 0; i < 4; ++i) {
         const int x = m + i * (cw + chipGap);
         g_sUI.quick[i] = { x, chipsY, x + cw, chipsY + chipsH };
     }
+
+    g_sUI.repeatRow = { m, repY, m + inner, repY + repH };
+    g_sUI.repeatToggle = { g_sUI.repeatRow.right - 16 - 48, repY + (repH - 26) / 2,
+                           g_sUI.repeatRow.right - 16, repY + (repH - 26) / 2 + 26 };
 
     const int quickLabelY = chipsY - 24;
     const int heroY = 74;
@@ -4102,6 +4236,24 @@ void ShutdownInvoke(int id) {
         g_sQuickSel = idx;
         if (g_sMinEdit) SetWindowTextW(g_sMinEdit, std::to_wstring(kQuickMins[idx]).c_str());
         ShutdownSetMinutes(kQuickMins[idx]);
+    } else if (id == IDS_SEG_SHUT || id == IDS_SEG_REST) {
+        g_sAction = (id == IDS_SEG_REST) ? 1 : 0;
+        SaveShutdownAt(g_sAt);
+        ShutdownSetStatus(L"当前模式：" + std::wstring(ShutdownVerb()) + L"（再点下方按钮即可设置）", 0);
+    } else if (id == IDS_REPEAT_TOGGLE) {
+        g_sRepeat = !g_sRepeat;
+        if (!g_sRepeat) {
+            if (g_sDailyOn) {
+                RunSchtasks(std::wstring(L"/Delete /TN \"") + kDailyTaskName + L"\" /F");
+                g_sDailyOn = false;
+                ShutdownSetStatus(L"已关闭每日循环并删除长期任务", 0);
+            } else {
+                ShutdownSetStatus(L"已关闭每日循环 · 改为一次性定时", 0);
+            }
+        } else {
+            ShutdownSetStatus(L"每日循环已开启：填入时刻后点「每日定时执行」创建长期任务", 0);
+        }
+        SaveShutdownAt(g_sAt);
     } else if (id == IDS_BTN_MIN) {
         g_sQuickSel = -1;
         ShutdownCustomMinutes();
@@ -4134,13 +4286,29 @@ void ShutdownPaint(HWND hwnd) {
     const int m = (W < 640) ? 20 : 26;
     const int inner = std::max(280, W - m * 2);
     const long long now = NowUnix();
-    const bool active = g_sAt > now;
+    const bool active = g_sDailyOn || g_sAt > now;
+    const std::wstring verb = ShutdownVerb();
+    const long long tgtAt = g_sDailyOn ? NextDailyUnix(g_sRepH, g_sRepM) : g_sAt;
 
     // 顶部标题区
-    DrawShutdownLabel(dc, L"定时关机", g_sfTitle, RGB(22, 32, 51),
+    DrawShutdownLabel(dc, g_sAction == 1 ? L"定时重启" : L"定时关机", g_sfTitle, RGB(22, 32, 51),
                       RECT{ m, 16, W - m, 48 }, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    DrawShutdownLabel(dc, L"延时或指定时刻自动关闭电脑 · 可随时取消", g_sfBody, RGB(119, 132, 152),
+    DrawShutdownLabel(dc, g_sAction == 1 ? L"延时、指定时刻或每日循环自动重启电脑 · 可随时取消"
+                                         : L"延时、指定时刻或每日循环自动关闭电脑 · 可随时取消",
+                      g_sfBody, RGB(119, 132, 152),
                       RECT{ m + 1, 46, W - m, 66 }, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    // 顶部「关机 / 重启」分段切换
+    for (int i = 0; i < 2; ++i) {
+        const RECT& sr = g_sUI.seg[i];
+        const bool cur = (g_sAction == i);
+        const bool hot = (g_sUI.hover == (i == 0 ? IDS_SEG_SHUT : IDS_SEG_REST));
+        FillShutdownRound(dc, sr, 14, cur ? RGB(37, 99, 235) : (hot ? RGB(224, 235, 253) : RGB(233, 240, 250)));
+        if (cur) StrokeShutdownRound(dc, sr, 14, RGB(30, 86, 220));
+        DrawShutdownLabel(dc, i == 0 ? L"关机" : L"重启", g_sfBtn,
+                          cur ? RGB(255, 255, 255) : RGB(66, 82, 108), sr,
+                          DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
 
     // 状态主卡片
     const RECT& hero = g_sUI.hero;
@@ -4167,26 +4335,39 @@ void ShutdownPaint(HWND hwnd) {
         DeleteObject(pen);
         DeleteObject(dotBr);
     }
-    DrawShutdownLabel(dc, active ? L"定时关机已设置" : L"尚未设置定时关机", g_sfLabel,
+    const wchar_t* pillText = active
+        ? (g_sDailyOn ? (g_sAction == 1 ? L"每日定时重启中" : L"每日定时关机中")
+                      : (g_sAction == 1 ? L"定时重启已设置" : L"定时关机已设置"))
+        : (g_sAction == 1 ? L"尚未设置定时重启" : L"尚未设置定时关机");
+    DrawShutdownLabel(dc, pillText, g_sfLabel,
                       active ? RGB(255, 255, 255) : RGB(73, 88, 110),
                       RECT{ pill.left + 26, pill.top, pill.right - 8, pill.bottom },
                       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     RECT detail = { hero.left + 19, pill.bottom + 7, hero.right - 230, hero.bottom - 8 };
-    std::wstring detailText = active
-        ? (L"将在 " + FormatLocalUnix(g_sAt) + L" 自动关机")
-        : std::wstring(L"选择下方延时或指定时刻，即可开始倒计时");
+    std::wstring detailText;
+    if (active) {
+        if (g_sDailyOn) {
+            wchar_t tb[16] = {};
+            swprintf_s(tb, L"%02d:%02d", g_sRepH, g_sRepM);
+            detailText = std::wstring(L"每天 ") + tb + L" 自动" + verb + L"（长期任务）";
+        } else {
+            detailText = L"将在 " + FormatLocalUnix(g_sAt) + L" 自动" + verb;
+        }
+    } else {
+        detailText = L"选择下方延时或指定时刻，即可开始倒计时";
+    }
     DrawShutdownLabel(dc, detailText, g_sfBody,
                       active ? RGB(220, 233, 255) : RGB(118, 131, 150),
                       detail, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     // 右侧倒计时区
     RECT rLabel = { hero.right - 230, hero.top + 13, hero.right - 20, hero.top + 33 };
-    DrawShutdownLabel(dc, active ? L"剩余时间" : L"当前状态", g_sfSmall,
+    DrawShutdownLabel(dc, active ? (g_sDailyOn ? L"距下次执行" : L"剩余时间") : L"当前状态", g_sfSmall,
                       active ? RGB(214, 228, 255) : RGB(138, 150, 170),
                       rLabel, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     RECT rBig = { hero.right - 260, hero.top + 31, hero.right - 16, hero.bottom - 6 };
-    std::wstring bigText = active ? FormatCountdown(g_sAt - now) : std::wstring(L"未开始");
+    std::wstring bigText = active ? FormatCountdown(tgtAt - now) : std::wstring(L"未开始");
     DrawShutdownLabel(dc, bigText, g_sfBig,
                       active ? RGB(255, 255, 255) : RGB(164, 176, 194),
                       rBig, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
@@ -4231,6 +4412,34 @@ void ShutdownPaint(HWND hwnd) {
                           DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     }
 
+    // 每日循环（长期任务）设置行
+    {
+        const RECT& rr = g_sUI.repeatRow;
+        const bool hot = (g_sUI.hover == IDS_REPEAT_TOGGLE);
+        FillShutdownRound(dc, rr, 14, hot ? RGB(248, 251, 255) : RGB(255, 255, 255));
+        StrokeShutdownRound(dc, rr, 14,
+                            g_sRepeat ? RGB(59, 130, 246) : (hot ? RGB(190, 208, 240) : RGB(226, 234, 245)),
+                            g_sRepeat ? 2 : 1);
+        RECT ic = { rr.left + 14, rr.top + 6, rr.left + 46, rr.top + 38 };
+        FillShutdownRound(dc, ic, 9, RGB(235, 242, 255));
+        DrawShutdownLabel(dc, L"循", g_sfSection, RGB(37, 99, 235), ic, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawShutdownLabel(dc, L"每日循环（长期任务）", g_sfSection, RGB(30, 41, 59),
+                          RECT{ rr.left + 56, rr.top + 3, g_sUI.repeatToggle.left - 10, rr.top + 23 },
+                          DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawShutdownLabel(dc, g_sAction == 1 ? L"开启后每天按「指定时刻」自动重启，写入 Windows 计划任务"
+                                             : L"开启后每天按「指定时刻」自动关机，写入 Windows 计划任务",
+                          g_sfSmall, RGB(138, 150, 168),
+                          RECT{ rr.left + 56, rr.top + 21, g_sUI.repeatToggle.left - 10, rr.bottom - 2 },
+                          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        const RECT& tg = g_sUI.repeatToggle;
+        const int tgH = (int)(tg.bottom - tg.top);
+        FillShutdownRound(dc, tg, tgH / 2, g_sRepeat ? RGB(40, 168, 98) : RGB(203, 210, 220));
+        const int kn = tgH - 6;
+        const int kx = g_sRepeat ? (int)tg.right - 3 - kn : (int)tg.left + 3;
+        RECT knob = { kx, tg.top + 3, kx + kn, tg.top + 3 + kn };
+        FillShutdownRound(dc, knob, kn / 2, RGB(255, 255, 255));
+    }
+
     // 两行操作卡片
     const HWND focus = GetFocus();
     auto drawActionCard = [&](const RECT& card, const RECT& field, bool focused, const wchar_t* glyph,
@@ -4270,12 +4479,14 @@ void ShutdownPaint(HWND hwnd) {
 
     const bool minHot = (g_sUI.hover == IDS_BTN_MIN);
     drawActionCard(g_sUI.cardMin, g_sUI.fieldMin, focus == g_sMinEdit, L"延",
-                   L"自定义延时", L"1–10080 分钟", L"分钟后关机", g_sUI.btnMin,
+                   L"自定义延时", L"1–10080 分钟", g_sAction == 1 ? L"分钟后重启" : L"分钟后关机", g_sUI.btnMin,
                    minHot, minHot && g_sUI.press == IDS_BTN_MIN, L"开始倒计时");
     const bool timeHot = (g_sUI.hover == IDS_BTN_TIME);
     drawActionCard(g_sUI.cardTime, g_sUI.fieldTime, focus == g_sTimeEdit, L"时",
-                   L"指定时刻", L"24 小时制", L"例如 23:30", g_sUI.btnTime,
-                   timeHot, timeHot && g_sUI.press == IDS_BTN_TIME, L"定时到点关机");
+                   L"指定时刻", g_sRepeat ? L"24 小时制 · 每日" : L"24 小时制", L"例如 23:30", g_sUI.btnTime,
+                   timeHot, timeHot && g_sUI.press == IDS_BTN_TIME,
+                   g_sRepeat ? (g_sAction == 1 ? L"每日定时重启" : L"每日定时关机")
+                             : (g_sAction == 1 ? L"定时到点重启" : L"定时到点关机"));
 
     // 底部取消按钮 + 状态信息
     const bool cHot = (g_sUI.hover == IDS_BTN_CANCEL);
@@ -4286,7 +4497,9 @@ void ShutdownPaint(HWND hwnd) {
     const COLORREF cText = active ? RGB(216, 74, 61) : RGB(92, 106, 126);
     FillShutdownRound(dc, g_sUI.btnCancel, 17, cFill);
     StrokeShutdownRound(dc, g_sUI.btnCancel, 17, cBorder);
-    DrawShutdownLabel(dc, L"取消定时关机", g_sfBtn, cText, g_sUI.btnCancel,
+    const wchar_t* cancelText = g_sDailyOn ? L"取消每日定时任务"
+                                          : (g_sAction == 1 ? L"取消定时重启" : L"取消定时关机");
+    DrawShutdownLabel(dc, cancelText, g_sfBtn, cText, g_sUI.btnCancel,
                       DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     const bool hasMsg = !g_sStatusMsg.empty();
@@ -4337,7 +4550,7 @@ LRESULT CALLBACK ShutdownProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SetFont(g_sMinEdit, g_sfEdit);
         SetFont(g_sTimeEdit, g_sfEdit);
 
-        g_sAt = LoadShutdownAt();
+        LoadShutdownState();
         if (g_sAt > 0 && g_sAt <= NowUnix()) {
             g_sAt = 0;
             SaveShutdownAt(0);
@@ -4355,7 +4568,7 @@ LRESULT CALLBACK ShutdownProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_GETMINMAXINFO: {
         auto* mmi = (MINMAXINFO*)lp;
         mmi->ptMinTrackSize.x = 580;
-        mmi->ptMinTrackSize.y = 470;
+        mmi->ptMinTrackSize.y = 484;
         return 0;
     }
     case WM_ERASEBKGND:
@@ -4552,7 +4765,7 @@ void OpenScreenRecorder(HWND owner, const std::wstring& saveDir) {
 void OpenUninstaller(HWND owner) {
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_LISTVIEW_CLASSES };
     InitCommonControlsEx(&icc);
-    OpenToolWindow(owner, kUClass, UninstallerProc, L"3A动态桌面 · 卸载插件", 920, 620, g_uHwnd);
+    OpenToolWindow(owner, kUClass, UninstallerProc, L"3A动态桌面 · 软件卸载", 920, 620, g_uHwnd);
 }
 
 void OpenDriverInstaller(HWND owner) {
@@ -4562,7 +4775,7 @@ void OpenDriverInstaller(HWND owner) {
 }
 
 void OpenShutdownScheduler(HWND owner) {
-    OpenToolWindow(owner, kSClass, ShutdownProc, L"3A动态桌面 · 定时关机", 620, 500, g_sHwnd);
+    OpenToolWindow(owner, kSClass, ShutdownProc, L"3A动态桌面 · 定时关机", 620, 540, g_sHwnd);
 }
 
 void HideEmbeddedTools() {
@@ -4588,7 +4801,7 @@ void ShowEmbeddedTool(HWND owner, int tool, const RECT& screenRect) {
     };
     HWND target = nullptr;
     if (tool == 0) {
-        if (!g_uHwnd || !IsWindow(g_uHwnd)) g_uHwnd = makeEmb(kUClass, UninstallerProc, L"卸载插件");
+        if (!g_uHwnd || !IsWindow(g_uHwnd)) g_uHwnd = makeEmb(kUClass, UninstallerProc, L"软件卸载");
         target = g_uHwnd;
     } else if (tool == 1) {
         if (!g_dHwnd || !IsWindow(g_dHwnd)) g_dHwnd = makeEmb(kDClass, DriverProc, L"3A 驱动大师");

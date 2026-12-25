@@ -690,7 +690,8 @@ enum {
     IDM_MODE_ROW = 1090,
     IDM_TIDY_PANEL = 1080, IDM_PET_PANEL = 1081, IDM_WIDGETS_PANEL = 1082, IDM_PAUSE_PANEL = 1083, IDM_TOOLS_PANEL = 1084,
     IDM_TOOL_NEWNOTE = 1095, IDM_TOOL_SHOT, IDM_TOOL_RECORDER,
-    IDM_TOOL_UNINSTALL, IDM_TOOL_DRIVER, IDM_TOOL_SHUTDOWN
+    IDM_TOOL_UNINSTALL, IDM_TOOL_DRIVER, IDM_TOOL_SHUTDOWN,
+    IDM_PET_SKIN_CAT = 1101, IDM_PET_SKIN_WHALE
 };
 
 static HICON CreateFishIcon(int S)
@@ -2122,7 +2123,7 @@ struct FeatRowDef { int id; const wchar_t* label; bool hasSub; bool hasSwitch; }
 static const FeatRowDef kFeatRows[] = {
     { IDM_FEAT_WALLPAPER, L"动态壁纸",  false, true  },
     { IDM_FEAT_TIDY,      L"桌面整理",  true,  true  },   // 胶囊开关 + 二级级联分类（不再弹窗）
-    { IDM_FEAT_PET,       L"桌面宠物",  false, true  },
+    { IDM_FEAT_PET,       L"桌面宠物",  true,  true  },   // 胶囊开关 + 二级级联分类（不再弹窗）
     { IDM_FEAT_WIDGETS,   L"小组件",    false, true  },
     { IDM_FEAT_TOOLS,     L"电脑工具",  true,  false },   // 无开关：二级导航级联子菜单
     { IDM_FEAT_NAV,       L"网址导航",  false, false },   // 无开关，点击直接打开网址导航
@@ -2175,21 +2176,6 @@ static bool FeatRowOn(UINT id)
     }
 }
 
-static HMENU BuildPetSubMenu()
-{
-    HMENU petMenu = CreatePopupMenu();
-    const bool petRunning = pet::IsRunning();
-    AppendMenuW(petMenu, MF_STRING | (petRunning ? MF_CHECKED : 0), IDM_PET_START,
-                petRunning ? L"桌面宠物运行中（点击前置）" : L"启动桌面宠物");
-    AppendMenuW(petMenu, MF_STRING, IDM_PET_EXIT, L"退出桌面宠物");
-    if (!g.cfg.featPet) {
-        for (int i = 0; i < GetMenuItemCount(petMenu); ++i) {
-            UINT id = GetMenuItemID(petMenu, i);
-            if (id) EnableMenuItem(petMenu, id, MF_BYCOMMAND | MF_GRAYED);
-        }
-    }
-    return petMenu;
-}
 
 static HMENU BuildWidgetSubMenu()
 {
@@ -2225,9 +2211,17 @@ struct ToolMenuRowDef { int id; const wchar_t* label; int icon; };
 static const ToolMenuRowDef kToolRows[] = {
     { IDM_TOOL_SHOT,      L"截图",     7 },
     { IDM_TOOL_RECORDER,  L"屏幕录像", 8 },
-    { IDM_TOOL_UNINSTALL, L"卸载插件", 9 },
+    { IDM_TOOL_UNINSTALL, L"软件卸载", 9 },
     { IDM_TOOL_DRIVER,    L"驱动安装", 10 },
-    { IDM_TOOL_SHUTDOWN,  L"定时关机", 11 },
+    { IDM_TOOL_SHUTDOWN,  L"定时关机 / 重启", 11 },
+};
+// 「桌面宠物」二级分类行：与「电脑工具」同一套自绘样式（同字号 + 前置矢量图标），不再弹面板
+static const ToolMenuRowDef kPetRows[] = {
+    { IDM_PET_START,      L"启动桌面宠物",      24 },
+    { IDM_PET_EXIT,       L"退出桌面宠物",      25 },
+    { 0, nullptr, 0 },   // 分隔
+    { IDM_PET_SKIN_CAT,   L"小橘猫",            26 },
+    { IDM_PET_SKIN_WHALE, L"蓝发鲸鱼女仆",      27 },
 };
 // 「桌面整理」二级分类行：与「电脑工具」同一套自绘样式（同字号 + 前置矢量图标），不再弹桌面面板
 static const ToolMenuRowDef kTidyRows[] = {
@@ -2252,6 +2246,7 @@ static const ToolMenuRowDef* FindToolRowByData(ULONG_PTR d)
     if (!d) return nullptr;
     for (const ToolMenuRowDef& r : kToolRows) if ((ULONG_PTR)&r == d) return &r;
     for (const ToolMenuRowDef& r : kTidyRows) if ((ULONG_PTR)&r == d) return &r;
+    for (const ToolMenuRowDef& r : kPetRows)  if ((ULONG_PTR)&r == d) return &r;
     return nullptr;
 }
 
@@ -2261,6 +2256,28 @@ static HMENU BuildComputerToolsMenu()
     for (const ToolMenuRowDef& r : kToolRows) {
         AppendMenuW(m, MF_OWNERDRAW, (UINT_PTR)r.id, (LPCWSTR)&r);
         if (r.id == IDM_TOOL_RECORDER) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    }
+    return m;
+}
+
+static HMENU BuildPetSubMenu()
+{
+    HMENU m = CreatePopupMenu();
+    const bool running = pet::IsRunning();
+    const int curSkin = pet::Skin();
+    for (const ToolMenuRowDef& r : kPetRows) {
+        if (r.id == 0) { AppendMenuW(m, MF_SEPARATOR, 0, nullptr); continue; }
+        UINT flags = MF_OWNERDRAW;
+        if (r.id == IDM_PET_START && running) flags |= MF_CHECKED;
+        if (r.id == IDM_PET_SKIN_CAT && curSkin == 0) flags |= MF_CHECKED;
+        if (r.id == IDM_PET_SKIN_WHALE && curSkin == 1) flags |= MF_CHECKED;
+        AppendMenuW(m, flags, (UINT_PTR)r.id, (LPCWSTR)&r);
+    }
+    if (!g.cfg.featPet) {
+        for (int i = 0; i < GetMenuItemCount(m); ++i) {
+            UINT id = GetMenuItemID(m, i);
+            if (id) EnableMenuItem(m, id, MF_BYCOMMAND | MF_GRAYED);
+        }
     }
     return m;
 }
@@ -2297,7 +2314,8 @@ static HMENU BuildTrayMenu()
         const FeatRowDef& fr = kFeatRows[i];
         if (fr.hasSub) {
             // 二级级联分类行：电脑工具 / 桌面整理（自带胶囊开关的行，左侧开关由低级鼠标钩子拦截）
-            HMENU subMenu = (fr.id == IDM_FEAT_TIDY) ? BuildTidySubMenu() : BuildComputerToolsMenu();
+            HMENU subMenu = (fr.id == IDM_FEAT_TIDY) ? BuildTidySubMenu()
+                          : (fr.id == IDM_FEAT_PET) ? BuildPetSubMenu() : BuildComputerToolsMenu();
             MENUITEMINFOW mii = {};
             mii.cbSize = sizeof(mii);
             mii.fMask = MIIM_ID | MIIM_FTYPE | MIIM_SUBMENU | MIIM_DATA;
@@ -2307,7 +2325,9 @@ static HMENU BuildTrayMenu()
             mii.dwItemData = (ULONG_PTR)&fr;
             if (!InsertMenuItemW(m, GetMenuItemCount(m), TRUE, &mii)) {
                 DestroyMenu(subMenu);
-                AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)(fr.id == IDM_FEAT_TIDY ? BuildTidySubMenu() : BuildComputerToolsMenu()), fr.label);
+                HMENU fb = (fr.id == IDM_FEAT_TIDY) ? BuildTidySubMenu()
+                         : (fr.id == IDM_FEAT_PET) ? BuildPetSubMenu() : BuildComputerToolsMenu();
+                AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)fb, fr.label);
             }
         } else {
             AppendMenuW(m, MF_OWNERDRAW, (UINT_PTR)fr.id, (LPCWSTR)&fr);   // 保持可绘制；关闭态由自绘置灰 + 钩子拦截点击
@@ -2450,7 +2470,7 @@ static int RowIconId(UINT id)
     case IDM_EXIT:          return 5;   // 退出：退出门箭头
     case IDM_TOOL_SHOT:      return 7;   // 截图：裁剪框
     case IDM_TOOL_RECORDER:  return 8;   // 屏幕录像：摄像机
-    case IDM_TOOL_UNINSTALL: return 9;   // 卸载插件：垃圾桶
+    case IDM_TOOL_UNINSTALL: return 9;   // 软件卸载：垃圾桶
     case IDM_TOOL_DRIVER:    return 10;  // 驱动安装：芯片
     case IDM_TOOL_SHUTDOWN:  return 11;  // 定时关机：电源
     default: return 0;
@@ -2535,7 +2555,7 @@ static void DrawRowIcon(HDC dc, int kind, const RECT& r, COLORREF col)
         g.DrawEllipse(&pen, cx - s, cy - s, s * 2.0f, s * 2.0f);
         g.FillEllipse(&br, cx - 1.1f, cy - 5.2f, 2.2f, 2.2f);
         g.DrawLine(&pen, cx, cy - 1.0f, cx, cy + 4.0f);
-    } else if (kind == 5) {
+    } else if (kind == 5 || kind == 25) {
         // 退出：门框 + 向外箭头
         Gdiplus::PointF door[4] = { { cx - 1.0f, cy - s }, { cx - s, cy - s }, { cx - s, cy + s }, { cx - 1.0f, cy + s } };
         g.DrawLines(&pen, door, 4);
@@ -2562,7 +2582,7 @@ static void DrawRowIcon(HDC dc, int kind, const RECT& r, COLORREF col)
         Gdiplus::PointF lens[4] = { { cx + 2.0f, cy }, { cx + 7.0f, cy - 4.0f }, { cx + 7.0f, cy + 4.0f }, { cx + 2.0f, cy } };
         g.DrawLines(&pen, lens, 4);
     } else if (kind == 9) {
-        // 卸载插件：垃圾桶（盖 + 提手 + 桶身 + 两条竖线）
+        // 软件卸载：垃圾桶（盖 + 提手 + 桶身 + 两条竖线）
         g.DrawLine(&pen, cx - 6.0f, cy - 4.0f, cx + 6.0f, cy - 4.0f);
         Gdiplus::PointF hd[4] = { { cx - 2.0f, cy - 4.0f }, { cx - 2.0f, cy - 6.2f }, { cx + 2.0f, cy - 6.2f }, { cx + 2.0f, cy - 4.0f } };
         g.DrawLines(&pen, hd, 4);
@@ -2656,6 +2676,28 @@ static void DrawRowIcon(HDC dc, int kind, const RECT& r, COLORREF col)
         g.DrawLine(&pen, cx - 8.5f, cy, cx - 3.6f, cy);
         g.DrawLine(&pen, cx + 3.6f, cy, cx + 8.5f, cy);
         g.FillEllipse(&br, cx - 1.4f, cy - 1.4f, 2.8f, 2.8f);
+    } else if (kind == 24) {
+        // 启动桌面宠物：圆角方框里的播放三角
+        mdraw::StrokeRound(g, cx - 8.0f, cy - 8.0f, 16.0f, 16.0f, 4.0f, c, 1.5f);
+        Gdiplus::PointF tri[4] = { { cx - 2.6f, cy - 3.8f }, { cx + 4.0f, cy }, { cx - 2.6f, cy + 3.8f }, { cx - 2.6f, cy - 3.8f } };
+        g.DrawLines(&pen, tri, 4);
+    } else if (kind == 26) {
+        // 小橘猫：圆脸 + 两只尖耳 + 眼睛
+        g.DrawEllipse(&pen, cx - 6.2f, cy - 4.6f, 12.4f, 11.0f);
+        Gdiplus::PointF earL[4] = { { cx - 5.8f, cy - 2.6f }, { cx - 6.6f, cy - 8.6f }, { cx - 1.8f, cy - 5.0f }, { cx - 5.8f, cy - 2.6f } };
+        Gdiplus::PointF earR[4] = { { cx + 5.8f, cy - 2.6f }, { cx + 6.6f, cy - 8.6f }, { cx + 1.8f, cy - 5.0f }, { cx + 5.8f, cy - 2.6f } };
+        g.DrawLines(&pen, earL, 4);
+        g.DrawLines(&pen, earR, 4);
+        g.FillEllipse(&br, cx - 3.4f, cy - 0.6f, 2.0f, 2.4f);
+        g.FillEllipse(&br, cx + 1.4f, cy - 0.6f, 2.0f, 2.4f);
+        g.DrawLine(&pen, cx - 1.4f, cy + 3.0f, cx + 1.4f, cy + 3.0f);
+    } else if (kind == 27) {
+        // 蓝发鲸鱼女仆：鲸鱼身体 + 尾鳍 + 头顶水花
+        g.DrawEllipse(&pen, cx - 8.2f, cy - 2.8f, 12.4f, 9.0f);
+        Gdiplus::PointF tail[3] = { { cx + 3.8f, cy + 1.4f }, { cx + 8.4f, cy - 2.6f }, { cx + 8.4f, cy + 5.0f } };
+        g.DrawLines(&pen, tail, 3);
+        g.DrawLine(&pen, cx - 7.0f, cy + 0.4f, cx - 3.4f, cy + 0.4f);
+        g.DrawArc(&pen, cx - 5.0f, cy - 8.4f, 5.6f, 5.6f, 200.0f, 140.0f);
     }
 }
 static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
@@ -2747,6 +2789,9 @@ static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
 // 电脑工具二级菜单自绘行：与一级菜单同一字体（Microsoft YaHei UI -15px）、同样行高，前置矢量图标；截图行右侧显示快捷键
 static void DrawToolMenuRow(const DRAWITEMSTRUCT* di, const ToolMenuRowDef& tr)
 {
+    std::wstring labelText = tr.label;
+    if (tr.id == IDM_PET_START)
+        labelText = pet::IsRunning() ? L"桌面宠物运行中（点击前置）" : L"启动桌面宠物";
     HDC dc = di->hDC;
     RECT r = di->rcItem;
     const bool sel = (di->itemState & ODS_SELECTED) != 0;
@@ -2766,7 +2811,7 @@ static void DrawToolMenuRow(const DRAWITEMSTRUCT* di, const ToolMenuRowDef& tr)
     SetTextColor(dc, tcol);
     DrawRowIcon(dc, tr.icon, r, dis ? RGB(178, 182, 190) : (sel ? RGB(16, 20, 28) : RGB(72, 78, 92)));
     RECT lr = { r.left + 40, r.top, r.right - 12, r.bottom };
-    DrawTextW(dc, tr.label, -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(dc, labelText.c_str(), -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     // 勾选态（隐藏桌面图标 / 桌面搜索框）：右侧画个小勾
     if ((di->itemState & ODS_CHECKED) && mdraw::Ensure()) {
         Gdiplus::Graphics g(dc);
@@ -3012,9 +3057,8 @@ static LRESULT CALLBACK MenuHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 if (id == IDM_FEAT_WALLPAPER)      g_pendingTrayCmd = IDM_WP_GALLERY;
                 else if (id == IDM_FEAT_TRANSFER)  g_pendingTrayCmd = IDM_TRANSFER;
                 else if (id == IDM_FEAT_NAV)       g_pendingTrayCmd = IDM_NAV;
-                else if (id == IDM_FEAT_PET)       g_pendingTrayCmd = IDM_PET_PANEL;
                 else if (id == IDM_FEAT_WIDGETS)   g_pendingTrayCmd = IDM_WIDGETS_PANEL;
-                // 电脑工具 / 桌面整理都是级联子菜单：点击父行进入子菜单，子项直接返回子项命令，不再弹面板
+                // 电脑工具 / 桌面整理 / 桌面宠物 都是级联子菜单：点击父行进入子菜单，子项直接返回子项命令，不再弹面板
             }
         } else if (id == IDM_MODE_ROW) {
             // 键盘回车选中图标行：切换到另一个桌面模式
@@ -3116,9 +3160,8 @@ static DWORD WINAPI MenuThreadProc(LPVOID param)
             if (cmd == IDM_FEAT_WALLPAPER)      cmd = IDM_WP_GALLERY;
             else if (cmd == IDM_FEAT_TRANSFER)  cmd = IDM_TRANSFER;
             else if (cmd == IDM_FEAT_NAV)       cmd = IDM_NAV;
-            else if (cmd == IDM_FEAT_PET)       cmd = IDM_PET_PANEL;
             else if (cmd == IDM_FEAT_WIDGETS)   cmd = IDM_WIDGETS_PANEL;
-            // 电脑工具 / 桌面整理 是级联子菜单，点击其子项会直接返回子项命令；父行本身不映射为面板
+            // 电脑工具 / 桌面整理 / 桌面宠物 是级联子菜单，点击其子项会直接返回子项命令；父行本身不映射为面板
             // IDM_PAUSE 直接交给主线程切换暂停/播放，不再打开暂停面板
         }
         DestroyMenu(menu);
@@ -4507,7 +4550,7 @@ struct GLayout {
 
 static bool   s_open = false;
 static int    s_page = 0;            // 0 壁纸选择器；1 桌面整理；2 桌面宠物；3 小组件；4 暂停/播放动画；5 电脑工具
-static int    s_tool = 0;            // 电脑工具二级导航当前项：0 新建便签 1 截图 2 屏幕录像 3 卸载插件 4 驱动安装 5 定时关机
+static int    s_tool = 0;            // 电脑工具二级导航当前项：0 新建便签 1 截图 2 屏幕录像 3 软件卸载 4 驱动安装 5 定时关机
 static int    s_tab = 0;
 // 弹窗窗口矩形（屏幕坐标）：像网址导航一样可拖动、可缩放，并记住上次位置和大小
 static int    s_gx = 0, s_gy = 0, s_gw = 1180, s_gh = 760;
@@ -5948,18 +5991,8 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
                on ? 0.78f : 0.48f, true);
     }
 
-    // 常用动作与系统工具：右键菜单 / 托盘菜单 →「电脑工具」二级子菜单
     {
         const float ty = L.cy + 262.0f;
-        DrawTileBg(r, L.cx, ty, L.cw, 132.0f, false, false, true, 14.0f);
-        DrawGlyphSquare(r, L.cx + 20.0f, ty + 24.0f, 40.0f, L"具", true, 0);
-        TextAt(r, L"电脑工具", 17, L.cx + 74.0f, ty + 22.0f, 0.95f, true);
-        TextAt(r, L"新建便签、截图、屏幕录像、卸载插件、驱动安装、定时关机", 13, L.cx + 74.0f, ty + 56.0f, 0.62f);
-        TextAt(r, L"入口：桌面右键或托盘菜单 →「电脑工具」，悬停展开二级菜单直接选择", 12, L.cx + 74.0f, ty + 88.0f, 0.46f);
-    }
-
-    {
-        const float ty = L.cy + 434.0f;
         DrawTileBg(r, L.cx, ty, L.cw, 46.0f, false, false, true);
         TextAt(r, L"提示", 13, L.cx + 18.0f, ty + 14.0f, 0.70f, true);
         TextAt(r, L"关闭「小组件」开关会隐藏桌面上的全部小组件；重新开启会恢复上次的组件组合。", 13,
@@ -5998,9 +6031,9 @@ static const ToolPageDef kToolPages[] = {
     { L"便", L"新建便签", L"在桌面新建一张便签，随手记录想法" },
     { L"截", L"截图",     L"使用截图快捷键框选区域，复制或标注" },
     { L"录", L"屏幕录像", L"录制桌面或窗口，使用内置录像组件" },
-    { L"卸", L"卸载插件", L"扫描已安装软件，一键卸载并清理登记" },
+    { L"卸", L"软件卸载", L"扫描已安装软件，一键卸载并清理登记" },
     { L"驱", L"驱动安装", L"检测缺失或异常驱动，在线更新或本地安装" },
-    { L"时", L"定时关机", L"延时或指定时刻自动关机，随时可取消" },
+    { L"时", L"定时关机", L"延时、指定时刻或每日循环定时关机 / 重启，随时可取消" },
 };
 static const int kToolPageCount = 6;
 static const float kToolNavW = 176.0f, kToolNavItemH = 64.0f, kToolNavGap = 9.0f, kToolNavTop = 28.0f;
@@ -6031,7 +6064,7 @@ static void ToolActionBtnRect(const GLayout& L, float& x, float& y, float& w, fl
     y = cy + ch - 96.0f;
 }
 
-// 同步内嵌工具窗口：当前停在电脑工具页的 卸载插件 / 驱动安装 / 定时关机 时，把工具窗口嵌入右侧内容区
+// 同步内嵌工具窗口：当前停在电脑工具页的 软件卸载 / 驱动安装 / 定时关机 时，把工具窗口嵌入右侧内容区
 static void SyncEmbeddedTools()
 {
     if (!s_open || s_minimized || s_preview || s_page != 5 || s_tool < 3 || s_tool >= kToolPageCount) {
@@ -6657,7 +6690,7 @@ static void DrawChip(Renderer& r, int W, int H)
     const bool hotChip = InRect(mx, my, cx, cy, cw, ch);
     const bool hotClose = InRect(mx, my, cx + cw - 46.0f, cy + 12.0f, 32.0f, 32.0f);
 
-    r.DrawShadow(cx, cy + 4.0f, cw, ch, 20.0f, 24.0f, 0.36f);
+    // 与主弹窗同理：Chrome 层窗口区域就是该矩形，外阴影会被系统裁在区域外、只在圆角外残留方形暗角，故不画
     r.DrawRoundRect(cx, cy, cw, ch, 28.0f,
                     0.10f, 0.11f, 0.16f, 0.93f,
                     0.05f, 0.06f, 0.10f, 0.95f,
@@ -6682,7 +6715,6 @@ static void DrawPreview(Renderer& r, int W, int H)
     PreviewBarRect(W, H, bx, by, bw, bh);
     const float mx = (float)g.mousePos.x, my = (float)g.mousePos.y;
 
-    r.DrawShadow(bx, by + 4.0f, bw, bh, 22.0f, 28.0f, 0.38f);
     r.DrawRoundRect(bx, by, bw, bh, 22.0f,
                     0.08f, 0.09f, 0.13f, 0.88f,
                     0.04f, 0.05f, 0.08f, 0.92f,
@@ -6864,7 +6896,9 @@ void Draw(Renderer& r, int W, int H)
     bool glass = r.BlurBackdropReady();
     if (!glass) glass = r.CaptureBlurBackdrop(2.2f);
 
-    r.DrawShadow(L.px, L.py + 4.0f, L.pw, L.ph, 20.0f, 34.0f, 0.38f);
+    // 注意：面板画在 Chrome 叠加层上，而窗口区域（SetWindowRgn）就是面板矩形本身，
+    // 区域外会被系统裁掉。外阴影会被裁在矩形外、只在圆角外的方形三角区里残留一圈暗角
+    //（用户反馈的「圆角边有残留」），所以这里不再画外阴影，只保留圆角玻璃底 + 细亮边。
     if (glass) {
         r.DrawGlassRoundRect(L.px, L.py, L.pw, L.ph, 20.0f,
                              0.11f, 0.12f, 0.17f, 0.80f,
@@ -7724,6 +7758,14 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_SEARCHBOX_SMALLER: g.icons.NudgeSearchBoxSize(-32.0f, -4.0f); break;
         case IDM_PET_START:    StartDesktopPet(); break;
         case IDM_PET_EXIT:     StopDesktopPet(); break;
+        case IDM_PET_SKIN_CAT:
+        case IDM_PET_SKIN_WHALE: {
+            const int want = (LOWORD(wp) == IDM_PET_SKIN_WHALE) ? 1 : 0;
+            if (!g.cfg.featPet) FeaturePetSet(true);
+            pet::SetSkin(want);
+            if (!pet::IsRunning()) StartDesktopPet();
+            break;
+        }
         case IDM_WIDGET_WEATHER:  if (g.cfg.featWidgets) widgets::Toggle(widgets::kWeather); break;
         case IDM_WIDGET_CALENDAR: if (g.cfg.featWidgets) widgets::Toggle(widgets::kCalendar); break;
         case IDM_WIDGET_CALC:     if (g.cfg.featWidgets) widgets::Toggle(widgets::kCalculator); break;

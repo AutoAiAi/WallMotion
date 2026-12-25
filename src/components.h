@@ -9,7 +9,7 @@ namespace components {
 // saveDir 非空时把保存目录传给录像界面
 void OpenScreenRecorder(HWND owner, const std::wstring& saveDir);
 
-// 小组件工具：卸载插件（已安装软件扫描 / 搜索 / 卸载 / 清理登记）
+// 小组件工具：软件卸载（已安装软件扫描 / 搜索 / 卸载 / 清理登记）
 void OpenUninstaller(HWND owner);
 
 // 小组件工具：驱动安装（设备驱动扫描 / Windows Update 驱动更新 / 本地 inf 安装）
@@ -18,12 +18,12 @@ void OpenDriverInstaller(HWND owner);
 // 小组件工具：定时关机（延时或指定时刻自动关机 / 取消定时）
 void OpenShutdownScheduler(HWND owner);
 
-// 电脑工具（内嵌模式）：把工具窗口嵌入到指定屏幕区域，tool = 0 卸载插件 / 1 驱动安装 / 2 定时关机
+// 电脑工具（内嵌模式）：把工具窗口嵌入到指定屏幕区域，tool = 0 软件卸载 / 1 驱动安装 / 2 定时关机
 // owner 传主界面 Chrome 窗口句柄，嵌入窗口作为其 owned window 显示在面板内容区，不显示标题栏和任务栏按钮
 void ShowEmbeddedTool(HWND owner, int tool, const RECT& screenRect);
 void HideEmbeddedTools();
 
-// 电脑工具独立进程：以 `--tool-<name>` 启动主程序自身的独立实例（卸载插件 / 驱动安装 / 定时关机）
+// 电脑工具独立进程：以 `--tool-<name>` 启动主程序自身的独立实例（软件卸载 / 驱动安装 / 定时关机）
 bool LaunchToolProcess(const wchar_t* tool);
 int RunStandaloneTool(const std::wstring& tool);
 
