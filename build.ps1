@@ -36,7 +36,7 @@ $srcs = @(
   "$root\src\nav.cpp",
   "$root\src\navbrowser.cpp"
 )
-$libs = @("-ld3d11","-ldxgi","-ldcomp","-ld3dcompiler","-lshell32","-luser32","-lgdi32","-lole32","-luuid","-lshlwapi","-luxtheme","-lcomctl32","-lcomdlg32","-loleaut32","-lwindowscodecs","-lmfplat","-lmfreadwrite","-lmfuuid","-lpropsys","-lwininet","-lmsimg32","-lgdiplus","-lws2_32","-liphlpapi","-ladvapi32","-lsetupapi","-lcfgmgr32")
+$libs = @("-ld3d11","-ldxgi","-ldcomp","-ld3dcompiler","-lshell32","-luser32","-lgdi32","-lole32","-luuid","-lshlwapi","-luxtheme","-lcomctl32","-lcomdlg32","-loleaut32","-luiautomationcore","-lwindowscodecs","-lmfplat","-lmfreadwrite","-lmfuuid","-lpropsys","-lwininet","-lmsimg32","-lgdiplus","-lws2_32","-liphlpapi","-ladvapi32","-lsetupapi","-lcfgmgr32")
 $common = @("-std=c++17","-O2","-municode","-DNOMINMAX","-DWM_RECORDER_AS_MODULE","-Wall","-Wno-unused-variable","-I","$root\src","-I","$root\third_party\webview2")
 
 $tmp = Join-Path $env:TEMP "nebula_build"

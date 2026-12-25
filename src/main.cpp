@@ -24,6 +24,7 @@
 #include <shobjidl.h>
 #include <exdisp.h>
 #include <oleidl.h>
+#include <uiautomation.h>
 #include <commdlg.h>
 #include <wininet.h>
 #include <windowsx.h>
@@ -2215,11 +2216,9 @@ static const ToolMenuRowDef kToolRows[] = {
     { IDM_TOOL_DRIVER,    L"驱动安装", 10 },
     { IDM_TOOL_SHUTDOWN,  L"定时关机 / 重启", 11 },
 };
-// 「桌面宠物」二级分类行：与「电脑工具」同一套自绘样式（同字号 + 前置矢量图标），不再弹面板
+// 「桌面宠物」二级分类行：只列皮肤（小橘猫 / 蓝发鲸鱼女仆）。
+// 「启动/运行中（点击前置）」「退出桌面宠物」两行不再显示（用户要求）；启停改在桌面宠物面板 / 托盘功能开关里。
 static const ToolMenuRowDef kPetRows[] = {
-    { IDM_PET_START,      L"启动桌面宠物",      24 },
-    { IDM_PET_EXIT,       L"退出桌面宠物",      25 },
-    { 0, nullptr, 0 },   // 分隔
     { IDM_PET_SKIN_CAT,   L"小橘猫",            26 },
     { IDM_PET_SKIN_WHALE, L"蓝发鲸鱼女仆",      27 },
 };
@@ -2263,12 +2262,10 @@ static HMENU BuildComputerToolsMenu()
 static HMENU BuildPetSubMenu()
 {
     HMENU m = CreatePopupMenu();
-    const bool running = pet::IsRunning();
     const int curSkin = pet::Skin();
     for (const ToolMenuRowDef& r : kPetRows) {
         if (r.id == 0) { AppendMenuW(m, MF_SEPARATOR, 0, nullptr); continue; }
         UINT flags = MF_OWNERDRAW;
-        if (r.id == IDM_PET_START && running) flags |= MF_CHECKED;
         if (r.id == IDM_PET_SKIN_CAT && curSkin == 0) flags |= MF_CHECKED;
         if (r.id == IDM_PET_SKIN_WHALE && curSkin == 1) flags |= MF_CHECKED;
         AppendMenuW(m, flags, (UINT_PTR)r.id, (LPCWSTR)&r);
@@ -2790,8 +2787,6 @@ static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
 static void DrawToolMenuRow(const DRAWITEMSTRUCT* di, const ToolMenuRowDef& tr)
 {
     std::wstring labelText = tr.label;
-    if (tr.id == IDM_PET_START)
-        labelText = pet::IsRunning() ? L"桌面宠物运行中（点击前置）" : L"启动桌面宠物";
     HDC dc = di->hDC;
     RECT r = di->rcItem;
     const bool sel = (di->itemState & ODS_SELECTED) != 0;
@@ -9025,7 +9020,7 @@ static void FeatureNavSet(bool on)
 static volatile LONG g_layerFixReq = 0;
 static volatile LONG g_clickLiftLeft = 0;   // 点击后连续校正桌面层 z 序的剩余次数（每 25ms 一次，共约 200ms）
 static volatile LONG g_swallowLbUpAt = 0;   // 吃掉「桌面右键菜单·刷新」这次按下的配套松开事件
-static volatile LONG g_softRefreshReq = 0;  // 1 = 桌面 F5，2 = 桌面右键菜单 刷新（键盘 E / 鼠标点击）
+static volatile LONG g_softRefreshReq = 0;  // 1 = 桌面 F5，2 = 桌面右键菜单 刷新（键盘 E / 鼠标点击），3 = Win11 现代菜单 刷新
 static bool DesktopContextMenuOpen();
 static void ScheduleClickLayerLift() {
     // 80 次 × 25ms ≈ 2 秒：桌面右键「刷新」后 explorer 重排/抬起桌面壳可能持续一段时间，
@@ -9083,6 +9078,130 @@ static bool PointOnDesktopRefreshItem(POINT pt) {
         return GetMenuItemRect(fg, hm, i, &r) && PtInRect(&r, pt);
     }
     return false;
+}
+
+// Win11（22H2+）桌面右键弹的是 XAML 现代菜单：顶层窗口是 XamlExplorerHostIslandWindow_WASDK /
+// Xaml_WindowedPopupClass 等，不是经典 #32768 菜单窗，没有 HMENU 可读，PointOnDesktopRefreshItem
+// 认不出「刷新」——用户点「刷新」只刷新了 explorer 自己的（隐藏的）桌面列表，我们的覆盖层布局
+// 纹丝不动（空位还在）。
+// 实测（Win11 25H2 26200）：菜单静止时 UIA 能枚举出每一项的名字和屏幕矩形（如 MenuItem「网络连接」），
+// 但鼠标按下瞬间菜单项名字会变空，所以不能在点击当下去读。
+// 做法：桌面右键弹出菜单后，后台线程等 XAML 菜单窗口出现，枚举它的 UIA 树，把名字含「刷新」那一项的
+// 屏幕矩形记下来；低级鼠标钩子在 WM_LBUTTONDOWN 里比对坐标，命中就转成软刷新（重排桌面图标）。
+static bool NameIsRefreshMenuItem(const wchar_t* s) {
+    if (!s || !*s) return false;
+    if (wcsstr(s, L"刷新")) return true;
+    return _wcsicmp(s, L"Refresh") == 0;
+}
+
+static RECT g_win11RefreshRect = {};              // 菜单里「刷新」项的屏幕矩形
+static volatile LONG g_win11RefreshRectTick = 0;  // 0 = 无有效矩形；否则是记录时的 tick
+static volatile LONG g_win11ScanBusy = 0;
+static volatile LONG g_win11ScanPtX = 0;
+static volatile LONG g_win11ScanPtY = 0;
+
+struct Win11MenuScanCtx {
+    LONG x, y;
+    IUIAutomation* uia;
+    bool found;
+    RECT rc;
+};
+
+static BOOL CALLBACK Win11MenuScanEnumProc(HWND h, LPARAM lp)
+{
+    Win11MenuScanCtx* c = (Win11MenuScanCtx*)lp;
+    if (!IsWindowVisible(h)) return TRUE;
+    wchar_t cls[64] = {};
+    GetClassNameW(h, cls, 63);
+    // Win11 25H2 实测：桌面现代菜单的宿主窗口是 Microsoft.UI.Content.PopupWindowSiteBridge（标题「主机弹出窗口」），
+    // UIA 明细子树（MenuItem：查看/排序方式/刷新/…）就挂在这个窗口下；Win+X 等其它 XAML 弹窗是 Xaml* 类
+    if (!wcsstr(cls, L"Xaml") && !wcsstr(cls, L"PopupWindowSiteBridge") &&
+        wcscmp(cls, L"Windows.UI.Core.CoreWindow") != 0)
+        return TRUE;
+    RECT wr = {};
+    if (!GetWindowRect(h, &wr)) return TRUE;
+    if (wr.right - wr.left < 60 || wr.bottom - wr.top < 60) return TRUE;
+    POINT pt = { c->x, c->y };
+    if (!PtInRect(&wr, pt)) return TRUE;      // 菜单在右键光标处弹出：只认覆盖该点的弹窗
+    IUIAutomationElement* root = nullptr;
+    if (FAILED(c->uia->ElementFromHandle(h, &root)) || !root) return TRUE;
+    IUIAutomationCondition* cond = nullptr;
+    IUIAutomationElementArray* arr = nullptr;
+    if (SUCCEEDED(c->uia->CreateTrueCondition(&cond)) && cond &&
+        SUCCEEDED(root->FindAll(TreeScope_Descendants, cond, &arr)) && arr) {
+        int n = 0;
+        arr->get_Length(&n);
+        RECT itemRc = {}, textRc = {};
+        bool hasItem = false, hasText = false;
+        for (int i = 0; i < n; ++i) {
+            IUIAutomationElement* el = nullptr;
+            if (FAILED(arr->GetElement(i, &el)) || !el) continue;
+            BSTR nm = nullptr;
+            if (SUCCEEDED(el->get_CurrentName(&nm)) && nm && NameIsRefreshMenuItem(nm)) {
+                CONTROLTYPEID ct = 0;
+                el->get_CurrentControlType(&ct);
+                RECT br = {};
+                if (SUCCEEDED(el->get_CurrentBoundingRectangle(&br)) &&
+                    br.right - br.left >= 8 && br.bottom - br.top >= 8) {
+                    if (ct == UIA_MenuItemControlTypeId) { itemRc = br; hasItem = true; }   // 整行
+                    else { textRc = br; hasText = true; }                                 // 文字子块
+                }
+            }
+            if (nm) SysFreeString(nm);
+            el->Release();
+        }
+        if (hasItem) { c->rc = itemRc; c->found = true; }
+        else if (hasText) { c->rc = textRc; c->found = true; }
+    }
+    if (arr) arr->Release();
+    if (cond) cond->Release();
+    root->Release();
+    return c->found ? FALSE : TRUE;
+}
+
+static DWORD WINAPI Win11RefreshScanThread(LPVOID)
+{
+    const LONG rx = InterlockedCompareExchange(&g_win11ScanPtX, 0, 0);
+    const LONG ry = InterlockedCompareExchange(&g_win11ScanPtY, 0, 0);
+    if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
+        IUIAutomation* uia = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER,
+                                       IID_IUIAutomation, (void**)&uia)) && uia) {
+            Win11MenuScanCtx ctx = { rx, ry, uia, false, {} };
+            for (int attempt = 0; attempt < 16 && !ctx.found; ++attempt) {
+                if (attempt) Sleep(120);
+                ctx.found = false;
+                EnumWindows(Win11MenuScanEnumProc, (LPARAM)&ctx);
+            }
+            if (ctx.found) {
+                g_win11RefreshRect = ctx.rc;
+                InterlockedExchange(&g_win11RefreshRectTick, (LONG)GetTickCount());
+                char b[160];
+                sprintf_s(b, sizeof(b), "win11 desktop menu: refresh item rect=(%ld,%ld)-(%ld,%ld)",
+                          (long)ctx.rc.left, (long)ctx.rc.top, (long)ctx.rc.right, (long)ctx.rc.bottom);
+                LogA(b);
+            } else {
+                LogA("win11 desktop menu scan: refresh item not found");
+            }
+            uia->Release();
+        }
+        CoUninitialize();
+    }
+    InterlockedExchange(&g_win11ScanBusy, 0);
+    return 0;
+}
+
+// 桌面空白处右键弹出系统菜单后调用：后台线程把 Win11 现代菜单里「刷新」项的位置记下来
+static void ScanWin11DesktopMenuRefresh(POINT screenPt)
+{
+    if (g.cfg.nativeDesk) return;   // 真桌面分层下被盖住的是 explorer 自己的真实图标列表
+    if (InterlockedCompareExchange(&g_win11ScanBusy, 1, 0)) return;
+    InterlockedExchange(&g_win11RefreshRectTick, 0);
+    InterlockedExchange(&g_win11ScanPtX, screenPt.x);
+    InterlockedExchange(&g_win11ScanPtY, screenPt.y);
+    HANDLE th = CreateThread(nullptr, 0, Win11RefreshScanThread, nullptr, 0, nullptr);
+    if (th) CloseHandle(th);
+    else InterlockedExchange(&g_win11ScanBusy, 0);
 }
 
 static void CALLBACK DesktopLayerEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd,
@@ -9210,6 +9329,26 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
                 InterlockedExchange(&g_layerFixReq, 1);
                 WakeUi();
                 return 1;
+            }
+            // Win11 现代桌面右键菜单的「刷新」：菜单弹出时扫描线程已记下该项的屏幕矩形，这里比对点击坐标；
+            // 不吞这次点击（让菜单正常关闭），只触发软刷新 → 重排桌面图标
+            {
+                const DWORD rt = (DWORD)InterlockedCompareExchange(&g_win11RefreshRectTick, 0, 0);
+                if (rt && (DWORD)(GetTickCount() - rt) < 20000) {
+                    RECT rc = g_win11RefreshRect;
+                    if (PtInRect(&rc, ms->pt)) {
+                        InterlockedExchange(&g_win11RefreshRectTick, 0);
+                        LogA("win11 desktop menu: refresh clicked -> soft refresh");
+                        InterlockedExchange(&g_softRefreshReq, 3);
+                        FastLiftDesktopLayer();
+                        ScheduleClickLayerLift();
+                        InterlockedExchange(&g_layerFixReq, 1);
+                        WakeUi();
+                    } else {
+                        // 点到菜单别处 / 菜单外：菜单已关闭或点了别的项，这份矩形作废
+                        InterlockedExchange(&g_win11RefreshRectTick, 0);
+                    }
+                }
             }
             // Win10 点击桌面/图标会先把桌面壳激活抬起：点击当下立即把小组件/导航重新压回桌面壳之上
             FastLiftDesktopLayer();
@@ -9494,7 +9633,8 @@ static void Frame(float dt, bool renderFrame)
                 keybd_event(VK_ESCAPE, 0, 0, 0);
                 keybd_event(VK_ESCAPE, 0, KEYEVENTF_KEYUP, 0);
             }
-            SoftDesktopRefresh(req == 1 ? "F5" : "menu refresh");
+            // req==3（Win11 现代菜单点了刷新）：菜单已随点击关闭，不再发 ESC/CANCELMODE
+            SoftDesktopRefresh(req == 1 ? "F5" : (req == 3 ? "win11 menu refresh" : "menu refresh"));
         }
         // 桌面刷新 / 点击激活 / Explorer 重启后：守住小组件和网址导航的桌面层 z 序（不重建窗口、不动位置）
         if (InterlockedExchange(&g_layerFixReq, 0)) EnsureDesktopLayerWindows();
@@ -10341,6 +10481,12 @@ static void Frame(float dt, bool renderFrame)
                     // 桌面空白处右键：对齐原版桌面，先清空当前选区，再弹 Windows 原版右键菜单
                     g.icons.ClearSelection();
                     PostDesktopContextMenu(g.mousePos);
+                    // Win11 的桌面菜单是 XAML 现代菜单：后台记下菜单里「刷新」项的位置，点它时转成软刷新重排
+                    {
+                        POINT sp = {};
+                        GetCursorPos(&sp);
+                        ScanWin11DesktopMenuRefresh(sp);
+                    }
                 }
             }
         }
