@@ -7800,8 +7800,28 @@ static void UpdateChromeHotRects()
         chrome::CommitHotRects();
         return;
     }
-    // 桌面整理已关闭（或壁纸已关闭）：不拦截任何桌面点击，全部交给 explorer 原生桌面
-    if (!g.cfg.featTidy) { chrome::CommitHotRects(); InterlockedExchange(&g_rmbEatByFence, 0); return; }
+    // 桌面整理已关闭（或壁纸已关闭）：不拦截任何桌面点击，全部交给 explorer 原生桌面。
+    // 例外：Chrome 层弹窗（小组件面板 / 电脑工具等）最小化成浮条时，浮条自身仍要能点开。
+    if (!g.cfg.featTidy) {
+        if (wpgal::IsMinimized()) {
+            RECT pr = {};
+            if (wpgal::PanelRect(pr)) {
+                if (pr.left < 0) pr.left = 0;
+                if (pr.top < 0) pr.top = 0;
+                if (pr.right > g.width) pr.right = g.width;
+                if (pr.bottom > g.height) pr.bottom = g.height;
+                chrome::SetHotRect(pr, true);
+            }
+            float cx = 0, cy = 0, cw = 0, ch = 0;
+            if (wpgal::ChipBounds(cx, cy, cw, ch)) {
+                RECT chip = { (LONG)cx, (LONG)cy, (LONG)(cx + cw), (LONG)(cy + ch) };
+                chrome::SetHotRect(chip, true);
+            }
+        }
+        chrome::CommitHotRects();
+        InterlockedExchange(&g_rmbEatByFence, 0);
+        return;
+    }
     // 关闭动态壁纸后的自绘桌面（RDI 覆盖模式）：系统壁纸透出，我们的图标/栅栏/Dock 全部画在
     // Chrome 透明层上，因此整屏桌面区域都由 Chrome 层接管，点击再交给主循环按自绘桌面处理。
     if (TidyOnChromeOverlay()) {
@@ -11913,6 +11933,24 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
                 if (needLayerFix || (DWORD)(tkOff - lastOffLayerGuard) >= 150) {
                     lastOffLayerGuard = tkOff;
                     EnsureDesktopLayerWindows();     // 把可见的小组件 / 网址导航留在桌面壳正上方
+                }
+                // Chrome 层弹窗（托盘「小组件」→ 小组件样式面板、「电脑工具」等）画在透明 Chrome 层上：
+                // 以前这一分支从不跑 Frame / chrome::Draw，SyncChromeLayer 又把 Chrome 显示出来，
+                // 结果是「点小组件没弹窗」，且一张残留窗口区域的透明 Chrome 窗挂在前台把桌面点击全吃掉
+                // （桌面变不可操作）。弹窗打开期间照常跑 Frame + 绘制，关掉后回到轻量守护。
+                static LARGE_INTEGER offChPrev = {};
+                if (wpgal::IsOpen() || chrome::Visible()) {
+                    LARGE_INTEGER nowCh;
+                    QueryPerformanceCounter(&nowCh);
+                    float cdt = offChPrev.QuadPart
+                        ? (float)((double)(nowCh.QuadPart - offChPrev.QuadPart) / (double)freq.QuadPart)
+                        : 0.05f;
+                    offChPrev = nowCh;
+                    if (cdt > 0.25f) cdt = 0.25f;
+                    Frame(cdt, false);
+                    if (chrome::Visible()) chrome::Draw(g.renderer, g.width, g.height, g.time);
+                } else {
+                    offChPrev.QuadPart = 0;
                 }
             }
             WaitLoop(0.05);
