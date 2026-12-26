@@ -9095,6 +9095,7 @@ static volatile LONG64 g_hookDownQpcUs = 0; // 钩子收到按下时的 QPC（�
 static volatile LONG g_lbDown = 0;             // 左键按下中
 static volatile LONG g_lbDrag = 0;             // 按下后移动超过阈值 → 视为拖拽中
 static volatile LONG g_lbDownX = 0, g_lbDownY = 0;   // 按下点（屏幕坐标）
+static volatile LONG g_lbUpX = -1, g_lbUpY = -1;     // 最近一次左键松开点（屏幕坐标；-1=本次按下还没松手）
 static volatile LONG g_lbCurX = 0, g_lbCurY = 0;     // 当前光标（屏幕坐标）
 static volatile LONG g_dropCtrl = 0, g_dropShift = 0;   // 松手瞬间是否按着 Ctrl / Shift（决定复制还是移动）
 // 真实桌面上的左/右键按住（Explorer 自己处理选择/框选/右键菜单，本程序不一定收到鼠标消息）
@@ -9613,6 +9614,8 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
             InterlockedIncrement(&g_hookClicks);
             InterlockedExchange(&g_lbDown, 1);
             InterlockedExchange(&g_lbDrag, 0);
+            InterlockedExchange(&g_lbUpX, -1);
+            InterlockedExchange(&g_lbUpY, -1);
             InterlockedExchange(&g_lbDownX, ms->pt.x);
             InterlockedExchange(&g_lbDownY, ms->pt.y);
             InterlockedExchange(&g_lbCurX, ms->pt.x);
@@ -9658,6 +9661,8 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
             InterlockedExchange(&g_layerFixReq, 1);
             InterlockedExchange(&g_lbCurX, ms->pt.x);
             InterlockedExchange(&g_lbCurY, ms->pt.y);
+            InterlockedExchange(&g_lbUpX, ms->pt.x);
+            InterlockedExchange(&g_lbUpY, ms->pt.y);
             // 松手瞬间的修饰键：主循环晚几帧处理松手也能拿到「按住 Ctrl 复制 / Shift 移动」
             InterlockedExchange(&g_dropCtrl, (GetAsyncKeyState(VK_CONTROL) & 0x8000) ? 1 : 0);
             InterlockedExchange(&g_dropShift, (GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 1 : 0);
@@ -10368,6 +10373,17 @@ static void Frame(float dt, bool renderFrame)
                         g.icons.BeginDrag(hit, px, py);   // 多选时整组一起拖
                     } else {
                         g.icons.BeginMarquee(px, py);          // 空白处按下：开始框选
+                        // 主循环晚了一拍才处理这次「按下」、此刻鼠标已经松开（刚切回桌面 / explorer 忙时实测有 300ms+ 的延迟）：
+                        // 钩子记下了松手点，先把框拉到松手点；否则紧接着的 EndMarquee 拿到 0 尺寸矩形 → 「只是点了一下空白」
+                        // 反而把选择清掉 → 第一次框选白框。用松手点补上就等价于正常的一次拖框。
+                        if (!g.mouseDown) {
+                            const LONG ux = InterlockedCompareExchange(&g_lbUpX, 0, 0);
+                            const LONG uy = InterlockedCompareExchange(&g_lbUpY, 0, 0);
+                            if (ux >= 0 && uy >= 0) {
+                                const POINT origin = LayerOrigin();
+                                g.icons.MarqueeTo((float)ux - (float)origin.x, (float)uy - (float)origin.y);
+                            }
+                        }
                     }
                 }
             }
