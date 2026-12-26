@@ -318,24 +318,20 @@ float MeasureW(Graphics& g, const std::wstring& s, float px, int style) {
 
 // 白色毛玻璃卡片底：乳白半透明底（透出 DWM 模糊）+ 斜向高光 + 淡彩柔光 + 玻璃描边
 void DrawCardBase(Graphics& g, int w, int h, const Color& top, const Color& bot, const Color& accent, float rad) {
-    // 背景/反光/柔光全部裁进圆角路径：分层窗口按逐像素 alpha 合成，圆角外必须保持全透明，
-    // 否则方形底的像素会漏在圆角四周形成杂色边（配合去掉 1 位 HRGN 裁剪）
+    // 底色/反光用「抗锯齿填充圆角路径」来画，不用非抗锯齿的 SetClip（会在圆角切出锯齿）。
+    // 窗口四角最终再由 ApplyRoundedAlphaMask 按覆盖率做抗锯齿收边，圆角外 alpha 精确为 0。
     GraphicsPath clip;
     RoundPath(clip, 0.0f, 0.0f, (float)w, (float)h, rad);
-    Region oldClip;
-    g.GetClip(&oldClip);
-    g.SetClip(&clip);
     LinearGradientBrush lg(PointF(0, 0), PointF((float)w, (float)h),
                            Color(152, top.GetR(), top.GetG(), top.GetB()),
                            Color(108, bot.GetR(), bot.GetG(), bot.GetB()));
-    g.FillRectangle(&lg, 0, 0, w, h);
+    g.FillPath(&lg, &clip);
     // 玻璃斜向反光（左上更亮）
     LinearGradientBrush sheen(PointF(0, 0), PointF((float)w, (float)h),
                               Color(36, 255, 255, 255), Color(4, 255, 255, 255));
-    g.FillRectangle(&sheen, 0, 0, w, h);
+    g.FillPath(&sheen, &clip);
     DrawGlow(g, (float)w - 20.0f, -16.0f, (float)w * 0.66f, Color(30, accent.GetR(), accent.GetG(), accent.GetB()));
     DrawGlow(g, -16.0f, (float)h + 14.0f, (float)w * 0.55f, Color(20, accent.GetR(), accent.GetG(), accent.GetB()));
-    g.SetClip(&oldClip);
     // 外圈淡灰蓝描边（白卡边缘更立体）+ 内侧白色玻璃高光
     GraphicsPath path;
     RoundPath(path, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, rad);
@@ -921,22 +917,19 @@ void PaintWeatherOld(Graphics& g, St& s, int w, int h) {
 // ================================================================ 天气（小 / 中 / 大 / 展开）
 void DrawPanelBase(Graphics& g, int w, int h, const Color& top, const Color& bot, const Color& accent, float rad,
                    BYTE aTop = 244, BYTE aBot = 236) {
-    // 先裁进圆角再铺底/反光/柔光：圆角外保持 alpha=0，避免四周出现方角杂色
+    // 与 DrawCardBase 一致：圆角底用抗锯齿 FillPath，窗口四角最终由 ApplyRoundedAlphaMask 收边，
+    // 避免非抗锯齿 SetClip 造成锯齿，同时保证圆角外没有直角底色残留
     GraphicsPath clip;
     RoundPath(clip, 0.0f, 0.0f, (float)w, (float)h, rad);
-    Region oldClip;
-    g.GetClip(&oldClip);
-    g.SetClip(&clip);
     LinearGradientBrush lg(PointF(0, 0), PointF((float)w, (float)h),
                            Color(aTop, top.GetR(), top.GetG(), top.GetB()),
                            Color(aBot, bot.GetR(), bot.GetG(), bot.GetB()));
-    g.FillRectangle(&lg, 0, 0, w, h);
+    g.FillPath(&lg, &clip);
     LinearGradientBrush sheen(PointF(0, 0), PointF((float)w, (float)h),
                               Color(36, 255, 255, 255), Color(4, 255, 255, 255));
-    g.FillRectangle(&sheen, 0, 0, w, h);
+    g.FillPath(&sheen, &clip);
     DrawGlow(g, (float)w - 20.0f, -16.0f, (float)w * 0.55f, Color(30, accent.GetR(), accent.GetG(), accent.GetB()));
     DrawGlow(g, -16.0f, (float)h + 14.0f, (float)w * 0.45f, Color(20, accent.GetR(), accent.GetG(), accent.GetB()));
-    g.SetClip(&oldClip);
     GraphicsPath path;
     RoundPath(path, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, rad);
     Pen pen(Color(92, 48, 62, 96), 1.0f);
@@ -3608,6 +3601,7 @@ void ApplyLevel(St& s, int lv) {
     s.y = max((int)wa.top, min(s.y, (int)wa.bottom - s.h));
     SetWindowPos(s.hwnd, nullptr, s.x, s.y, s.w, s.h, SWP_NOZORDER | SWP_NOACTIVATE);
     ApplyWindowRegion(s.hwnd, s.w, s.h);
+    if (lv == 3) RaiseDesktopLayerWindow(s.hwnd);   // 展开面板置于其他桌面小组件上层
     if (s.id == kNote) SyncNoteEdit(s);
     InvalidateRect(s.hwnd, nullptr, TRUE);
     SaveIni();
@@ -5514,6 +5508,7 @@ void OpenWidget(St& s) {
         if (g == h) SetWindowPos(h, nullptr, s.x, s.y, s.w, s.h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         else SetWindowPos(h, g, s.x, s.y, s.w, s.h, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
     }
+    if (s.sizeLevel == 3) RaiseDesktopLayerWindow(h);
     if (s.id == kNote) SyncNoteEdit(s);
     InvalidateRect(h, nullptr, TRUE);
 }
@@ -5686,6 +5681,50 @@ LRESULT CALLBACK EditHostProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(h, msg, wp, lp);
 }
 
+// 抗锯齿圆角收边：对 32bpp 预乘 BGRA 位图的四个圆角按 4×4 超采样覆盖率乘 alpha。
+// 分层窗口(ULW)直接用逐像素 alpha 合成，这样圆角边缘平滑无锯齿，圆角外严格透明；
+// 不再依赖 GDI+ 的非抗锯齿裁剪或 1 位 HRGN（那两者都会在圆弧处切出锯齿）。
+void ApplyRoundedAlphaMask(void* bits, int w, int h, float rad) {
+    if (!bits || w <= 0 || h <= 0 || rad <= 0.0f) return;
+    const int R = (int)ceil(rad);
+    if (R <= 0 || R * 2 > w || R * 2 > h) return;
+    BYTE* base = (BYTE*)bits;
+    const int stride = w * 4;
+    const float r2 = rad * rad;
+    const int SS = 4;
+    for (int cy = 0; cy < 2; ++cy) {
+        for (int cx = 0; cx < 2; ++cx) {
+            for (int y = 0; y < R; ++y) {
+                for (int x = 0; x < R; ++x) {
+                    int inside = 0;
+                    for (int sy = 0; sy < SS; ++sy) {
+                        for (int sx = 0; sx < SS; ++sx) {
+                            const float px = (float)x + ((float)sx + 0.5f) / (float)SS;
+                            const float py = (float)y + ((float)sy + 0.5f) / (float)SS;
+                            if (px >= rad || py >= rad) { ++inside; continue; }
+                            const float dx = px - rad, dy = py - rad;
+                            if (dx * dx + dy * dy <= r2) ++inside;
+                        }
+                    }
+                    if (inside == SS * SS) continue;
+                    const int px = cx ? (w - 1 - x) : x;
+                    const int py = cy ? (h - 1 - y) : y;
+                    BYTE* p = base + py * stride + px * 4;
+                    if (inside == 0) {
+                        p[0] = p[1] = p[2] = p[3] = 0;
+                    } else {
+                        const int cov = (inside * 255 + (SS * SS) / 2) / (SS * SS);
+                        p[0] = (BYTE)((p[0] * cov + 127) / 255);
+                        p[1] = (BYTE)((p[1] * cov + 127) / 255);
+                        p[2] = (BYTE)((p[2] * cov + 127) / 255);
+                        p[3] = (BYTE)((p[3] * cov + 127) / 255);
+                    }
+                }
+            }
+        }
+    }
+}
+
 void PaintToWindow(HWND h, St& s) {
     const int w = s.w, hh = s.h;
     HDC screen = GetDC(nullptr);
@@ -5709,13 +5748,9 @@ void PaintToWindow(HWND h, St& s) {
             g.Clear(Color(0, 0, 0, 0));
             if (HasLevels(s.id)) {
                 // 天气/日历/换算器/待办/倒计时：原生像素坐标绘制，不再按 300 基准缩放。
-                // 整幅画面（包括展开面板里的顶栏/侧栏等通栏色块）统一裁进圆角，
-                // 保证圆角外始终 alpha=0，不会在圆角四周留下直角杂色。
-                GraphicsPath clip;
-                RoundPath(clip, 0.0f, 0.0f, (float)w, (float)hh, 18.0f);
-                g.SetClip(&clip);
+                // 整幅画面正常画完（含展开面板里的通栏顶栏/侧栏），窗口四角交给下方
+                // ApplyRoundedAlphaMask 做抗锯齿收边：既不会有直角色块残留，也不会有锯齿。
                 PaintWidget(g, s, w, hh);
-                g.ResetClip();
             } else {
                 const float k = (float)w / (float)kBaseW;
                 if (k != 1.0f) g.ScaleTransform(k, k);
@@ -5724,6 +5759,10 @@ void PaintToWindow(HWND h, St& s) {
             }
             g.ResetTransform();
         }
+        float maskRad = 0.0f;
+        if (HasLevels(s.id)) maskRad = (s.sizeLevel == 3) ? 18.0f : 16.0f;
+        else if (s.id == kShot) maskRad = 8.0f;
+        ApplyRoundedAlphaMask(bits, w, hh, maskRad);
         POINT ptSrc = {0, 0};
         SIZE sz = {w, hh};
         BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
@@ -5733,6 +5772,15 @@ void PaintToWindow(HWND h, St& s) {
     if (bmp) DeleteObject(bmp);
     if (mem) DeleteDC(mem);
     if (screen) ReleaseDC(nullptr, screen);
+}
+
+bool OtherDesktopWidgetAbove(HWND h) {
+    for (HWND w = GetWindow(h, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDNEXT)) {
+        if (!IsWindowVisible(w)) continue;
+        wchar_t cls[64] = {};
+        if (GetClassNameW(w, cls, 63) && !wcscmp(cls, L"WmDesktopWidget")) return true;
+    }
+    return false;
 }
 
 LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -5854,6 +5902,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_LBUTTONDOWN: {
         int mx = GET_X_LPARAM(lp), my = GET_Y_LPARAM(lp);
+        if (HasLevels(s.id) && s.sizeLevel == 3 && OtherDesktopWidgetAbove(h)) RaiseDesktopLayerWindow(h);
         if (InGrip(s, mx, my) && !HasLevels(s.id)) {
             s.resizing = true;
             s.rzStartW = s.w;
@@ -6045,6 +6094,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (!IsWindowVisible(h)) {
                 ShowWindow(h, SW_SHOWNA);
                 InvalidateRect(h, nullptr, FALSE);
+            } else if (s.sizeLevel == 3 && OtherDesktopWidgetAbove(h)) {
+                // 展开面板必须始终压在其他桌面小组件上面（例如其他组件被点击/重排后）
+                RaiseDesktopLayerWindow(h);
             } else {
                 POINT c = { s.w / 2, s.h / 2 };
                 ClientToScreen(h, &c);

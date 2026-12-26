@@ -534,6 +534,36 @@ void PlaceDesktopLayerWindow(HWND h)
     SetWindowPos(h, a, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 }
 
+void RaiseDesktopLayerWindow(HWND h)
+{
+    if (!h || !IsWindow(h) || !IsWindowVisible(h)) return;
+    if (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST) return;   // 置顶窗口不参与桌面层排序
+    HWND base = DesktopLayerBase();
+    if (!base) return;
+    // 从桌面壳往上走：跳过自己的桌面层窗口（其他小组件/导航/编辑宿主），
+    // 遇到的第一个可见外部窗口就是“桌面层天花板”，把 h 插到它正下方（桌面层最上层）。
+    // 若一路到顶（或遇到置顶窗口）则用 HWND_TOP：仍在所有普通应用窗口之下，不会盖住别人的窗口。
+    HWND after = HWND_TOP;
+    for (HWND w = GetWindow(base, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDNEXT)) {
+        if (w == h) continue;
+        if (!IsWindowVisible(w)) continue;
+        if (IsDesktopLayerOwnWindow(w)) continue;
+        if (!(GetWindowLongPtrW(w, GWL_EXSTYLE) & WS_EX_TOPMOST)) after = w;
+        break;
+    }
+    // 已经紧贴在该参照窗口正下方（桌面层最上层）就不动，避免无谓重排闪烁
+    if (after != HWND_TOP && GetWindow(after, GW_HWNDNEXT) == h) return;
+    if (after == HWND_TOP) {
+        for (HWND w = GetTopWindow(nullptr); w; w = GetWindow(w, GW_HWNDNEXT)) {
+            if (!IsWindowVisible(w)) continue;
+            if (GetWindowLongPtrW(w, GWL_EXSTYLE) & WS_EX_TOPMOST) continue;
+            if (w == h) return;      // 已经是最高普通窗口
+            break;
+        }
+    }
+    SetWindowPos(h, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
+
 // 覆盖层模式：Win+D / 显示桌面后，系统会把 explorer 的桌面壳（Progman，连同原生图标层）提到最前面盖住我们。
 // 一旦命中测到「壁纸窗口上面是桌面壳」，立刻把覆盖层重新插回桌面壳正上方（仍低于任务栏和普通应用）。
 static bool KeepWallpaperAboveDesktop()
