@@ -5643,6 +5643,102 @@ void DesktopIcons::ShowItemMenu(int idx)
     DestroyMenu(m);
 }
 
+// 把一组文件路径写入剪贴板，格式与资源管理器「复制 / 剪切」对齐：
+//   · CF_HDROP（路径列表）：Ctrl+V / 其它程序读文件列表
+//   · Preferred DropEffect：1=复制 2=剪切
+//   · Shell IDList Array（CIDA：cidl + 偏移表 + 每项的 child PIDL）：explorer 的粘贴命令
+//     （桌面空白右键「粘贴」、资源管理器「粘贴」）只认这个格式——只写 CF_HDROP 时
+//     菜单里的「粘贴」能显示，点了却没反应（实测 Win11 25H2 自绘桌面覆盖层下）
+// 数据全部是 GMEM_MOVEABLE 交给系统（SetClipboardData 成功后归系统所有），
+// 所以写剪贴板的短命子进程退出后内容依然有效。
+bool DesktopClipboardWritePaths(const std::vector<std::wstring>& paths, bool cut)
+{
+    if (paths.empty()) return false;
+    if (!OpenClipboard(nullptr)) return false;
+    EmptyClipboard();
+
+    // 1) CF_HDROP
+    size_t bytes = sizeof(DROPFILES);
+    for (const auto& p : paths) bytes += (p.size() + 1) * sizeof(wchar_t);
+    bytes += sizeof(wchar_t);   // 列表结尾额外的 \0
+    HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (hg) {
+        DROPFILES* df = (DROPFILES*)GlobalLock(hg);
+        if (df) {
+            ZeroMemory(df, sizeof(DROPFILES));
+            df->pFiles = sizeof(DROPFILES);
+            df->fWide = TRUE;
+            wchar_t* dst = (wchar_t*)((BYTE*)df + df->pFiles);
+            for (const auto& p : paths) {
+                memcpy(dst, p.c_str(), (p.size() + 1) * sizeof(wchar_t));
+                dst += p.size() + 1;
+            }
+            *dst = 0;
+            GlobalUnlock(hg);
+            if (!SetClipboardData(CF_HDROP, hg)) GlobalFree(hg);
+        } else {
+            GlobalFree(hg);
+        }
+    }
+
+    // 2) Preferred DropEffect
+    const UINT cfEffect = RegisterClipboardFormatW(L"Preferred DropEffect");
+    HGLOBAL he = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+    if (he) {
+        DWORD* e = (DWORD*)GlobalLock(he);
+        if (e) {
+            *e = cut ? DROPEFFECT_MOVE : DROPEFFECT_COPY;
+            GlobalUnlock(he);
+            if (!SetClipboardData(cfEffect, he)) GlobalFree(he);
+        } else {
+            GlobalFree(he);
+        }
+    }
+
+    // 3) Shell IDList Array（CIDA）：每项取自己的「最后一级 child PIDL」
+    std::vector<std::vector<BYTE>> kids;
+    for (const auto& p : paths) {
+        PIDLIST_ABSOLUTE pidl = PidlOfPath(p);
+        if (!pidl) continue;
+        const BYTE* b = (const BYTE*)pidl;
+        size_t off = 0, lastStart = 0, total = 0;
+        for (int g = 0; g < 8192; ++g) {
+            const USHORT cb = *(const USHORT*)(b + off);
+            if (cb == 0) { total = off + 2; break; }
+            lastStart = off;
+            off += cb;
+        }
+        if (total > lastStart + 2) kids.emplace_back(b + lastStart, b + total);
+        CoTaskMemFree(pidl);
+    }
+    if (!kids.empty()) {
+        const DWORD cidl = (DWORD)kids.size();
+        size_t total = 4 + 4 * (size_t)cidl;
+        for (const auto& k : kids) total += k.size();
+        HGLOBAL hc = GlobalAlloc(GMEM_MOVEABLE, total);
+        if (hc) {
+            BYTE* d = (BYTE*)GlobalLock(hc);
+            if (d) {
+                memcpy(d, &cidl, 4);
+                size_t cur = 4 + 4 * (size_t)cidl;
+                for (DWORD i = 0; i < cidl; ++i) {
+                    const DWORD o = (DWORD)cur;      // 相对 CIDA 起点的偏移
+                    memcpy(d + 4 + 4 * i, &o, 4);
+                    memcpy(d + cur, kids[i].data(), kids[i].size());
+                    cur += kids[i].size();
+                }
+                GlobalUnlock(hc);
+                if (!SetClipboardData(RegisterClipboardFormatW(L"Shell IDList Array"), hc)) GlobalFree(hc);
+            } else {
+                GlobalFree(hc);
+            }
+        }
+    }
+
+    CloseClipboard();
+    return true;
+}
+
 // 右键系统菜单跑在「短命子进程」里（--icon-menu，由 ShowShellMenu 拉起）：
 // Win10 上一些老式 shell 扩展会在 IContextMenu 的 QueryContextMenu / TrackPopupMenu / InvokeCommand 里直接崩，
 // 以前菜单跑在主进程的后台线程里，一崩就连带整个桌面一起没了（图标回落成 explorer 原样，用户看到的就是“桌面崩了”）。
@@ -5753,49 +5849,12 @@ HWND CreateIconPopupHost()
     return h;
 }
 
-// 把要「剪切 / 复制」的文件路径写进剪贴板：标准 CF_HDROP + "Preferred DropEffect"，
-// 与 Windows 资源管理器互通（桌面 / 文件夹窗口里 Ctrl+V 都能直接粘贴，剪切 = 移动）。
+// 把要「剪切 / 复制」的文件路径写进剪贴板（CF_HDROP + Preferred DropEffect + Shell IDList Array），
+// 与 Windows 资源管理器互通（桌面 / 文件夹窗口里粘贴都能直接粘贴，剪切 = 移动）。
 // 不依赖 shell 内置剪切/复制命令的状态（有些机器上这两项会被 shell 置灰）。
 static void MenuWritePathsToClipboard(const std::vector<std::wstring>& paths, bool cut)
 {
-    if (paths.empty()) return;
-    if (!OpenClipboard(nullptr)) return;
-    EmptyClipboard();
-    size_t bytes = sizeof(DROPFILES);
-    for (const auto& p : paths) bytes += (p.size() + 1) * sizeof(wchar_t);
-    bytes += sizeof(wchar_t);
-    HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (hg) {
-        DROPFILES* df = (DROPFILES*)GlobalLock(hg);
-        if (df) {
-            ZeroMemory(df, sizeof(DROPFILES));
-            df->pFiles = sizeof(DROPFILES);
-            df->fWide = TRUE;
-            wchar_t* dst = (wchar_t*)((BYTE*)df + df->pFiles);
-            for (const auto& p : paths) {
-                memcpy(dst, p.c_str(), (p.size() + 1) * sizeof(wchar_t));
-                dst += p.size() + 1;
-            }
-            *dst = 0;
-            GlobalUnlock(hg);
-            if (!SetClipboardData(CF_HDROP, hg)) GlobalFree(hg);
-        } else {
-            GlobalFree(hg);
-        }
-    }
-    const UINT cfEffect = RegisterClipboardFormatW(L"Preferred DropEffect");
-    HGLOBAL he = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
-    if (he) {
-        DWORD* e = (DWORD*)GlobalLock(he);
-        if (e) {
-            *e = cut ? DROPEFFECT_MOVE : DROPEFFECT_COPY;
-            GlobalUnlock(he);
-            if (!SetClipboardData(cfEffect, he)) GlobalFree(he);
-        } else {
-            GlobalFree(he);
-        }
-    }
-    CloseClipboard();
+    DesktopClipboardWritePaths(paths, cut);
 }
 
 // 在 shell 原生菜单里找到「剪切」「复制」两项并强制启用：

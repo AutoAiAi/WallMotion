@@ -8608,40 +8608,13 @@ static bool OtherAppForeground();
 static UINT g_cfDropEffect = 0;   // RegisterClipboardFormat 结果，按需初始化
 
 // 把一组文件路径写到剪贴板。cut=true 表示剪切（DROPEFFECT_MOVE），false 复制（COPY）。
+// 写入内容（CF_HDROP + Preferred DropEffect + Shell IDList Array）与图标右键菜单的复制/剪切完全一致，
+// 这样桌面空白处右键「粘贴」（explorer 的粘贴命令）和资源管理器里粘贴都能用。
 static void DesktopCopyPathsToClipboard(const std::vector<std::wstring>& paths, bool cut)
 {
     if (paths.empty()) return;
     if (!g_cfDropEffect) g_cfDropEffect = RegisterClipboardFormatW(L"Preferred Dropeffect");
-    if (!OpenClipboard(nullptr)) return;
-    EmptyClipboard();
-
-    // DROPFILES：pFiles 后紧跟双 \\0 结尾的宽字符路径列表
-    size_t bytes = sizeof(DROPFILES);
-    for (const auto& p : paths) bytes += (p.size() + 1) * sizeof(wchar_t);
-    bytes += sizeof(wchar_t);   // 结尾额外一个 \\0
-    HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (hg) {
-        DROPFILES* df = (DROPFILES*)GlobalLock(hg);
-        ZeroMemory(df, sizeof(DROPFILES));
-        df->pFiles = sizeof(DROPFILES);
-        df->fWide = TRUE;
-        wchar_t* dst = (wchar_t*)((BYTE*)df + df->pFiles);
-        for (const auto& p : paths) {
-            memcpy(dst, p.c_str(), (p.size() + 1) * sizeof(wchar_t));
-            dst += p.size() + 1;
-        }
-        *dst = 0;
-        GlobalUnlock(hg);
-        SetClipboardData(CF_HDROP, hg);   // 成功后系统接管 hg
-    }
-    HGLOBAL hEffect = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
-    if (hEffect) {
-        DWORD* e = (DWORD*)GlobalLock(hEffect);
-        *e = cut ? 2 /*DROPEFFECT_MOVE*/ : 1 /*DROPEFFECT_COPY*/;
-        GlobalUnlock(hEffect);
-        SetClipboardData(g_cfDropEffect, hEffect);
-    }
-    CloseClipboard();
+    DesktopClipboardWritePaths(paths, cut);
     char lb[128];
     sprintf_s(lb, sizeof(lb), "desktop clipboard: %s %d item(s)", cut ? "cut" : "copy", (int)paths.size());
     LogA(lb);
@@ -8652,6 +8625,7 @@ static bool DesktopReadClipboard(std::vector<std::wstring>& paths, bool& cut)
 {
     paths.clear();
     cut = false;
+    if (!g_cfDropEffect) g_cfDropEffect = RegisterClipboardFormatW(L"Preferred Dropeffect");   // 图标菜单子进程写入的剪切标记也要能读到
     if (!OpenClipboard(nullptr)) return false;
     HANDLE h = GetClipboardData(CF_HDROP);
     if (h) {

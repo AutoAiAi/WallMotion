@@ -17,6 +17,9 @@ constexpr float kFenceGridBotGap = 10.0f;
 void EnqueueOpenFilesAsync(const std::wstring& app, const std::vector<std::wstring>& files);
 // 把外部拖进桌面回收站的一组文件移入回收站（可还原），返回实际处理的文件数
 int SendFilesToRecycleBin(const std::vector<std::wstring>& paths);
+// 把一组文件路径写入剪贴板（CF_HDROP + Preferred DropEffect + Shell IDList Array），与资源管理器复制/剪切对齐；
+// cut=true 表示剪切（DROPEFFECT_MOVE）。返回是否写成功。
+bool DesktopClipboardWritePaths(const std::vector<std::wstring>& paths, bool cut);
 // 清空回收站后调用：作废回收站空/满状态缓存，让下一次 SyncCheck 立即按「空」重建回收站图标
 void DesktopIcons_InvalidateRecycleBinCache();
 
