@@ -1113,7 +1113,7 @@ void PaintWeather(Graphics& g, St& s, int w, int h) {
         if (!has) {
             TextIn(g, city, RectF(60, 150, 400, 40), 34.0f, ink, 1, 0, 0);
             TextIn(g, cond, RectF(60, 205, (float)w - 120, 30), 16.0f, sub, 0, 0, 0);
-            TextIn(g, L"右键小组件可刷新天气 · 点击左上角 × 收起", RectF(60, 245, (float)w - 120, 24), 13.0f, dimc, 0, 0, 0);
+            TextIn(g, L"右键小组件可切换城市、刷新天气 · 点击左上角 × 收起", RectF(60, 245, (float)w - 120, 24), 13.0f, dimc, 0, 0, 0);
             return;
         }
         // 大号温度
@@ -1129,15 +1129,8 @@ void PaintWeather(Graphics& g, St& s, int w, int h) {
                  wd.wind, wd.hum, wd.pressure);
         const std::wstring mline = WindDirName(wd.windDir) + L": " + WindLevelStr(wd) + L"      " + mb;
         TextIn(g, mline, RectF(ix + 20.0f, 128.0f, 700.0f, 24.0f), 14.0f, Color(255, 98, 108, 126), 0, 0, 0);
-        // 右上角城市切换
-        {
-            const bool hot = s.hotKey == 1;
-            if (hot) FillRound(g, 878.0f, 90.0f, 108.0f, 30.0f, 9.0f, Color(120, 255, 255, 255));
-            TextIn(g, city, RectF(888.0f, 95.0f, 68.0f, 22.0f), 16.0f, ink, 0, 2, 0);
-            FillRound(g, 962.0f, 93.0f, 24.0f, 24.0f, 7.0f, Color(235, 255, 255, 255));
-            StrokeRound(g, 962.5f, 93.5f, 23.0f, 23.0f, 7.0f, Color(70, 80, 96, 120));
-            TextIn(g, L"⇄", RectF(962.0f, 93.0f, 24.0f, 24.0f), 13.0f, Color(255, 44, 54, 78), 1, 1, 1);
-        }
+        // 右上角仅静态显示当前城市（切换城市统一在右键菜单里，界面上不提供修改入口）
+        TextIn(g, city, RectF(800.0f, 94.0f, 176.0f, 24.0f), 16.0f, ink, 0, 2, 0);
         // 24 小时预报
         TextIn(g, L"24小时预报", RectF(58.0f, 218.0f, 300.0f, 24.0f), 16.0f, ink, 0, 0, 0);
         if (!wd.hours.empty()) {
@@ -1201,12 +1194,10 @@ void PaintWeather(Graphics& g, St& s, int w, int h) {
         const std::wstring ts = TempNum(wd.temp);
         const float total = DrawTempWithDeg(g, ts, 13.0f, 6.0f, 32.0f, ink, Color(255, 96, 108, 128));
         const float x0 = max(66.0f, 13.0f + total + 8.0f);
-        const bool cityHot = s.hotKey == 1;
         TextIn(g, city, RectF(x0, 7.0f, 84.0f, 22.0f), 15.0f, ink, 1, 0, 0);
         const float cw = MeasureW(g, city, 15.0f, 1);
         DrawWeatherGlyph(g, min((float)w - 14.0f, x0 + min(cw, 78.0f) + 12.0f), 18.5f, 18.0f, wd.code, !wd.isDay);
         TextIn(g, WeatherRangeStr(wd), RectF(x0, 29.0f, (float)w - x0 - 6.0f, 20.0f), 12.5f, Color(255, 62, 72, 92), 0, 0, 0);
-        if (cityHot) StrokeRound(g, x0 - 4.0f, 5.0f, min(cw, 80.0f) + 8.0f, 24.0f, 6.0f, Color(90, 42, 112, 232));
         return;
     }
 
@@ -1216,9 +1207,7 @@ void PaintWeather(Graphics& g, St& s, int w, int h) {
         DrawTempWithDeg(g, ts, 14.0f, 18.0f, 56.0f, ink, Color(255, 96, 108, 128));
         DrawWeatherGlyph(g, 142.0f, 42.0f, 42.0f, wd.code, !wd.isDay);
         // 城市 + 天气
-        const bool cityHot = s.hotKey == 1;
         TextIn(g, city, RectF(14.0f, 84.0f, 150.0f, 22.0f), 15.0f, ink, 1, 0, 0);
-        if (cityHot) StrokeRound(g, 10.0f, 86.0f, MeasureW(g, city, 15.0f, 1) + 8.0f, 20.0f, 5.0f, Color(90, 42, 112, 232));
         TextIn(g, WeatherRangeStr(wd), RectF(14.0f, 107.0f, (float)w - 26.0f, 20.0f), 13.0f, Color(255, 62, 72, 92), 0, 0, 0);
         // 底部白色信息条（3 列）
         FillRound(g, 8.0f, 138.0f, (float)w - 16.0f, 36.0f, 12.0f, Color(150, 255, 255, 255));
@@ -1250,12 +1239,10 @@ void PaintWeather(Graphics& g, St& s, int w, int h) {
 
         const std::wstring ts = TempNum(wd.temp);
         DrawTempWithDeg(g, ts, 16.0f, 10.0f, 56.0f, ink, Color(255, 96, 108, 128));
-        const bool cityHot = s.hotKey == 1;
         TextIn(g, city, RectF(16.0f, 108.0f, 110.0f, 22.0f), 15.0f, ink, 1, 0, 0);
         const float cw = MeasureW(g, city, 15.0f, 1);
         DrawWeatherGlyph(g, min(138.0f, 16.0f + min(cw, 96.0f) + 13.0f), 118.5f, 18.0f, wd.code, !wd.isDay);
         TextIn(g, WeatherRangeStr(wd), RectF(16.0f, 132.0f, 130.0f, 20.0f), 12.5f, Color(255, 62, 72, 92), 0, 0, 0);
-        if (cityHot) StrokeRound(g, 12.0f, 109.0f, min(cw, 100.0f) + 8.0f, 22.0f, 5.0f, Color(90, 42, 112, 232));
 
         // 右上白色信息条（4 列）
         const float tx = 166.0f, ty = 8.0f, tw2 = (float)w - tx - 12.0f, th = 46.0f;
@@ -3224,11 +3211,13 @@ void PaintCountdown(Graphics& g, St& s, int w, int h) {
                     const CdPreset& p = kCdPresets[i - 1];
                     GraphicsPath cp;
                     RoundPath(cp, x, ty0, tw2, th2, 8.0f);
+                    Region oldRgn;
+                    g.GetClip(&oldRgn);
                     g.SetClip(&cp);
                     LinearGradientBrush lg(PointF(x, ty0), PointF(x + tw2, ty0 + th2), p.c1, p.c2);
                     g.FillRectangle(&lg, x, ty0, tw2, th2);
                     DrawGlow(g, x + 12.0f, ty0 + 14.0f, 34.0f, Color(160, p.c3.GetR(), p.c3.GetG(), p.c3.GetB()));
-                    g.ResetClip();
+                    g.SetClip(&oldRgn);
                     if (sel || hot) StrokeRound(g, x + 1.0f, ty0 + 1.0f, tw2 - 2.0f, th2 - 2.0f, 8.0f, sel ? Color(255, 66, 128, 236) : Color(180, 150, 152, 160), sel ? 2.0f : 1.2f);
                 }
             }
@@ -3334,7 +3323,6 @@ int HitKeyExpanded(const St& s, int px, int py) {
     const float fx = (float)px, fy = (float)py;
     if (s.id == kWeather) {
         if (InRect(fx, fy, 8.0f, 8.0f, 32.0f, 32.0f)) return 0;         // ×
-        if (InRect(fx, fy, 872.0f, 84.0f, 120.0f, 42.0f)) return 1;    // 城市
         return -1;
     }
     if (s.id == kCalendar) {
@@ -3468,14 +3456,7 @@ int HitKey(const St& s, int px, int py) {
     if (s.sizeLevel == 3) return HitKeyExpanded(s, px, py);
 
     if (s.id == kWeather) {
-        if (s.sizeLevel == 0) {
-            if (InRect(fx, fy, 60.0f, 2.0f, (float)s.w - 64.0f, 56.0f)) return 1;
-        } else if (s.sizeLevel == 1) {
-            if (InRect(fx, fy, 8.0f, 80.0f, (float)s.w - 16.0f, 28.0f)) return 1;
-        } else {
-            if (InRect(fx, fy, 8.0f, 102.0f, 140.0f, 30.0f)) return 1;
-        }
-        return -1;
+        return -1;   // 天气卡片上不再有可点按钮：切城市/刷新都在右键菜单
     }
     if (s.id == kCalendar) {
         return -1;
@@ -5232,7 +5213,6 @@ void OnKey(St& s, int key) {
     if (s.sizeLevel == 3) {
         if (s.id == kWeather) {
             if (key == 0) CollapseExpand(s);
-            else if (key == 1) ShowCityMenu(s);
         } else if (s.id == kCalendar) {
             if (key == 0) CollapseExpand(s);
             else if (key == 1) { --s.calY; s.userNavigated = true; }
@@ -5412,7 +5392,6 @@ void OnKey(St& s, int key) {
 
     // ---------------- 紧凑卡片（小 / 中 / 大）
     if (s.id == kWeather) {
-        if (key == 1) ShowCityMenu(s);
         return;
     }
     if (s.id == kCalendar) {
@@ -5584,7 +5563,20 @@ void ShowWidgetMenu(St& s, POINT pt) {
         }
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     }
-    if (s.id == kWeather) AppendMenuW(m, MF_STRING, 6, L"刷新天气");
+    if (s.id == kWeather) {
+        AppendMenuW(m, MF_STRING, 6, L"刷新天气");
+        HMENU cityMenu = CreatePopupMenu();
+        AppendMenuW(cityMenu, MF_STRING | (s.wManual ? 0 : MF_CHECKED), 200, L"自动定位（按当前网络位置）");
+        AppendMenuW(cityMenu, MF_SEPARATOR, 0, nullptr);
+        const int cn = (int)(sizeof(kCityPresets) / sizeof(kCityPresets[0]));
+        for (int i = 0; i < cn; ++i) {
+            const bool cur = s.wManual && s.wCity == kCityPresets[i].name;
+            AppendMenuW(cityMenu, MF_STRING | (cur ? MF_CHECKED : 0), 210 + i, kCityPresets[i].name);
+        }
+        AppendMenuW(cityMenu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(cityMenu, MF_STRING, 201, L"自定义城市…");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)cityMenu, L"切换城市");
+    }
     if (s.id == kCalendar) AppendMenuW(m, MF_STRING, 7, L"回到今天");
     if (s.id == kNote) AppendMenuW(m, MF_STRING, 8, L"清理已完成待办");
     AppendMenuW(m, MF_STRING, 1, L"移到默认位置");
@@ -5605,6 +5597,14 @@ void ShowWidgetMenu(St& s, POINT pt) {
         GotoLevel(s, cmd - 11);
     } else if (cmd == 6) {
         FetchWeather(s);
+    } else if (cmd == 200) {
+        ApplyWeatherCity(s, false, L"", 0, 0);
+    } else if (cmd == 201) {
+        std::wstring name;
+        if (PromptCityName(s.hwnd, name)) ApplyWeatherCity(s, true, name, 0, 0);
+    } else if (cmd >= 210 && cmd < 210 + (int)(sizeof(kCityPresets) / sizeof(kCityPresets[0]))) {
+        const CityPreset& c = kCityPresets[cmd - 210];
+        ApplyWeatherCity(s, true, c.name, c.lat, c.lon);
     } else if (cmd == 7) {
         CalendarInitMonth(s);
         s.userNavigated = false;
@@ -5708,8 +5708,14 @@ void PaintToWindow(HWND h, St& s) {
             g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
             g.Clear(Color(0, 0, 0, 0));
             if (HasLevels(s.id)) {
-                // 天气/日历/换算器/待办/倒计时：原生像素坐标绘制，不再按 300 基准缩放
+                // 天气/日历/换算器/待办/倒计时：原生像素坐标绘制，不再按 300 基准缩放。
+                // 整幅画面（包括展开面板里的顶栏/侧栏等通栏色块）统一裁进圆角，
+                // 保证圆角外始终 alpha=0，不会在圆角四周留下直角杂色。
+                GraphicsPath clip;
+                RoundPath(clip, 0.0f, 0.0f, (float)w, (float)hh, 18.0f);
+                g.SetClip(&clip);
                 PaintWidget(g, s, w, hh);
+                g.ResetClip();
             } else {
                 const float k = (float)w / (float)kBaseW;
                 if (k != 1.0f) g.ScaleTransform(k, k);
