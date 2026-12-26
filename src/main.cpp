@@ -8568,6 +8568,7 @@ static HWND FindDesktopDefView()
 // 原生桌面背景菜单（刷新/查看/排序/新建/个性化…，Win11 为系统现代样式），与真桌面完全一致；
 // 退出或切回真桌面模式时恢复显示。
 static bool g_realLvHiddenByUs = false;
+static volatile LONG g_nativeIconMenuActive = 0;   // 原版图标右键菜单会话进行中（见 TryShowNativeDesktopIconMenu）：真列表先保持显示，守护别藏
 
 static void HideRealDesktopIconListNow()
 {
@@ -8621,6 +8622,7 @@ static LONG WINAPI CrashRestoreDesktopIconsFilter(EXCEPTION_POINTERS* ep)
 
 static void GuardRealDesktopIconList()
 {
+    if (InterlockedCompareExchange(&g_nativeIconMenuActive, 0, 0)) return;   // 原版菜单会话期间：真列表要一直露着让 explorer 弹菜单
     static DWORD last = 0;
     const DWORD now = GetTickCount();
     if (last && now - last < 700) return;
@@ -8642,6 +8644,230 @@ static void GuardRealDesktopIconList()
         g_realLvHiddenByUs = false;
         LogA("desktop: real icon list shown again");
     }
+}
+
+static bool GetDeskFolderView(IFolderView2** fvOut, IShellFolder** folderOut);
+
+// ---- 原版（Win11 现代样式）桌面图标右键菜单 ----
+// 自绘覆盖层模式下图标右键原本走 --icon-menu 子进程弹 shell 的经典菜单，长得和 Win11 真桌面右键不一样。
+// 借 explorer 自己藏着的那份真实桌面图标列表（SysListView32）来弹它自己的现代菜单：
+//   把真列表里同名图标挪到点击点（真列表若开着「自动排列图标」先临时关掉，会话结束还原），
+//   短暂显示真列表（被壁纸层盖住，用户看不见），把 WM_RBUTTONDOWN/UP 直接投给列表 →
+//   explorer 就在该点弹出原生图标菜单（图标 + 打开/剪切/复制/重命名/共享/删除/属性/显示更多选项）。
+// 实测（Win11 25H2 26200）：投给 DefView 只能弹桌面背景菜单，必须投给 SysListView32 才是图标菜单。
+static DWORD g_nativeIconMenuTick = 0;
+static int   g_nativeIconMenuIdx = -1;            // 这次会话对应的自绘图标下标（拦截「重命名」时用）
+static DWORD g_nativeIconMenuRestoreFlags = 0;   // 会话结束后要还原的 explorer 视图标志（FWF_AUTOARRANGE / FWF_SNAPTOGRID）
+static bool  g_nativeIconMenuSeen = false;       // 已看到原版菜单窗口出现
+static int   g_nativeIconMenuGoneCnt = 0;
+
+// 枚举别的进程的 XAML 弹窗（Win11 现代菜单宿主：Xaml* / PopupWindowSiteBridge）。
+// 不认 Windows.UI.Core.CoreWindow：输入体验(TextInputHost)也是这个类且铺满全屏，会把并集矩形撑成整屏。
+// unionRc 返回并集矩形；closeThem=true 时给每个弹窗发 WM_CLOSE（代为关掉粘住的现代菜单）。
+static bool EnumExplorerXamlPopups(RECT* unionRc, bool closeThem)
+{
+    struct Ctx { RECT rc; bool any; bool close; } ctx = { {INT_MAX, INT_MAX, INT_MIN, INT_MIN}, false, closeThem };
+    EnumWindows([](HWND h, LPARAM lp) -> BOOL {
+        Ctx* c = (Ctx*)lp;
+        if (!IsWindowVisible(h)) return TRUE;
+        wchar_t cls[64] = {};
+        if (!GetClassNameW(h, cls, 63)) return TRUE;
+        if (!wcsstr(cls, L"Xaml") && !wcsstr(cls, L"PopupWindowSiteBridge")) return TRUE;
+        RECT wr = {};
+        if (!GetWindowRect(h, &wr)) return TRUE;
+        if (wr.right - wr.left < 60 || wr.bottom - wr.top < 60) return TRUE;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid);
+        if (!pid || pid == GetCurrentProcessId()) return TRUE;
+        c->any = true;
+        c->rc.left = std::min(c->rc.left, wr.left); c->rc.top = std::min(c->rc.top, wr.top);
+        c->rc.right = std::max(c->rc.right, wr.right); c->rc.bottom = std::max(c->rc.bottom, wr.bottom);
+        if (c->close) PostMessageW(h, WM_CLOSE, 0, 0);
+        return TRUE;
+    }, (LPARAM)&ctx);
+    if (unionRc) *unionRc = ctx.rc;
+    return ctx.any;
+}
+
+// 现代菜单窗口的并集矩形 + 会话是否结束/被要求关掉（钩子在点到菜单外面/滚轮/Esc 时置位）
+static volatile LONG g_nativeIconMenuRectOk = 0;
+static RECT g_nativeIconMenuRect = {};
+static volatile LONG g_nativeIconMenuDismissReq = 0;
+
+static void FinishNativeIconMenu(HWND lv)
+{
+    if (lv && IsWindow(lv)) ShowWindow(lv, SW_HIDE);     // 藏回真列表（回到自绘覆盖层常态）
+    if (g_nativeIconMenuRestoreFlags) {
+        IFolderView2* fv = nullptr;
+        if (GetDeskFolderView(&fv, nullptr) && fv) {
+            fv->SetCurrentFolderFlags(FWF_AUTOARRANGE | FWF_SNAPTOGRID, (DWORD)g_nativeIconMenuRestoreFlags);
+            fv->Release();
+        }
+        g_nativeIconMenuRestoreFlags = 0;
+    }
+    InterlockedExchange(&g_nativeIconMenuActive, 0);
+    InterlockedExchange(&g_nativeIconMenuRectOk, 0);
+    InterlockedExchange(&g_nativeIconMenuDismissReq, 0);
+    g_nativeIconMenuIdx = -1;
+    g_nativeIconMenuSeen = false;
+    g_nativeIconMenuGoneCnt = 0;
+    LogA("native icon menu: session end");
+}
+
+// 每帧轮询原版菜单会话：菜单关了 → 藏回真列表、还原自动排列；用户点了「重命名」→ 接管成本程序的内联重命名框
+static void PollNativeIconMenu()
+{
+    if (!InterlockedCompareExchange(&g_nativeIconMenuActive, 0, 0)) return;
+    HWND lv = FindDesktopListView();
+    if (!lv) { FinishNativeIconMenu(nullptr); return; }
+    // (a) explorer 在真列表里起了就地编辑框（用户点了菜单里的「重命名」，编辑框在壁纸层下面看不见）：
+    //     取消 explorer 的编辑，改弹本程序的内联重命名框（行为/外观和平时单个图标重命名一致）
+    const LRESULT ed = LvSendTimeout(lv, LVM_GETEDITCONTROL, 0, 0, 15);
+    if (ed > 1) {
+        LvSendTimeout(lv, LVM_CANCELEDITLABEL, 0, 0, 30);
+        const int idx = g_nativeIconMenuIdx;
+        FinishNativeIconMenu(lv);
+        LogA("native icon menu: rename -> our inline rename");
+        if (idx >= 0 && idx < g.icons.Count()) {
+            g.icons.SelectOnly(idx);
+            g.icons.SetKeyboardFocus(idx);
+            g.icons.SetNavAnchor(idx);
+            RenameSelectedDesktopIcon(idx);
+        }
+        return;
+    }
+    // (b) 点了菜单外面 / 滚轮 / Esc：钩子置了关闭请求。现代菜单不是真输入激活的，explorer 自己不会收
+    //     （原版桌面里是 explorer 自己的输入在收）→ 我们代为给每个 XAML 弹窗发 WM_CLOSE
+    if (InterlockedExchange(&g_nativeIconMenuDismissReq, 0)) {
+        EnumExplorerXamlPopups(nullptr, true);
+        FinishNativeIconMenu(lv);
+        LogA("native icon menu: dismissed (click outside / esc)");
+        return;
+    }
+    // (c) 菜单关了没：先等现代菜单窗口出现（最多 900ms），出现后连续 3 次看不到 → 会话结束
+    RECT ur = {};
+    if (EnumExplorerXamlPopups(&ur, false)) {
+        g_nativeIconMenuRect = ur;
+        InterlockedExchange(&g_nativeIconMenuRectOk, 1);
+        g_nativeIconMenuSeen = true;
+        g_nativeIconMenuGoneCnt = 0;
+    } else if (g_nativeIconMenuSeen) {
+        if (++g_nativeIconMenuGoneCnt >= 3) FinishNativeIconMenu(lv);
+    } else if ((DWORD)(GetTickCount() - g_nativeIconMenuTick) > 900) {
+        FinishNativeIconMenu(lv);
+    }
+}
+
+// 读真列表某一项的屏幕矩形（LVM_GETITEMRECT：LVM_GETITEMPOSITION 跨进程拿到的是 0,0 不可用，实测 LVM_GETITEMRECT 可靠）
+static bool LvGetItemRect(HWND lv, int idx, RECT* outScreen)
+{
+    if (!lv || !outScreen) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(lv, &pid);
+    if (!pid) return false;
+    HANDLE hp = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_QUERY_INFORMATION,
+                            FALSE, pid);
+    if (!hp) return false;
+    RECT* rbuf = (RECT*)VirtualAllocEx(hp, nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!rbuf) { CloseHandle(hp); return false; }
+    RECT init = { LVIR_BOUNDS, 0, 0, 0 };
+    WriteProcessMemory(hp, rbuf, &init, sizeof(init), nullptr);
+    const LRESULT ok = LvSendTimeout(lv, LVM_GETITEMRECT, (WPARAM)idx, (LPARAM)rbuf, 40);
+    RECT r = {};
+    if (ok == TRUE) ReadProcessMemory(hp, rbuf, &r, sizeof(r), nullptr);
+    VirtualFreeEx(hp, rbuf, 0, MEM_RELEASE);
+    CloseHandle(hp);
+    if (ok != TRUE || r.right <= r.left || r.bottom <= r.top) return false;
+    MapWindowPoints(lv, nullptr, (POINT*)&r, 2);
+    *outScreen = r;
+    return true;
+}
+
+// 自绘图标右键 → 交给 explorer 弹原版现代菜单。返回 false = 没走通（调用方回退到经典 shell 菜单）
+static bool TryShowNativeDesktopIconMenu(int idx, POINT screenPt)
+{
+    if (g.cfg.nativeDesk) return false;
+    if (InterlockedCompareExchange(&g_nativeIconMenuActive, 0, 0)) return false;
+    HWND lv = FindDesktopListView();
+    if (!lv) return false;
+    std::vector<std::wstring> names;
+    std::vector<POINT> pts;
+    if (!LvReadItems(names, &pts)) return false;
+    const std::wstring want = g.icons.ItemName(idx);
+    if (want.empty()) return false;
+    int ri = -1;
+    for (size_t i = 0; i < names.size(); ++i) if (names[i] == want) { ri = (int)i; break; }
+    if (ri < 0) return false;
+
+    POINT c = screenPt;
+    MapWindowPoints(nullptr, lv, &c, 1);
+    // 真列表若开着「自动排列图标 / 对齐网格」：先临时关掉（只改视图标志，不写注册表），否则挪不动图标
+    DWORD savedFlags = 0;
+    IFolderView2* fv = nullptr;
+    if (GetDeskFolderView(&fv, nullptr) && fv) {
+        DWORD fl = 0;
+        if (SUCCEEDED(fv->GetCurrentFolderFlags(&fl))) {
+            savedFlags = fl & (FWF_AUTOARRANGE | FWF_SNAPTOGRID);
+            if (savedFlags) fv->SetCurrentFolderFlags(FWF_AUTOARRANGE | FWF_SNAPTOGRID, 0);
+        }
+        fv->Release();
+    }
+    ShowWindow(lv, SW_SHOWNOACTIVATE);
+    // 把真图标摆到点击点下（按它自己的实际矩形居中，点击点落在图标格中部），explorer 的列表命中测试才认得出是右键在这个图标上。
+    // 点击点原来压着的格子可能已经有别的图标：和它对调位置（把那个挪到本图标原位），免得列表命中到别的图标
+    // （实测不处理时会弹出压在下面的那个图标——比如 Edge——的菜单）。
+    {
+        // 读所有真图标的矩形：把压在点击点上的别的图标挪到空地（不能让两个图标叠在同一格，否则列表命中测试会命中错的那个，
+        // 实测表现为右键 Chrome 弹出 Edge 的菜单）
+        std::vector<RECT> rc(names.size());
+        std::vector<char> ok(names.size(), 0);
+        for (int k = 0; k < (int)names.size(); ++k) ok[k] = LvGetItemRect(lv, k, &rc[k]) ? 1 : 0;
+        LONG rw = 76, rh = 89;
+        if (ok[ri]) { rw = rc[ri].right - rc[ri].left; rh = rc[ri].bottom - rc[ri].top; }
+        LONG nx = screenPt.x - rw / 2, ny = screenPt.y - rh / 2;
+        RECT target = { nx, ny, nx + rw, ny + rh };
+        for (int k = 0; k < (int)names.size(); ++k) {
+            if (k == ri || !ok[k]) continue;
+            RECT inter = {};
+            if (!IntersectRect(&inter, &target, &rc[k])) continue;
+            // 从左上往右下扫一个不压任何图标的空格（只看真列表自己的格子）
+            LONG fx = -1, fy = -1;
+            for (LONG cy = 5; cy + rh <= 1060 && fy < 0; cy += 98) {
+                for (LONG cx = 0; cx + rw <= 1900; cx += 76) {
+                    RECT cand = { cx, cy, cx + rw, cy + rh };
+                    if (IntersectRect(&inter, &cand, &target)) continue;
+                    bool busy = false;
+                    for (int j = 0; j < (int)names.size() && !busy; ++j)
+                        if (j != k && ok[j] && IntersectRect(&inter, &cand, &rc[j])) busy = true;
+                    if (!busy) { fx = cx; fy = cy; break; }
+                }
+            }
+            if (fx < 0) continue;
+            POINT p2 = { fx, fy };
+            MapWindowPoints(nullptr, lv, &p2, 1);
+            LvSendTimeout(lv, LVM_SETITEMPOSITION, (WPARAM)k, MAKELPARAM((short)p2.x, (short)p2.y), 80);
+            rc[k].left = fx; rc[k].top = fy; rc[k].right = fx + rw; rc[k].bottom = fy + rh;
+        }
+        POINT pos = { nx, ny };
+        MapWindowPoints(nullptr, lv, &pos, 1);
+        LvSendTimeout(lv, LVM_SETITEMPOSITION, (WPARAM)ri, MAKELPARAM((short)pos.x, (short)pos.y), 80);
+    }
+    g_nativeIconMenuRestoreFlags = savedFlags;
+    g_nativeIconMenuIdx = idx;
+    g_nativeIconMenuSeen = false;
+    g_nativeIconMenuGoneCnt = 0;
+    g_nativeIconMenuTick = GetTickCount();
+    InterlockedExchange(&g_nativeIconMenuActive, 1);
+    const LPARAM lp = MAKELPARAM(c.x, c.y);
+    PostMessageW(lv, WM_RBUTTONDOWN, MK_RBUTTON, lp);
+    PostMessageW(lv, WM_RBUTTONUP, 0, lp);
+    {
+        char b[192];
+        sprintf_s(b, sizeof(b), "native icon menu: idx=%d real=%d at (%ld,%ld) restoreFlags=0x%lX",
+                  idx, ri, (long)screenPt.x, (long)screenPt.y, (unsigned long)savedFlags);
+        LogA(b);
+    }
+    return true;
 }
 
 // 把一次右键交给系统桌面，弹出原生菜单（刷新 / 查看 / 排序 / 个性化…）
@@ -9455,6 +9681,11 @@ static LRESULT CALLBACK WakeKeyProc(int code, WPARAM wp, LPARAM lp)
 {
     if (code == HC_ACTION && (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN)) {
         const KBDLLHOOKSTRUCT* k = (const KBDLLHOOKSTRUCT*)lp;
+        // 原版图标右键菜单弹着时按 Esc：代为关掉（菜单不是真输入激活的，收不到 Esc）
+        if (k->vkCode == VK_ESCAPE && InterlockedCompareExchange(&g_nativeIconMenuActive, 0, 0)) {
+            InterlockedExchange(&g_nativeIconMenuDismissReq, 1);
+            WakeUi();
+        }
         // F2/F3/F4/F8/F9 等桌面热键随时唤醒；空闲时任何按键也唤醒（PollKeys 只看这一小撮键）
         if (k->vkCode == VK_F2 || k->vkCode == VK_F3 || k->vkCode == VK_F4 ||
             k->vkCode == VK_F8 || k->vkCode == VK_F9 || g_loopIdle) {
@@ -9540,6 +9771,19 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
 {
     if (code == HC_ACTION) {
         MSLLHOOKSTRUCT* ms = (MSLLHOOKSTRUCT*)lp;
+        // 原版图标右键菜单（explorer 的 XAML 现代菜单）：点到菜单外面 / 滚轮 → 请求代为关掉（见 PollNativeIconMenu）
+        if (InterlockedCompareExchange(&g_nativeIconMenuActive, 0, 0)) {
+            if (wp == WM_LBUTTONDOWN || wp == WM_LBUTTONDBLCLK || wp == WM_RBUTTONDOWN || wp == WM_MBUTTONDOWN) {
+                if (!InterlockedCompareExchange(&g_nativeIconMenuRectOk, 0, 0) ||
+                    !PtInRect(&g_nativeIconMenuRect, ms->pt)) {
+                    InterlockedExchange(&g_nativeIconMenuDismissReq, 1);
+                    WakeUi();
+                }
+            } else if (wp == WM_MOUSEWHEEL) {
+                InterlockedExchange(&g_nativeIconMenuDismissReq, 1);
+                WakeUi();
+            }
+        }
         if (wp == WM_MOUSEWHEEL) {
             InterlockedExchangeAdd(&g_wheelAccum, GET_WHEEL_DELTA_WPARAM(ms->mouseData));
             InterlockedIncrement(&g_wkOther);
@@ -9875,6 +10119,7 @@ static void Frame(float dt, bool renderFrame)
     if (g_sceneDtAccum > 0.25f) g_sceneDtAccum = 0.25f;
     UpdateMouse();
     GuardRealDesktopIconList();
+    PollNativeIconMenu();
     SyncChromeLayer();
     UpdateChromeHotRects();
 
@@ -10739,7 +10984,14 @@ static void Frame(float dt, bool renderFrame)
                         g.icons.SetKeyboardFocus(hit);
                         g.icons.SetNavAnchor(hit);
                     }
-                    g.icons.ShowShellMenu(hit, g.trayHost);   // 图标右键 = 系统原生菜单
+                    // 图标右键 = Windows 原版（Win11 现代样式）菜单：交给 explorer 的桌面列表弹它自己的菜单；
+                    // 走不通（找不到同名真图标 / 会话未结束等）才退回经典 shell 菜单
+                    {
+                        const POINT lo = LayerOrigin();
+                        POINT scrPt = { lo.x + (LONG)g.mousePos.x, lo.y + (LONG)g.mousePos.y };
+                        if (!TryShowNativeDesktopIconMenu(hit, scrPt))
+                            g.icons.ShowShellMenu(hit, g.trayHost);
+                    }
                 } else if (fence >= 0) {
                     if (!g.cfg.nativeDesk) ShowFenceMenu(fence); // 真桌面分层下由钩子事件路径弹出，避免重复弹两份
                 } else if (dock >= 0) {
@@ -12402,6 +12654,23 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         LogA(ok ? "precompile shaders ok" : "precompile shaders FAILED");
         CoUninitialize();
         return ok ? 0 : 1;
+    }
+
+    // 维护用：--restore-desk-flags 恢复真桌面图标的「自动排列图标 / 对齐网格」标志。
+    // （原版图标右键菜单会临时关掉这两个视图标志以便挪图标，进程在会话中被强杀时会留在关闭状态；重启一次本参数即可复原。）
+    if (wcsstr(GetCommandLineW(), L"--restore-desk-flags")) {
+        IFolderView2* fv = nullptr;
+        int rc = 1;
+        if (GetDeskFolderView(&fv, nullptr) && fv) {
+            DWORD fl = 0;
+            if (SUCCEEDED(fv->GetCurrentFolderFlags(&fl))) {
+                fv->SetCurrentFolderFlags(FWF_AUTOARRANGE | FWF_SNAPTOGRID, FWF_AUTOARRANGE | FWF_SNAPTOGRID);
+                rc = 0;
+            }
+            fv->Release();
+        }
+        CoUninitialize();
+        return rc;
     }
 
     // 清理更新缓存与旧版残留：%LOCALAPPDATA%\3A WallMotion\updates\3A-WallMotion.exe 是上一次
