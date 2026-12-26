@@ -574,6 +574,16 @@ static std::wstring WrapTwoLines(const std::wstring& s, int fontPx, int maxW)
 
 // ---------------------------------------------------------------- 图标贴图
 
+// 回收站 CLSID（桌面枚举给出的解析路径大小写不固定：SHGetNameFromIDList 常返回全大写
+// ::{645FF040-5081-101B-9F08-00AA002F954E}，所以这里统一小写后比较）
+static bool IsRecycleBinPath(const std::wstring& path)
+{
+    if (path.empty()) return false;
+    std::wstring low = path;
+    for (wchar_t& c : low) c = (wchar_t)towlower(c);
+    return low.find(L"645ff040-5081-101b-9f08-00aa002f954e") != std::wstring::npos;
+}
+
 // 回收站 CLSID（::{645ff040-5081-101b-9f08-00aa002f954e}）用 IShellItemImageFactory
 // 取到的是固定「满」图标，清空后不会变。这里改用 explorer 自己用的 IExtractIcon：
 // 它返回的 iIcon 是 imageres.dll 资源 ID，满=-54、空=-55（实测 2026-12-21），随回收站状态动态变化。
@@ -581,7 +591,7 @@ static std::wstring WrapTwoLines(const std::wstring& s, int fontPx, int maxW)
 static HICON RecycleBinDynamicIcon(const std::wstring& path, bool* handled)
 {
     *handled = false;
-    if (path.find(L"645ff040-5081-101b-9f08-00aa002f954e") == std::wstring::npos)
+    if (!IsRecycleBinPath(path))
         return nullptr;
     PIDLIST_ABSOLUTE pidl = nullptr;
     if (FAILED(SHParseDisplayName(path.c_str(), nullptr, &pidl, 0, nullptr)) || !pidl)
@@ -5507,6 +5517,17 @@ bool DesktopIcons::WheelAt(float px, float py, int delta)
     return true;
 }
 
+// 回收站空/满状态缓存（CalcDeskSig 用）：清空回收站后由 DesktopIcons_InvalidateRecycleBinCache 立即作废，
+// 下一次 SyncCheck 就能看到「空」并重建回收站图标（否则最多要等 1.5s 缓存过期）
+static DWORD g_rbCacheTick = 0;
+static bool  g_rbCacheFull = false;
+
+void DesktopIcons_InvalidateRecycleBinCache()
+{
+    g_rbCacheTick = 0;
+    g_rbCacheFull = false;
+}
+
 unsigned long long DesktopIcons::CalcDeskSig()
 {
     unsigned long long h = 1469598103934665603ULL;
@@ -5549,16 +5570,14 @@ unsigned long long DesktopIcons::CalcDeskSig()
     // 回收站内容不在桌面目录里，签名必须显式混入它的状态，否则 SyncCheck 不会触发重建图标。
     {
         // 回收站查询是 Shell 调用，低频缓存即可，避免每次轮询都拖慢桌面交互
-        static DWORD s_rbTick = 0;
-        static bool s_rbFull = false;
         const DWORD now = GetTickCount();
-        if (now - s_rbTick > 1500) {
-            s_rbTick = now;
+        if (now - g_rbCacheTick > 1500) {
+            g_rbCacheTick = now;
             SHQUERYRBINFO rbi = {};
             rbi.cbSize = sizeof(rbi);
-            s_rbFull = SUCCEEDED(SHQueryRecycleBinW(nullptr, &rbi)) && rbi.i64NumItems > 0;
+            g_rbCacheFull = SUCCEEDED(SHQueryRecycleBinW(nullptr, &rbi)) && rbi.i64NumItems > 0;
         }
-        mix((unsigned long long)s_rbFull);
+        mix((unsigned long long)g_rbCacheFull);
     }
     // 文件夹门户：源目录内容变化也要触发重新同步（新增/删除/改名实时反映到桌面格子里）
     for (const auto& fn : m_fences) {
@@ -6013,12 +6032,44 @@ static bool RunIconMenu(const std::vector<std::wstring>& paths, int itemIdx, HWN
             {
                 wchar_t cmdTxt[128] = {};
                 GetMenuStringW(m, cmd, cmdTxt, 128, MF_BYCOMMAND);
+                // shell 返回的菜单文案夹着不可见字符（实测是「清空 + 两个 U+200B + 回收站」），
+                // 先滤掉空白 / 零宽 / 控制字符再比较，否则 wcsstr(L"清空回收站") 永远匹配不上
+                std::wstring clean;
+                for (const wchar_t* q = cmdTxt; *q; ++q) {
+                    const wchar_t c = *q;
+                    if (c == L'&' || c <= 0x20 || (c >= 0x200B && c <= 0x200F) || c == 0xFEFF || c == 0x00AD || c == 0x2060) continue;
+                    clean.push_back((wchar_t)towlower(c));
+                }
                 bool isRecycle = false;
-                for (const auto& p : paths)
-                    if (p.find(L"645ff040-5081-101b-9f08-00aa002f954e") != std::wstring::npos) isRecycle = true;
-                if (isRecycle && (wcsstr(cmdTxt, L"清空回收站") || wcsstr(cmdTxt, L"Empty Recycle Bin"))) {
+                for (const auto& p : paths) if (IsRecycleBinPath(p)) isRecycle = true;
+                const bool emptyMatch = isRecycle &&
+                    (clean.find(L"清空回收站") != std::wstring::npos || clean.find(L"emptyrecyclebin") != std::wstring::npos);
+                {
+                    char db[512];
+                    char hex[128] = {};
+                    int hn = 0;
+                    for (int hi = 0; cmdTxt[hi] && hi < 10 && hn < 100; ++hi)
+                        hn += sprintf_s(hex + hn, sizeof(hex) - hn, "%04X ", (unsigned)cmdTxt[hi]);
+                    sprintf_s(db, sizeof(db), "icon menu pick: cmd=%u text(hex)=%s isRecycle=%d match=%d notify=%p dry=%d",
+                              cmd, hex, isRecycle ? 1 : 0, emptyMatch ? 1 : 0, (void*)notify,
+                              GetEnvironmentVariableW(L"WALL_MENU_DRYRUN", nullptr, 0) > 0 ? 1 : 0);
+                    MenuDbg("%s", db);
+                }
+                const bool testMode = GetEnvironmentVariableW(L"WALL_MENU_DRYRUN", nullptr, 0) > 0;
+                if (emptyMatch) {
                     handled = true;
-                    if (notify && IsWindow(notify)) PostMessageW(notify, WM_APP + 85, 0, 0);
+                    if (notify && IsWindow(notify)) {
+                        // testMode：只跑到主进程弹确认框这一步（wParam=1 → 确认后不真清空），排查用
+                        const BOOL posted = PostMessageW(notify, WM_APP + 85, testMode ? 1 : 0, 0);
+                        char pb[128];
+                        sprintf_s(pb, sizeof(pb), "icon menu pick: post WM_APP+85(test=%d) -> %d err=%lu",
+                                  testMode ? 1 : 0, posted ? 1 : 0, posted ? 0UL : (unsigned long)GetLastError());
+                        MenuDbg("%s", pb);
+                    } else {
+                        MenuDbg("icon menu pick: notify hwnd %p invalid", (void*)notify);
+                    }
+                } else if (testMode) {
+                    handled = true;   // 只观察不执行（排查用）
                 }
             }
             if (!fsPaths.empty() && cutCmd && cmd == cutCmd) {

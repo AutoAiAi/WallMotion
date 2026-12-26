@@ -2551,7 +2551,9 @@ static void DrawPopupMenuGlyph(HDC dc, const RECT& r, bool sel, bool dim)
     Gdiplus::Graphics g(dc);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-    const float cx = (float)r.right - 19.0f;
+    // 横向位置：system 对带子菜单的 owner-draw 行会在右侧自己画 ▶（实测中心在 r.right-9.5 附近），
+    // 弹窗图标也以同一列为中心，这样"弹窗 ↗"与"子菜单 ▶"上下排成一条竖线
+    const float cx = (float)r.right - 8.8f;
     const float cy = ((float)r.top + (float)r.bottom) * 0.5f;
     const Gdiplus::Color bg = sel ? Gdiplus::Color(255, 232, 238, 248) : Gdiplus::Color(255, 250, 250, 251);
     const Gdiplus::Color ink = dim ? Gdiplus::Color(255, 176, 180, 190)
@@ -7929,8 +7931,9 @@ static void ApplyDesktopIconsHidden(bool hide);
 
 // 回收站图标右键「清空回收站」（icons.cpp 的 --icon-menu 子进程不再走 shell 自己的清空命令，
 // 而是 PostMessage(WM_APP+85) 回到这里）：确认 → SHEmptyRecycleBinW → 立即重扫桌面 → 回收站图标从「满」同步成「空」。
-static void EmptyRecycleBinFromDesktop()
+static void EmptyRecycleBinFromDesktop(bool confirmOnly)
 {
+    LogA("empty recycle bin: request received");
     SHQUERYRBINFO rbi = {};
     rbi.cbSize = sizeof(rbi);
     const bool q = SUCCEEDED(SHQueryRecycleBinW(nullptr, &rbi));
@@ -7944,8 +7947,14 @@ static void EmptyRecycleBinFromDesktop()
     else
         lstrcpyW(msg, L"确定要永久删除回收站中的全部项目吗？");
     if (MessageBoxW(g.trayHost ? g.trayHost : nullptr, msg, L"清空回收站",
-                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES)
+                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
+        LogA("empty recycle bin: cancelled by user");
         return;
+    }
+    if (confirmOnly) {   // 排查用：只验证确认框链路，不清空
+        LogA("empty recycle bin: confirmOnly -> skip SHEmptyRecycleBinW");
+        return;
+    }
     const HRESULT hr = SHEmptyRecycleBinW(nullptr, nullptr, SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND);
     if (FAILED(hr)) {
         char b[96];
@@ -7953,8 +7962,11 @@ static void EmptyRecycleBinFromDesktop()
         LogA(b);
         return;
     }
-    LogA("empty recycle bin: ok -> refresh desktop icons");
-    g.icons.Refresh(g.renderer.Device(), g.width, g.height);   // 立刻重扫 → 回收站换「空」图标，和原桌面同步
+    LogA("empty recycle bin: ok -> sync recycle bin icon");
+    // 注意别用 g.icons.Refresh()：它会强制整桌重排 + 写回 icons.ini。
+    // 这里只作废回收站空/满缓存，然后 SyncCheck：签名一变（满→空）就自动 RefreshBegin 重建回收站图标，
+    // 位置和栅栏归属保持不动（和用户手动删文件后图标自动刷新的路径一致）。
+    DesktopIcons_InvalidateRecycleBinCache();
     g.icons.SyncCheck();
 }
 
@@ -7993,7 +8005,7 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         }
         return 0;
     case WM_APP + 85:          // 图标右键菜单「清空回收站」（shell 菜单子进程投递）→ 主进程确认 + 清空 + 同步回收站图标
-        EmptyRecycleBinFromDesktop();
+        EmptyRecycleBinFromDesktop(wp != 0);
         return 0;
     case WM_APP + 81:          // 资源管理器桌面右键「新建 3A 桌面格子」/ --new-fence
         {

@@ -17,6 +17,8 @@ constexpr float kFenceGridBotGap = 10.0f;
 void EnqueueOpenFilesAsync(const std::wstring& app, const std::vector<std::wstring>& files);
 // 把外部拖进桌面回收站的一组文件移入回收站（可还原），返回实际处理的文件数
 int SendFilesToRecycleBin(const std::vector<std::wstring>& paths);
+// 清空回收站后调用：作废回收站空/满状态缓存，让下一次 SyncCheck 立即按「空」重建回收站图标
+void DesktopIcons_InvalidateRecycleBinCache();
 
 // 自绘桌面：系统右键菜单里点了「重命名」（在自绘桌面下 shell 的重命名指向被隐藏的 explorer 列表视图），
 // 由 shell 菜单线程回调主线程弹出本程序的内联重命名框（main.cpp 实现）
