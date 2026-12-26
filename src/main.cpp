@@ -2529,6 +2529,48 @@ static Gdiplus::Color FromCOLORREF(COLORREF c, int a = 255) {
 }
 }  // namespace mdraw
 
+// 点击后打开桌面弹窗 / 面板的行（不是二级子菜单，而是弹出一个窗口）：右侧画「弹窗」小图标
+static bool RowOpensPopup(UINT id)
+{
+    switch (id) {
+    case IDM_FEAT_WALLPAPER:   // 壁纸选择器弹窗
+    case IDM_FEAT_WIDGETS:     // 小组件面板
+    case IDM_FEAT_NAV:         // 网址导航面板
+    case IDM_FEAT_TRANSFER:    // 文件互传页面
+    case IDM_LAUNCHPAD:        // Launchpad 全屏面板
+        return true;
+    default:
+        return false;
+    }
+}
+
+// 菜单行右侧的「弹窗」图标：小窗口框 + 向右上弹出的箭头（GDI+ 抗锯齿）
+static void DrawPopupMenuGlyph(HDC dc, const RECT& r, bool sel, bool dim)
+{
+    if (!mdraw::Ensure()) return;
+    Gdiplus::Graphics g(dc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    const float cx = (float)r.right - 19.0f;
+    const float cy = ((float)r.top + (float)r.bottom) * 0.5f;
+    const Gdiplus::Color bg = sel ? Gdiplus::Color(255, 232, 238, 248) : Gdiplus::Color(255, 250, 250, 251);
+    const Gdiplus::Color ink = dim ? Gdiplus::Color(255, 176, 180, 190)
+                                   : (sel ? Gdiplus::Color(255, 28, 40, 62) : Gdiplus::Color(255, 78, 90, 112));
+    // 窗口框
+    mdraw::StrokeRound(g, cx - 8.0f, cy - 7.0f, 13.0f, 11.5f, 2.4f, ink, 1.4f);
+    // 右上角用行底色擦开一个缺口，给弹出的箭头让位
+    Gdiplus::SolidBrush patch(bg);
+    g.FillRectangle(&patch, cx + 1.5f, cy - 8.5f, 10.0f, 8.0f);
+    // 向右上方弹出的箭头
+    Gdiplus::Pen pen(ink, 1.5f);
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    pen.SetLineJoin(Gdiplus::LineJoinRound);
+    g.DrawLine(&pen, cx - 1.0f, cy + 0.5f, cx + 6.6f, cy - 6.2f);
+    Gdiplus::PointF head[3] = { { cx + 1.6f, cy - 6.2f }, { cx + 6.6f, cy - 6.2f }, { cx + 6.6f, cy - 1.2f } };
+    g.DrawLines(&pen, head, 3);
+}
+
 static void DrawRowIcon(HDC dc, int kind, const RECT& r, COLORREF col)
 {
     if (!mdraw::Ensure()) return;
@@ -2719,6 +2761,7 @@ static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
     RECT r = di->rcItem;
     const bool sel = (di->itemState & ODS_SELECTED) != 0;
     const bool on  = FeatRowOn((UINT)fr.id);
+    const bool popupRow = RowOpensPopup((UINT)fr.id);
 
     HBRUSH bb = CreateSolidBrush(sel ? RGB(232, 238, 248) : RGB(250, 250, 251));
     FillRect(dc, &r, bb);
@@ -2780,7 +2823,7 @@ static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
         SelectObject(dc, g_featRowFont);
         const bool topFeat = FindFeatRow((UINT)fr.id) != nullptr;
         SetTextColor(dc, (topFeat && !on) ? RGB(166, 169, 176) : (sel ? RGB(16, 20, 28) : RGB(32, 36, 46)));
-        lr = { (int)(px + pw) + 12, r.top, r.right - (fr.hasSub ? 28 : 8), r.bottom };
+        lr = { (int)(px + pw) + 12, r.top, r.right - ((fr.hasSub || popupRow) ? 28 : 8), r.bottom };
         DrawTextW(dc, fr.label, -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         SelectObject(dc, of);
     } else {
@@ -2788,14 +2831,17 @@ static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
         const int icon = RowIconId((UINT)fr.id);
         const COLORREF txt = sel ? RGB(16, 20, 28) : RGB(32, 36, 46);
         SetTextColor(dc, txt);
+        const int textRight = popupRow ? 30 : 8;      // 右侧给「弹窗」图标留出位置
         if (icon) {
             DrawRowIcon(dc, icon, r, sel ? RGB(16, 20, 28) : RGB(72, 78, 92));
-            lr = { r.left + 40, r.top, r.right - 8, r.bottom };
+            lr = { r.left + 40, r.top, r.right - textRight, r.bottom };
         } else {
-            lr = { r.left + 16, r.top, r.right - 8, r.bottom };
+            lr = { r.left + 16, r.top, r.right - textRight, r.bottom };
         }
         DrawTextW(dc, fr.label, -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     }
+    // 点击后打开弹窗 / 面板的行：右侧画「弹窗」小图标（窗口框 + 右上弹出箭头）；子菜单行仍由系统画 ▶
+    if (popupRow) DrawPopupMenuGlyph(dc, r, sel, fr.hasSwitch && !on);
     // 二级菜单箭头：系统对带子菜单的 owner-draw 项会自己画（▶），这里不再自绘，避免出现两个箭头
 }
 
@@ -7881,6 +7927,37 @@ static void RemoveDesktopNewFenceVerb()
 
 static void ApplyDesktopIconsHidden(bool hide);
 
+// 回收站图标右键「清空回收站」（icons.cpp 的 --icon-menu 子进程不再走 shell 自己的清空命令，
+// 而是 PostMessage(WM_APP+85) 回到这里）：确认 → SHEmptyRecycleBinW → 立即重扫桌面 → 回收站图标从「满」同步成「空」。
+static void EmptyRecycleBinFromDesktop()
+{
+    SHQUERYRBINFO rbi = {};
+    rbi.cbSize = sizeof(rbi);
+    const bool q = SUCCEEDED(SHQueryRecycleBinW(nullptr, &rbi));
+    if (q && rbi.i64NumItems <= 0) {
+        LogA("empty recycle bin: already empty");
+        return;
+    }
+    wchar_t msg[200];
+    if (q && rbi.i64NumItems > 0)
+        swprintf(msg, 200, L"确定要永久删除回收站中的全部 %lld 个项目吗？", (long long)rbi.i64NumItems);
+    else
+        lstrcpyW(msg, L"确定要永久删除回收站中的全部项目吗？");
+    if (MessageBoxW(g.trayHost ? g.trayHost : nullptr, msg, L"清空回收站",
+                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES)
+        return;
+    const HRESULT hr = SHEmptyRecycleBinW(nullptr, nullptr, SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND);
+    if (FAILED(hr)) {
+        char b[96];
+        sprintf(b, "empty recycle bin: SHEmptyRecycleBinW failed hr=0x%08lX", (unsigned long)hr);
+        LogA(b);
+        return;
+    }
+    LogA("empty recycle bin: ok -> refresh desktop icons");
+    g.icons.Refresh(g.renderer.Device(), g.width, g.height);   // 立刻重扫 → 回收站换「空」图标，和原桌面同步
+    g.icons.SyncCheck();
+}
+
 static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
     switch (msg) {
     case WM_TRAYICON:
@@ -7914,6 +7991,9 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
                 RenameSelectedDesktopIcon(ri);
             }
         }
+        return 0;
+    case WM_APP + 85:          // 图标右键菜单「清空回收站」（shell 菜单子进程投递）→ 主进程确认 + 清空 + 同步回收站图标
+        EmptyRecycleBinFromDesktop();
         return 0;
     case WM_APP + 81:          // 资源管理器桌面右键「新建 3A 桌面格子」/ --new-fence
         {

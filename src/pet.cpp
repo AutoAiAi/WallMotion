@@ -58,6 +58,8 @@ static const float kTypeLift = 21.0f;             // 敲键时爪子抬起高度
 // 布局锚点
 static const float CAT_CX = 112.0f;
 static const float HEAD_CY = 92.0f;
+// 小橘猫：桌面板底边在 y=219，整幅下移 90 让它贴住画布底边（310）——桌面以下（挡板/桌腿/椅脚）不再绘制
+static const float kCatDrop = (float)kH - 219.0f;
 
 // ---------------------------------------------------------------- 颜色 / 几何小工具
 static inline Color Col(int a, int r, int g, int b) {
@@ -215,7 +217,7 @@ struct AppState {
 };
 static AppState s;
 static inline float PetCenterX() { return s.skin == 1 ? 170.0f : CAT_CX; }
-static inline float PetHeadY() { return s.skin == 1 ? 92.0f : HEAD_CY; }
+static inline float PetHeadY() { return s.skin == 1 ? 92.0f : (HEAD_CY + kCatDrop); }
 
 // ---------------------------------------------------------------- 后台活动探测
 static std::atomic<int>   g_keyCount{ 0 };
@@ -716,9 +718,9 @@ static void Render() {
     g.Clear(Color(0, 0, 0, 0));
 
     // 落地软影：贴在任何壁纸上都不显得"飘"（多层低透明度椭圆模拟柔和衰减）
-    // 鲸鱼女仆起跳时影子跟着缩小变淡，落地恢复
-    {
-        const float jumpArc = (s.skin == 1 && s.whaleJumpT < 1.0f)
+    // 鲸鱼女仆起跳时影子跟着缩小变淡，落地恢复；小橘猫已裁到桌面板为止（不画地面），不需要落地影
+    if (s.skin == 1) {
+        const float jumpArc = (s.whaleJumpT < 1.0f)
                                   ? std::sin(kPi * ClampF(s.whaleJumpT, 0.0f, 1.0f)) : 0.0f;
         const float shk = 1.0f - 0.34f * jumpArc;
         SolidBrush sh1(Col((int)(26 * shk), 18, 12, 8));
@@ -747,6 +749,8 @@ static void Render() {
     if (s.skin == 1) {
         DrawWhalePet(g);
     } else {
+    // 小橘猫：整幅下移 kCatDrop，桌面板底边正好落在画布底边（高 90 的逻辑像素在下方留空不再画任何东西）
+    g.TranslateTransform(0.0f, kCatDrop);
     const float bodyDx = -4.0f * wv + 2.5f * wt * (tapL - tapR);
     const float bodyDy = breath * 1.4f + 3.5f * sleepW - 3.5f * wt * tapPulse;
     const float headDx = bodyDx - 2.0f * wv - 3.0f * wt + s.mouseVecX * 0.12f * wm;
@@ -994,67 +998,14 @@ static void Render() {
         g.Restore(gs);
     }
 
-    // ---- 办公桌：整块前挡板（可显示用户上传的 Logo）
+    // ---- 桌面：只画桌面板（用户要求：小橘猫不要桌面以下的部分——挡板、桌腿、椅脚底座全部不画）
     {
-        SolidBrush leg(Col(255, 160, 102, 52));
-        SolidBrush legD(Col(255, 122, 76, 38));
-        FillRound(g, &leg, 22.0f, 224.0f, 14.0f, 72.0f, 3.0f);
-        FillRound(g, &leg, 304.0f, 224.0f, 14.0f, 72.0f, 3.0f);
-        FillRound(g, &legD, 16.0f, 292.0f, 26.0f, 6.0f, 3.0f);
-        FillRound(g, &legD, 298.0f, 292.0f, 26.0f, 6.0f, 3.0f);
-
-        // 一整块木质挡板，比原来的细横板更像办公桌，也给 Logo 留出位置
-        LinearGradientBrush panel(PointF(16.0f, 216.0f), PointF(16.0f, 266.0f),
-                                  Col(255, 150, 94, 47), Col(255, 104, 62, 30));
-        FillRound(g, &panel, 16.0f, 216.0f, 308.0f, 50.0f, 5.0f);
-        Pen panelEdge(Col(255, 74, 42, 24), 2.0f);
-        DrawRound(g, &panelEdge, 16.0f, 216.0f, 308.0f, 50.0f, 5.0f);
-        SolidBrush panelHi(Col(44, 255, 222, 166));
-        FillRound(g, &panelHi, 20.0f, 219.0f, 300.0f, 3.0f, 1.5f);
-
-        if (g_deskLogo && g_deskLogo->GetWidth() > 0 && g_deskLogo->GetHeight() > 0) {
-            const float sw = (float)g_deskLogo->GetWidth();
-            const float sh = (float)g_deskLogo->GetHeight();
-            const float sc = min(190.0f / sw, 34.0f / sh);
-            const float lw = sw * sc, lh = sh * sc;
-            g.DrawImage(g_deskLogo, RectF(170.0f - lw * 0.5f, 241.0f - lh * 0.5f, lw, lh),
-                        0.0f, 0.0f, sw, sh, UnitPixel);
-        } else {
-            // 未上传时给一个低调的小鱼铭牌，提示这块区域可以放 Logo
-            SolidBrush mark(Col(90, 255, 238, 206));
-            FillEllipseC(g, &mark, 166.0f, 241.0f, 11.0f, 5.4f);
-            GraphicsPath tail;
-            tail.AddLine(PointF(176.0f, 241.0f), PointF(184.0f, 236.0f));
-            tail.AddLine(PointF(184.0f, 236.0f), PointF(184.0f, 246.0f));
-            tail.CloseFigure();
-            g.FillPath(&mark, &tail);
-            SolidBrush eye(Col(120, 92, 58, 40));
-            FillEllipseC(g, &eye, 160.0f, 240.0f, 1.6f, 1.6f);
-        }
-
         SolidBrush top(Col(255, 205, 143, 78));
         FillRound(g, &top, 4.0f, 202.0f, 332.0f, 17.0f, 4.0f);
         SolidBrush hi(Col(255, 228, 172, 104));
         FillRound(g, &hi, 8.0f, 203.5f, 324.0f, 5.0f, 2.5f);
         Pen te(Col(255, 122, 76, 38), 2.0f);
         DrawRound(g, &te, 4.0f, 202.0f, 332.0f, 17.0f, 4.0f);
-    }
-
-    // ---- 椅子底座（桌下）
-    {
-        SolidBrush metal(Col(255, 46, 52, 66));
-        FillRound(g, &metal, 107.0f, 266.0f, 10.0f, 19.0f, 4.0f);
-        Pen legPen(Col(255, 46, 52, 66), 7.0f);
-        legPen.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
-        g.DrawLine(&legPen, 112.0f, 282.0f, 78.0f, 294.0f);
-        g.DrawLine(&legPen, 112.0f, 282.0f, 146.0f, 294.0f);
-        SolidBrush wheel(Col(255, 28, 32, 42));
-        FillEllipseC(g, &wheel, 74.0f, 296.0f, 6.5f, 6.5f);
-        FillEllipseC(g, &wheel, 150.0f, 296.0f, 6.5f, 6.5f);
-        FillEllipseC(g, &wheel, 112.0f, 298.0f, 6.0f, 5.5f);
-        SolidBrush hub(Col(255, 120, 130, 152));
-        FillEllipseC(g, &hub, 74.0f, 296.0f, 2.0f, 2.0f);
-        FillEllipseC(g, &hub, 150.0f, 296.0f, 2.0f, 2.0f);
     }
 
     // ---- 显示器
@@ -1266,6 +1217,9 @@ static void Render() {
         g.DrawArc(&fs, fx - 5.0f, fy - 2.0f, 8.0f, 6.0f, 300.0f, 120.0f);
     }
 
+    // 小橘猫场景 + 特效都画完了：撤掉下移偏移（鲸鱼女仆本来就没加）
+    if (s.skin == 0) g.ResetTransform();
+
     // ---- 缩放到当前档位大小（逻辑 340x310 → 输出 g_outW x g_outH）
     // 逻辑分辨率里画完再用高质量双三次缩下去：轮廓依旧平滑、细节不会锯齿；
     // 状态气泡改在输出分辨率上单独画，缩小后字号才看得清。
@@ -1305,7 +1259,8 @@ static void Render() {
         const float bh = (g_sizeIdx == PET_SIZE_SMALL) ? 12.0f :
                          (g_sizeIdx == PET_SIZE_LARGE) ? 18.0f : 14.0f;
         const float bx = ClampF(bhx - tw * 0.5f, 0.5f, (float)g_outW - tw - 0.5f);
-        const float by = 1.0f;
+        // 小橘猫整幅下移了 kCatDrop，气泡也跟着下移，保持贴在头顶上方
+        const float by = (s.skin == 0) ? (kCatDrop * g_petScale + 1.0f) : 1.0f;
         SolidBrush bsh(Col((int)(a * 0.20f), 60, 40, 20));
         FillRound(*outGp, &bsh, bx + 0.5f, by + 1.0f, tw, bh, 7.0f);
         SolidBrush bgb(Col(a, 255, 252, 247));
@@ -1890,15 +1845,14 @@ static bool HitScene(float x, float y) {
         // 蓝发鲸鱼女仆立绘区域
         return x >= 52.0f && x <= 288.0f && y >= 12.0f && y <= 302.0f;
     }
-    if (y >= 30.0f && y <= 136.0f && x >= 60.0f && x <= 164.0f) return true;      // 头 + 耳朵
-    if (x >= 54.0f && x <= 176.0f && y >= 98.0f && y <= 232.0f) return true;      // 身体 + 椅背
-    if (x >= 2.0f && x <= 338.0f && y >= 200.0f && y <= 266.0f) return true;      // 桌面 + 整块前挡板
-    if (x >= 14.0f && x <= 42.0f && y >= 224.0f && y <= 302.0f) return true;      // 左桌腿
-    if (x >= 296.0f && x <= 328.0f && y >= 224.0f && y <= 302.0f) return true;    // 右桌腿
-    if (x >= 62.0f && x <= 162.0f && y >= 228.0f && y <= 304.0f) return true;     // 椅子底座
-    if (x >= 200.0f && x <= 334.0f && y >= 92.0f && y <= 210.0f) return true;     // 显示器
-    if (x >= 44.0f && x <= 228.0f && y >= 194.0f && y <= 222.0f) return true;     // 键盘 + 鼠标
-    if (x >= 12.0f && x <= 70.0f && y >= 146.0f && y <= 210.0f) return true;      // 尾巴
+    // 小橘猫整幅下移了 kCatDrop，且桌面以下（挡板/桌腿/椅脚）已不绘制
+    const float sy = y - kCatDrop;
+    if (sy >= 30.0f && sy <= 136.0f && x >= 60.0f && x <= 164.0f) return true;     // 头 + 耳朵
+    if (x >= 54.0f && x <= 176.0f && sy >= 98.0f && sy <= 219.0f) return true;     // 身体 + 椅背
+    if (x >= 2.0f && x <= 338.0f && sy >= 200.0f && sy <= 220.0f) return true;     // 桌面板
+    if (x >= 200.0f && x <= 334.0f && sy >= 92.0f && sy <= 210.0f) return true;    // 显示器
+    if (x >= 44.0f && x <= 228.0f && sy >= 194.0f && sy <= 220.0f) return true;    // 键盘 + 鼠标
+    if (x >= 12.0f && x <= 70.0f && sy >= 146.0f && sy <= 210.0f) return true;     // 尾巴
     return false;
 }
 
@@ -2075,9 +2029,7 @@ static void ShowMenu() {
         AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)animMenu, L"动画（蓝发鲸鱼女仆）");
     }
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, CMD_SET_LOGO, L"设置办公桌 Logo…");
-    AppendMenuW(m, MF_STRING | (g_deskLogo ? MF_ENABLED : MF_GRAYED), CMD_CLEAR_LOGO, L"清除办公桌 Logo");
-    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    // 「设置办公桌 Logo… / 清除办公桌 Logo」已按用户要求取消（不再出现在右键菜单）
     AppendMenuW(m, MF_STRING, CMD_ABOUT, L"关于桌面宠物");
     AppendMenuW(m, MF_STRING, CMD_EXIT, L"退出");
     POINT pt = {};

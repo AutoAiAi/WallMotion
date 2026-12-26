@@ -6008,6 +6008,19 @@ static bool RunIconMenu(const std::vector<std::wstring>& paths, int itemIdx, HWN
         PostMessageW(host, WM_NULL, 0, 0);
         if (cmd > 0) {
             bool handled = false;
+            // 回收站右键「清空回收站」：交给主进程自己确认 + SHEmptyRecycleBinW + 立刻同步回收站图标。
+            // 子进程里 cm->InvokeCommand 走 shell 自己的清空命令在本环境里弹不出确认/执行完就随宿主一起退出 → 点了没反应。
+            {
+                wchar_t cmdTxt[128] = {};
+                GetMenuStringW(m, cmd, cmdTxt, 128, MF_BYCOMMAND);
+                bool isRecycle = false;
+                for (const auto& p : paths)
+                    if (p.find(L"645ff040-5081-101b-9f08-00aa002f954e") != std::wstring::npos) isRecycle = true;
+                if (isRecycle && (wcsstr(cmdTxt, L"清空回收站") || wcsstr(cmdTxt, L"Empty Recycle Bin"))) {
+                    handled = true;
+                    if (notify && IsWindow(notify)) PostMessageW(notify, WM_APP + 85, 0, 0);
+                }
+            }
             if (!fsPaths.empty() && cutCmd && cmd == cutCmd) {
                 MenuWritePathsToClipboard(fsPaths, true);
                 handled = true;

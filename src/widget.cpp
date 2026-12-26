@@ -35,6 +35,7 @@ const UINT_PTR kTimerSpin = 3;
 const UINT_PTR kTimerSave = 4;
 const UINT_PTR kTimerSavePos = 5;
 const UINT_PTR kTimerShotMsg = 6;
+const UINT_PTR kTimerWatch = 7;     // 小组件看门狗（40ms）：防止被桌面壳/壁纸瞬盖或误隐藏时“跳一下/闪一下”
 const int kNoteEditId = 101;
 const float kRadius = 8.0f;  // 与 Win11 DWM 圆角一致，避免亚克力底在四角露出方角
 const int kBaseW = 300;      // 所有小组件的基准宽度（缩放时按 w/300 等比缩放绘制）
@@ -2877,6 +2878,7 @@ void OpenWidget(St& s) {
     s.open = true;
     ApplyWindowRegion(h, s.w, s.h);
     ApplyGlass(h);
+    SetTimer(h, kTimerWatch, 40, nullptr);
 
     if (s.id == kWeather) {
         s.wFetching = false;
@@ -3241,7 +3243,27 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_TIMER:
-        if (s.id == kWeather && wp == kTimerWeather) {
+        if (wp == kTimerWatch) {
+            // 看门狗：录屏里能看到小组件偶尔整块消失 ~130ms 再自己回来（被桌面壳/壁纸瞬盖或误隐藏）。
+            // 这里 40ms 级自检一次：被隐藏就立即显示，被桌面壳 / 自家壁纸压住就立即重新插回桌面壳正上方。
+            if (!IsWindowVisible(h)) {
+                ShowWindow(h, SW_SHOWNA);
+                InvalidateRect(h, nullptr, FALSE);
+            } else {
+                POINT c = { s.w / 2, s.h / 2 };
+                ClientToScreen(h, &c);
+                HWND at = WindowFromPoint(c);
+                if (at && at != h) {
+                    wchar_t cls[64] = {};
+                    GetClassNameW(at, cls, 63);
+                    const bool coveredByShell =
+                        !lstrcmpW(cls, L"Progman") || !lstrcmpW(cls, L"WorkerW") ||
+                        !lstrcmpW(cls, L"SHELLDLL_DefView") || !lstrcmpW(cls, L"SysListView32") ||
+                        !lstrcmpW(cls, L"DynamicWallpaperWnd");
+                    if (coveredByShell) PlaceDesktopLayerWindow(h);
+                }
+            }
+        } else if (s.id == kWeather && wp == kTimerWeather) {
             if (GetTickCount() - s.wLastTry >= 10u * 60u * 1000u) FetchWeather(s);
         } else if (s.id == kWeather && wp == kTimerSpin) {
             if (s.wFetching) InvalidateRect(h, nullptr, FALSE);
