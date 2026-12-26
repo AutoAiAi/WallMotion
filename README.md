@@ -7,6 +7,7 @@
 - **Official Website / 官网**：https://autoaiai.com/wallmotion/
 - **Download / 下载**：https://autoaiai.com/wallmotion/3A-WallMotion.exe （Windows x64 · Portable · No account needed / 免安装 · 不绑账号）
 - **Issues & Feedback / 问题反馈**：https://github.com/AutoAiAi/WallMotion/issues
+- **License / 开源协议**：[GNU AGPLv3](./LICENSE)
 
 ## About / 关于
 
@@ -119,6 +120,17 @@
 - **自动升级桌面提示**：启动约 4 秒后会在后台静默检查新版本（此后约每 6 小时一次，桌面被全屏窗口遮住时也照常检测）；发现新版本时在桌面右下角浮出更新提示卡片，点一下卡片即可自动下载并显示进度，下载完成后自动退出旧版、覆盖安装并重新打开新版；点卡片右上角「×」可忽略此版本（记入 `wallpaper.ini` 的 `[Update] SkipTag`，同一版本不再提示）。
 - 桌面右键「新建 → 文本文档」报「文件系统错误」时：程序启动会自动检查并补齐缺失的 `.txt\ShellNew` 注册表项（写入 `HKCU\Software\Classes\.txt\ShellNew\NullFile`）。
 - 软件更新：多线程分块下载 + 断点续传，下载中断后下次从断点继续。
+
+## 开源协议 / License
+
+本项目以 **GNU Affero General Public License v3.0（AGPL-3.0）** 开源发布，完整条款见根目录 [LICENSE](./LICENSE)，或访问 https://www.gnu.org/licenses/agpl-3.0.html 。
+
+- 你可以自由使用、修改和再分发本软件（包括商用），但**衍生作品必须以 AGPLv3 同样的协议开源**，并保留版权与许可声明。
+- 分发的可执行文件须**随附或提供对应的完整源码**（及其构建脚本）。
+- 若你修改后把它作为**网络服务**提供（AGPLv3 第 13 条，例如在线壁纸/云壁纸服务），也必须向使用者提供对应源码。
+- 本软件按「**原样**」提供，**不附带任何明示或暗示的担保**；作者不对因使用造成的任何损失负责。
+
+第三方组件遵循各自原有协议：`third_party/rust-desktop-icons`（MIT License，仅作参考存档）、`third_party/webview2`（Microsoft WebView2 SDK 授权条款）；它们不改变本项目整体以 AGPLv3 发布的性质。
 
 ---
 

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 AutoAiAi · WallMotion (3A动态桌面)
+// 本文件是 WallMotion 的一部分，以 GNU Affero General Public License v3.0 发布；详见仓库根目录 LICENSE。
+//
 // main.cpp —— 动态壁纸引擎（C++ / Win32 / Direct3D 11）
 //
 // 多壁纸：
@@ -1087,6 +1091,13 @@ static void AboutPaint(HWND hwnd, HDC dc0)
 
     // ---- 关闭
     AboutRoundButton(mem, g_about.rcClose, L"关闭", g_about.hover == 1, g_about.press == 1, g_about.fBtn);
+
+    // ---- 开源协议（AGPLv3 要求的版权/许可/无担保提示）
+    tr = { 24, 448, kAboutW - 24, 469 };
+    SelectObject(mem, g_about.fSmall);
+    SetTextColor(mem, kDim);
+    DrawTextW(mem, L"开源协议：GNU AGPLv3 · 按原样提供、不附带任何担保 · 详见 LICENSE",
+              -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     BitBlt(dc, 0, 0, kAboutW, kAboutH, mem, 0, 0, SRCCOPY);
     SelectObject(mem, oldBmp);
