@@ -318,6 +318,13 @@ float MeasureW(Graphics& g, const std::wstring& s, float px, int style) {
 
 // 白色毛玻璃卡片底：乳白半透明底（透出 DWM 模糊）+ 斜向高光 + 淡彩柔光 + 玻璃描边
 void DrawCardBase(Graphics& g, int w, int h, const Color& top, const Color& bot, const Color& accent, float rad) {
+    // 背景/反光/柔光全部裁进圆角路径：分层窗口按逐像素 alpha 合成，圆角外必须保持全透明，
+    // 否则方形底的像素会漏在圆角四周形成杂色边（配合去掉 1 位 HRGN 裁剪）
+    GraphicsPath clip;
+    RoundPath(clip, 0.0f, 0.0f, (float)w, (float)h, rad);
+    Region oldClip;
+    g.GetClip(&oldClip);
+    g.SetClip(&clip);
     LinearGradientBrush lg(PointF(0, 0), PointF((float)w, (float)h),
                            Color(152, top.GetR(), top.GetG(), top.GetB()),
                            Color(108, bot.GetR(), bot.GetG(), bot.GetB()));
@@ -328,6 +335,7 @@ void DrawCardBase(Graphics& g, int w, int h, const Color& top, const Color& bot,
     g.FillRectangle(&sheen, 0, 0, w, h);
     DrawGlow(g, (float)w - 20.0f, -16.0f, (float)w * 0.66f, Color(30, accent.GetR(), accent.GetG(), accent.GetB()));
     DrawGlow(g, -16.0f, (float)h + 14.0f, (float)w * 0.55f, Color(20, accent.GetR(), accent.GetG(), accent.GetB()));
+    g.SetClip(&oldClip);
     // 外圈淡灰蓝描边（白卡边缘更立体）+ 内侧白色玻璃高光
     GraphicsPath path;
     RoundPath(path, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, rad);
@@ -362,7 +370,8 @@ void ApplyGlass(HWND h) {
         typedef HRESULT (WINAPI *DwmSetWindowAttributeFn)(HWND, DWORD, LPCVOID, DWORD);
         auto setAttr = (DwmSetWindowAttributeFn)GetProcAddress(dwm, "DwmSetWindowAttribute");
         if (setAttr) {
-            DWORD pref = 2; // DWMWCP_ROUND
+            // 圆角由逐像素 alpha 自己画（18px 大圆角），不让 DWM 再按系统 8px 圆角裁一刀，否则圆角四周会露杂边
+            DWORD pref = 1; // DWMWCP_DONOTROUND
             setAttr(h, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &pref, sizeof(pref));
         }
     }
@@ -912,6 +921,12 @@ void PaintWeatherOld(Graphics& g, St& s, int w, int h) {
 // ================================================================ 天气（小 / 中 / 大 / 展开）
 void DrawPanelBase(Graphics& g, int w, int h, const Color& top, const Color& bot, const Color& accent, float rad,
                    BYTE aTop = 244, BYTE aBot = 236) {
+    // 先裁进圆角再铺底/反光/柔光：圆角外保持 alpha=0，避免四周出现方角杂色
+    GraphicsPath clip;
+    RoundPath(clip, 0.0f, 0.0f, (float)w, (float)h, rad);
+    Region oldClip;
+    g.GetClip(&oldClip);
+    g.SetClip(&clip);
     LinearGradientBrush lg(PointF(0, 0), PointF((float)w, (float)h),
                            Color(aTop, top.GetR(), top.GetG(), top.GetB()),
                            Color(aBot, bot.GetR(), bot.GetG(), bot.GetB()));
@@ -921,6 +936,7 @@ void DrawPanelBase(Graphics& g, int w, int h, const Color& top, const Color& bot
     g.FillRectangle(&sheen, 0, 0, w, h);
     DrawGlow(g, (float)w - 20.0f, -16.0f, (float)w * 0.55f, Color(30, accent.GetR(), accent.GetG(), accent.GetB()));
     DrawGlow(g, -16.0f, (float)h + 14.0f, (float)w * 0.45f, Color(20, accent.GetR(), accent.GetG(), accent.GetB()));
+    g.SetClip(&oldClip);
     GraphicsPath path;
     RoundPath(path, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, rad);
     Pen pen(Color(92, 48, 62, 96), 1.0f);
@@ -3616,11 +3632,6 @@ void ApplyLevel(St& s, int lv) {
     SaveIni();
 }
 
-void CycleLevel(St& s) {
-    if (!HasLevels(s.id)) return;
-    if (s.sizeLevel < 3) ApplyLevel(s, s.sizeLevel + 1);
-}
-
 void CollapseExpand(St& s) {
     if (!HasLevels(s.id)) return;
     ApplyLevel(s, s.preExpandLevel >= 0 && s.preExpandLevel < 3 ? s.preExpandLevel : 2);
@@ -3695,8 +3706,10 @@ void SyncNoteEdit(St& s) {
 }
 
 void ApplyWindowRegion(HWND h, int w, int h2) {
-    HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, h2 + 1, (int)(kRadius * 2.0f), (int)(kRadius * 2.0f));
-    if (rgn) SetWindowRgn(h, rgn, TRUE);
+    (void)w; (void)h2;
+    // 不再用 1 位 HRGN 裁剪窗口（锯齿边会把抗锯齿圆角切出杂色像素）：
+    // 分层窗口由 ULW 逐像素 alpha 形成平滑圆角，alpha=0 的区域系统自动穿透点击。
+    if (h) SetWindowRgn(h, nullptr, TRUE);
 }
 
 void NormalizeSize(St& s) {
@@ -5758,6 +5771,27 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_NCLBUTTONDBLCLK:
         return 0;
+    case WM_LBUTTONDBLCLK: {
+        // 四级小组件：双击空白处直接进入「展开」，不再单击依次切 小→中→大
+        if (!HasLevels(s.id)) break;
+        const int mx = GET_X_LPARAM(lp), my = GET_Y_LPARAM(lp);
+        const int k = HitKey(s, mx, my);
+        if (k >= 0) {
+            // 双击落在按钮/按键上：按一次普通点击处理
+            s.pressKey = k;
+            s.pressPt.x = mx;
+            s.pressPt.y = my;
+            SetForegroundWindow(h);
+            SetFocus(h);
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
+        s.dragPending = false;
+        s.dragMoved = false;
+        s.pressKey = -1;
+        if (s.sizeLevel < 3) GotoLevel(s, 3);
+        return 0;
+    }
     case WM_NCMOUSEMOVE:
         if (s.hotKey != -1) { s.hotKey = -1; InvalidateRect(h, nullptr, FALSE); }
         break;
@@ -5883,8 +5917,8 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             s.dragMoved = false;
             if (GetCapture() == h) ReleaseCapture();
             if (!moved) {
-                // 点一下：小 → 中 → 大 → 展开
-                if (s.sizeLevel < 3) CycleLevel(s);
+                // 单击不再切换尺寸：小/中/大由右键菜单选择，双击空白处直接展开
+                InvalidateRect(h, nullptr, FALSE);
             } else {
                 SaveIni();
             }
