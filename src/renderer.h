@@ -60,6 +60,9 @@ public:
     void ClearClip();
     void DrawTexture(ID3D11ShaderResourceView* srv, float x, float y, float w, float h, float alpha);
     void DrawText(const TextLayer& layer, float x, float y, float alpha);
+    // 绕矩形中心旋转的版本（顺时针为正，弧度）：桌面宠物把图标打乱/踢歪时用
+    void DrawTextureRot(ID3D11ShaderResourceView* srv, float x, float y, float w, float h, float alpha, float rotRad);
+    void DrawTextRot(const TextLayer& layer, float x, float y, float alpha, float rotRad);
 
     // ---- 场景缓存：静态壁纸只渲染一次，UI 帧直接贴缓存（不再重跑场景）
     void CaptureSceneCache();                 // 场景刚渲染完后调用：拷进缓存纹理并递增代次

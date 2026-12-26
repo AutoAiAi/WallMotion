@@ -14,6 +14,7 @@ struct AnimCfg {
     bool blink = true;        // 自动眨眼
     bool fin = true;          // 鱼鳍扇动
     bool steam = true;        // 咖啡热气 / 海洋气泡
+    bool prank = true;        // 蓝发鲸鱼女仆：没人陪她玩时会捣蛋（打乱 / 踢歪桌面图标）
 };
 
 // 启动桌面宠物（已在运行则前置窗口）；成功启动或已运行返回 true。
@@ -39,5 +40,15 @@ void SetSkin(int skin);
 // 蓝发鲸鱼女仆动画参数：读取 / 保存（写入 pet.ini 并通知宠物进程立刻生效）。
 AnimCfg Anim();
 void SetAnim(const AnimCfg& cfg);
+
+// ---- 蓝发鲸鱼女仆「捣蛋」：不陪她玩时她会打乱 / 踢歪桌面图标，喂小鱼干或摸摸头后去摆回原位。
+// 主循环每帧调用一次 PrankPoll() 取走一个待执行动作，再交给 DesktopIcons 执行。
+enum PrankAction {
+    PRANK_NONE = 0,
+    PRANK_SHUFFLE = 1,   // 把图标随机打乱
+    PRANK_KICK = 2,      // 随机挑几个图标踢歪
+    PRANK_RESTORE = 3,   // 把图标恢复原位
+};
+int PrankPoll();
 
 }  // namespace pet

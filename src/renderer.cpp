@@ -871,9 +871,10 @@ void Renderer::Composite(float time, float tr, float tg, float tb,
 }
 
 static void FillHudCB(ID3D11DeviceContext* ctx, ID3D11Buffer* cb,
-                      float x, float y, float w, float h, float sw, float sh, float alpha)
+                      float x, float y, float w, float h, float sw, float sh, float alpha,
+                      float rotRad = 0.0f)
 {
-    float data[8] = { x, y, w, h, sw, sh, alpha, 0.0f };
+    float data[8] = { x, y, w, h, sw, sh, alpha, rotRad };
     D3D11_MAPPED_SUBRESOURCE ms = {};
     if (SUCCEEDED(ctx->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
         memcpy(ms.pData, data, sizeof(data));
@@ -1592,6 +1593,61 @@ void Renderer::DrawText(const TextLayer& layer, float x, float y, float alpha)
     m_ctx->PSSetSamplers(0, 1, &m_sampler);
     m_ctx->OMSetBlendState(m_alphaBlend, nullptr, 0xFFFFFFFF);
     m_ctx->Draw(4, 0);
+}
+
+void Renderer::DrawTextureRot(ID3D11ShaderResourceView* srv, float x, float y,
+                              float w, float h, float alpha, float rotRad)
+{
+    if (!m_ready || !srv || alpha <= 0.0f) return;
+    ++m_drawCalls;
+    ApplyRaster();
+
+    ID3D11RenderTargetView* rtv = m_backRTV;
+    m_ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    FillHudCB(m_ctx, m_hudCB, x, y, w, h, (float)m_w, (float)m_h, alpha, rotRad);
+
+    UINT stride = sizeof(float) * 4, offset = 0;
+    m_ctx->IASetInputLayout(m_hudLayout);
+    m_ctx->IASetVertexBuffers(0, 1, &m_quadVB, &stride, &offset);
+    m_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    m_ctx->VSSetShader(m_hudVS, nullptr, 0);
+    m_ctx->VSSetConstantBuffers(0, 1, &m_hudCB);
+    m_ctx->PSSetShader(m_hudPS, nullptr, 0);
+    m_ctx->PSSetConstantBuffers(0, 1, &m_hudCB);
+    m_ctx->PSSetShaderResources(0, 1, &srv);
+    m_ctx->PSSetSamplers(0, 1, &m_sampler);
+    m_ctx->OMSetBlendState(m_alphaBlend, nullptr, 0xFFFFFFFF);
+    m_ctx->Draw(4, 0);
+
+    ID3D11ShaderResourceView* null0 = nullptr;
+    m_ctx->PSSetShaderResources(0, 1, &null0);
+}
+
+void Renderer::DrawTextRot(const TextLayer& layer, float x, float y, float alpha, float rotRad)
+{
+    if (!m_ready || !layer.srv || alpha <= 0.0f) return;
+    ++m_drawCalls;
+    ApplyRaster();
+
+    ID3D11RenderTargetView* rtv = m_backRTV;
+    m_ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    FillHudCB(m_ctx, m_hudCB, x, y, (float)layer.w, (float)layer.h, (float)m_w, (float)m_h, alpha, rotRad);
+
+    UINT stride = sizeof(float) * 4, offset = 0;
+    m_ctx->IASetInputLayout(m_hudLayout);
+    m_ctx->IASetVertexBuffers(0, 1, &m_quadVB, &stride, &offset);
+    m_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    m_ctx->VSSetShader(m_hudVS, nullptr, 0);
+    m_ctx->VSSetConstantBuffers(0, 1, &m_hudCB);
+    m_ctx->PSSetShader(m_hudPS, nullptr, 0);
+    m_ctx->PSSetConstantBuffers(0, 1, &m_hudCB);
+    m_ctx->PSSetShaderResources(0, 1, &layer.srv);
+    m_ctx->PSSetSamplers(0, 1, &m_sampler);
+    m_ctx->OMSetBlendState(m_alphaBlend, nullptr, 0xFFFFFFFF);
+    m_ctx->Draw(4, 0);
+
+    ID3D11ShaderResourceView* null0 = nullptr;
+    m_ctx->PSSetShaderResources(0, 1, &null0);
 }
 
 void Renderer::CaptureSceneCache()

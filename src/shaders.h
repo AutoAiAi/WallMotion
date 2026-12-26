@@ -2506,7 +2506,7 @@ static const char* kHudVS = R"(
 cbuffer Hud : register(b0)
 {
     float4 gRect;    // xy = 左上角(px), zw = 尺寸(px)
-    float4 gResAlpha;// xy = 屏幕宽高, z = 整体透明度
+    float4 gResAlpha;// xy = 屏幕宽高, z = 整体透明度, w = 绕矩形中心旋转角(弧度，0 = 不转)
 };
 
 struct VSIn  { float2 pos : POSITION; float2 uv : TEXCOORD0; };
@@ -2514,7 +2514,14 @@ struct PSIn  { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 
 PSIn VSMain(VSIn i)
 {
-    float2 px = gRect.xy + i.uv * gRect.zw;
+    float2 loc = (i.uv - 0.5) * gRect.zw;
+    const float rot = gResAlpha.w;
+    if (rot != 0.0)
+    {
+        const float c = cos(rot), s = sin(rot);
+        loc = float2(loc.x * c - loc.y * s, loc.x * s + loc.y * c);
+    }
+    float2 px = gRect.xy + gRect.zw * 0.5 + loc;
     PSIn o;
     o.pos = float4(px.x / gResAlpha.x * 2.0 - 1.0,
                    1.0 - px.y / gResAlpha.y * 2.0, 0.0, 1.0);

@@ -138,7 +138,8 @@ enum PetCmd {
     CMD_ANIM_AUTOACT,
     CMD_ANIM_SPD0, CMD_ANIM_SPD1, CMD_ANIM_SPD2, CMD_ANIM_SPD3,
     CMD_ANIM_AMP0, CMD_ANIM_AMP1, CMD_ANIM_AMP2,
-    CMD_ANIM_HAIR, CMD_ANIM_TAIL, CMD_ANIM_BLINK, CMD_ANIM_FIN, CMD_ANIM_STEAM
+    CMD_ANIM_HAIR, CMD_ANIM_TAIL, CMD_ANIM_BLINK, CMD_ANIM_FIN, CMD_ANIM_STEAM,
+    CMD_ANIM_PRANK
 };
 
 // 蓝发鲸鱼女仆的动画参数（pet.ini 的 anim_* 键；主程序面板与宠物右键菜单都可调整，实时生效）
@@ -152,6 +153,7 @@ struct WhaleAnimCfg {
     bool blink = true;        // 自动眨眼
     bool fin = true;          // 鱼鳍扇动
     bool steam = true;        // 海洋气泡（角色周围漂浮的气泡粒子）
+    bool prank = true;        // 没人陪她玩时会捣蛋（打乱 / 踢歪桌面图标），哄好后去摆回原位
 };
 
 struct AppState {
@@ -170,11 +172,19 @@ struct AppState {
 
     // 鲸鱼女仆动作：跳跃/转圈表演 + 待机自动动作 + 拖动惯性
     float whaleJumpT = 9.0f;     // <1 表示正在表演（0..1），>=1 空闲
-    int   whaleJumpKind = 0;     // 0 转圈跳，1 摇摆舞
+    int   whaleJumpKind = 0;     // 0 转圈跳 1 摇摆舞 2 生气跺脚 3 旋风打乱 4 飞踢 5 魔法复原 6 伸懒腰
     float whaleNextAct = 2.8f;   // 待机自动表演倒计时
     float whaleDragVel = 0.0f;   // 拖动时横向速度，给立绘摆动惯性
     WhaleAnimCfg anim;           // 矢量动画参数（可调）
     float whaleAnimT = 0.0f;     // 已乘速度的动画时间（暂停时冻结）
+
+    // 蓝发鲸鱼女仆·捣蛋：不陪她玩 → 闹别扭 → 打乱 / 踢歪图标 → 等你拿小鱼干来哄 → 摆回原位
+    float playIdle = 0.0f;       // 距上次陪玩 / 奖励的秒数
+    int   prankStage = 0;        // 0 乖巧 1 闹别扭 2 捣蛋中 3 等你哄 4 复原中 5 摆好得意
+    float prankTimer = 0.0f;     // 阶段计时 / 下次捣蛋倒计时 / 得意收尾计时
+    int   prankCount = 0;        // 本轮已捣蛋次数
+    float prankAngryW = 0.0f;    // 生气鼓脸权重（平滑过渡）
+    float prankRestoreT = 0.0f;  // 复原动画剩余时长
 
     // 拖动
     bool dragging = false;
@@ -230,6 +240,14 @@ static std::atomic<int>   g_hookY{ 0 };
 static std::atomic<int>   g_audioPeak{ 0 };   // 0..10000
 static std::atomic<int>   g_watching{ 0 };
 static std::atomic<bool>  g_quit{ false };
+
+// 蓝发鲸鱼女仆捣蛋：宠物线程 → 主循环的单槽动作队列（主循环每帧 PrankPoll 取走）
+static std::atomic<int>   g_prankAction{ 0 };        // pet::PrankAction，0 = 无
+static std::atomic<bool>  g_prankIconsDirty{ false }; // 发出过打乱/踢歪且尚未复原（宠物意外退出时主循环据此兜底复原）
+using pet::PRANK_NONE;
+using pet::PRANK_SHUFFLE;
+using pet::PRANK_KICK;
+using pet::PRANK_RESTORE;
 
 // WASAPI 接口 GUID（手写，避免 MinGW 下 __uuidof 兼容问题）
 static const CLSID kClsidMMDeviceEnumerator = { 0xbcde0395, 0xe52f, 0x467c, { 0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e } };
@@ -594,8 +612,12 @@ static void DrawWhalePet(Graphics& g) {
     float danceDeg = 0.0f;
     float squash = 0.0f;
     float spinScale = 1.0f;
+    float kickDeg = 0.0f;        // 飞踢：右腿踢出角度（度）
+    float happyOverride = -1.0f; // >=0 时强制开心（眯眼）表情
+    float armOverride = 99.0f;   // <90 时覆盖手臂参数
     if (acting) {
-        if (s.whaleJumpKind == 0) {
+        const int kind = s.whaleJumpKind;
+        if (kind == 0) {
             // 缓入缓出转一整圈：转圈时略微缩小，保证头顶/裙摆不超出窗口被裁切
             const float e = jp < 0.5f ? 2.0f * jp * jp : 1.0f - std::pow(-2.0f * jp + 2.0f, 2.0f) * 0.5f;
             spinDeg = 360.0f * e;
@@ -603,11 +625,62 @@ static void DrawWhalePet(Graphics& g) {
             const float edge = jp < 0.12f ? (1.0f - jp / 0.12f)
                              : (jp > 0.88f ? (jp - 0.88f) / 0.12f : 0.0f);
             squash = (-0.10f * arc + 0.13f * edge) * jumpAmp;   // 落地压扁、腾空拉长
-        } else {
+        } else if (kind == 1) {
             // 开心摇摆舞：左右大幅摆动 + 两次小跳
             danceDeg = 11.0f * std::sin(jp * 4.0f * kPi) * (1.0f - 0.3f * jp) * amp;
             jumpY = -(9.0f + 10.0f * std::abs(std::sin(jp * 2.0f * kPi))) * (1.0f - jp * 0.15f) * jumpAmp;
             squash = -0.08f * arc * jumpAmp;
+        } else if (kind == 2) {
+            // 生气跺脚：原地连跺 + 鼓脸（闹别扭 / 等你哄时）
+            const float stomp = std::fabs(std::sin(jp * 5.0f * kPi));
+            jumpY = -7.0f * stomp * jumpAmp;
+            danceDeg = 16.0f * std::sin(jp * 5.0f * kPi) * amp;
+            squash = -0.05f * stomp * jumpAmp;
+            armOverride = 0.85f + 0.2f * std::sin(jp * 5.0f * kPi) * amp;
+        } else if (kind == 3) {
+            // 旋风打乱：原地快速转两圈 + 双手甩动（把桌面图标搅乱）
+            const float e = jp < 0.5f ? 2.0f * jp * jp : 1.0f - std::pow(-2.0f * jp + 2.0f, 2.0f) * 0.5f;
+            spinDeg = 720.0f * e;
+            spinScale = 1.0f - 0.16f * arc;
+            jumpY = -10.0f * arc * jumpAmp;
+            const float edge = jp < 0.10f ? (1.0f - jp / 0.10f)
+                             : (jp > 0.90f ? (jp - 0.90f) / 0.10f : 0.0f);
+            squash = (-0.07f * arc + 0.10f * edge) * jumpAmp;
+            armOverride = 1.25f + 0.25f * std::sin(t * 16.0f) * amp;
+            happyOverride = 1.0f;
+        } else if (kind == 4) {
+            // 飞踢：先蓄力后仰 → 右腿向右踢出 → 收腿（把图标踢歪）
+            float outK = 0.0f;
+            if (jp >= 0.22f && jp < 0.48f) outK = (jp - 0.22f) / 0.26f;
+            else if (jp >= 0.48f && jp < 0.80f) outK = 1.0f;
+            else if (jp >= 0.80f) outK = std::max(0.0f, 1.0f - (jp - 0.80f) / 0.20f);
+            outK = ClampF(outK, 0.0f, 1.0f);
+            const float sm = outK * outK * (3.0f - 2.0f * outK);
+            kickDeg = -96.0f * sm * min(amp, 1.25f);
+            if (jp < 0.22f) danceDeg = -30.0f * std::sin(kPi * 0.5f * (jp / 0.22f)) * min(amp, 1.3f);
+            else            danceDeg = 26.0f * outK * min(amp, 1.3f);
+            jumpY = -(5.0f + 7.0f * outK) * arc * jumpAmp;
+            squash = -0.05f * arc * jumpAmp;
+            armOverride = 0.9f * outK + 0.15f * std::sin(t * 2.8f) * amp;
+            happyOverride = 0.0f;
+        } else if (kind == 5) {
+            // 魔法复原：开心转一圈 + 双手上举挥动（把图标摆回原位）
+            const float e = jp < 0.5f ? 2.0f * jp * jp : 1.0f - std::pow(-2.0f * jp + 2.0f, 2.0f) * 0.5f;
+            spinDeg = 360.0f * e;
+            spinScale = 1.0f - 0.16f * arc;
+            jumpY = -(8.0f + 8.0f * std::fabs(std::sin(jp * 2.0f * kPi))) * (1.0f - jp * 0.1f) * jumpAmp;
+            danceDeg = 7.0f * std::sin(jp * 4.0f * kPi) * (1.0f - 0.3f * jp) * amp;
+            squash = -0.06f * arc * jumpAmp;
+            armOverride = 1.2f + 0.3f * std::sin(jp * 8.0f * kPi) * amp;
+            happyOverride = 1.0f;
+        } else if (kind == 6) {
+            // 待机新动作：伸个懒腰（微蹲后拉长、双手举高）
+            const float st2 = std::max(0.0f, std::sin(kPi * jp));
+            jumpY = -3.5f * st2 * jumpAmp;
+            squash = 0.10f * st2 * min(amp, 1.2f);
+            danceDeg = 5.0f * st2 * std::sin(jp * 2.0f * kPi) * amp;
+            armOverride = 1.15f * st2 + 0.12f * std::sin(t * 2.8f) * amp;
+            happyOverride = st2 > 0.55f ? 1.0f : 0.0f;
         }
     }
 
@@ -667,8 +740,20 @@ static void DrawWhalePet(Graphics& g) {
     p.mouth = ClampF(0.5f * petW + 0.4f * feedW + 0.55f * tapPulse + 0.25f * max(wt, wv), 0.0f, 1.0f);
     p.arm = (0.65f * std::sin(t * 2.8f) + 0.9f * wv * std::sin(t * 2.9f) + 0.8f * petW * std::sin(t * 9.0f)) * amp
           + 0.9f * tapPulse + (feedW > 0.3f ? 0.9f : 0.0f);
+    if (acting) {
+        if (armOverride < 90.0f) p.arm = armOverride;
+        if (happyOverride >= 0.0f && petW <= 0.5f && feedW <= 0.5f) p.happy = happyOverride > 0.5f ? 1.0f : 0.0f;
+    }
     p.arm = ClampF(p.arm, -1.4f, 1.4f);
+    // 捣蛋表情：闹别扭 / 捣蛋 / 等你哄时鼓脸生气；飞踢时尾巴甩得更凶
+    p.angry = (s.prankStage >= 1 && s.prankStage <= 3 && !s.sleeping && !paused) ? 1.0f : 0.0f;
+    p.kick = (acting && s.whaleJumpKind == 4) ? kickDeg : 0.0f;
     p.tail = std::sin(t * 2.2f + 0.6f) * amp + 0.5f * arc * (s.whaleJumpKind == 1 ? 1.0f : 0.3f);
+    if (acting && s.whaleJumpKind == 4) p.tail = 1.4f * std::sin(t * 10.0f) * amp;
+    if (s.prankStage >= 1 && s.prankStage <= 3 && !paused) {
+        // 生气时尾巴烦躁地小幅快甩
+        p.tail = std::sin(t * 7.0f) * 1.1f * amp;
+    }
     p.hair = std::sin(t * 1.6f) * amp;
     p.fin = std::sin(t * 1.9f + 0.4f) * amp + 0.6f * arc;
     p.steam = 0.55f + 0.35f * std::sin(t * 1.8f);
@@ -692,6 +777,72 @@ static void DrawWhalePet(Graphics& g) {
     g.TranslateTransform(-170.0f, -297.0f);
     whaleart::Draw(g, p);
     g.Restore(gs);
+
+    // ---- 捣蛋 / 生气 / 复原的小表情特效（画在角色上层，不随身体旋转）
+    const float angryW = ClampF(s.prankAngryW, 0.0f, 1.0f);
+    const bool prankLook = (s.prankStage >= 1 && s.prankStage <= 3 && !s.sleeping);
+    if (prankLook && angryW > 0.04f && !paused) {
+        // 生气「💢」：四段小弧围成一圈，随呼吸鼓动
+        const float pulse = 1.0f + 0.14f * std::sin(t * 9.0f);
+        Pen vp(Col((int)(240 * angryW), 246, 88, 104), 3.4f);
+        vp.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+        for (int k = 0; k < 4; ++k) {
+            GraphicsState vs = g.Save();
+            g.TranslateTransform(272.0f, 46.0f);
+            g.RotateTransform((float)(45 + k * 90));
+            g.ScaleTransform(pulse, pulse);
+            g.DrawArc(&vp, 4.0f, 4.0f, 12.0f, 12.0f, 15.0f, 95.0f);
+            g.Restore(vs);
+        }
+    }
+    if (acting) {
+        const int kind = s.whaleJumpKind;
+        if (kind == 3) {
+            // 旋风打乱：绕身体两圈浅蓝弧线
+            const int sa = (int)(160.0f * std::sin(kPi * jp));
+            Pen sp(Col(sa, 150, 224, 255), 3.2f);
+            sp.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+            for (int k = 0; k < 2; ++k) {
+                const float rx = 114.0f - k * 18.0f, ry = 72.0f - k * 12.0f;
+                g.DrawArc(&sp, 170.0f - rx, 180.0f - ry, rx * 2.0f, ry * 2.0f,
+                          (float)(-30 + k * 150) + jp * 720.0f, 150.0f);
+            }
+        } else if (kind == 4) {
+            // 飞踢：右侧踢出一道亮弧
+            float outK = 0.0f;
+            if (jp >= 0.22f && jp < 0.48f) outK = (jp - 0.22f) / 0.26f;
+            else if (jp >= 0.48f && jp < 0.80f) outK = 1.0f;
+            else if (jp >= 0.80f) outK = std::max(0.0f, 1.0f - (jp - 0.80f) / 0.20f);
+            outK = ClampF(outK, 0.0f, 1.0f);
+            if (outK > 0.05f) {
+                const int a = (int)(220.0f * std::sin(kPi * outK));
+                Pen kp(Col(a, 255, 226, 132), 4.4f);
+                kp.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+                g.DrawArc(&kp, 206.0f, 230.0f, 98.0f, 58.0f, 200.0f, 118.0f);
+                Pen kp2(Col((int)(a * 0.7f), 255, 255, 255), 2.2f);
+                kp2.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+                g.DrawArc(&kp2, 214.0f, 236.0f, 82.0f, 46.0f, 204.0f, 108.0f);
+            }
+        } else if (kind == 5) {
+            // 复原魔法：四颗小星星绕着转
+            const float orbitA = std::sin(kPi * jp);
+            for (int k = 0; k < 4; ++k) {
+                const float ang = jp * 2.0f * kPi + (float)k * kPi * 0.5f;
+                const float cx = 170.0f + std::cos(ang) * 104.0f;
+                const float cy = 186.0f + std::sin(ang) * 62.0f;
+                const float r = 7.5f + 2.5f * std::sin(t * 8.0f + k);
+                PointF pts[8];
+                for (int n = 0; n < 8; ++n) {
+                    const float rr = (n & 1) ? r * 0.42f : r;
+                    const float a2 = (float)n * kPi / 4.0f - kPi * 0.5f;
+                    pts[n] = PointF(cx + std::cos(a2) * rr, cy + std::sin(a2) * rr);
+                }
+                GraphicsPath sp; sp.AddPolygon(pts, 8); sp.CloseFigure();
+                SolidBrush sb(Col((int)(235.0f * orbitA), 255, 236, 150));
+                g.FillPath(&sb, &sp);
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- 整帧绘制
@@ -1326,6 +1477,48 @@ static void PushChar(wchar_t ch, float x, float y, float vy, float size, float l
     s.chars.push_back(c);
 }
 
+// ---------------------------------------------------------------- 蓝发鲸鱼女仆·捣蛋（不陪她玩就打乱 / 踢歪桌面图标）
+static const float kPrankIdleSec = 45.0f;   // 多久没人陪她玩就开始闹别扭
+static const int   kPrankMaxActions = 3;    // 每轮最多捣蛋几次（打乱 + 踢歪 + 再来一次），之后哼一声等你来哄
+
+static void ShowBubbleNow(const wchar_t* txt) {
+    s.bubbleText = txt;
+    s.bubbleT = 0.0f;
+}
+
+// 宠物线程 → 主循环：复原优先，能覆盖还没来得及取走的捣蛋动作；普通动作不叠加
+static void QueuePrankAction(int act) {
+    if (act == PRANK_RESTORE) {
+        g_prankAction.store(PRANK_RESTORE);
+        g_prankIconsDirty.store(false);
+    } else {
+        int expect = 0;
+        if (!g_prankAction.compare_exchange_strong(expect, act)) return;
+        g_prankIconsDirty.store(true);
+    }
+}
+
+// 陪她玩 / 奖励她（喂小鱼干、摸摸头、拖她换位置）：重置无聊计时；若正在捣蛋就立刻去摆回图标
+static void WhaleOnPlayed(bool isReward) {
+    s.playIdle = 0.0f;
+    if (s.skin != 1) return;
+    if (s.prankStage == 2 || s.prankStage == 3) {
+        QueuePrankAction(PRANK_RESTORE);
+        s.prankStage = 4;
+        s.prankRestoreT = 1.15f;
+        s.whaleJumpT = 0.0f;
+        s.whaleJumpKind = 5;
+        s.whaleNextAct = 6.0f;
+        ShowBubbleNow(isReward ? L"小鱼干！摆回去～" : L"这还差不多～");
+    } else if (s.prankStage == 4) {
+        // 已经在摆回去了，不重复触发
+    } else if (s.prankStage == 1 || s.prankStage == 5) {
+        s.prankStage = 0;
+        s.prankCount = 0;
+        s.prankTimer = 0.0f;
+    }
+}
+
 static void Tick(float dt) {
     s.time += dt;
     const DWORD now = GetTickCount();
@@ -1433,14 +1626,96 @@ static void Tick(float dt) {
                 s.whaleJumpT += dt * actSpd / 0.85f;
                 if (s.whaleJumpT >= 1.0f) s.whaleJumpT = 9.0f;
             }
-            if (!wa.paused && wa.autoAct && !s.sleeping && s.petTimer <= 0.0f && s.feedTimer <= 0.0f && s.whaleJumpT >= 1.0f) {
+            if (!wa.paused && wa.autoAct && !s.sleeping && (s.prankStage == 0 || s.prankStage == 5) &&
+                s.petTimer <= 0.0f && s.feedTimer <= 0.0f && s.whaleJumpT >= 1.0f) {
                 s.whaleNextAct -= dt * actSpd;
                 if (s.whaleNextAct <= 0.0f) {
                     s.whaleNextAct = 5.5f + (float)(rand() % 35) / 10.0f;
                     s.whaleJumpT = 0.0f;
-                    s.whaleJumpKind = rand() % 2;
+                    const int r = rand() % 100;      // 转圈跳 / 摇摆舞 / 伸懒腰
+                    s.whaleJumpKind = (r < 34) ? 0 : (r < 68 ? 1 : 6);
                 }
             }
+            // ---- 捣蛋状态机：没人陪她玩 → 闹别扭 → 打乱 / 踢歪图标 → 等你哄 → 奖励后摆回原位
+            if (!wa.prank) {
+                if (s.prankStage == 2 || s.prankStage == 3) {
+                    QueuePrankAction(PRANK_RESTORE);
+                    s.prankStage = 4;
+                    s.prankRestoreT = 1.15f;
+                    s.whaleJumpT = 0.0f;
+                    s.whaleJumpKind = 5;
+                } else if (s.prankStage == 1) {
+                    s.prankStage = 0; s.prankCount = 0; s.prankTimer = 0.0f;
+                }
+            }
+            if (!wa.paused) {
+                const bool away = s.sleeping || (g_watching.load() != 0);   // 睡着了 / 在看视频：不算“不陪她玩”
+                if (wa.prank && !away) {
+                    if (s.prankStage == 0) {
+                        s.playIdle += dt;
+                        if (s.playIdle >= kPrankIdleSec) {
+                            s.prankStage = 1;
+                            s.prankCount = 0;
+                            s.prankTimer = 3.0f;
+                            s.whaleJumpT = 0.0f;
+                            s.whaleJumpKind = 2;               // 生气跺脚
+                            ShowBubbleNow(L"好无聊…陪我玩嘛");
+                        }
+                    } else if (s.prankStage == 1) {
+                        s.prankTimer -= dt;
+                        if (s.prankTimer <= 0.0f && s.whaleJumpT >= 1.0f) {
+                            s.prankStage = 2;
+                            s.prankCount = 0;
+                            s.prankTimer = 0.9f;
+                            ShowBubbleNow(L"嘿咻～捣蛋啦！");
+                        }
+                    } else if (s.prankStage == 2) {
+                        s.prankTimer -= dt;
+                        if (s.prankTimer <= 0.0f && s.whaleJumpT >= 1.0f) {
+                            if (s.prankCount >= kPrankMaxActions) {
+                                s.prankStage = 3;              // 哼，等你拿小鱼干来哄
+                                s.prankTimer = 7.0f;
+                                ShowBubbleNow(L"拿小鱼干来哄我！");
+                            } else {
+                                int act;
+                                if (s.prankCount == 0) act = PRANK_SHUFFLE;       // 先把图标打乱
+                                else if (s.prankCount == 1) act = PRANK_KICK;     // 再踢歪几个
+                                else act = (rand() & 1) ? PRANK_SHUFFLE : PRANK_KICK;
+                                QueuePrankAction(act);
+                                s.prankCount++;
+                                s.whaleJumpT = 0.0f;
+                                s.whaleJumpKind = (act == PRANK_SHUFFLE) ? 3 : 4;
+                                s.prankTimer = 4.3f + (float)(rand() % 15) / 10.0f;
+                                ShowBubbleNow(act == PRANK_SHUFFLE ? L"嘿咻～打乱啦！" : L"看我的飞踢！");
+                                if (act == PRANK_KICK)
+                                    PushChar(L'啪', 268.0f + (float)(rand() % 16 - 8), 236.0f, -12.0f, 16.0f, 0.8f, 255, 196, 96);
+                            }
+                        }
+                    } else if (s.prankStage == 3) {
+                        s.prankTimer -= dt;
+                        if (s.prankTimer <= 0.0f && s.whaleJumpT >= 1.0f) {
+                            s.prankTimer = 7.5f + (float)(rand() % 30) / 10.0f;
+                            s.whaleJumpT = 0.0f;
+                            s.whaleJumpKind = 2;               // 时不时跺两脚提醒你来哄
+                            ShowBubbleNow(L"拿小鱼干来哄我！");
+                        }
+                    }
+                }
+                if (s.prankStage == 4) {
+                    s.prankRestoreT -= dt;
+                    if (s.prankRestoreT <= 0.0f) {
+                        s.prankStage = 5;
+                        s.prankTimer = 2.2f;
+                        s.prankCount = 0;
+                        ShowBubbleNow(L"摆好啦～嘿嘿");
+                    }
+                } else if (s.prankStage == 5) {
+                    s.prankTimer -= dt;
+                    if (s.prankTimer <= 0.0f) { s.prankStage = 0; s.playIdle = 0.0f; }
+                }
+            }
+            const float angryTarget = (s.prankStage >= 1 && s.prankStage <= 3 && !s.sleeping) ? 1.0f : 0.0f;
+            s.prankAngryW += (angryTarget - s.prankAngryW) * (1.0f - std::exp(-dt * 7.0f));
             if (s.wt > 0.35f && !s.sleeping) {
                 s.noteSpawn -= dt;
                 if (s.noteSpawn <= 0.0f) {
@@ -1529,6 +1804,11 @@ static void Tick(float dt) {
     if (s.sleeping) mode = 4;
     else if (s.petTimer > 0.0f) mode = 5;
     else if (s.feedTimer > 0.0f) mode = 6;
+    else if (s.skin == 1 && s.prankStage == 4) mode = 10;
+    else if (s.skin == 1 && s.prankStage == 3) mode = 9;
+    else if (s.skin == 1 && s.prankStage == 2) mode = 8;
+    else if (s.skin == 1 && s.prankStage == 1) mode = 7;
+    else if (s.skin == 1 && s.prankStage == 5) mode = 11;
     else if (s.wt > 0.5f) mode = 1;
     else if (s.wm > 0.5f) mode = 2;
     else if (s.wv > 0.5f) mode = 3;
@@ -1542,6 +1822,11 @@ static void Tick(float dt) {
         case 4: s.bubbleText = L"做个好梦…"; break;
         case 5: s.bubbleText = L"好舒服～"; break;
         case 6: s.bubbleText = L"小鱼干真香！"; break;
+        case 7: s.bubbleText = L"好无聊…陪我玩嘛"; break;
+        case 8: s.bubbleText = L"嘿咻～捣蛋啦！"; break;
+        case 9: s.bubbleText = L"拿小鱼干来哄我！"; break;
+        case 10: s.bubbleText = L"好耶！摆回去～"; break;
+        case 11: s.bubbleText = L"摆好啦～嘿嘿"; break;
         default: s.bubbleText = L"陪你待着～"; break;
         }
     }
@@ -1726,6 +2011,7 @@ static WhaleAnimCfg ReadAnim() {
         else if (sscanf(line, "anim_blink=%d", &v) == 1) a.blink = v != 0;
         else if (sscanf(line, "anim_fin=%d", &v) == 1) a.fin = v != 0;
         else if (sscanf(line, "anim_steam=%d", &v) == 1) a.steam = v != 0;
+        else if (sscanf(line, "anim_prank=%d", &v) == 1) a.prank = v != 0;
     }
     fclose(f);
     return a;
@@ -1744,6 +2030,7 @@ static void WriteAnim(const WhaleAnimCfg& raw) {
         { "anim_hair", a.hair ? "1" : "0" }, { "anim_tail", a.tail ? "1" : "0" },
         { "anim_blink", a.blink ? "1" : "0" }, { "anim_fin", a.fin ? "1" : "0" },
         { "anim_steam", a.steam ? "1" : "0" },
+        { "anim_prank", a.prank ? "1" : "0" },
     });
 }
 
@@ -1866,6 +2153,7 @@ static void HandleCommand(int cmd) {
         s.noteSpawn = 0.0f;
         s.mood = min(100.0f, s.mood + 18.0f);
         if (s.skin == 1) { s.whaleJumpT = 0.0f; s.whaleJumpKind = 1; }
+        WhaleOnPlayed(true);       // 奖励她：重置无聊计时；若她在捣蛋，就立刻去把图标摆回原位
         break;
     case CMD_PET:
         WakeUp();
@@ -1873,6 +2161,7 @@ static void HandleCommand(int cmd) {
         s.heartSpawn = 0.0f;
         s.mood = min(100.0f, s.mood + 6.0f);
         if (s.skin == 1) { s.whaleJumpT = 0.0f; s.whaleJumpKind = 0; }
+        WhaleOnPlayed(false);      // 陪她玩：同样会把她哄好、把图标摆回去
         break;
     case CMD_SLEEP:
         if (s.sleeping) {
@@ -1908,11 +2197,14 @@ static void HandleCommand(int cmd) {
         SetPetSize(cmd - CMD_SIZE_SMALL);
         break;
     case CMD_SKIN_CAT:
+        if (s.prankStage == 2 || s.prankStage == 3) QueuePrankAction(PRANK_RESTORE);   // 换成小橘猫也要先把图标摆回去
+        s.prankStage = 0; s.prankCount = 0; s.prankTimer = 0.0f; s.playIdle = 0.0f;
         s.skin = 0;
         SaveIni();
         if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
         break;
     case CMD_SKIN_WHALE:
+        s.prankStage = 0; s.prankCount = 0; s.prankTimer = 0.0f; s.playIdle = 0.0f;
         s.skin = 1;
         s.whaleJumpT = 0.0f;      // 切换过来先转圈跳一下打招呼
         s.whaleJumpKind = 0;
@@ -1935,6 +2227,7 @@ static void HandleCommand(int cmd) {
     case CMD_ANIM_BLINK: s.anim.blink = !s.anim.blink; WriteAnim(s.anim); break;
     case CMD_ANIM_FIN:   s.anim.fin   = !s.anim.fin;   WriteAnim(s.anim); break;
     case CMD_ANIM_STEAM: s.anim.steam = !s.anim.steam; WriteAnim(s.anim); break;
+    case CMD_ANIM_PRANK: s.anim.prank = !s.anim.prank; WriteAnim(s.anim); break;
     case CMD_ABOUT:
         MessageBoxW(s.hwnd,
             L"桌面宠物\n\n"
@@ -1943,8 +2236,11 @@ static void HandleCommand(int cmd) {
             L"· 你移动鼠标，它的爪子也跟着推鼠标\n"
             L"· 你看视频 / 全屏播放时，它也靠在椅子里吃爆米花看电视\n\n"
             L"蓝发鲸鱼女仆：纯代码矢量绘制（不依赖图片素材），\n"
-            L"会在桌面上陪伴、眨眼、摆尾、扇动鱼鳍，还会捂嘴笑、转圈跳和摇摆舞。\n"
-            L"「动画」子菜单可暂停 / 调速 / 调幅度 / 开关各部件动画，\n"
+            L"会在桌面上陪伴、眨眼、摆尾、扇动鱼鳍，还会捂嘴笑、转圈跳、摇摆舞和伸懒腰。\n"
+            L"不陪她玩（约 45 秒没摸摸头 / 喂食）她会闹别扭，然后开始捣蛋：\n"
+            L"旋风甩手把桌面图标打乱、飞踢把图标踢歪；\n"
+            L"喂小鱼干或摸摸头哄哄她，她就会开心地把图标全部摆回原来的位置。\n"
+            L"「动画」子菜单可暂停 / 调速 / 调幅度 / 开关各部件动画和捣蛋，\n"
             L"主程序「桌面宠物」面板里也有同样的动画调节项。\n\n"
             L"右键菜单可以上传自己的 Logo，显示在办公桌前的整块挡板上；\n"
             L"「大小」子菜单可切换 小 / 中 / 大，选择会自动记住。\n\n"
@@ -2026,6 +2322,8 @@ static void ShowMenu() {
         AppendMenuW(animMenu, MF_STRING | (s.anim.blink ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_BLINK, L"自动眨眼");
         AppendMenuW(animMenu, MF_STRING | (s.anim.fin ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_FIN, L"鱼鳍扇动");
         AppendMenuW(animMenu, MF_STRING | (s.anim.steam ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_STEAM, L"海洋气泡");
+        AppendMenuW(animMenu, MF_STRING | (s.anim.prank ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_PRANK,
+                    L"没人陪会捣蛋（打乱 / 踢歪图标）");
         AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)animMenu, L"动画（蓝发鲸鱼女仆）");
     }
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
@@ -2086,11 +2384,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             ReleaseCapture();
             if (s.dragMoved) {
                 SaveIni();
+                WhaleOnPlayed(false);     // 拖着她换位置也算陪她玩
             } else if (!s.sleeping) {
                 s.petTimer = 2.0f;
                 s.heartSpawn = 0.0f;
                 s.mood = min(100.0f, s.mood + 6.0f);
                 if (s.skin == 1) { s.whaleJumpT = 0.0f; s.whaleJumpKind = 0; }
+                WhaleOnPlayed(false);     // 左键摸摸头：陪她玩 / 哄她摆回图标
             }
         }
         return 0;
@@ -2123,6 +2423,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY:
+        if (g_prankIconsDirty.load()) g_prankAction.store(PRANK_RESTORE);   // 宠物退出时兜底：让主循环把图标摆回去
         SaveIni();
         KillTimer(hwnd, 1);
         PostQuitMessage(0);
@@ -2288,6 +2589,7 @@ AnimCfg Anim() {
     c.blink = g_animCache.blink;
     c.fin = g_animCache.fin;
     c.steam = g_animCache.steam;
+    c.prank = g_animCache.prank;
     return c;
 }
 
@@ -2302,12 +2604,21 @@ void SetAnim(const AnimCfg& cfg) {
     a.blink = cfg.blink;
     a.fin = cfg.fin;
     a.steam = cfg.steam;
+    a.prank = cfg.prank;
     WriteAnim(a);
     g_animCache = a;
     g_animCacheTick = GetTickCount();
     g_animCacheValid = true;
     if (HWND ex = FindWindowW(kClass, nullptr))
         PostMessageW(ex, WM_APP + 102, 0, 0);
+}
+
+// 主循环每帧调用：取走一个待执行的捣蛋动作（打乱 / 踢歪 / 复原）
+int PrankPoll() {
+    const int act = g_prankAction.exchange(0);
+    if (act == PRANK_SHUFFLE || act == PRANK_KICK) g_prankIconsDirty.store(true);
+    else if (act == PRANK_RESTORE) g_prankIconsDirty.store(false);
+    return act;
 }
 
 }  // namespace pet

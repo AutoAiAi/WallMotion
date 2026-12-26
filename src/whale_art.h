@@ -35,6 +35,8 @@ struct Pose {
     float sleep = 0.0f;      // 睡着
     float mouth = 0.0f;      // 额外张嘴 0 ～ 1
     float arm = 0.0f;        // 双手上下（-1 ～ 1）
+    float kick = 0.0f;       // 右腿踢出角度（度，0 = 站立，负值向右踢出）
+    float angry = 0.0f;      // 生气鼓脸（>0.5 画 ＞＜ 眼 + 皱眉 + 嘟嘴）
     float tail = 0.0f;       // 尾巴摆动（-1 ～ 1）
     float hair = 0.0f;       // 头发飘动（-1 ～ 1）
     float fin = 0.0f;        // 耳鳍扇动（-1 ～ 1）
@@ -776,6 +778,14 @@ inline void DrawCollar(Graphics& g) {
 // ---------------------------------------------------------------- 9. 眼睛（竖椭圆大眼：上深靛 → 下亮天蓝，左上大高光）
 inline void DrawEye(Graphics& g, float cx, float cy, float dir, const Pose& p) {
     const float rx = 13.0f, ry = 14.2f;
+    // 生气鼓脸：＞ ＜ 眼（眯成两条折线）
+    if (p.angry > 0.5f && p.sleep <= 0.5f) {
+        FillEllipseC(g, cx, cy + 0.4f, rx + 0.6f, ry + 0.2f, C(255, 252, 236, 224));
+        Stroke(g, Open({ PointF(cx + dir * 10.4f, cy - 6.8f), PointF(cx - dir * 7.2f, cy + 0.4f), PointF(cx + dir * 10.4f, cy + 7.4f) }, 0.35f), kLash, 3.2f);
+        Stroke(g, Open({ PointF(cx + dir * 10.8f, cy - 6.6f), PointF(cx + dir * 13.2f, cy - 8.6f) }, 0.5f), kLash, 1.8f);
+        Stroke(g, Open({ PointF(cx + dir * 10.8f, cy + 7.2f), PointF(cx + dir * 12.8f, cy + 9.4f) }, 0.5f), kLash, 1.8f);
+        return;
+    }
     const bool closed = (p.sleep > 0.5f) || (p.blink > 0.5f);
     if (p.sleep > 0.5f || p.happy > 0.5f || closed) {
         FillEllipseC(g, cx, cy + 0.4f, rx + 1.0f, ry + 0.4f, C(255, 252, 236, 224));
@@ -972,6 +982,10 @@ inline void DrawHead(Graphics& g, const Pose& p, float hairSway) {
         if (p.sleep > 0.5f) {
             DrawEllipse(g, 169.0f, 150.0f, 2.8f, 3.0f, 0.0f, C(255, 200, 150, 142), C(255, 130, 66, 70), 1.2f);
             FillEllipseC(g, 169.0f, 151.4f, 1.7f, 1.2f, C(255, 240, 194, 180));
+        } else if (p.angry > 0.5f) {
+            // 生气嘟嘴：鼓起来的小圆嘴 + 波浪唇线
+            FillEllipseC(g, 169.0f, 150.2f, 4.8f, 4.2f, C(255, 242, 166, 158));
+            Stroke(g, Open({ PointF(163.8f, 149.8f), PointF(166.4f, 151.8f), PointF(168.9f, 149.4f), PointF(171.4f, 151.8f), PointF(174.0f, 149.8f) }, 0.5f), C(214, 150, 94, 98), 1.35f);
         } else {
             const float mx = 169.0f, my = 147.0f;
             const float mw = 10.6f + open * 1.4f;
@@ -998,8 +1012,14 @@ inline void DrawHead(Graphics& g, const Pose& p, float hairSway) {
     FillEllipseC(g, 168.6f, 137.6f, 1.0f, 0.75f, C(96, 206, 156, 144));
 
     // ---- 4b. 眉毛（细弧，画在刘海之前：外端被发束压住，只在额头缺口里露出来）
-    Stroke(g, Open({ PointF(130.6f, 107.4f), PointF(140.6f, 103.8f), PointF(150.2f, 105.8f) }, 0.5f), C(165, 92, 78, 96), 2.0f);
-    Stroke(g, Open({ PointF(183.0f, 104.2f), PointF(193.2f, 101.6f), PointF(203.4f, 104.6f) }, 0.5f), C(165, 92, 78, 96), 2.0f);
+    if (p.angry > 0.5f) {
+        // 生气：眉头向下压成「八」字
+        Stroke(g, Open({ PointF(131.0f, 102.6f), PointF(140.6f, 105.4f), PointF(150.4f, 111.8f) }, 0.5f), C(190, 92, 78, 96), 2.3f);
+        Stroke(g, Open({ PointF(203.2f, 101.8f), PointF(193.4f, 104.8f), PointF(183.2f, 111.6f) }, 0.5f), C(190, 92, 78, 96), 2.3f);
+    } else {
+        Stroke(g, Open({ PointF(130.6f, 107.4f), PointF(140.6f, 103.8f), PointF(150.2f, 105.8f) }, 0.5f), C(165, 92, 78, 96), 2.0f);
+        Stroke(g, Open({ PointF(183.0f, 104.2f), PointF(193.2f, 101.6f), PointF(203.4f, 104.6f) }, 0.5f), C(165, 92, 78, 96), 2.0f);
+    }
 
     // ---- 5. 两侧贴颊鬓发（顺脸侧垂下，发尖内扣贴在脸颊上）
     auto sideLock = [&](bool right) {
@@ -1318,9 +1338,10 @@ inline void Draw(Graphics& g, const Pose& pose) {
         g.Restore(st);
     }
 
-    // ---- 3. 双腿白袜 + 玛丽珍鞋（裙下只露一小截）
+    // ---- 3. 双腿白袜 + 玛丽珍鞋（裙下只露一小截）；踢腿时右腿绕胯部转出，画在裙子前面
     DrawLeg(g, 155.0f, false);
-    DrawLeg(g, 192.5f, true);
+    const bool kicking = std::fabs(p.kick) > 0.05f;
+    if (!kicking) DrawLeg(g, 192.5f, true);
 
     // ---- 4. 身体（呼吸时腰腹轻微鼓起）
     {
@@ -1334,6 +1355,16 @@ inline void Draw(Graphics& g, const Pose& pose) {
         DrawArms(g, p, arm);
         DrawCollar(g);
         g.Restore(st);
+    }
+
+    // ---- 4c. 飞踢：右腿从裙下向右踢出（洋红色鞋底朝前）
+    if (kicking) {
+        GraphicsState ks = g.Save();
+        g.TranslateTransform(192.5f, 258.0f);
+        g.RotateTransform(p.kick);
+        g.TranslateTransform(-192.5f, -258.0f);
+        DrawLeg(g, 192.5f, true);
+        g.Restore(ks);
     }
 
     // ---- 5. 鲸鳍耳（从两鬓发际伸出，压在侧发之上）

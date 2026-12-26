@@ -29,6 +29,7 @@ static const int kDefaultGroupCount =
     (int)(sizeof(kDefaultGroups) / sizeof(kDefaultGroups[0]));
 
 static inline float ClampF(float v, float a, float b) { return v < a ? a : (v > b ? b : v); }
+static bool PrankItemMoved(const DeskIcon& it);   // 蓝发鲸鱼女仆捣蛋：该项是否被弄乱（定义见下方「捣蛋」段）
 static void FenceDbg(const char* fmt, ...)
 {
     wchar_t path[MAX_PATH] = {};
@@ -4595,6 +4596,14 @@ int DesktopIcons::HitTest(float px, float py, bool skipDragging) const
         const DeskIcon& it = m_items[i];
         if (m_native && !it.portal) continue;
         if (skipDragging && it.dragging) continue;   // 找投放目标：正在拖的图标自己不算目标
+        if (PrankItemMoved(it)) {
+            // 被捣蛋的图标画在偏移后的位置：命中区跟着视觉位置走（不按旋转，给足整个格子的范围）
+            float dx, dy, rot; PrankCur(i, dx, dy, rot);
+            const float vx = it.x + dx, vy = it.y + dy;
+            if (px >= vx - 4.0f && px <= vx + (float)m_cellW + 4.0f &&
+                py >= vy - 4.0f && py <= vy + (float)m_cellH + 4.0f) return i;
+            continue;
+        }
         if (m_style == 0 && it.group >= 0 && it.group < (int)m_fences.size()) {
             const IconFence& fn = m_fences[it.group];
             if (fn.collapsed && it.group != m_roll) continue;   // 折叠框里的图标不响应（悬停展开时除外）
@@ -4621,6 +4630,13 @@ int DesktopIcons::HitVisualAt(float px, float py) const
     for (int i = 0; i < (int)m_items.size(); ++i) {
         const DeskIcon& it = m_items[i];
         if (m_native && !it.portal) continue;   // 桌面分层：真图标归 explorer，仅抽屉映射项由本程序命中
+        if (PrankItemMoved(it)) {
+            float dx, dy, rot; PrankCur(i, dx, dy, rot);
+            const float vx = it.x + dx, vy = it.y + dy;
+            if (px >= vx - 4.0f && px <= vx + (float)m_cellW + 4.0f &&
+                py >= vy - 4.0f && py <= vy + (float)m_cellH + 4.0f) return i;
+            continue;
+        }
         if (m_style == 0 && it.group >= 0 && it.group < (int)m_fences.size()) {
             const IconFence& fn = m_fences[it.group];
             if (fn.collapsed && it.group != m_roll) continue;
@@ -4662,24 +4678,39 @@ void DesktopIcons::BeginDrag(int idx, float px, float py)
     for (auto& it : m_items) { it.dragging = false; it.dragLift = false; }
     // 多选状态下按住任一已选中的图标 → 整组一起拖（保持相互位置）；否则只拖按下的那个
     const bool batch = m_items[idx].selected && SelectedCount() > 1;
+    // 被女仆弄乱的图标：从它现在的视觉位置无缝接起拖拽，同时清掉这项的捣蛋偏移
+    auto takePrankOffset = [&](int i) {
+        DeskIcon& it = m_items[(size_t)i];
+        float pdx = 0.0f, pdy = 0.0f, pr = 0.0f;
+        if (PrankItemMoved(it)) {
+            PrankCur(i, pdx, pdy, pr);
+            it.prankDX = it.prankDY = it.prankRot = 0.0f;
+            it.prankX0 = it.prankY0 = it.prankR0 = 0.0f;
+            it.prankStart = 0; it.prankDurTicks = 0; it.prankAnimKind = 0; it.prankKicked = false;
+        }
+        return std::make_pair(pdx, pdy);
+    };
     if (batch) {
-        for (auto& it : m_items) {
+        for (int i = 0; i < (int)m_items.size(); ++i) {
+            DeskIcon& it = m_items[(size_t)i];
             if (!it.selected || it.portal) continue;
+            const auto off = takePrankOffset(i);
             it.dragging = true;
             it.dragLift = false;
             it.dragOrigX = it.x;
             it.dragOrigY = it.y;
-            it.dragDX = px - it.x;
-            it.dragDY = py - it.y;
+            it.dragDX = px - (it.x + off.first);
+            it.dragDY = py - (it.y + off.second);
         }
     } else {
         DeskIcon& it = m_items[idx];
+        const auto off = takePrankOffset(idx);
         it.dragging = true;
         it.dragLift = false;
         it.dragOrigX = it.x;
         it.dragOrigY = it.y;
-        it.dragDX = px - it.x;
-        it.dragDY = py - it.y;
+        it.dragDX = px - (it.x + off.first);
+        it.dragDY = py - (it.y + off.second);
     }
 }
 
@@ -5646,7 +5677,7 @@ void DesktopIcons::ShowItemMenu(int idx)
 // 把一组文件路径写入剪贴板，格式与资源管理器「复制 / 剪切」对齐：
 //   · CF_HDROP（路径列表）：Ctrl+V / 其它程序读文件列表
 //   · Preferred DropEffect：1=复制 2=剪切
-//   · Shell IDList Array（CIDA：cidl + 偏移表 + 每项的 child PIDL）：explorer 的粘贴命令
+//   · Shell IDList Array（CIDA：cidl=项数 + 偏移表 cidl+1 项 + 父文件夹 PIDL + 各项 child PIDL）：explorer 的粘贴命令
 //     （桌面空白右键「粘贴」、资源管理器「粘贴」）只认这个格式——只写 CF_HDROP 时
 //     菜单里的「粘贴」能显示，点了却没反应（实测 Win11 25H2 自绘桌面覆盖层下）
 // 数据全部是 GMEM_MOVEABLE 交给系统（SetClipboardData 成功后归系统所有），
@@ -5718,37 +5749,68 @@ bool DesktopClipboardWritePaths(const std::vector<std::wstring>& paths, bool cut
         }
     }
 
-    // 3) Shell IDList Array（CIDA）：每项取自己的「最后一级 child PIDL」
-    std::vector<std::vector<BYTE>> kids;
+    // 3) Shell IDList Array（CIDA）：explorer 粘贴命令靠它解析「从哪个文件夹、复制了哪些项」。
+    //    CIDA 规范：cidl = 项数（不含父文件夹）；aoffset 共 cidl+1 个：
+    //      aoffset[0]       → 父文件夹完整 PIDL（空 PIDL={0,0} 表示桌面根，此时各项给完整绝对 PIDL）
+    //      aoffset[1..cidl] → 各项相对父文件夹的 child PIDL（以 2 字节 0 结尾）
+    //    以前写的是「每项最后一级 child PIDL」、没有父文件夹那一项，cidl 却填了项数：
+    //    explorer 会把 aoffset[0] 当父文件夹、再按 aoffset[1..cidl] 读满 cidl 项 → 读表越界拿到垃圾
+    //    PIDL 去 ILCombine/ILIsChild 解引用 → windows.storage.dll 0xc0000005（ILCombine+0x57 /
+    //    ILIsChild+0x7），explorer.exe 崩溃、桌面重启（用户看到的「桌面崩了」）。
+    std::vector<std::vector<std::vector<BYTE>>> segsAll;   // 每项：绝对 PIDL 拆成 ItemID 段
     for (const auto& p : paths) {
         PIDLIST_ABSOLUTE pidl = PidlOfPath(p);
         if (!pidl) continue;
         const BYTE* b = (const BYTE*)pidl;
-        size_t off = 0, lastStart = 0, total = 0;
+        std::vector<std::vector<BYTE>> segs;
+        size_t off = 0;
         for (int g = 0; g < 8192; ++g) {
             const USHORT cb = *(const USHORT*)(b + off);
-            if (cb == 0) { total = off + 2; break; }
-            lastStart = off;
+            if (cb == 0) break;
+            segs.emplace_back(b + off, b + off + cb);
             off += cb;
         }
-        if (total > lastStart + 2) kids.emplace_back(b + lastStart, b + total);
         CoTaskMemFree(pidl);
+        if (!segs.empty()) segsAll.push_back(std::move(segs));
     }
-    if (!kids.empty()) {
-        const DWORD cidl = (DWORD)kids.size();
-        size_t total = 4 + 4 * (size_t)cidl;
-        for (const auto& k : kids) total += k.size();
+    if (!segsAll.empty()) {
+        // 所有项的公共前缀段 = 父文件夹 PIDL（至少给每项留最后 1 段）；没有公共前缀 → 桌面根（空 PIDL）
+        size_t common = segsAll[0].size() - 1;
+        for (const auto& s : segsAll) {
+            size_t c = 0;
+            while (c < common && c + 1 < s.size() && s[c] == segsAll[0][c]) ++c;
+            common = c;
+        }
+        auto join = [](const std::vector<std::vector<BYTE>>& segs, size_t from, size_t to) {
+            std::vector<BYTE> out;
+            for (size_t i = from; i < to; ++i) out.insert(out.end(), segs[i].begin(), segs[i].end());
+            out.push_back(0);
+            out.push_back(0);   // PIDL 结尾的 2 字节 0 终止符
+            return out;
+        };
+        std::vector<std::vector<BYTE>> entries;   // [0]=父文件夹，[1..]=各项
+        if (common == 0) {
+            entries.push_back(std::vector<BYTE>{0, 0});
+            for (const auto& s : segsAll) entries.push_back(join(s, 0, s.size()));
+        } else {
+            entries.push_back(join(segsAll[0], 0, common));
+            for (const auto& s : segsAll) entries.push_back(join(s, common, s.size()));
+        }
+        const DWORD cidl = (DWORD)(entries.size() - 1);   // 项数，不含父文件夹
+        const size_t nent = entries.size();               // aoffset 数量 = cidl + 1
+        size_t total = 4 + 4 * nent;
+        for (const auto& e : entries) total += e.size();
         HGLOBAL hc = GlobalAlloc(GMEM_MOVEABLE, total);
         if (hc) {
             BYTE* d = (BYTE*)GlobalLock(hc);
             if (d) {
                 memcpy(d, &cidl, 4);
-                size_t cur = 4 + 4 * (size_t)cidl;
-                for (DWORD i = 0; i < cidl; ++i) {
+                size_t cur = 4 + 4 * nent;
+                for (size_t i = 0; i < nent; ++i) {
                     const DWORD o = (DWORD)cur;      // 相对 CIDA 起点的偏移
                     memcpy(d + 4 + 4 * i, &o, 4);
-                    memcpy(d + cur, kids[i].data(), kids[i].size());
-                    cur += kids[i].size();
+                    memcpy(d + cur, entries[i].data(), entries[i].size());
+                    cur += entries[i].size();
                 }
                 GlobalUnlock(hc);
                 if (!SetClipboardData(RegisterClipboardFormatW(L"Shell IDList Array"), hc)) GlobalFree(hc);
@@ -6390,6 +6452,259 @@ void DesktopIcons::ShowPropertiesSelected()
     if (th) CloseHandle(th); else delete job;
 }
 
+// ---------------------------------------------------------------- 蓝发鲸鱼女仆·捣蛋（打乱 / 踢歪 / 复原）
+// 只改每项图标的临时「视觉偏移 + 旋转」，模型坐标与 icons.ini 不动；复原后自然回到原位置。
+static long long PrankNowQpc() {
+    LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart;
+}
+static double PrankQpcFreq() {
+    static double f = 0.0;
+    if (f <= 0.0) { LARGE_INTEGER q; QueryPerformanceFrequency(&q); f = q.QuadPart > 0 ? (double)q.QuadPart : 1.0; }
+    return f;
+}
+static float PrankEaseOutCubic(float p) {
+    p = ClampF(p, 0.0f, 1.0f);
+    const float u = 1.0f - p;
+    return 1.0f - u * u * u;
+}
+static float PrankEaseOutBack(float p, float s) {
+    p = ClampF(p, 0.0f, 1.0f);
+    const float q = p - 1.0f;
+    return 1.0f + q * q * ((s + 1.0f) * q + s);
+}
+static bool PrankItemMoved(const DeskIcon& it) {
+    return it.prankDX != 0.0f || it.prankDY != 0.0f || it.prankRot != 0.0f || it.prankKicked;
+}
+
+void DesktopIcons::PrankCur(int idx, float& dx, float& dy, float& rot) const
+{
+    const DeskIcon& it = m_items[(size_t)idx];
+    dx = it.prankDX; dy = it.prankDY; rot = it.prankRot;
+    if (it.prankDurTicks <= 0 || it.prankStart <= 0) return;
+    const long long now = PrankNowQpc();
+    const long long end = it.prankStart + it.prankDurTicks;
+    if (now >= end) return;
+    if (now <= it.prankStart) { dx = it.prankX0; dy = it.prankY0; rot = it.prankR0; return; }
+    const float p = (float)((double)(now - it.prankStart) / (double)it.prankDurTicks);
+    float e;
+    if (it.prankAnimKind == 1)      e = PrankEaseOutBack(p, 1.15f);
+    else if (it.prankAnimKind == 2) e = PrankEaseOutBack(p, 2.1f);
+    else                            e = PrankEaseOutCubic(p);
+    dx  = it.prankX0 + (it.prankDX  - it.prankX0) * e;
+    dy  = it.prankY0 + (it.prankDY  - it.prankY0) * e;
+    rot = it.prankR0 + (it.prankRot - it.prankR0) * e;
+}
+
+float DesktopIcons::PrankOffX(int idx) const
+{
+    if (idx < 0 || idx >= (int)m_items.size()) return 0.0f;
+    float dx, dy, rot; PrankCur(idx, dx, dy, rot); return dx;
+}
+float DesktopIcons::PrankOffY(int idx) const
+{
+    if (idx < 0 || idx >= (int)m_items.size()) return 0.0f;
+    float dx, dy, rot; PrankCur(idx, dx, dy, rot); return dy;
+}
+float DesktopIcons::PrankRotDeg(int idx) const
+{
+    if (idx < 0 || idx >= (int)m_items.size()) return 0.0f;
+    float dx, dy, rot; PrankCur(idx, dx, dy, rot); return rot;
+}
+float DesktopIcons::PrankTargetX(int idx) const { return (idx >= 0 && idx < (int)m_items.size()) ? m_items[idx].prankDX : 0.0f; }
+float DesktopIcons::PrankTargetY(int idx) const { return (idx >= 0 && idx < (int)m_items.size()) ? m_items[idx].prankDY : 0.0f; }
+
+bool DesktopIcons::PrankHasAny() const
+{
+    if (m_prankRestoring) return true;
+    for (const auto& it : m_items) if (PrankItemMoved(it)) return true;
+    return false;
+}
+
+void DesktopIcons::PrankClear()
+{
+    for (auto& it : m_items) {
+        it.prankDX = it.prankDY = it.prankRot = 0.0f;
+        it.prankX0 = it.prankY0 = it.prankR0 = 0.0f;
+        it.prankStart = 0; it.prankDurTicks = 0; it.prankAnimKind = 0; it.prankKicked = false;
+    }
+    m_prankRestoring = false;
+    m_prankRestoreEnd = 0;
+}
+
+bool DesktopIcons::PrankShuffle()
+{
+    if (m_items.empty()) return false;
+    const long long now = PrankNowQpc();
+    const double freq = PrankQpcFreq();
+    float L = 0, T = 0, W = 0, H = 0; GetWorkArea(L, T, W, H);
+    std::vector<int> elig;
+    for (int i = 0; i < (int)m_items.size(); ++i) {
+        const DeskIcon& it = m_items[(size_t)i];
+        if (it.portal || it.dragging) continue;
+        elig.push_back(i);
+    }
+    if (elig.empty()) return false;
+    const float cw = (float)m_cellW, ch = (float)m_cellH;
+    const float minX = L + 16.0f, maxX = std::max(minX, L + W - cw - 16.0f);
+    const float minY = T + 16.0f, maxY = std::max(minY, T + H - ch - 16.0f);
+    auto rnd01 = []() { return (float)(rand() % 1000) / 1000.0f; };
+    for (size_t k = 0; k < elig.size(); ++k) {
+        const int idx = elig[k];
+        DeskIcon& it = m_items[(size_t)idx];
+        float cdx, cdy, crot; PrankCur(idx, cdx, cdy, crot);
+        // 随机撒到工作区各处（允许重叠，像被小家伙故意搅乱）
+        float tx = minX + rnd01() * (maxX - minX);
+        float ty = minY + rnd01() * (maxY - minY);
+        float ndx = tx - it.x, ndy = ty - it.y;
+        if (std::fabs(ndx - cdx) < 60.0f && std::fabs(ndy - cdy) < 60.0f) {   // 别几乎没挪动
+            tx = (tx < (minX + maxX) * 0.5f) ? (maxX - (tx - minX)) : (minX + (maxX - tx));
+            ndx = tx - it.x;
+        }
+        float nrot = rnd01() * 44.0f - 22.0f;   // ±22°
+        if (std::fabs(nrot) < 6.0f) nrot = (nrot < 0.0f ? -1.0f : 1.0f) * 10.0f;
+        it.prankX0 = cdx; it.prankY0 = cdy; it.prankR0 = crot;
+        it.prankDX = ndx; it.prankDY = ndy; it.prankRot = nrot;
+        it.prankAnimKind = 1;
+        it.prankKicked = false;
+        const float delay = rnd01() * 0.26f;
+        it.prankStart = now + (long long)((double)delay * freq);
+        it.prankDurTicks = (long long)(0.58 * freq);
+    }
+    m_prankRestoring = false;
+    m_prankRestoreEnd = 0;
+    return true;
+}
+
+bool DesktopIcons::PrankKick()
+{
+    if (m_items.empty()) return false;
+    const long long now = PrankNowQpc();
+    const double freq = PrankQpcFreq();
+    float L = 0, T = 0, W = 0, H = 0; GetWorkArea(L, T, W, H);
+    std::vector<int> fresh, any;
+    for (int i = 0; i < (int)m_items.size(); ++i) {
+        const DeskIcon& it = m_items[(size_t)i];
+        if (it.portal || it.dragging) continue;
+        any.push_back(i);
+        if (!it.prankKicked) fresh.push_back(i);
+    }
+    if (any.empty()) return false;
+    auto shuffleVec = [](std::vector<int>& v) {
+        for (int i = (int)v.size() - 1; i > 0; --i) { const int j = rand() % (i + 1); std::swap(v[i], v[j]); }
+    };
+    shuffleVec(fresh); shuffleVec(any);
+    std::vector<int> pick;
+    for (int i : fresh) if ((int)pick.size() < 3) pick.push_back(i);
+    for (int i : any) {   // 都被踢过也再踢两个，但不能和刚挑的重复
+        if ((int)pick.size() >= 2) break;
+        if (std::find(pick.begin(), pick.end(), i) == pick.end()) pick.push_back(i);
+    }
+    if (pick.empty()) return false;
+    const float cw = (float)m_cellW, ch = (float)m_cellH;
+    for (size_t n = 0; n < pick.size(); ++n) {
+        const int idx = pick[n];
+        DeskIcon& it = m_items[(size_t)idx];
+        float cdx, cdy, crot; PrankCur(idx, cdx, cdy, crot);
+        const float sign = (rand() & 1) ? 1.0f : -1.0f;
+        float ndx = cdx + sign * (30.0f + (float)(rand() % 46));          // 被踢得横移 30~75px
+        float ndy = cdy + ((rand() & 1) ? 1.0f : -1.0f) * (6.0f + (float)(rand() % 16));
+        float nrot = crot + sign * (22.0f + (float)(rand() % 26));        // 又歪 22~47°
+        if (nrot > 68.0f) nrot = 68.0f; else if (nrot < -68.0f) nrot = -68.0f;
+        // 别把图标踢出屏幕
+        const float vx = it.x + ndx, vy = it.y + ndy;
+        if (vx < L + 4.0f) ndx += (L + 4.0f) - vx;
+        else if (vx > L + W - cw - 4.0f) ndx -= vx - (L + W - cw - 4.0f);
+        if (vy < T + 4.0f) ndy += (T + 4.0f) - vy;
+        else if (vy > T + H - ch - 4.0f) ndy -= vy - (T + H - ch - 4.0f);
+        it.prankX0 = cdx; it.prankY0 = cdy; it.prankR0 = crot;
+        it.prankDX = ndx; it.prankDY = ndy; it.prankRot = nrot;
+        it.prankAnimKind = 2;
+        it.prankKicked = true;
+        const float delay = (float)n * 0.10f + (float)(rand() % 100) / 1000.0f;
+        it.prankStart = now + (long long)((double)delay * freq);
+        it.prankDurTicks = (long long)(0.46 * freq);
+    }
+    m_prankRestoring = false;
+    m_prankRestoreEnd = 0;
+    return true;
+}
+
+bool DesktopIcons::PrankRestore()
+{
+    const long long now = PrankNowQpc();
+    const double freq = PrankQpcFreq();
+    bool any = false;
+    long long maxEnd = now;
+    for (int i = 0; i < (int)m_items.size(); ++i) {
+        DeskIcon& it = m_items[(size_t)i];
+        if (!PrankItemMoved(it)) { it.prankDurTicks = 0; continue; }
+        float cdx, cdy, crot; PrankCur(i, cdx, cdy, crot);
+        it.prankX0 = cdx; it.prankY0 = cdy; it.prankR0 = crot;
+        it.prankDX = 0.0f; it.prankDY = 0.0f; it.prankRot = 0.0f;
+        it.prankAnimKind = 3;
+        it.prankKicked = false;
+        const float delay = (float)(rand() % 1000) / 1000.0f * 0.22f;
+        it.prankStart = now + (long long)((double)delay * freq);
+        it.prankDurTicks = (long long)(0.62 * freq);
+        if (it.prankStart + it.prankDurTicks > maxEnd) maxEnd = it.prankStart + it.prankDurTicks;
+        any = true;
+    }
+    if (any) { m_prankRestoring = true; m_prankRestoreEnd = maxEnd; }
+    return any;
+}
+
+bool DesktopIcons::PrankAnimating()
+{
+    const long long now = PrankNowQpc();
+    if (m_prankRestoring) {
+        if (now >= m_prankRestoreEnd + (long long)(0.04 * PrankQpcFreq())) { PrankClear(); return false; }
+        return true;
+    }
+    for (auto& it : m_items) {
+        if (it.prankDurTicks > 0) {
+            if (now < it.prankStart + it.prankDurTicks) return true;
+            it.prankDurTicks = 0;     // 动画结束：保留目标偏移，不再需要持续重绘
+        }
+    }
+    return false;
+}
+
+void DesktopIcons::DrawPrankOverlay(Renderer& r)
+{
+    if (m_native) return;
+    const float kDeg = 3.14159265f / 180.0f;
+    const float box = (m_style == 1) ? 64.0f : 48.0f;
+    const float boxOffY = (m_style == 1) ? 1.0f : 10.0f;
+    for (int i = 0; i < (int)m_items.size(); ++i) {
+        const DeskIcon& it = m_items[i];
+        if (!it.srv || !PrankItemMoved(it)) continue;
+        if (it.dragging && it.dragLift) continue;
+        float dx, dy, deg; PrankCur(i, dx, dy, deg);
+        const float rad = deg * kDeg;
+        const float cs = std::cos(rad), sn = std::sin(rad);
+        const float cellCx = it.x + (float)m_cellW * 0.5f + dx;
+        const float iconCy = it.y + boxOffY + box * 0.5f + dy;
+        float dw = box, dh = box;
+        if (it.imgW > 0 && it.imgH > 0) {
+            const float s = std::min(box / (float)it.imgW, box / (float)it.imgH);
+            dw = (float)it.imgW * s; dh = (float)it.imgH * s;
+        }
+        r.DrawShadow(cellCx - box * 0.5f - 2.0f, iconCy - box * 0.5f + 5.0f, box + 4.0f, box + 4.0f, 10.0f, 12.0f, 0.26f);
+        r.DrawTextureRot(it.srv, cellCx - dw * 0.5f, iconCy - dh * 0.5f, dw, dh, 1.0f, rad);
+        if (it.label.srv && i != m_renamingIdx) {
+            // 名称跟图标刚体一起转：先按图标中心求旋转后的文字中心，再绕文字自身中心转同样的角度
+            const float labelCyOrig = it.y + boxOffY + box + 4.0f + it.label.h * 0.5f;
+            const float oy = labelCyOrig - (it.y + boxOffY + box * 0.5f);
+            const float lx = cellCx - oy * sn;
+            const float ly = iconCy + oy * cs;
+            if (m_style == 1 && it.labelShadow.srv) {
+                r.DrawTextRot(it.labelShadow, lx - it.label.w * 0.5f + 1.0f, ly - it.label.h * 0.5f + 1.0f, 0.80f, rad);
+            }
+            r.DrawTextRot(it.label, lx - it.label.w * 0.5f, ly - it.label.h * 0.5f, (m_style == 1) ? 0.98f : 0.95f, rad);
+        }
+    }
+}
+
 // ---------------------------------------------------------------- 绘制
 
 void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
@@ -6399,7 +6714,7 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
 
     if (m_hidden) { m_roll = -1; return; }   // 隐藏桌面图标：框和自绘图标全部不画（真图标由 main 隐藏 explorer 列表）
     if (!m_tidyOn) { m_roll = -1; return; }  // 桌面整理功能已关闭：不画任何整理框 / Dock / 搜索框
-    if (m_style == 1) { DrawMacIcons(r); DrawMarqueeOverlay(r); return; }
+    if (m_style == 1) { DrawMacIcons(r); DrawPrankOverlay(r); DrawMarqueeOverlay(r); return; }
 
     POINT mp = {};
     GetCursorPos(&mp);
@@ -6565,6 +6880,7 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
             for (int idx = 0; idx < nItems; ++idx) {
                 const DeskIcon& it = m_items[fn.items[idx]];
                 if (m_native && !it.portal) continue;   // 桌面分层：真图标由 explorer 画，抽屉映射项由本程序画
+                if (PrankItemMoved(it)) continue;       // 被女仆捣蛋的图标脱离格子裁剪，统一画在最上层
                 const float rowX = fn.x + (float)m_pad;
                 const float rowY = fn.y + (float)m_titleH + 4.0f + idx * 30.0f - (float)fn.scroll;
                 const float rowW = fn.w - (float)(m_pad * 2);
@@ -6589,6 +6905,7 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
                 const DeskIcon& it = m_items[i];
                 if (m_native && !it.portal) continue;   // 桌面分层：真图标由 explorer 画
                 if (!it.srv) continue;
+                if (PrankItemMoved(it)) continue;       // 被女仆捣蛋的图标脱离格子裁剪，统一画在最上层
                 const bool lifted = it.dragging && it.dragLift;
                 if (!lifted && (it.y + (float)m_cellH <= clipTop || it.y >= clipBot)) continue;
                 const float iconW = 48.0f;
@@ -6631,6 +6948,7 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
         const DeskIcon& it = m_items[(size_t)mi];
         if (it.group >= 0 || !it.srv) continue;
         if (m_native) break;   // 桌面分层：散放图标也是 explorer 的真图标，不再自绘
+        if (PrankItemMoved(it)) continue;           // 被女仆捣蛋的图标统一画在最上层
         if (it.dragging && it.dragLift) continue;   // 真拖起来的图标留到 Draw 末尾统一画在最上层；单纯按住不挪走
         const float iconW = 48.0f;
         const float ix = it.x + (m_cellW - iconW) * 0.5f;
@@ -6655,6 +6973,9 @@ void DesktopIcons::Draw(Renderer& r, int screenW, int screenH)
         const float gw  = (m_workW > 0.0f) ? (float)m_workW : (float)m_screenW;
         r.DrawRect(gx0, m_guideY - 0.75f, gw, 1.5f, 0.45f, 0.88f, 1.0f, 0.80f);
     }
+
+    // 被蓝发鲸鱼女仆打乱 / 踢歪的图标：不裁剪、带旋转、悬浮在最上层（在拖拽图标之下）
+    DrawPrankOverlay(r);
 
     // 拖拽中的图标最后画：盖在所有毛玻璃卡片和其他图标之上（对齐原生桌面“拖起的图标在最上层”）。
     // 带提起阴影 + 轻微放大，让“抓起来”的层次感明确。
@@ -6687,6 +7008,7 @@ void DesktopIcons::DrawMacIcons(Renderer& r)
     for (int mi = 0; mi < (int)m_items.size(); ++mi) {
         const DeskIcon& it = m_items[(size_t)mi];
         if (!it.srv) continue;
+        if (PrankItemMoved(it)) continue;   // 被女仆捣蛋的图标由 DrawPrankOverlay 统一画
 
         const float ix = it.x + (m_cellW - iconS) * 0.5f;
         const float iy = it.y + 1.0f;

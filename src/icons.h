@@ -58,6 +58,13 @@ struct DeskIcon {
     bool  portal = false;              // 文件夹门户里显示的项目（真实路径在源目录，不属于桌面）
     int   nameGroup = 1;               // 「按名称排序」分组：0 系统命名空间项 1 用户桌面 2 公共桌面（与 Windows 桌面一致）
     int   nameOrder = 0;               // 命名空间项的枚举顺序（Windows 桌面把它们固定排在文件前面）
+    // ---- 蓝发鲸鱼女仆捣蛋：只是视觉 / 真桌面位置的临时偏移，不写回模型坐标和 icons.ini，复原即清零
+    float prankDX = 0.0f, prankDY = 0.0f, prankRot = 0.0f; // 目标偏移(px) / 旋转角(度)
+    float prankX0 = 0.0f, prankY0 = 0.0f, prankR0 = 0.0f;  // 本段动画起点
+    long long prankStart = 0;      // 动画起始 QPC tick（含错峰延迟）
+    long long prankDurTicks = 0;   // 动画时长 QPC tick（0 = 立即到目标）
+    int   prankAnimKind = 0;       // 0 无 1 打乱(回弹) 2 踢歪(大回弹) 3 复原(缓出)
+    bool  prankKicked = false;     // 已被踢歪过（再踢时优先挑没踢过的）
 };
 
 struct IconFence {
@@ -131,6 +138,19 @@ public:
     bool  ItemInFence(int idx) const { return idx >= 0 && idx < (int)m_items.size() && m_items[idx].group >= 0; }
     float ItemX(int idx) const { return (idx >= 0 && idx < (int)m_items.size()) ? m_items[idx].x : 0.0f; }
     float ItemY(int idx) const { return (idx >= 0 && idx < (int)m_items.size()) ? m_items[idx].y : 0.0f; }
+    // ---- 蓝发鲸鱼女仆·捣蛋（打乱 / 踢歪 / 复原桌面图标）----
+    // 偏移只保存在内存里，模型坐标与 icons.ini 不变；复原后图标回到原位置（重启也不会留下乱局）
+    bool  PrankShuffle();               // 把桌面图标随机打乱到屏幕各处并歪斜；成功返回 true
+    bool  PrankKick();                  // 随机挑几个图标踢歪（旋转 + 侧移）；成功返回 true
+    bool  PrankRestore();               // 把被捣蛋的图标动画摆回原位置；成功返回 true
+    void  PrankClear();                 // 立即清零所有捣蛋偏移（真桌面模式复原用）
+    bool  PrankHasAny() const;          // 当前有图标被弄乱（还没复原）
+    bool  PrankAnimating();             // 捣蛋 / 复原动画进行中（主循环据此保持出帧）
+    float PrankOffX(int idx) const;     // 当前视觉偏移（动画中为实时值）
+    float PrankOffY(int idx) const;
+    float PrankRotDeg(int idx) const;
+    float PrankTargetX(int idx) const;  // 最终目标偏移（真桌面同步用）
+    float PrankTargetY(int idx) const;
     int   ItemGroup(int idx) const { return (idx >= 0 && idx < (int)m_items.size()) ? m_items[idx].group : -1; }
     bool  ItemPortal(int idx) const { return (idx >= 0 && idx < (int)m_items.size()) ? m_items[idx].portal : false; }
     void SetExplorerSort(int key, bool desc); // 跟随系统桌面排序：0 名称 1 大小 2 类型 3 日期
@@ -379,6 +399,10 @@ private:
     void AppendNewLoose();                            // 新出现的散放图标追加到桌面图标最后一个位置（不挪已有图标）
     void DrawMacIcons(Renderer& r);                   // macOS 风格图标（大图标 + 居中名字，无框）
     void DrawMarqueeOverlay(Renderer& r);
+    void PrankCur(int idx, float& dx, float& dy, float& rot) const;
+    void DrawPrankOverlay(Renderer& r);               // 被捣蛋的图标：脱离格子裁剪，带旋转画在最上层
+    bool m_prankRestoring = false;
+    long long m_prankRestoreEnd = 0;
     std::vector<int> BuildNavOrder() const;   // 可见图标的视觉顺序（按行 band→x 排序），供键盘导航用
 
         struct DockCell { int idx; float x, y, w, h; };

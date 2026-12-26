@@ -5712,8 +5712,8 @@ static const float kPetAnimOff = 432.0f, kPetAnimH = 124.0f;   // 蓝发鲸鱼�
 enum PetAnimCtl {
     PAC_SPD_MINUS = 0, PAC_SPD_PLUS, PAC_AMP_MINUS, PAC_AMP_PLUS,
     PAC_RESET, PAC_PRE_SLOW, PAC_PRE_STD, PAC_PRE_FAST,
-    PAC_TOGGLES_BASE = 10,       // 10..16：播放/暂停、自动表演、头发、尾巴、眨眼、鱼鳍、热气
-    PAC_COUNT = 17
+    PAC_TOGGLES_BASE = 10,       // 10..17：播放/暂停、自动表演、头发、尾巴、眨眼、鱼鳍、气泡、无聊捣蛋
+    PAC_COUNT = 18
 };
 static void PetAnimRect(const GLayout& L, int ctl, float& x, float& y, float& w, float& h);
 static void PetAnimClick(const GLayout& L, float mx, float my);
@@ -5988,7 +5988,7 @@ static void DrawPetPage(Renderer& r, const GLayout& L, float mx, float my)
     struct SkinDef { const wchar_t* glyph; const wchar_t* title; const wchar_t* desc; int tone; };
     static const SkinDef kSkins[] = {
         { L"猫", L"小橘猫", L"橘猫与电脑桌 · 敲键盘 / 推鼠标 / 陪看视频", 1 },
-        { L"鲸", L"蓝发鲸鱼女仆", L"蓝发 Q 版女仆 · 跳舞 / 转圈 / 气泡互动", 2 },
+        { L"鲸", L"蓝发鲸鱼女仆", L"蓝发 Q 版女仆 · 跳舞 / 转圈 / 无聊会捣蛋", 2 },
     };
     for (int i = 0; i < 2; ++i) {
         float x = 0, y = 0, w = 0;
@@ -6061,7 +6061,7 @@ static void DrawPetPage(Renderer& r, const GLayout& L, float mx, float my)
 
         // 分部件 / 播放开关
         struct TogDef { const wchar_t* onText; const wchar_t* offText; bool on; };
-        const TogDef togs[7] = {
+        const TogDef togs[8] = {
             { L"● 播放中", L"○ 已暂停", !ac.paused },
             { L"● 自动表演", L"○ 自动表演", ac.autoAct },
             { L"● 头发飘动", L"○ 头发飘动", ac.hair },
@@ -6069,8 +6069,9 @@ static void DrawPetPage(Renderer& r, const GLayout& L, float mx, float my)
             { L"● 自动眨眼", L"○ 自动眨眼", ac.blink },
             { L"● 鱼鳍扇动", L"○ 鱼鳍扇动", ac.fin },
             { L"● 海洋气泡", L"○ 海洋气泡", ac.steam },
+            { L"● 会捣蛋", L"○ 会捣蛋", ac.prank },
         };
-        for (int i = 0; i < 7; ++i)
+        for (int i = 0; i < 8; ++i)
             drawBtn(PAC_TOGGLES_BASE + i, togs[i].on ? togs[i].onText : togs[i].offText, 12, togs[i].on, true);
     }
 }
@@ -6091,8 +6092,8 @@ static void PetAnimRect(const GLayout& L, int ctl, float& x, float& y, float& w,
     else if (ctl == PAC_PRE_FAST)  { x = x0 + 650.0f; w = 68.0f; }
     else {
         const int i = ctl - PAC_TOGGLES_BASE;
-        const float gap = 8.0f;
-        w = (L.cw - 40.0f - gap * 6.0f) / 7.0f;
+        const float gap = 6.0f;
+        w = (L.cw - 40.0f - gap * 7.0f) / 8.0f;
         x = x0 + 20.0f + (float)i * (w + gap);
         y = y0 + 84.0f;
     }
@@ -6144,6 +6145,10 @@ static void PetAnimClick(const GLayout& L, float mx, float my)
         c.fin = !c.fin; changed = true; msg = c.fin ? L"鱼鳍扇动：开" : L"鱼鳍扇动：关";
     } else if (hit(PAC_TOGGLES_BASE + 6)) {
         c.steam = !c.steam; changed = true; msg = c.steam ? L"海洋气泡：开" : L"海洋气泡：关";
+    } else if (hit(PAC_TOGGLES_BASE + 7)) {
+        c.prank = !c.prank; changed = true;
+        msg = c.prank ? L"会捣蛋：开（约 45 秒不陪她玩，就打乱 / 踢歪桌面图标；喂小鱼干或摸摸头就摆回去）"
+                      : L"会捣蛋：关（她会乖乖待着，不再动桌面图标）";
     }
     if (changed) {
         pet::SetAnim(c);
@@ -10108,6 +10113,47 @@ static bool WaitLoop(double seconds)
     return false;
 }
 
+// 蓝发鲸鱼女仆捣蛋（真桌面模式）：把模型上的捣蛋偏移直接写进 explorer 真实图标位置
+static void ApplyPrankToRealDesktop()
+{
+    HWND lv = FindDesktopListView();
+    if (!lv) return;
+    std::vector<std::wstring> names;
+    if (!LvReadItems(names, nullptr) || names.empty()) return;
+    const int cnt = g.icons.Count();
+    for (int i = 0; i < cnt; ++i) {
+        const float dx = g.icons.PrankTargetX(i), dy = g.icons.PrankTargetY(i);
+        if (dx == 0.0f && dy == 0.0f) continue;
+        const std::wstring nm = g.icons.ItemName(i);
+        if (nm.empty()) continue;
+        int hit = -1;
+        for (size_t k = 0; k < names.size(); ++k) if (names[k] == nm) { hit = (int)k; break; }
+        if (hit < 0) continue;
+        LONG nx = (LONG)llround(g.icons.ItemX(i) + dx), ny = (LONG)llround(g.icons.ItemY(i) + dy);
+        if (nx < 0) nx = 0;
+        if (ny < 0) ny = 0;
+        LvSendTimeout(lv, LVM_SETITEMPOSITION, (WPARAM)hit, MAKELPARAM((short)nx, (short)ny), 60);
+    }
+}
+
+// 蓝发鲸鱼女仆捣蛋：每帧取走宠物线程投递的动作（打乱 / 踢歪 / 复原），作用到桌面图标
+static void ApplyPetPrank()
+{
+    const int act = pet::PrankPoll();
+    if (act == pet::PRANK_NONE) return;
+    const bool nativeReal = g.cfg.featTidy && g.cfg.nativeDesk;
+    if (act == pet::PRANK_SHUFFLE) {
+        if (!g.icons.PrankShuffle()) return;
+        if (nativeReal) ApplyPrankToRealDesktop();
+    } else if (act == pet::PRANK_KICK) {
+        if (!g.icons.PrankKick()) return;
+        if (nativeReal) ApplyPrankToRealDesktop();
+    } else if (act == pet::PRANK_RESTORE) {
+        if (nativeReal) { g.icons.PrankClear(); TidyRealDesktopIcons(); }
+        else g.icons.PrankRestore();
+    }
+}
+
 static void Frame(float dt, bool renderFrame)
 {
     g_perfSceneMs = g_perfIconsMs = g_perfPresentMs = 0.0;
@@ -10118,6 +10164,7 @@ static void Frame(float dt, bool renderFrame)
     g_sceneDtAccum += dt;
     if (g_sceneDtAccum > 0.25f) g_sceneDtAccum = 0.25f;
     UpdateMouse();
+    ApplyPetPrank();
     GuardRealDesktopIconList();
     PollNativeIconMenu();
     SyncChromeLayer();
@@ -10204,7 +10251,7 @@ static void Frame(float dt, bool renderFrame)
                 if (g.icons.AutoArrange() && g.icons.Style() == 0 && g.time > 2.0f &&
                     !g.icons.LaunchpadOpen() && !g.icons.IconsHidden() &&
                     g.fenceIdx < 0 && !g.mouseDown && !AnyMouseButtonHeld() &&
-                    g.icons.NewAutoCount() == 0 && !ExplorerAutoArrangeRecovering())
+                    g.icons.NewAutoCount() == 0 && !g.icons.PrankHasAny() && !ExplorerAutoArrangeRecovering())
                     MaintainAutoArrangeLayout();
             }
         }
@@ -10215,6 +10262,7 @@ static void Frame(float dt, bool renderFrame)
             if (g.time > 5.0f && !g.icons.LaunchpadOpen() && g.fenceIdx < 0 && !g.mouseDown &&
                 !AnyMouseButtonHeld() &&
                 g.icons.NewAutoCount() == 0 && // 有刚出现的新文件还没摆进框：先别采样，否则会被误判成散放
+                !g.icons.PrankHasAny() && // 图标正被女仆弄乱：位置不是用户拖的，等复原后再采样
                 !ExplorerAutoArrangeRecovering()) // 系统自动排列被打开/还没摆回原样：这不是用户拖的，不采样
                 SyncFenceMembershipFromDesktop();
         }
@@ -13123,7 +13171,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         const bool uiBusy = g.dragIdx >= 0 || g.fenceIdx >= 0 || g.icons.MarqueeActive() ||
                             g.icons.LaunchpadOpen() || wpgal::IsOpen() || wpgal::IsMinimized() ||
                             g.icons.SearchBoxFocused() || sbChanged ||
-                            g.icons.Pending() || g.mouseDown || g_lbDown != 0 || g.time < 4.0f;
+                            g.icons.Pending() || g.icons.PrankAnimating() ||
+                            g.mouseDown || g_lbDown != 0 || g.time < 4.0f;
         const bool uiActive = uiBusy || (cursorActive && g.overWallpaper);
         const bool needRender = sceneDue || uiActive || wokeInput || hadMsg;
         if (needRender) {
@@ -13226,6 +13275,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     nav::Shutdown();
     widgets::Shutdown();
     pet::Stop();
+    // 宠物退出时若桌面图标还被它弄乱着，这里兜底复原（自绘模式清偏移即可；真桌面模式再摆回去）
+    if (pet::PrankPoll() == pet::PRANK_RESTORE) {
+        g.icons.PrankClear();
+        if (g.cfg.featTidy && g.cfg.nativeDesk) TidyRealDesktopIcons();
+    }
     ShutdownTray();
     macbar::Shutdown();
     chrome::Shutdown();
