@@ -130,6 +130,7 @@ struct App {
 static const float kAutoWallpaperSec = 30.0f;   // 自动壁纸轮换间隔
 
 static App g;
+static DWORD g_mainTid = 0;   // 主线程 ID：其它线程要主循环退出时可 PostThreadMessage(WM_QUIT)
 
 // 桌面图标的客户区坐标原点：壁纸窗口可见时就是它的屏幕原点；关闭壁纸后壁纸窗口被隐藏，
 // 桌面改画在位于屏幕 (0,0) 的全屏 Chrome 透明层上，此时隐藏窗口的 ClientToScreen 不再可靠，
@@ -1265,8 +1266,15 @@ static void AboutLaunchApply(HWND hwnd)
     if (CreateProcessW(newExe.c_str(), cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
-        // 旧进程退出，新 exe 会等我们结束再覆盖并重启
-        PostQuitMessage(0);
+        // 旧进程退出，新 exe 会等我们结束再覆盖并重启。
+        // 注意：这里跑在「关于」窗口自己的线程里，PostQuitMessage(0) 只会结束这个线程，
+        // 主程序（旧 exe）还活着 → 更新器等 60 秒等不到旧进程退出、覆盖旧 exe 失败 →
+        // 表现就是「更新完点立即更新，软件没有重启」。所以要：
+        //   1) 关掉关于窗口；2) 给主线程投 WM_QUIT 让主循环 break；3) 置 g.running=false 双保险。
+        LogA("about: apply launcher started, exiting old version");
+        if (IsWindow(hwnd)) DestroyWindow(hwnd);
+        g.running = false;
+        if (g_mainTid) PostThreadMessageW(g_mainTid, WM_QUIT, 0, 0);   // 立刻把主循环从等待里叫醒
     } else {
         g_about.status = L"启动更新程序失败，请右键以管理员身份运行后重试";
         InvalidateRect(hwnd, nullptr, FALSE);
@@ -1914,6 +1922,14 @@ static void UpdateToastTick()
     const DWORD now = GetTickCount();
     if (!s_start) s_start = now;
     if ((DWORD)(now - s_start) < 4000u) return;      // 启动约 4 秒后再后台检测，避免拖慢首屏
+    // 提示卡片显示期间周期重新置顶：桌面宠物等别的置顶窗口（WS_EX_TOPMOST）一后置顶就会压住
+    // 卡片右侧的「立即更新」按钮（实测鲸鱼女仆正好挡在按钮上），点了没反应。这里把卡片重新
+    // SetWindowPos(HWND_TOPMOST) 抬回置顶带最上面。
+    static DWORD s_lastTop = 0;
+    if (s_ut.hwnd && s_ut.phase != 0 && IsWindowVisible(s_ut.hwnd) && (DWORD)(now - s_lastTop) >= 250) {
+        s_lastTop = now;
+        SetWindowPos(s_ut.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
     if (!s_utNextCheck) s_utNextCheck = now;
     if (!s_utCheckBusy && s_ut.phase != 2 && s_ut.phase != 4 && (LONG)(now - s_utNextCheck) >= 0) {
         if (InterlockedExchange(&s_utCheckBusy, 1) == 0) {
@@ -2934,8 +2950,28 @@ static RECT  g_featRowRect[kFeatRowCount] = {};
 static bool  g_featRowRectOk[kFeatRowCount] = {};
 static RECT  g_trayMenuRect = {};
 static bool  g_trayMenuRectOk = false;
+static volatile LONG g_menuCapLogged = 0;   // 本次菜单打开期间是否已打过一行「菜单矩形已捕获」日志
 static RECT  g_modeRowRect = {};
 static volatile LONG g_modeRowRectOk = 0;
+// 「暂停壁纸动画」「开机启动」两行：整行都是开关（不在 kFeatRows 里，单独记矩形）
+static RECT  g_pauseRowRect = {};
+static bool  g_pauseRowRectOk = false;
+static RECT  g_autoRowRect = {};
+static bool  g_autoRowRectOk = false;
+static HWND  g_trayMenuPopup = nullptr;     // 当前一级菜单的 #32768 窗口（开关切完后要重绘它）
+static LONG  g_menuSwitchSig = -1;          // 上一次重绘时的开关状态签名（menu 线程写）
+
+// 托盘菜单里各开关行的当前状态（按位打包）：胶囊开关切完后菜单保持展开，
+// MenuHostProc 的 WM_TIMER 比较这个签名，变了就 Invalidate 一级菜单窗口 → 立刻重绘成新 ON/OFF
+static LONG TrayMenuSwitchSig()
+{
+    LONG s = 0;
+    for (int i = 0; i < kFeatRowCount; ++i)
+        if (kFeatRows[i].hasSwitch && FeatRowOn((UINT)kFeatRows[i].id)) s |= (1L << i);
+    if (g.paused) s |= (1L << 20);
+    if (IsAutoStartEnabled()) s |= (1L << 21);
+    return s;
+}
 
 // 一级托盘菜单窗口的弹出锚点（菜单左上角）：用来在 #32768 窗口里认出主菜单（二级子菜单不含该点）
 static POINT g_trayMenuAnchor = {};
@@ -2944,9 +2980,12 @@ static volatile LONG g_trayMenuAnchorOk = 0;
 static void CaptureTrayMenuRects()
 {
     if (!g_menuRectSrc) return;
-    // 一级托盘菜单窗口：含弹出锚点的那个 #32768（二级子菜单不含锚点）；
+    // 一级托盘菜单窗口：紧贴弹出锚点的那一个 #32768（二级子菜单离锚点很远）；
     // 不能按类名随便取一个：#32768 也可能是电脑工具 / 桌面整理的二级子菜单，
     // 用子菜单窗口算功能行会把菜单项点击误判成胶囊开关。
+    // 注意：不要用 PtInRect(&r, anchor) 判「包含锚点」——向上弹出（TPM_BOTTOMALIGN）时
+    // 锚点正好压在菜单下边界上，而 PtInRect 对右/下边界是开区间，永远判不进去，
+    // 结果整个菜单认不出来 → 胶囊开关的点击全被放过 → 「按钮都没法按」。
     struct Ctx { HWND best; RECT br; POINT anchor; bool haveAnchor; } ctx = { nullptr, {}, g_trayMenuAnchor, g_trayMenuAnchorOk != 0 };
     EnumWindows([](HWND w, LPARAM lp) -> BOOL {
         Ctx* c = (Ctx*)lp;
@@ -2958,7 +2997,12 @@ static void CaptureTrayMenuRects()
         RECT r = {};
         if (!GetWindowRect(w, &r) || r.right - r.left < 200) return TRUE;
         if (c->haveAnchor) {
-            if (PtInRect(&r, c->anchor)) { c->best = w; c->br = r; return FALSE; }   // 含锚点的一定是一级菜单
+            // 菜单贴着锚点弹出：向下展开 = 锚点在左上角，向上展开 = 锚点在左下角。
+            // Windows 会按菜单内边距微调几个像素，这里给 24px 容差。
+            const int tol = 24;
+            const bool nearX = abs((int)c->anchor.x - (int)r.left) <= tol;
+            const bool nearY = abs((int)c->anchor.y - (int)r.top) <= tol || abs((int)c->anchor.y - (int)r.bottom) <= tol;
+            if (nearX && nearY) { c->best = w; c->br = r; return FALSE; }   // 贴锚点的一定是一级菜单
             return TRUE;
         }
         if (!c->best || r.left < c->br.left) { c->best = w; c->br = r; }
@@ -2966,33 +3010,65 @@ static void CaptureTrayMenuRects()
     }, (LPARAM)&ctx);
     if (!ctx.best) return;
     HWND pop = ctx.best;
+    g_trayMenuPopup = pop;
     g_trayMenuRect = ctx.br;
     g_trayMenuRectOk = true;
     // 功能行在菜单顶部纵向排列：行高 38，无内部分隔条
     static const int kRowOff[kFeatRowCount] = { 3, 41, 79, 117, 155, 193, 231 };
+    bool rectFound[kFeatRowCount] = {};
+    g_pauseRowRectOk = false;
+    g_autoRowRectOk = false;
+    // GetMenuItemRect 的 uItem 是「从 0 开始的位置」而不是命令 ID：按位置遍历菜单项、用
+    // GetMenuItemID 对上号再取矩形；万一取不到再退回固定行高估算。
+    const int itemCount = g_menuRectSrc ? GetMenuItemCount(g_menuRectSrc) : 0;
+    for (int pos = 0; pos < itemCount; ++pos) {
+        const UINT id = (UINT)GetMenuItemID(g_menuRectSrc, pos);
+        for (int i = 0; i < kFeatRowCount; ++i) {
+            if (id != (UINT)kFeatRows[i].id || rectFound[i]) continue;
+            RECT r = {};
+            if (GetMenuItemRect(pop, g_menuRectSrc, (UINT)pos, &r) && r.right > r.left && r.bottom > r.top) {
+                g_featRowRect[i] = r;
+                rectFound[i] = true;
+            }
+        }
+        if (id == (UINT)IDM_PAUSE || id == (UINT)IDM_AUTOSTART) {
+            RECT r = {};
+            if (GetMenuItemRect(pop, g_menuRectSrc, (UINT)pos, &r) && r.right > r.left && r.bottom > r.top) {
+                if (id == (UINT)IDM_PAUSE) { g_pauseRowRect = r; g_pauseRowRectOk = true; }
+                else { g_autoRowRect = r; g_autoRowRectOk = true; }
+            }
+        }
+    }
     for (int i = 0; i < kFeatRowCount; ++i) {
-        RECT r = {};
-        bool ok = (GetMenuItemRect(pop, g_menuRectSrc, (UINT)kFeatRows[i].id, &r) ||
-                   (g_menuHostHwnd && GetMenuItemRect(g_menuHostHwnd, g_menuRectSrc, (UINT)kFeatRows[i].id, &r))) &&
-                  r.right > r.left;
-        if (!ok) {
+        if (!rectFound[i]) {
+            RECT r = {};
             r.left = g_trayMenuRect.left + 2;
             r.right = g_trayMenuRect.right - 2;
             r.top = g_trayMenuRect.top + kRowOff[i];
             r.bottom = r.top + 38;
+            g_featRowRect[i] = r;
         }
-        g_featRowRect[i] = r;
         g_featRowRectOk[i] = true;
     }
     InterlockedExchange(&g_modeRowRectOk, 0);
-    {
+    for (int pos = 0; pos < itemCount; ++pos) {
+        if ((UINT)GetMenuItemID(g_menuRectSrc, pos) != (UINT)IDM_MODE_ROW) continue;
         RECT mr2 = {};
-        if ((GetMenuItemRect(pop, g_menuRectSrc, IDM_MODE_ROW, &mr2) ||
-             (g_menuHostHwnd && GetMenuItemRect(g_menuHostHwnd, g_menuRectSrc, IDM_MODE_ROW, &mr2))) &&
-            mr2.right > mr2.left && mr2.bottom > mr2.top) {
+        if (GetMenuItemRect(pop, g_menuRectSrc, (UINT)pos, &mr2) && mr2.right > mr2.left && mr2.bottom > mr2.top) {
             g_modeRowRect = mr2;
             InterlockedExchange(&g_modeRowRectOk, 1);
         }
+        break;
+    }
+    if (InterlockedExchange(&g_menuCapLogged, 1) == 0) {
+        char b[240] = {};
+        sprintf(b, "tray menu captured: rect=(%ld,%ld)-(%ld,%ld) anchor=(%ld,%ld) row0=(%ld,%ld)-(%ld,%ld) modeRow=%d",
+                (long)g_trayMenuRect.left, (long)g_trayMenuRect.top, (long)g_trayMenuRect.right, (long)g_trayMenuRect.bottom,
+                (long)g_trayMenuAnchor.x, (long)g_trayMenuAnchor.y,
+                (long)g_featRowRect[0].left, (long)g_featRowRect[0].top,
+                (long)g_featRowRect[0].right, (long)g_featRowRect[0].bottom,
+                (int)InterlockedCompareExchange(&g_modeRowRectOk, 0, 0));
+        LogA(b);
     }
 }
 
@@ -3074,6 +3150,15 @@ static LRESULT CALLBACK MenuHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }    if (msg == WM_TIMER) {
         CaptureTrayMenuRects();
+        // 胶囊开关点完后菜单不关闭：盯着开关状态，一变就把一级菜单重绘成新的 ON/OFF
+        if (g_trayMenuOpen && g_trayMenuPopup && IsWindow(g_trayMenuPopup)) {
+            const LONG sig = TrayMenuSwitchSig();
+            if (g_menuSwitchSig < 0) g_menuSwitchSig = sig;
+            else if (sig != g_menuSwitchSig) {
+                g_menuSwitchSig = sig;
+                InvalidateRect(g_trayMenuPopup, nullptr, FALSE);
+            }
+        }
         MenuHostState* st = (MenuHostState*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
         if (st) {
             const bool down = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) ||
@@ -3133,6 +3218,11 @@ static DWORD WINAPI MenuThreadProc(LPVOID param)
         for (int i = 0; i < kFeatRowCount; ++i) { g_featRowRectOk[i] = false; g_featRowRect[i] = {}; }
         InterlockedExchange(&g_modeRowRectOk, 0);
         g_trayMenuRectOk = false;
+        g_pauseRowRectOk = false;
+        g_autoRowRectOk = false;
+        g_trayMenuPopup = nullptr;
+        g_menuSwitchSig = -1;
+        InterlockedExchange(&g_menuCapLogged, 0);
         g_menuRectSrc = menu;
         g_pendingTrayCmd = 0;
         g_menuHostHwnd = host;
@@ -9285,10 +9375,21 @@ static bool HitTrayFeatureRow(POINT pt, UINT* outId, bool* isPill)
             return true;
         }
     }
+    // 「暂停壁纸动画」「开机启动」两行：整行都是一个开关（不属于 kFeatRows）
+    if (g_pauseRowRectOk && PtInRect(&g_pauseRowRect, pt)) {
+        if (outId) *outId = (UINT)IDM_PAUSE;
+        if (isPill) *isPill = true;
+        return true;
+    }
+    if (g_autoRowRectOk && PtInRect(&g_autoRowRect, pt)) {
+        if (outId) *outId = (UINT)IDM_AUTOSTART;
+        if (isPill) *isPill = true;
+        return true;
+    }
     // 桌面模式图标行：左半 = Windows 桌面，右半 = macOS 桌面
     if (InterlockedCompareExchange(&g_modeRowRectOk, 0, 0) && PtInRect(&g_modeRowRect, pt)) {
         if (outId) *outId = (pt.x < (g_modeRowRect.left + g_modeRowRect.right) / 2) ? IDM_MODE_WIN : IDM_MODE_MAC;
-        if (isPill) *isPill = true;   // 复用胶囊分支：吞掉点击、发命令并关闭菜单
+        if (isPill) *isPill = true;   // 复用胶囊分支：吞掉点击、发命令（模式切换后仍收起菜单）
         return true;
     }
     return false;
@@ -9302,15 +9403,24 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
             InterlockedIncrement(&g_wkOther);
             WakeUi();
         } else if (wp == WM_LBUTTONDOWN || wp == WM_LBUTTONDBLCLK) {
-            // 托盘菜单功能行：左侧胶囊 = 切换功能开关并关闭菜单；关闭态行的文字区 = 灰色不可点击（吞掉点击）
+            // 托盘菜单功能行：左侧胶囊 = 切换功能开关（菜单保持展开、就地重绘 ON/OFF）；关闭态行的文字区 = 灰色不可点击（吞掉点击）
             if (InterlockedCompareExchange(&g_trayMenuOpen, 0, 0)) {
                 UINT hitId = 0; bool inPill = false;
                 if (HitTrayFeatureRow(ms->pt, &hitId, &inPill)) {
                     if (inPill) {
                         InterlockedExchange(&g_swallowLbUpAt, (LONG)GetTickCount());
                         if (g.trayHost) PostMessageW(g.trayHost, WM_COMMAND, (WPARAM)hitId, 0);
-                        HWND mh = g_menuHostHwnd;
-                        if (mh) PostMessageW(mh, WM_APP + 10, 0, 0);
+                        // 桌面模式（Windows/macOS）切换后照旧收起菜单；开关行（胶囊 / 暂停壁纸动画 / 开机启动）
+                        // 切完不关菜单——菜单线程 WM_TIMER 会发现状态签名变了就地重绘成新的 ON/OFF
+                        if (hitId == IDM_MODE_WIN || hitId == IDM_MODE_MAC) {
+                            HWND mh = g_menuHostHwnd;
+                            if (mh) PostMessageW(mh, WM_APP + 10, 0, 0);
+                        }
+                        {
+                            char b[96] = {};
+                            sprintf(b, "tray pill click: id=%u at (%ld,%ld)", hitId, (long)ms->pt.x, (long)ms->pt.y);
+                            LogA(b);
+                        }
                         return 1;
                     } else if (hitId && !FeatRowOn(hitId)) {
                         InterlockedExchange(&g_swallowLbUpAt, (LONG)GetTickCount());
@@ -12104,6 +12214,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     }
     { std::wstring lp = JoinPath(ExeDir(), L"wallpaper_log.txt"); _wremove(lp.c_str()); }
     LogA("boot");
+    g_mainTid = GetCurrentThreadId();
     g.inst = inst;
     g.shotBar = (wcsstr(GetCommandLineW(), L"--shot-bar") != nullptr);
     g.shotLp  = (wcsstr(GetCommandLineW(), L"--shot-lp") != nullptr) ||
@@ -12542,6 +12653,25 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             g.fpsTimer  = 0.0f;
             prev = now;                       // 恢复时不要拿一段巨大的 dt 去补动画
             wokeInput = false;
+            // 桌面被整屏窗口盖住时壁纸不画，但托盘菜单 / 小组件面板等 Chrome 层弹窗仍要能用：
+            // 以前这里直接 continue，SyncChromeLayer / Frame / chrome::Draw 全跳过 → 点托盘「小组件」
+            // 后状态已是 open（日志有 featurepanel: open），但 Chrome 层窗口永不显示、点击也不处理，
+            // 表现就是「点托盘里的按钮没反应 / 开关按不动」。这里照「关闭壁纸」分支的做法补上。
+            SyncChromeLayer();
+            static LARGE_INTEGER idleChPrev = {};
+            if (wpgal::IsOpen() || chrome::Visible()) {
+                LARGE_INTEGER nowCh;
+                QueryPerformanceCounter(&nowCh);
+                float cdt = idleChPrev.QuadPart
+                    ? (float)((double)(nowCh.QuadPart - idleChPrev.QuadPart) / (double)freq.QuadPart)
+                    : 0.05f;
+                idleChPrev = nowCh;
+                if (cdt > 0.25f) cdt = 0.25f;
+                Frame(cdt, false);            // 只跑鼠标/面板交互逻辑，不出壁纸帧
+                if (chrome::Visible()) chrome::Draw(g.renderer, g.width, g.height, g.time);
+            } else {
+                idleChPrev.QuadPart = 0;
+            }
             g_loopIdle = 1;
             WaitLoop(0.05);
             g_loopIdle = 0;

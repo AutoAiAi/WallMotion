@@ -213,8 +213,16 @@ RemoteInfo CheckRemote(const std::wstring& url)
                     wchar_t exe[MAX_PATH] = {};
                     GetModuleFileNameW(nullptr, exe, MAX_PATH);
                     WIN32_FILE_ATTRIBUTE_DATA fad = {};
-                    if (GetFileAttributesExW(exe, GetFileExInfoStandard, &fad))
-                        r.newer = (CompareFileTime(&rft, &fad.ftLastWriteTime) > 0);
+                    if (GetFileAttributesExW(exe, GetFileExInfoStandard, &fad)) {
+                        const long long localSize =
+                            ((long long)fad.nFileSizeHigh << 32) | (long long)fad.nFileSizeLow;
+                        // 镜像源（gh-proxy 等）拿不到版本 tag，只能退回 Last-Modified 比较；
+                        // 但 CDN 的时间是「上传时间」，往往比本地 exe 的修改时间晚几分钟 → 同版本
+                        // 也会被误判成「发现新版本（日期）」。远程文件大小和本地 exe 完全一样时
+                        // 就是同一个构建，直接判为不新。
+                        if (r.total > 0 && r.total == localSize) r.newer = false;
+                        else r.newer = (CompareFileTime(&rft, &fad.ftLastWriteTime) > 0);
+                    }
                 }
             }
         } else {
