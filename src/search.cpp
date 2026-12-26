@@ -1,4 +1,5 @@
 #include "search.h"
+#include "icons.h"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -751,6 +752,16 @@ static void LocateSelected()
 
 static LRESULT CALLBACK EditProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+    if (m == WM_RBUTTONUP || m == WM_CONTEXTMENU) {   // 搜索框右键：剪切/复制/粘贴/全选
+        POINT pt = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
+        if (m == WM_CONTEXTMENU) {
+            if (pt.x == -1 && pt.y == -1) { RECT rc; GetWindowRect(h, &rc); pt.x = rc.left + 8; pt.y = rc.bottom - 2; }
+        } else {
+            ClientToScreen(h, &pt);
+        }
+        WmShowTextEditMenu(h, pt);
+        return 0;
+    }
     if (m == WM_KEYDOWN) {
         const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         if (w == VK_RETURN) { if (ctrl) LocateSelected(); else OpenSelected(); return 0; }

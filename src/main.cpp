@@ -3353,8 +3353,74 @@ static int g_rnHover = 0, g_rnPress = 0;   // 0 无 / 1 关闭 / 2 确定 / 3 �
 static bool g_rnTrack = false;
 static const int kRnW = 420, kRnH = 214;
 
+// 文本输入框（EDIT）的右键菜单：撤销 / 剪切 / 复制 / 粘贴 / 全选。
+// 标准 EDIT 控件自己不带右键菜单（桌面上重命名输入框以前右键毫无反应，「右键复制粘贴文字」用不了）。
+static volatile LONG g_editCtxMenuOpen = 0;   // 菜单展开中：重命名框的「点别处即提交 / 抢焦点」定时器暂停
+
+void WmShowTextEditMenu(HWND edit, POINT screenPt)
+{
+    if (!edit || !IsWindow(edit)) return;
+    DWORD selStart = 0, selEnd = 0;
+    SendMessageW(edit, EM_GETSEL, (WPARAM)&selStart, (LPARAM)&selEnd);
+    const bool hasSel   = selEnd > selStart;
+    const bool canUndo  = SendMessageW(edit, EM_CANUNDO, 0, 0) != 0;
+    const bool hasText  = GetWindowTextLengthW(edit) > 0;
+    const bool canPaste = IsClipboardFormatAvailable(CF_UNICODETEXT) || IsClipboardFormatAvailable(CF_TEXT);
+
+    HMENU m = CreatePopupMenu();
+    if (!m) return;
+    AppendMenuW(m, MF_STRING | (canUndo ? 0 : MF_GRAYED), 1, L"撤销(&U)");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING | (hasSel ? 0 : MF_GRAYED), 2, L"剪切(&T)");
+    AppendMenuW(m, MF_STRING | (hasSel ? 0 : MF_GRAYED), 3, L"复制(&C)");
+    AppendMenuW(m, MF_STRING | (canPaste ? 0 : MF_GRAYED), 4, L"粘贴(&P)");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING | (hasText ? 0 : MF_GRAYED), 5, L"全选(&A)");
+
+    HWND owner = GetAncestor(edit, GA_ROOT);
+    if (!owner) owner = edit;
+    InterlockedExchange(&g_editCtxMenuOpen, 1);
+    SetForegroundWindow(owner);
+    const int cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, screenPt.x, screenPt.y, 0, owner, nullptr);
+    PostMessageW(owner, WM_NULL, 0, 0);
+    DestroyMenu(m);
+    InterlockedExchange(&g_editCtxMenuOpen, 0);
+
+    if (cmd == 1)      SendMessageW(edit, WM_UNDO, 0, 0);
+    else if (cmd == 2) SendMessageW(edit, WM_CUT, 0, 0);
+    else if (cmd == 3) SendMessageW(edit, WM_COPY, 0, 0);
+    else if (cmd == 4) SendMessageW(edit, WM_PASTE, 0, 0);
+    else if (cmd == 5) SendMessageW(edit, EM_SETSEL, 0, -1);
+    if (IsWindow(edit)) SetFocus(edit);
+    {
+        char db[128];
+        sprintf_s(db, sizeof(db), "edit ctx menu: cmd=%d len=%d", cmd, (int)GetWindowTextLengthW(edit));
+        LogA(db);
+    }
+}
+
+// 子类化 EDIT 的统一入口：右键（松开）或 WM_CONTEXTMENU → 弹 WmShowTextEditMenu
+static bool HandleEditContextMenuMsg(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m != WM_RBUTTONUP && m != WM_CONTEXTMENU) return false;
+    POINT pt = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
+    if (m == WM_CONTEXTMENU) {
+        if (pt.x == -1 && pt.y == -1) {          // 键盘菜单键：贴着输入框底部弹
+            RECT rc = {};
+            GetWindowRect(h, &rc);
+            pt.x = rc.left + 8;
+            pt.y = rc.bottom - 2;
+        }
+    } else {
+        ClientToScreen(h, &pt);                  // WM_RBUTTONUP 是客户区坐标
+    }
+    WmShowTextEditMenu(h, pt);
+    return true;
+}
+
 static LRESULT CALLBACK RenameEditProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+    if (HandleEditContextMenuMsg(h, m, w, l)) return 0;
     if (m == WM_KEYDOWN) {
         if (w == VK_RETURN) { PostMessageW(GetParent(h), WM_COMMAND, 1, 0); return 0; }
         if (w == VK_ESCAPE) { PostMessageW(GetParent(h), WM_COMMAND, 2, 0); return 0; }
@@ -3679,13 +3745,17 @@ static void IrFinish(HWND h, bool accept)
 
 static LRESULT CALLBACK IrEditProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+    if (HandleEditContextMenuMsg(h, m, w, l)) return 0;   // 右键：剪切/复制/粘贴/全选（重命名时改名字）
     if (m == WM_KEYDOWN) {
         if (w == VK_RETURN) { IrFinish(GetParent(h), true); return 0; }
         if (w == VK_ESCAPE) { IrFinish(GetParent(h), false); return 0; }
     } else if (m == WM_KILLFOCUS) {
         // 焦点离开（点了别的地方）：和 Windows 一样按「确定」提交；延后一拍再销毁，避免在焦点切换途中拆窗口
-        HWND p = GetParent(h);
-        if (p) PostMessageW(p, WM_APP + 3, 0, 0);
+        // 右键菜单展开期间（焦点可能临时离开输入框）不算「点了别处」，否则菜单还没选就把重命名框关掉了
+        if (!InterlockedCompareExchange(&g_editCtxMenuOpen, 0, 0)) {
+            HWND p = GetParent(h);
+            if (p) PostMessageW(p, WM_APP + 3, 0, 0);
+        }
     }
     return CallWindowProcW(g_irEditProc, h, m, w, l);
 }
@@ -3730,6 +3800,11 @@ static LRESULT CALLBACK IrWndProc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     }
     case WM_TIMER: {
+        // 右键菜单展开中：既不算「点了别处提交」，也别抢焦点/把菜单顶掉
+        if (InterlockedCompareExchange(&g_editCtxMenuOpen, 0, 0)) {
+            g_irLbPrev = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+            return 0;
+        }
         // 鼠标按到输入框外面 = 和 Windows 一样提交（我们的覆盖层是 NOACTIVATE，点桌面不会自动移走焦点）
         const bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         if (down && !g_irLbPrev) {

@@ -20,6 +20,8 @@ int SendFilesToRecycleBin(const std::vector<std::wstring>& paths);
 // 把一组文件路径写入剪贴板（CF_HDROP + Preferred DropEffect + Shell IDList Array），与资源管理器复制/剪切对齐；
 // cut=true 表示剪切（DROPEFFECT_MOVE）。返回是否写成功。
 bool DesktopClipboardWritePaths(const std::vector<std::wstring>& paths, bool cut);
+// 文本输入框（EDIT）右键菜单：撤销/剪切/复制/粘贴/全选，在 screenPt（屏幕坐标）弹出
+void WmShowTextEditMenu(HWND edit, POINT screenPt);
 // 清空回收站后调用：作废回收站空/满状态缓存，让下一次 SyncCheck 立即按「空」重建回收站图标
 void DesktopIcons_InvalidateRecycleBinCache();
 
