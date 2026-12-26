@@ -5681,6 +5681,29 @@ bool DesktopClipboardWritePaths(const std::vector<std::wstring>& paths, bool cut
         }
     }
 
+    // 1b) CF_UNICODETEXT：文件名文字（每行一个）。在文本框 / 聊天框里粘贴时能贴出被复制图标的名称文字
+    {
+        std::wstring names;
+        for (size_t i = 0; i < paths.size(); ++i) {
+            const size_t slash = paths[i].find_last_of(L"\\/");
+            const std::wstring nm = (slash == std::wstring::npos) ? paths[i] : paths[i].substr(slash + 1);
+            if (!names.empty()) names += L"\r\n";
+            names += nm;
+        }
+        const size_t tbytes = (names.size() + 1) * sizeof(wchar_t);
+        HGLOBAL ht = GlobalAlloc(GMEM_MOVEABLE, tbytes);
+        if (ht) {
+            void* p = GlobalLock(ht);
+            if (p) {
+                memcpy(p, names.c_str(), tbytes);
+                GlobalUnlock(ht);
+                if (!SetClipboardData(CF_UNICODETEXT, ht)) GlobalFree(ht);
+            } else {
+                GlobalFree(ht);
+            }
+        }
+    }
+
     // 2) Preferred DropEffect
     const UINT cfEffect = RegisterClipboardFormatW(L"Preferred DropEffect");
     HGLOBAL he = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
@@ -5903,6 +5926,40 @@ static void PrepareCutCopyItems(IContextMenu* cm, HMENU m, UINT& cutCmd, UINT& c
     if (hasCopy) EnableMenuItem(m, copyCmd, MF_ENABLED | MF_BYCOMMAND);
 }
 
+// 菜单项标题归一化：去掉助记符 &、空白（含全角空格）转小写，并去掉末尾快捷键括注（如「复制(c)」）
+static std::wstring CleanMenuTitle(const wchar_t* raw)
+{
+    std::wstring s;
+    for (const wchar_t* q = raw; q && *q; ++q) {
+        const wchar_t c = *q;
+        if (c == L'&' || c == L' ' || c == L'\t' || c == 0x3000) continue;
+        s.push_back((wchar_t)towlower(c));
+    }
+    const size_t n = s.size();
+    if (n >= 3 && (s[n - 1] == L')' || s[n - 1] == L'）')) {
+        size_t p = n - 1;
+        while (p > 0 && s[p] != L'(' && s[p] != L'（') --p;
+        if ((s[p] == L'(' || s[p] == L'（') && n - p <= 8) s.resize(p);
+    }
+    return s;
+}
+
+static bool MenuTitleIsCut(const std::wstring& t)
+{
+    return t == L"剪切" || t == L"剪下" || t == L"cut" || t.find(L"剪切") == 0;
+}
+
+static bool MenuTitleIsCopy(const std::wstring& t)
+{
+    if (t.empty()) return false;
+    if (t.find(L"地址") != std::wstring::npos || t.find(L"路径") != std::wstring::npos ||
+        t.find(L"位置") != std::wstring::npos || t.find(L"链接") != std::wstring::npos ||
+        t.find(L"快捷方式") != std::wstring::npos || t.find(L"link") != std::wstring::npos)
+        return false;
+    return t == L"复制" || t == L"copy" || t.find(L"复制") == 0 || t.find(L"拷贝") == 0 ||
+           t == L"copi" || t.find(L"copy") == 0;
+}
+
 // 在 shell 菜单里按规范动词（跨语言最稳）或菜单文字找一项命令 id；找不到返回 0
 static UINT FindShellCommandId(IContextMenu* cm, HMENU m, const wchar_t* verbW, const wchar_t* zh, const wchar_t* en)
 {
@@ -6035,6 +6092,8 @@ static bool RunIconMenu(const std::vector<std::wstring>& paths, int itemIdx, HWN
         UINT cutCmd = 0, copyCmd = 0;
         bool hasCut = false, hasCopy = false;
         if (!fsPaths.empty()) PrepareCutCopyItems(cm, m, cutCmd, copyCmd, hasCut, hasCopy);
+        MenuDbg("icon menu cutcopy: cutCmd=%u copyCmd=%u hasCut=%d hasCopy=%d fs=%d",
+                cutCmd, copyCmd, hasCut ? 1 : 0, hasCopy ? 1 : 0, (int)fsPaths.size());
         // 极少数环境里 shell 菜单根本没有这两项：给真实文件系统项补上，位置放在「创建快捷方式 / 属性」前
         if (!fsPaths.empty() && (!hasCut || !hasCopy)) {
             const UINT kMyCut = 0x5E10, kMyCopy = 0x5E11;
@@ -6086,11 +6145,17 @@ static bool RunIconMenu(const std::vector<std::wstring>& paths, int itemIdx, HWN
         PostMessageW(host, WM_NULL, 0, 0);
         if (cmd > 0) {
             bool handled = false;
+            wchar_t cmdTxt[128] = {};
+            GetMenuStringW(m, cmd, cmdTxt, 128, MF_BYCOMMAND);
+            // 菜单项标题兜底判定「剪切 / 复制」：有些环境里 shell 的规范动词取不到或不规范，
+            // PrepareCutCopyItems 认不出这两项，之前会落到 shell 自己的 InvokeCommand —— 那是延迟渲染的
+            // OLE 剪贴板，菜单子进程一退出数据就没了（表现：点了「复制」，粘贴什么都没出来）。
+            const std::wstring pickTitle = CleanMenuTitle(cmdTxt);
+            const bool pickIsCut  = MenuTitleIsCut(pickTitle);
+            const bool pickIsCopy = !pickIsCut && MenuTitleIsCopy(pickTitle);
             // 回收站右键「清空回收站」：交给主进程自己确认 + SHEmptyRecycleBinW + 立刻同步回收站图标。
             // 子进程里 cm->InvokeCommand 走 shell 自己的清空命令在本环境里弹不出确认/执行完就随宿主一起退出 → 点了没反应。
             {
-                wchar_t cmdTxt[128] = {};
-                GetMenuStringW(m, cmd, cmdTxt, 128, MF_BYCOMMAND);
                 // shell 返回的菜单文案夹着不可见字符（实测是「清空 + 两个 U+200B + 回收站」），
                 // 先滤掉空白 / 零宽 / 控制字符再比较，否则 wcsstr(L"清空回收站") 永远匹配不上
                 std::wstring clean;
@@ -6104,14 +6169,15 @@ static bool RunIconMenu(const std::vector<std::wstring>& paths, int itemIdx, HWN
                 const bool emptyMatch = isRecycle &&
                     (clean.find(L"清空回收站") != std::wstring::npos || clean.find(L"emptyrecyclebin") != std::wstring::npos);
                 {
-                    char db[512];
+                    char db[640];
                     char hex[128] = {};
                     int hn = 0;
                     for (int hi = 0; cmdTxt[hi] && hi < 10 && hn < 100; ++hi)
                         hn += sprintf_s(hex + hn, sizeof(hex) - hn, "%04X ", (unsigned)cmdTxt[hi]);
-                    sprintf_s(db, sizeof(db), "icon menu pick: cmd=%u text(hex)=%s isRecycle=%d match=%d notify=%p dry=%d",
+                    sprintf_s(db, sizeof(db), "icon menu pick: cmd=%u text(hex)=%s isRecycle=%d match=%d notify=%p dry=%d cutCmd=%u copyCmd=%u pickCut=%d pickCopy=%d",
                               cmd, hex, isRecycle ? 1 : 0, emptyMatch ? 1 : 0, (void*)notify,
-                              GetEnvironmentVariableW(L"WALL_MENU_DRYRUN", nullptr, 0) > 0 ? 1 : 0);
+                              GetEnvironmentVariableW(L"WALL_MENU_DRYRUN", nullptr, 0) > 0 ? 1 : 0,
+                              cutCmd, copyCmd, pickIsCut ? 1 : 0, pickIsCopy ? 1 : 0);
                     MenuDbg("%s", db);
                 }
                 const bool testMode = GetEnvironmentVariableW(L"WALL_MENU_DRYRUN", nullptr, 0) > 0;
@@ -6131,11 +6197,13 @@ static bool RunIconMenu(const std::vector<std::wstring>& paths, int itemIdx, HWN
                     handled = true;   // 只观察不执行（排查用）
                 }
             }
-            if (!fsPaths.empty() && cutCmd && cmd == cutCmd) {
-                MenuWritePathsToClipboard(fsPaths, true);
+            if (!fsPaths.empty() && ((cutCmd && cmd == cutCmd) || pickIsCut)) {
+                const bool ok = DesktopClipboardWritePaths(fsPaths, true);
+                MenuDbg("icon menu cut: wrote=%d items=%d", ok ? 1 : 0, (int)fsPaths.size());
                 handled = true;
-            } else if (!fsPaths.empty() && copyCmd && cmd == copyCmd) {
-                MenuWritePathsToClipboard(fsPaths, false);
+            } else if (!fsPaths.empty() && ((copyCmd && cmd == copyCmd) || pickIsCopy)) {
+                const bool ok = DesktopClipboardWritePaths(fsPaths, false);
+                MenuDbg("icon menu copy: wrote=%d items=%d", ok ? 1 : 0, (int)fsPaths.size());
                 handled = true;
             } else if (renameCmd && cmd == renameCmd) {
                 // 自绘桌面模式下 explorer 的图标列表被隐藏，shell 的「重命名」弹不出输入框：
