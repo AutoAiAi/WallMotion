@@ -1,6 +1,8 @@
 #pragma once
 // 内置桌面宠物（电脑桌前的小橘猫 / 蓝发鲸鱼女仆，和用户打字 / 鼠标 / 看视频同步）
 // 由主程序 3A Wall Motion.exe 进程内启动，不再依赖单独的 DesktopPet.exe。
+#include <vector>
+
 namespace pet {
 
 // 蓝发鲸鱼女仆的动画参数（保存在 pet.ini 的 anim_* 键，宠物进程实时生效）
@@ -14,7 +16,8 @@ struct AnimCfg {
     bool blink = true;        // 自动眨眼
     bool fin = true;          // 鱼鳍扇动
     bool steam = true;        // 咖啡热气 / 海洋气泡
-    bool prank = true;        // 蓝发鲸鱼女仆：没人陪她玩时会捣蛋（打乱 / 踢歪桌面图标）
+    bool prank = true;        // 蓝发鲸鱼女仆：没人陪她玩时会去飞踢桌面图标（只踢她走到面前的那一个）
+    bool roam = true;         // 蓝发鲸鱼女仆：平时在屏幕里全屏溜达
 };
 
 // 启动桌面宠物（已在运行则前置窗口）；成功启动或已运行返回 true。
@@ -41,14 +44,26 @@ void SetSkin(int skin);
 AnimCfg Anim();
 void SetAnim(const AnimCfg& cfg);
 
-// ---- 蓝发鲸鱼女仆「捣蛋」：不陪她玩时她会打乱 / 踢歪桌面图标，喂小鱼干或摸摸头后去摆回原位。
-// 主循环每帧调用一次 PrankPoll() 取走一个待执行动作，再交给 DesktopIcons 执行。
+// ---- 蓝发鲸鱼女仆「溜达 & 踢图标」：平时全屏溜达；没人陪她玩时她会走到某个图标面前飞踢它，
+// 只有被踢的那一个图标会腾空旋转飞出去。喂小鱼干或摸摸头后，被踢飞的图标全部摆回原位。
+// 主循环定期把可踢的图标位置喂给宠物线程（SetIconTargets），每帧轮询 PrankPoll 取走动作。
+struct PrankIconInfo {
+    int   index = -1;     // DesktopIcons 下标
+    float cx = 0, cy = 0; // 图标小图案中心的屏幕坐标
+    bool  kicked = false; // 已经被踢飞过
+};
+void SetIconTargets(const std::vector<PrankIconInfo>& icons);
+
+struct PrankCommand {
+    int   action = 0;     // PrankAction
+    int   index = -1;     // PRANK_KICK_AT：要踢飞的图标下标
+    float dirX = 0, dirY = 0; // PRANK_KICK_AT：从她脚边指向图标的方向
+};
 enum PrankAction {
     PRANK_NONE = 0,
-    PRANK_SHUFFLE = 1,   // 把图标随机打乱
-    PRANK_KICK = 2,      // 随机挑几个图标踢歪
-    PRANK_RESTORE = 3,   // 把图标恢复原位
+    PRANK_KICK_AT = 2,   // 飞踢指定图标
+    PRANK_RESTORE = 3,   // 把被踢飞的图标全部恢复原位
 };
-int PrankPoll();
+PrankCommand PrankPoll();
 
 }  // namespace pet

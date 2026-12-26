@@ -59,12 +59,14 @@ struct DeskIcon {
     int   nameGroup = 1;               // 「按名称排序」分组：0 系统命名空间项 1 用户桌面 2 公共桌面（与 Windows 桌面一致）
     int   nameOrder = 0;               // 命名空间项的枚举顺序（Windows 桌面把它们固定排在文件前面）
     // ---- 蓝发鲸鱼女仆捣蛋：只是视觉 / 真桌面位置的临时偏移，不写回模型坐标和 icons.ini，复原即清零
-    float prankDX = 0.0f, prankDY = 0.0f, prankRot = 0.0f; // 目标偏移(px) / 旋转角(度)
+    float prankDX = 0.0f, prankDY = 0.0f, prankRot = 0.0f; // 目标偏移(px) / 落点旋转角(度)
     float prankX0 = 0.0f, prankY0 = 0.0f, prankR0 = 0.0f;  // 本段动画起点
-    long long prankStart = 0;      // 动画起始 QPC tick（含错峰延迟）
+    long long prankStart = 0;      // 动画起始 QPC tick
     long long prankDurTicks = 0;   // 动画时长 QPC tick（0 = 立即到目标）
-    int   prankAnimKind = 0;       // 0 无 1 打乱(回弹) 2 踢歪(大回弹) 3 复原(缓出)
-    bool  prankKicked = false;     // 已被踢歪过（再踢时优先挑没踢过的）
+    int   prankAnimKind = 0;       // 0 无 1 回弹(保留) 3 复原(缓出) 4 飞踢(抛物线腾空)
+    float prankLift = 0.0f;        // 飞踢弧线的腾空高度(px)
+    float prankSpinDeg = 0.0f;     // 飞踢途中额外空翻的整圈角度（360 的倍数，落地视觉等同于 prankRot）
+    bool  prankKicked = false;     // 已被踢飞过（再踢时优先挑没踢过的）
 };
 
 struct IconFence {
@@ -140,16 +142,20 @@ public:
     float ItemY(int idx) const { return (idx >= 0 && idx < (int)m_items.size()) ? m_items[idx].y : 0.0f; }
     // ---- 蓝发鲸鱼女仆·捣蛋（打乱 / 踢歪 / 复原桌面图标）----
     // 偏移只保存在内存里，模型坐标与 icons.ini 不变；复原后图标回到原位置（重启也不会留下乱局）
-    bool  PrankShuffle();               // 把桌面图标随机打乱到屏幕各处并歪斜；成功返回 true
-    bool  PrankKick();                  // 随机挑几个图标踢歪（旋转 + 侧移）；成功返回 true
-    bool  PrankRestore();               // 把被捣蛋的图标动画摆回原位置；成功返回 true
+    // 只有被女仆走到面前飞踢的那一个图标会腾空旋转飞出去，其余图标保持原位
+    bool  PrankKickAt(int idx, float dirX, float dirY);  // 踢飞第 idx 个图标（dir：从她脚边指向图标的方向向量）；成功返回 true
+    bool  PrankRestore();               // 把被踢飞的图标动画摆回原位置；成功返回 true
     void  PrankClear();                 // 立即清零所有捣蛋偏移（真桌面模式复原用）
     bool  PrankHasAny() const;          // 当前有图标被弄乱（还没复原）
     bool  PrankAnimating();             // 捣蛋 / 复原动画进行中（主循环据此保持出帧）
+    bool  PrankIconKickable(int idx) const;   // 可被踢的图标（非门户、没在拖）
+    float PrankIconCenterX(int idx) const;    // 图标小图案中心的屏幕 X（含已被踢飞的偏移）
+    float PrankIconCenterY(int idx) const;
+    bool  PrankItemKicked(int idx) const;
     float PrankOffX(int idx) const;     // 当前视觉偏移（动画中为实时值）
     float PrankOffY(int idx) const;
     float PrankRotDeg(int idx) const;
-    float PrankTargetX(int idx) const;  // 最终目标偏移（真桌面同步用）
+    float PrankTargetX(int idx) const;  // 最终落点偏移（真桌面同步用）
     float PrankTargetY(int idx) const;
     int   ItemGroup(int idx) const { return (idx >= 0 && idx < (int)m_items.size()) ? m_items[idx].group : -1; }
     bool  ItemPortal(int idx) const { return (idx >= 0 && idx < (int)m_items.size()) ? m_items[idx].portal : false; }

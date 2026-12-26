@@ -26,6 +26,7 @@ struct IAudioMeterInformation : public IUnknown {
 #include <shellapi.h>
 #include <commdlg.h>
 #include <atomic>
+#include <mutex>
 #include <string>
 #include <vector>
 #include <cmath>
@@ -139,7 +140,8 @@ enum PetCmd {
     CMD_ANIM_SPD0, CMD_ANIM_SPD1, CMD_ANIM_SPD2, CMD_ANIM_SPD3,
     CMD_ANIM_AMP0, CMD_ANIM_AMP1, CMD_ANIM_AMP2,
     CMD_ANIM_HAIR, CMD_ANIM_TAIL, CMD_ANIM_BLINK, CMD_ANIM_FIN, CMD_ANIM_STEAM,
-    CMD_ANIM_PRANK
+    CMD_ANIM_PRANK,
+    CMD_ANIM_ROAM
 };
 
 // 蓝发鲸鱼女仆的动画参数（pet.ini 的 anim_* 键；主程序面板与宠物右键菜单都可调整，实时生效）
@@ -153,7 +155,8 @@ struct WhaleAnimCfg {
     bool blink = true;        // 自动眨眼
     bool fin = true;          // 鱼鳍扇动
     bool steam = true;        // 海洋气泡（角色周围漂浮的气泡粒子）
-    bool prank = true;        // 没人陪她玩时会捣蛋（打乱 / 踢歪桌面图标），哄好后去摆回原位
+    bool prank = true;        // 没人陪她玩时会走到图标面前把图标踢飞，哄好后去摆回原位
+    bool roam = true;         // 平时在桌面上全屏自由溜达
 };
 
 struct AppState {
@@ -178,13 +181,26 @@ struct AppState {
     WhaleAnimCfg anim;           // 矢量动画参数（可调）
     float whaleAnimT = 0.0f;     // 已乘速度的动画时间（暂停时冻结）
 
-    // 蓝发鲸鱼女仆·捣蛋：不陪她玩 → 闹别扭 → 打乱 / 踢歪图标 → 等你拿小鱼干来哄 → 摆回原位
-    float playIdle = 0.0f;       // 距上次陪玩 / 奖励的秒数
-    int   prankStage = 0;        // 0 乖巧 1 闹别扭 2 捣蛋中 3 等你哄 4 复原中 5 摆好得意
-    float prankTimer = 0.0f;     // 阶段计时 / 下次捣蛋倒计时 / 得意收尾计时
-    int   prankCount = 0;        // 本轮已捣蛋次数
+    // 蓝发鲸鱼女仆：全屏溜达 + 没人陪时走到图标前飞踢
+float playIdle = 0.0f;       // 距上次陪玩 / 奖励的秒数
+    int   prankStage = 0;        // 0 乖巧 1 闹别扭 2 去踢图标 3 等你哄 4 复原中 5 摆好得意
+    float prankTimer = 0.0f;     // 阶段计时 / 得意收尾计时
+    int   prankCount = 0;        // 本轮已踢飞图标数
     float prankAngryW = 0.0f;    // 生气鼓脸权重（平滑过渡）
     float prankRestoreT = 0.0f;  // 复原动画剩余时长
+    // 溜达（窗口浮点位置 + 路径）；roamMode：0 歇脚 1 随机溜达 2 走向图标 3 站定飞踢中 4 踢完停顿
+    float roamX = 0.0f, roamY = 0.0f;        // 窗口左上角浮点坐标（与 s.winX/winY 同步）
+    float roamTX = 0.0f, roamTY = 0.0f;      // 当前去处（窗口左上角目标）
+    float roamWait = 0.0f;                   // 歇脚 / 踢完停顿剩余时间
+    float roamWalkW = 0.0f;                  // 走路权重 0..1（驱动小碎步、身体前倾）
+    float roamFace = 0.0f;                   // 水平行进朝向 -1..1（平滑）
+    float roamPauseT = 0.0f;                 // 交互 / 拖动后暂时不溜达的剩余时间
+    int   roamMode = 0;
+    int   roamTargetIdx = -1;                // 正在走向 / 刚踢完的图标（DesktopIcons 下标）
+    bool  roamKickSent = false;              // 本次飞踢是否已发出动作（对齐踢腿最高点）
+    float roamKickDX = 1.0f, roamKickDY = 0.0f; // 踢飞方向（脚边 → 图标）
+    bool  roamInited = false;
+    bool  menuOpen = false;                  // 右键菜单开着时先别溜达
 
     // 拖动
     bool dragging = false;
@@ -241,12 +257,21 @@ static std::atomic<int>   g_audioPeak{ 0 };   // 0..10000
 static std::atomic<int>   g_watching{ 0 };
 static std::atomic<bool>  g_quit{ false };
 
-// 蓝发鲸鱼女仆捣蛋：宠物线程 → 主循环的单槽动作队列（主循环每帧 PrankPoll 取走）
-static std::atomic<int>   g_prankAction{ 0 };        // pet::PrankAction，0 = 无
-static std::atomic<bool>  g_prankIconsDirty{ false }; // 发出过打乱/踢歪且尚未复原（宠物意外退出时主循环据此兜底复原）
+// 蓝发鲸鱼女仆溜达/踢图标：宠物线程 → 主循环的单槽动作队列（主循环每帧 PrankPoll 取走）
+static std::atomic<int>    g_prankAction{ 0 };        // pet::PrankAction，0 = 无
+static std::atomic<int>    g_prankKickIdx{ -1 };      // 要踢飞的图标下标
+static std::atomic<float>  g_prankKickDirX{ 1.0f };   // 踢飞方向（女仆脚边 → 图标）
+static std::atomic<float>  g_prankKickDirY{ 0.0f };
+static std::atomic<bool>   g_prankIconsDirty{ false }; // 发出过踢飞且尚未复原（宠物意外退出时主循环据此兜底复原）
+// 主循环定期刷新的「可踢图标」快照（宠物线程读取）
+static std::mutex g_iconTargetsMutex;
+static std::vector<pet::PrankIconInfo> g_iconTargets;
+static std::vector<pet::PrankIconInfo> SnapshotIconTargets() {
+    std::lock_guard<std::mutex> lk(g_iconTargetsMutex);
+    return g_iconTargets;
+}
 using pet::PRANK_NONE;
-using pet::PRANK_SHUFFLE;
-using pet::PRANK_KICK;
+using pet::PRANK_KICK_AT;
 using pet::PRANK_RESTORE;
 
 // WASAPI 接口 GUID（手写，避免 MinGW 下 __uuidof 兼容问题）
@@ -684,6 +709,14 @@ static void DrawWhalePet(Graphics& g) {
         }
     }
 
+    // ---- 溜达走路：小碎步上下弹 + 朝行进方向前倾 + 手臂 / 头发 / 尾巴摆动（由 TickWhaleRoam 的 roamWalkW / roamFace 驱动）
+    const float walkW = paused ? 0.0f : ClampF(s.roamWalkW, 0.0f, 1.0f);
+    const float walkFace = ClampF(s.roamFace, -1.0f, 1.0f);
+    const float walkPh = t * 10.5f;
+    const float walkBob = -3.2f * std::fabs(std::sin(walkPh)) * walkW * amp;
+    const float walkTilt = 4.6f * walkW * walkFace;
+    const float walkStep = std::sin(walkPh) * walkW;
+
     // ---- 待机/互动姿态：呼吸、轻摆、打字弹跳、看视频摇晃、睡觉歪头
     float swayDeg = 2.8f * std::sin(t * 1.35f) + 1.1f * std::sin(t * 2.75f)
                   - 1.8f * wm * (s.lookX / 2.6f)
@@ -692,8 +725,8 @@ static void DrawWhalePet(Graphics& g) {
                   + 7.0f * petW * std::sin(t * 10.0f)
                   - 9.0f * sleepW
                   + ClampF(-s.whaleDragVel * 1.2f, -14.0f, 14.0f);
-    swayDeg = ClampF(swayDeg * amp, -14.0f, 14.0f) + danceDeg * 0.35f;
-    const float bob = breath * 2.0f * amp;
+    swayDeg = ClampF(swayDeg * amp, -14.0f, 14.0f) + danceDeg * 0.35f + walkTilt;
+    const float bob = breath * 2.0f * amp + walkBob;
     const float tapBounce = -6.0f * tapPulse * amp;
     const float happyBounce = (-5.0f * petW * std::abs(std::sin(t * 9.0f))
                               - 4.0f * feedW * std::abs(std::sin(t * 8.0f))
@@ -754,9 +787,17 @@ static void DrawWhalePet(Graphics& g) {
         // 生气时尾巴烦躁地小幅快甩
         p.tail = std::sin(t * 7.0f) * 1.1f * amp;
     }
-    p.hair = std::sin(t * 1.6f) * amp;
-    p.fin = std::sin(t * 1.9f + 0.4f) * amp + 0.6f * arc;
+    p.hair = std::sin(t * 1.6f) * amp + 0.55f * walkStep * amp - 0.35f * walkW * walkFace * amp;
+    // 走路时手臂小幅前后摆（右臂随步伐、左臂反相），并带一点驱赶蚊子的活泼感
+    p.arm += 0.85f * walkStep * amp;
+    p.arm = ClampF(p.arm, -1.4f, 1.4f);
+    p.tail += 1.15f * std::sin(walkPh) * walkW * amp;
+    p.fin = std::sin(t * 1.9f + 0.4f) * amp + 0.6f * arc + 0.5f * walkStep;
     p.steam = 0.55f + 0.35f * std::sin(t * 1.8f);
+    if (walkW > 0.02f) {
+        p.headTilt += 1.6f * walkStep * amp + 2.2f * walkW * walkFace;
+    }
+    p.lookX = ClampF(p.lookX + 0.30f * walkW * walkFace, -1.0f, 1.0f);
     p.breath = !paused;
     p.hairOn = s.anim.hair;
     p.tailOn = s.anim.tail;
@@ -1477,33 +1518,43 @@ static void PushChar(wchar_t ch, float x, float y, float vy, float size, float l
     s.chars.push_back(c);
 }
 
-// ---------------------------------------------------------------- 蓝发鲸鱼女仆·捣蛋（不陪她玩就打乱 / 踢歪桌面图标）
+// ---------------------------------------------------------------- 蓝发鲸鱼女仆·全屏溜达 & 飞踢图标
 static const float kPrankIdleSec = 45.0f;   // 多久没人陪她玩就开始闹别扭
-static const int   kPrankMaxActions = 3;    // 每轮最多捣蛋几次（打乱 + 踢歪 + 再来一次），之后哼一声等你来哄
+static const int   kPrankMaxKicks = 3;      // 每轮最多走到 3 个图标面前各踢飞一个，之后哼一声等你来哄
+static const float kRoamSpeed = 58.0f;      // 平时溜达速度（屏幕像素 / 秒）
+static const float kRoamToIconSpeed = 108.0f; // 去踢图标时哒哒哒小跑的速度
 
 static void ShowBubbleNow(const wchar_t* txt) {
     s.bubbleText = txt;
     s.bubbleT = 0.0f;
 }
 
-// 宠物线程 → 主循环：复原优先，能覆盖还没来得及取走的捣蛋动作；普通动作不叠加
-static void QueuePrankAction(int act) {
-    if (act == PRANK_RESTORE) {
-        g_prankAction.store(PRANK_RESTORE);
-        g_prankIconsDirty.store(false);
-    } else {
-        int expect = 0;
-        if (!g_prankAction.compare_exchange_strong(expect, act)) return;
-        g_prankIconsDirty.store(true);
-    }
+// 复原优先：能覆盖还没来得及被主循环取走的飞踢动作
+static void QueuePrankRestore() {
+    g_prankAction.store(PRANK_RESTORE);
+    g_prankIconsDirty.store(false);
 }
 
-// 陪她玩 / 奖励她（喂小鱼干、摸摸头、拖她换位置）：重置无聊计时；若正在捣蛋就立刻去摆回图标
+// 踢飞指定图标；槽里若已经压着「复原」就丢弃这次踢（奖励优先）
+static void QueuePrankKick(int idx, float dirX, float dirY) {
+    g_prankKickIdx.store(idx);
+    g_prankKickDirX.store(dirX);
+    g_prankKickDirY.store(dirY);
+    int expect = 0;
+    if (!g_prankAction.compare_exchange_strong(expect, PRANK_KICK_AT)) return;
+    g_prankIconsDirty.store(true);
+}
+
+// 陪她玩 / 奖励她（喂小鱼干、摸摸头、拖她换位置）：重置无聊计时；若她在捣蛋就立刻停下、去把图标摆回原位
 static void WhaleOnPlayed(bool isReward) {
     s.playIdle = 0.0f;
+    s.roamPauseT = max(s.roamPauseT, 3.0f);   // 先停在她被摸 / 被喂的地方撒个娇
+    s.roamTargetIdx = -1;
+    s.roamMode = 0;
+    s.roamKickSent = false;
     if (s.skin != 1) return;
     if (s.prankStage == 2 || s.prankStage == 3) {
-        QueuePrankAction(PRANK_RESTORE);
+        QueuePrankRestore();
         s.prankStage = 4;
         s.prankRestoreT = 1.15f;
         s.whaleJumpT = 0.0f;
@@ -1516,6 +1567,219 @@ static void WhaleOnPlayed(bool isReward) {
         s.prankStage = 0;
         s.prankCount = 0;
         s.prankTimer = 0.0f;
+    }
+}
+
+// ---------------------------------------------------------------- 蓝发鲸鱼女仆：全屏溜达 / 走到图标前飞踢
+static void RoamApplyPos(float fx, float fy, bool stance)
+{
+    RECT wa = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    if (!stance) {
+        // 平时溜达：留在工作区内，整只都在屏幕上
+        const float maxX = (float)std::max((int)wa.left, (int)wa.right - g_outW);
+        const float maxY = (float)std::max((int)wa.top, (int)wa.bottom - g_outH);
+        fx = ClampF(fx, (float)wa.left, maxX);
+        fy = ClampF(fy, (float)wa.top, maxY);
+    } else {
+        // 踢图标站位：允许探出屏幕左右边一点，让踢出去的脚正好够到边缘的图标
+        const float minX = (float)wa.left - 96.0f, maxX = (float)wa.right - g_outW + 96.0f;
+        const float minY = (float)wa.top - 44.0f, maxY = (float)wa.bottom - g_outH + 44.0f;
+        fx = ClampF(fx, minX, std::max(minX, maxX));
+        fy = ClampF(fy, minY, std::max(minY, maxY));
+    }
+    s.roamX = fx; s.roamY = fy;
+    const int ix = (int)std::llround(fx), iy = (int)std::llround(fy);
+    if (ix != s.winX || iy != s.winY) {
+        s.winX = ix; s.winY = iy;
+        if (s.hwnd) SetWindowPos(s.hwnd, nullptr, ix, iy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+static void RoamStopWalk(float dt, float k = 10.0f)
+{
+    s.roamWalkW += (0.0f - s.roamWalkW) * (1.0f - std::exp(-dt * k));
+    s.roamFace *= std::exp(-dt * 5.0f);
+}
+
+// 捣蛋阶段 2：溜达到某个没被踢过的图标左边，站定 → 飞踢 → 只踢飞那一个
+static void TickWhaleRoamToIcon(float dt)
+{
+    RECT wa = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    const float spd = kRoamToIconSpeed * ClampF(s.anim.speed, 0.65f, 1.5f);
+    const std::vector<pet::PrankIconInfo> targets = SnapshotIconTargets();
+    auto findInfo = [&](int idx, pet::PrankIconInfo& out) -> bool {
+        for (const auto& t : targets) if (t.index == idx) { out = t; return true; }
+        return false;
+    };
+
+    // 正在飞踢：等踢腿伸到最远时把那只图标踢飞
+    if (s.roamMode == 3) {
+        RoamStopWalk(dt, 14.0f);
+        const float wantFace = (s.roamKickDX >= 0.0f) ? 1.0f : -1.0f;
+        s.roamFace += (wantFace - s.roamFace) * (1.0f - std::exp(-dt * 12.0f));
+        pet::PrankIconInfo info;
+        const bool ok = findInfo(s.roamTargetIdx, info);
+        if (!s.roamKickSent && s.whaleJumpT >= 0.46f && ok) {
+            s.roamKickSent = true;
+            float dirX = s.roamKickDX, dirY = s.roamKickDY;
+            // 用踢出去的脚 → 图标 实时方向再校一次（图标被踢飞的方向自然远离她）
+            const float footX = (float)s.winX + 242.0f * g_petScale;
+            const float footY = (float)s.winY + 268.0f * g_petScale;
+            const float vx = info.cx - footX, vy = info.cy - footY;
+            const float vl = std::sqrt(vx * vx + vy * vy);
+            if (vl > 4.0f) { dirX = vx / vl; dirY = vy / vl; }
+            QueuePrankKick(info.index, dirX, dirY);
+            s.prankCount++;
+            ShowBubbleNow(L"看我的飞踢！");
+            PushChar(L'啪', 268.0f + (float)(rand() % 16 - 8), 236.0f, -12.0f, 16.0f, 0.8f, 255, 196, 96);
+        }
+        if (s.whaleJumpT >= 1.0f) {
+            s.roamMode = 0;
+            s.roamWait = 0.55f;
+            s.roamTargetIdx = -1;
+            if (s.prankCount >= kPrankMaxKicks) {
+                s.prankStage = 3;               // 踢够了，哼着等你来哄
+                s.prankTimer = 9.0f;
+                ShowBubbleNow(L"拿小鱼干来哄我！");
+            }
+        }
+        return;
+    }
+
+    pet::PrankIconInfo info;
+    if (s.roamTargetIdx >= 0 && (!findInfo(s.roamTargetIdx, info) || info.kicked)) {
+        s.roamTargetIdx = -1;                   // 目标没了 / 被收走 / 已经踢过
+        s.roamMode = 0;
+        s.roamWait = 0.0f;
+    }
+    if (s.roamTargetIdx < 0) {
+        RoamStopWalk(dt);
+        s.roamWait -= dt;
+        if (s.roamWait > 0.0f) return;
+        std::vector<int> fresh;                 // 只挑还没被踢过的图标
+        for (const auto& t : targets) if (!t.kicked && t.index >= 0) fresh.push_back(t.index);
+        if (fresh.empty()) {                    // 没有可踢的图标：气鼓鼓结束这一轮
+            s.prankStage = 3;
+            s.prankTimer = 9.0f;
+            ShowBubbleNow(s.prankCount > 0 ? L"拿小鱼干来哄我！" : L"没图标可踢…哼");
+            return;
+        }
+        s.roamTargetIdx = fresh[(size_t)(rand() % fresh.size())];
+        findInfo(s.roamTargetIdx, info);
+        s.roamMode = 2;
+        // 站到图标左侧，右腿踢出去脚尖刚好够到图标中心
+        float sx = info.cx - 242.0f * g_petScale;
+        float sy = info.cy - 268.0f * g_petScale;
+        const float sxMin = (float)wa.left - 96.0f, sxMax = (float)wa.right - g_outW + 96.0f;
+        const float syMin = (float)wa.top - 44.0f, syMax = (float)wa.bottom - g_outH + 44.0f;
+        s.roamTX = ClampF(sx, sxMin, std::max(sxMin, sxMax));
+        s.roamTY = ClampF(sy, syMin, std::max(syMin, syMax));
+        s.roamWait = 0.0f;
+    }
+    // 朝图标旁的站位走过去
+    const float dx = s.roamTX - s.roamX, dy = s.roamTY - s.roamY;
+    const float dist = std::sqrt(dx * dx + dy * dy);
+    const float step = dt * spd;
+    if (dist <= step + 1.5f) {
+        RoamApplyPos(s.roamTX, s.roamTY, true);
+        RoamStopWalk(dt, 18.0f);
+        s.roamMode = 3;                         // 站定 → 起脚飞踢
+        s.whaleJumpT = 0.0f;
+        s.whaleJumpKind = 4;
+        s.roamKickSent = false;
+        s.roamKickDX = (info.cx >= s.roamX + 242.0f * g_petScale) ? 1.0f : -1.0f;
+        s.roamKickDY = 0.0f;
+        ShowBubbleNow(L"就决定是你啦！");
+    } else {
+        RoamApplyPos(s.roamX + dx / dist * step, s.roamY + dy / dist * step, true);
+        s.roamWalkW += (1.0f - s.roamWalkW) * (1.0f - std::exp(-dt * 12.0f));
+        const float tf = ClampF(dx / 80.0f, -1.0f, 1.0f);
+        s.roamFace += (tf - s.roamFace) * (1.0f - std::exp(-dt * 8.0f));
+    }
+}
+
+// 蓝发鲸鱼女仆：平时全屏随机溜达（走到目标点 → 歇一会儿 → 再换地方）；闹脾气时站定跺脚，复原时站定跳舞
+static void TickWhaleRoam(float dt)
+{
+    const WhaleAnimCfg& wa = s.anim;
+    if (s.dragging || s.menuOpen) {             // 用户正拖着她 / 开着菜单：别抢位置
+        s.roamX = (float)s.winX; s.roamY = (float)s.winY;
+        RoamStopWalk(dt);
+        s.roamTargetIdx = -1;
+        if (s.roamMode == 2 || s.roamMode == 3) { s.roamMode = 0; s.roamWait = 0.0f; }
+        return;
+    }
+    if (!s.roamInited) { s.roamInited = true; s.roamX = (float)s.winX; s.roamY = (float)s.winY; }
+    if (std::fabs(s.roamX - (float)s.winX) > 24.0f || std::fabs(s.roamY - (float)s.winY) > 24.0f) {
+        // 窗口被外部挪过（拖动 / 换尺寸重新居中）：从新位置重新起步，别把人瞬移回去
+        s.roamX = (float)s.winX; s.roamY = (float)s.winY;
+        s.roamMode = 0; s.roamWait = 0.6f; s.roamTargetIdx = -1;
+        RoamStopWalk(dt, 20.0f);
+    }
+
+    const bool active = wa.roam && !wa.paused && !s.sleeping;
+    if (!active) {
+        s.roamX = (float)s.winX; s.roamY = (float)s.winY;
+        RoamStopWalk(dt);
+        s.roamMode = 0; s.roamTargetIdx = -1; s.roamWait = 0.0f;
+        return;
+    }
+    if (s.roamPauseT > 0.0f) {                  // 刚被摸头 / 喂食 / 拖完：原地撒会儿娇再继续溜达
+        s.roamPauseT -= dt;
+        s.roamX = (float)s.winX; s.roamY = (float)s.winY;
+        RoamStopWalk(dt);
+        return;
+    }
+    const int stage = s.prankStage;
+    if (stage == 1 || stage == 4 || (stage == 5 && s.whaleJumpT < 1.0f)) {
+        RoamStopWalk(dt);                       // 跺脚 / 魔法复原舞：站定表演
+        if (stage == 4) { s.roamMode = 0; s.roamTargetIdx = -1; s.roamWait = 0.0f; }
+        return;
+    }
+    if (stage == 2) { TickWhaleRoamToIcon(dt); return; }
+    if (s.roamMode == 2 || s.roamMode == 3) { s.roamMode = 0; s.roamWait = 0.0f; s.roamTargetIdx = -1; }
+
+    // 随机表演（转圈跳 / 摇摆舞 / 伸懒腰）时站定跳完再走
+    if (s.whaleJumpT < 1.0f) { RoamStopWalk(dt); return; }
+
+    RECT wrc = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wrc, 0);
+    const float minX = (float)wrc.left, maxX = (float)std::max((int)wrc.left, (int)wrc.right - g_outW);
+    const float minY = (float)wrc.top, maxY = (float)std::max((int)wrc.top, (int)wrc.bottom - g_outH);
+
+    if (s.roamMode != 1) {
+        // 歇脚：同步位置（可能刚被换尺寸居中），倒计时结束挑一个远处的新目标
+        s.roamX = (float)s.winX; s.roamY = (float)s.winY;
+        RoamStopWalk(dt);
+        s.roamWait -= dt;
+        if (s.roamWait > 0.0f) return;
+        float bx = s.roamX, by = s.roamY;
+        for (int k = 0; k < 10; ++k) {
+            const float tx = minX + (float)(rand() % 1000) / 1000.0f * (maxX - minX);
+            const float ty = minY + (float)(rand() % 1000) / 1000.0f * (maxY - minY);
+            if (std::fabs(tx - s.roamX) + std::fabs(ty - s.roamY) >= 220.0f) { bx = tx; by = ty; break; }
+        }
+        s.roamTX = bx; s.roamTY = by;
+        s.roamMode = 1;
+        return;
+    }
+    // 溜达中：匀速走过去（闹脾气阶段 3 走得慢悠悠）
+    const float spd = kRoamSpeed * ClampF(wa.speed, 0.6f, 1.6f) * (stage == 3 ? 0.72f : 1.0f);
+    const float dx = s.roamTX - s.roamX, dy = s.roamTY - s.roamY;
+    const float dist = std::sqrt(dx * dx + dy * dy);
+    const float step = dt * spd;
+    if (dist <= step + 0.5f) {
+        RoamApplyPos(s.roamTX, s.roamTY, false);
+        s.roamMode = 0;
+        s.roamWait = 1.8f + (float)(rand() % 34) / 10.0f;   // 歇 1.8~5.1 秒再换地方
+        RoamStopWalk(dt, 8.0f);
+    } else {
+        RoamApplyPos(s.roamX + dx / dist * step, s.roamY + dy / dist * step, false);
+        s.roamWalkW += (1.0f - s.roamWalkW) * (1.0f - std::exp(-dt * 10.0f));
+        const float tf = ClampF(dx / 90.0f, -1.0f, 1.0f);
+        s.roamFace += (tf - s.roamFace) * (1.0f - std::exp(-dt * 6.0f));
     }
 }
 
@@ -1636,10 +1900,10 @@ static void Tick(float dt) {
                     s.whaleJumpKind = (r < 34) ? 0 : (r < 68 ? 1 : 6);
                 }
             }
-            // ---- 捣蛋状态机：没人陪她玩 → 闹别扭 → 打乱 / 踢歪图标 → 等你哄 → 奖励后摆回原位
+            // ---- 捣蛋状态机：没人陪她玩 → 闹别扭 → 走到某个图标面前飞踢它（只踢那一个）→ 等你哄 → 奖励后摆回原位
             if (!wa.prank) {
                 if (s.prankStage == 2 || s.prankStage == 3) {
-                    QueuePrankAction(PRANK_RESTORE);
+                    QueuePrankRestore();
                     s.prankStage = 4;
                     s.prankRestoreT = 1.15f;
                     s.whaleJumpT = 0.0f;
@@ -1647,6 +1911,8 @@ static void Tick(float dt) {
                 } else if (s.prankStage == 1) {
                     s.prankStage = 0; s.prankCount = 0; s.prankTimer = 0.0f;
                 }
+                s.roamTargetIdx = -1;
+                if (s.roamMode == 2 || s.roamMode == 3) { s.roamMode = 0; s.roamWait = 0.0f; }
             }
             if (!wa.paused) {
                 const bool away = s.sleeping || (g_watching.load() != 0);   // 睡着了 / 在看视频：不算“不陪她玩”
@@ -1659,42 +1925,28 @@ static void Tick(float dt) {
                             s.prankTimer = 3.0f;
                             s.whaleJumpT = 0.0f;
                             s.whaleJumpKind = 2;               // 生气跺脚
+                            s.roamMode = 0; s.roamWait = 0.0f; s.roamTargetIdx = -1;
                             ShowBubbleNow(L"好无聊…陪我玩嘛");
                         }
                     } else if (s.prankStage == 1) {
                         s.prankTimer -= dt;
                         if (s.prankTimer <= 0.0f && s.whaleJumpT >= 1.0f) {
-                            s.prankStage = 2;
+                            s.prankStage = 2;                  // 出发去找图标踢
                             s.prankCount = 0;
-                            s.prankTimer = 0.9f;
-                            ShowBubbleNow(L"嘿咻～捣蛋啦！");
+                            s.roamTargetIdx = -1;
+                            s.roamMode = 0;
+                            s.roamWait = 0.15f;
+                            ShowBubbleNow(L"去踢飞一个图标！");
                         }
-                    } else if (s.prankStage == 2) {
-                        s.prankTimer -= dt;
-                        if (s.prankTimer <= 0.0f && s.whaleJumpT >= 1.0f) {
-                            if (s.prankCount >= kPrankMaxActions) {
-                                s.prankStage = 3;              // 哼，等你拿小鱼干来哄
-                                s.prankTimer = 7.0f;
-                                ShowBubbleNow(L"拿小鱼干来哄我！");
-                            } else {
-                                int act;
-                                if (s.prankCount == 0) act = PRANK_SHUFFLE;       // 先把图标打乱
-                                else if (s.prankCount == 1) act = PRANK_KICK;     // 再踢歪几个
-                                else act = (rand() & 1) ? PRANK_SHUFFLE : PRANK_KICK;
-                                QueuePrankAction(act);
-                                s.prankCount++;
-                                s.whaleJumpT = 0.0f;
-                                s.whaleJumpKind = (act == PRANK_SHUFFLE) ? 3 : 4;
-                                s.prankTimer = 4.3f + (float)(rand() % 15) / 10.0f;
-                                ShowBubbleNow(act == PRANK_SHUFFLE ? L"嘿咻～打乱啦！" : L"看我的飞踢！");
-                                if (act == PRANK_KICK)
-                                    PushChar(L'啪', 268.0f + (float)(rand() % 16 - 8), 236.0f, -12.0f, 16.0f, 0.8f, 255, 196, 96);
-                            }
-                        }
+                    } else if (s.prankStage == 2 && !wa.roam) {
+                        // 关闭了「全屏溜达」：没法走到图标面前，直接进入等你哄的阶段
+                        s.prankStage = 3;
+                        s.prankTimer = 9.0f;
+                        ShowBubbleNow(s.prankCount > 0 ? L"拿小鱼干来哄我！" : L"哼～");
                     } else if (s.prankStage == 3) {
                         s.prankTimer -= dt;
                         if (s.prankTimer <= 0.0f && s.whaleJumpT >= 1.0f) {
-                            s.prankTimer = 7.5f + (float)(rand() % 30) / 10.0f;
+                            s.prankTimer = 9.0f + (float)(rand() % 30) / 10.0f;
                             s.whaleJumpT = 0.0f;
                             s.whaleJumpKind = 2;               // 时不时跺两脚提醒你来哄
                             ShowBubbleNow(L"拿小鱼干来哄我！");
@@ -1716,6 +1968,7 @@ static void Tick(float dt) {
             }
             const float angryTarget = (s.prankStage >= 1 && s.prankStage <= 3 && !s.sleeping) ? 1.0f : 0.0f;
             s.prankAngryW += (angryTarget - s.prankAngryW) * (1.0f - std::exp(-dt * 7.0f));
+            TickWhaleRoam(dt);
             if (s.wt > 0.35f && !s.sleeping) {
                 s.noteSpawn -= dt;
                 if (s.noteSpawn <= 0.0f) {
@@ -2012,6 +2265,7 @@ static WhaleAnimCfg ReadAnim() {
         else if (sscanf(line, "anim_fin=%d", &v) == 1) a.fin = v != 0;
         else if (sscanf(line, "anim_steam=%d", &v) == 1) a.steam = v != 0;
         else if (sscanf(line, "anim_prank=%d", &v) == 1) a.prank = v != 0;
+        else if (sscanf(line, "anim_roam=%d", &v) == 1) a.roam = v != 0;
     }
     fclose(f);
     return a;
@@ -2031,6 +2285,7 @@ static void WriteAnim(const WhaleAnimCfg& raw) {
         { "anim_blink", a.blink ? "1" : "0" }, { "anim_fin", a.fin ? "1" : "0" },
         { "anim_steam", a.steam ? "1" : "0" },
         { "anim_prank", a.prank ? "1" : "0" },
+        { "anim_roam", a.roam ? "1" : "0" },
     });
 }
 
@@ -2197,7 +2452,7 @@ static void HandleCommand(int cmd) {
         SetPetSize(cmd - CMD_SIZE_SMALL);
         break;
     case CMD_SKIN_CAT:
-        if (s.prankStage == 2 || s.prankStage == 3) QueuePrankAction(PRANK_RESTORE);   // 换成小橘猫也要先把图标摆回去
+        if (s.prankStage == 2 || s.prankStage == 3) QueuePrankRestore();   // 换成小橘猫也要先把图标摆回去
         s.prankStage = 0; s.prankCount = 0; s.prankTimer = 0.0f; s.playIdle = 0.0f;
         s.skin = 0;
         SaveIni();
@@ -2228,6 +2483,7 @@ static void HandleCommand(int cmd) {
     case CMD_ANIM_FIN:   s.anim.fin   = !s.anim.fin;   WriteAnim(s.anim); break;
     case CMD_ANIM_STEAM: s.anim.steam = !s.anim.steam; WriteAnim(s.anim); break;
     case CMD_ANIM_PRANK: s.anim.prank = !s.anim.prank; WriteAnim(s.anim); break;
+    case CMD_ANIM_ROAM:  s.anim.roam  = !s.anim.roam;  WriteAnim(s.anim); break;
     case CMD_ABOUT:
         MessageBoxW(s.hwnd,
             L"桌面宠物\n\n"
@@ -2236,12 +2492,12 @@ static void HandleCommand(int cmd) {
             L"· 你移动鼠标，它的爪子也跟着推鼠标\n"
             L"· 你看视频 / 全屏播放时，它也靠在椅子里吃爆米花看电视\n\n"
             L"蓝发鲸鱼女仆：纯代码矢量绘制（不依赖图片素材），\n"
-            L"会在桌面上陪伴、眨眼、摆尾、扇动鱼鳍，还会捂嘴笑、转圈跳、摇摆舞和伸懒腰。\n"
-            L"不陪她玩（约 45 秒没摸摸头 / 喂食）她会闹别扭，然后开始捣蛋：\n"
-            L"旋风甩手把桌面图标打乱、飞踢把图标踢歪；\n"
-            L"喂小鱼干或摸摸头哄哄她，她就会开心地把图标全部摆回原来的位置。\n"
-            L"「动画」子菜单可暂停 / 调速 / 调幅度 / 开关各部件动画和捣蛋，\n"
-            L"主程序「桌面宠物」面板里也有同样的动画调节项。\n\n"
+            L"平时会在整个桌面上自由溜达、眨眼、摆尾、扇动鱼鳍，还会捂嘴笑、转圈跳、摇摆舞和伸懒腰。\n"
+            L"不陪她玩（约 45 秒没摸摸头 / 喂食）她会闹别扭，然后跑到某个图标面前：\n"
+            L"只有她溜达到哪个图标跟前，才把那个图标踢飞（一次只踢那一个，不会弄乱全部图标）；\n"
+            L"喂小鱼干或摸摸头哄哄她，她就会开心地把踢飞的图标全部摆回原来的位置。\n"
+            L"「动画」子菜单可暂停 / 调速 / 调幅度 / 开关全屏溜达、各部件动画和捣蛋，\n"
+            L"主程序「桌面宠物」面板里也有同样的调节项。\n\n"
             L"右键菜单可以上传自己的 Logo，显示在办公桌前的整块挡板上；\n"
             L"「大小」子菜单可切换 小 / 中 / 大，选择会自动记住。\n\n"
             L"左键点它：摸摸头  ·  按住拖动：换个位置  ·  右键：菜单",
@@ -2322,8 +2578,10 @@ static void ShowMenu() {
         AppendMenuW(animMenu, MF_STRING | (s.anim.blink ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_BLINK, L"自动眨眼");
         AppendMenuW(animMenu, MF_STRING | (s.anim.fin ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_FIN, L"鱼鳍扇动");
         AppendMenuW(animMenu, MF_STRING | (s.anim.steam ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_STEAM, L"海洋气泡");
+        AppendMenuW(animMenu, MF_STRING | (s.anim.roam ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_ROAM,
+                    L"全屏溜达");
         AppendMenuW(animMenu, MF_STRING | (s.anim.prank ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_PRANK,
-                    L"没人陪会捣蛋（打乱 / 踢歪图标）");
+                    L"没人陪会捣蛋（溜达到图标前踢飞）");
         AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)animMenu, L"动画（蓝发鲸鱼女仆）");
     }
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
@@ -2334,8 +2592,12 @@ static void ShowMenu() {
     GetCursorPos(&pt);
     HWND prev = GetForegroundWindow();
     SetForegroundWindow(s.hwnd);
+    s.menuOpen = true;          // 菜单开着时先别溜达
     const int cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
                                         pt.x, pt.y, 0, s.hwnd, nullptr);
+    s.menuOpen = false;
+    s.roamX = (float)s.winX; s.roamY = (float)s.winY;
+    s.roamWait = max(s.roamWait, 0.8f);
     PostMessageW(s.hwnd, WM_NULL, 0, 0);
     if (prev && prev != s.hwnd && IsWindow(prev)) SetForegroundWindow(prev);
     DestroyMenu(m);
@@ -2478,6 +2740,7 @@ static DWORD WINAPI PetThreadProc(LPVOID) {
                              s.winX, s.winY, g_outW, g_outH, nullptr, nullptr, inst, nullptr);
     if (!s.hwnd) return 1;
     s.taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
+    s.roamX = (float)s.winX; s.roamY = (float)s.winY; s.roamInited = true;
     s.lastKeyCount = g_keyCount.load();
     const DWORD now0 = GetTickCount();
     g_lastKeyTick.store(now0);
@@ -2590,6 +2853,7 @@ AnimCfg Anim() {
     c.fin = g_animCache.fin;
     c.steam = g_animCache.steam;
     c.prank = g_animCache.prank;
+    c.roam = g_animCache.roam;
     return c;
 }
 
@@ -2605,6 +2869,7 @@ void SetAnim(const AnimCfg& cfg) {
     a.fin = cfg.fin;
     a.steam = cfg.steam;
     a.prank = cfg.prank;
+    a.roam = cfg.roam;
     WriteAnim(a);
     g_animCache = a;
     g_animCacheTick = GetTickCount();
@@ -2613,12 +2878,27 @@ void SetAnim(const AnimCfg& cfg) {
         PostMessageW(ex, WM_APP + 102, 0, 0);
 }
 
-// 主循环每帧调用：取走一个待执行的捣蛋动作（打乱 / 踢歪 / 复原）
-int PrankPoll() {
+// 主循环每帧调用：取走一个待执行的捣蛋动作（在指定图标处踢飞 / 复原）
+pet::PrankCommand PrankPoll() {
+    pet::PrankCommand c;
     const int act = g_prankAction.exchange(0);
-    if (act == PRANK_SHUFFLE || act == PRANK_KICK) g_prankIconsDirty.store(true);
-    else if (act == PRANK_RESTORE) g_prankIconsDirty.store(false);
-    return act;
+    if (act == PRANK_KICK_AT) {
+        c.action = PRANK_KICK_AT;
+        c.index = g_prankKickIdx.load();
+        c.dirX = g_prankKickDirX.load();
+        c.dirY = g_prankKickDirY.load();
+        if (c.index >= 0) g_prankIconsDirty.store(true);
+        else c.action = PRANK_NONE;
+    } else if (act == PRANK_RESTORE) {
+        c.action = PRANK_RESTORE;
+        g_prankIconsDirty.store(false);
+    }
+    return c;
+}
+
+void SetIconTargets(const std::vector<PrankIconInfo>& icons) {
+    std::lock_guard<std::mutex> lk(g_iconTargetsMutex);
+    g_iconTargets = icons;
 }
 
 }  // namespace pet

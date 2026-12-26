@@ -6486,9 +6486,15 @@ void DesktopIcons::PrankCur(int idx, float& dx, float& dy, float& rot) const
     if (now >= end) return;
     if (now <= it.prankStart) { dx = it.prankX0; dy = it.prankY0; rot = it.prankR0; return; }
     const float p = (float)((double)(now - it.prankStart) / (double)it.prankDurTicks);
+    if (it.prankAnimKind == 4) {
+        // 被飞踢：水平匀飞出去，垂直走抛物线先腾空再落下，同时空中翻滚
+        dx  = it.prankX0 + (it.prankDX - it.prankX0) * p;
+        dy  = it.prankY0 + (it.prankDY - it.prankY0) * p - it.prankLift * 4.0f * p * (1.0f - p);
+        rot = it.prankR0 + (it.prankRot - it.prankR0) * p + it.prankSpinDeg * p;
+        return;
+    }
     float e;
     if (it.prankAnimKind == 1)      e = PrankEaseOutBack(p, 1.15f);
-    else if (it.prankAnimKind == 2) e = PrankEaseOutBack(p, 2.1f);
     else                            e = PrankEaseOutCubic(p);
     dx  = it.prankX0 + (it.prankDX  - it.prankX0) * e;
     dy  = it.prankY0 + (it.prankDY  - it.prankY0) * e;
@@ -6525,105 +6531,97 @@ void DesktopIcons::PrankClear()
     for (auto& it : m_items) {
         it.prankDX = it.prankDY = it.prankRot = 0.0f;
         it.prankX0 = it.prankY0 = it.prankR0 = 0.0f;
+        it.prankLift = 0.0f; it.prankSpinDeg = 0.0f;
         it.prankStart = 0; it.prankDurTicks = 0; it.prankAnimKind = 0; it.prankKicked = false;
     }
     m_prankRestoring = false;
     m_prankRestoreEnd = 0;
 }
 
-bool DesktopIcons::PrankShuffle()
+bool DesktopIcons::PrankIconKickable(int idx) const
 {
-    if (m_items.empty()) return false;
-    const long long now = PrankNowQpc();
-    const double freq = PrankQpcFreq();
-    float L = 0, T = 0, W = 0, H = 0; GetWorkArea(L, T, W, H);
-    std::vector<int> elig;
-    for (int i = 0; i < (int)m_items.size(); ++i) {
-        const DeskIcon& it = m_items[(size_t)i];
-        if (it.portal || it.dragging) continue;
-        elig.push_back(i);
+    if (idx < 0 || idx >= (int)m_items.size()) return false;
+    const DeskIcon& it = m_items[(size_t)idx];
+    if (it.portal || it.dragging) return false;
+    if (m_style == 1) return it.group < 0 && it.srv != nullptr;   // macOS 风格：只踢真画出来的大图标
+    if (m_native) {
+        // 真桌面模式：图标由 explorer 画；折叠框里看不见的不踢
+        if (it.group < 0) return true;
+        if (it.group >= (int)m_fences.size()) return false;
+        const IconFence& fn = m_fences[(size_t)it.group];
+        return !(fn.collapsed && it.group != m_roll);
     }
-    if (elig.empty()) return false;
-    const float cw = (float)m_cellW, ch = (float)m_cellH;
-    const float minX = L + 16.0f, maxX = std::max(minX, L + W - cw - 16.0f);
-    const float minY = T + 16.0f, maxY = std::max(minY, T + H - ch - 16.0f);
-    auto rnd01 = []() { return (float)(rand() % 1000) / 1000.0f; };
-    for (size_t k = 0; k < elig.size(); ++k) {
-        const int idx = elig[k];
-        DeskIcon& it = m_items[(size_t)idx];
-        float cdx, cdy, crot; PrankCur(idx, cdx, cdy, crot);
-        // 随机撒到工作区各处（允许重叠，像被小家伙故意搅乱）
-        float tx = minX + rnd01() * (maxX - minX);
-        float ty = minY + rnd01() * (maxY - minY);
-        float ndx = tx - it.x, ndy = ty - it.y;
-        if (std::fabs(ndx - cdx) < 60.0f && std::fabs(ndy - cdy) < 60.0f) {   // 别几乎没挪动
-            tx = (tx < (minX + maxX) * 0.5f) ? (maxX - (tx - minX)) : (minX + (maxX - tx));
-            ndx = tx - it.x;
-        }
-        float nrot = rnd01() * 44.0f - 22.0f;   // ±22°
-        if (std::fabs(nrot) < 6.0f) nrot = (nrot < 0.0f ? -1.0f : 1.0f) * 10.0f;
-        it.prankX0 = cdx; it.prankY0 = cdy; it.prankR0 = crot;
-        it.prankDX = ndx; it.prankDY = ndy; it.prankRot = nrot;
-        it.prankAnimKind = 1;
-        it.prankKicked = false;
-        const float delay = rnd01() * 0.26f;
-        it.prankStart = now + (long long)((double)delay * freq);
-        it.prankDurTicks = (long long)(0.58 * freq);
-    }
-    m_prankRestoring = false;
-    m_prankRestoreEnd = 0;
-    return true;
+    // 自绘模式：必须真的画出来（有纹理，且在整理框当前可见区域内），否则踢了也看不见
+    if (!it.srv) return false;
+    if (it.group < 0) return true;
+    if (it.group >= (int)m_fences.size()) return false;
+    const IconFence& fn = m_fences[(size_t)it.group];
+    if (fn.w <= 0.0f) return false;
+    if (fn.collapsed && it.group != m_roll) return false;
+    const float clipTop = fn.y + (float)m_titleH + 2.0f;
+    const float clipBot = fn.y + fn.h - 2.0f;
+    if (fn.viewMode == 1) return !(it.y + 28.0f <= clipTop || it.y >= clipBot);
+    return !(it.y + (float)m_cellH <= clipTop || it.y >= clipBot);
 }
 
-bool DesktopIcons::PrankKick()
+float DesktopIcons::PrankIconCenterX(int idx) const
 {
-    if (m_items.empty()) return false;
+    if (idx < 0 || idx >= (int)m_items.size()) return 0.0f;
+    float dx, dy, rot; PrankCur(idx, dx, dy, rot);
+    return m_items[(size_t)idx].x + (float)m_cellW * 0.5f + dx;
+}
+
+float DesktopIcons::PrankIconCenterY(int idx) const
+{
+    if (idx < 0 || idx >= (int)m_items.size()) return 0.0f;
+    float dx, dy, rot; PrankCur(idx, dx, dy, rot);
+    return m_items[(size_t)idx].y + ((m_style == 1) ? 33.0f : 34.0f) + dy;
+}
+
+bool DesktopIcons::PrankItemKicked(int idx) const
+{
+    return (idx >= 0 && idx < (int)m_items.size()) ? m_items[(size_t)idx].prankKicked : false;
+}
+
+// 只踢飞指定的这一个图标：沿 dir（女仆脚边 → 图标）腾空翻滚飞出去，歪着落在新位置；其它图标纹丝不动
+bool DesktopIcons::PrankKickAt(int idx, float dirX, float dirY)
+{
+    if (!PrankIconKickable(idx)) return false;
     const long long now = PrankNowQpc();
     const double freq = PrankQpcFreq();
     float L = 0, T = 0, W = 0, H = 0; GetWorkArea(L, T, W, H);
-    std::vector<int> fresh, any;
-    for (int i = 0; i < (int)m_items.size(); ++i) {
-        const DeskIcon& it = m_items[(size_t)i];
-        if (it.portal || it.dragging) continue;
-        any.push_back(i);
-        if (!it.prankKicked) fresh.push_back(i);
-    }
-    if (any.empty()) return false;
-    auto shuffleVec = [](std::vector<int>& v) {
-        for (int i = (int)v.size() - 1; i > 0; --i) { const int j = rand() % (i + 1); std::swap(v[i], v[j]); }
-    };
-    shuffleVec(fresh); shuffleVec(any);
-    std::vector<int> pick;
-    for (int i : fresh) if ((int)pick.size() < 3) pick.push_back(i);
-    for (int i : any) {   // 都被踢过也再踢两个，但不能和刚挑的重复
-        if ((int)pick.size() >= 2) break;
-        if (std::find(pick.begin(), pick.end(), i) == pick.end()) pick.push_back(i);
-    }
-    if (pick.empty()) return false;
+    DeskIcon& it = m_items[(size_t)idx];
+    float cdx, cdy, crot; PrankCur(idx, cdx, cdy, crot);
+    crot = std::fmod(crot, 360.0f);
+    if (crot > 180.0f) crot -= 360.0f; else if (crot < -180.0f) crot += 360.0f;
+    float dl = std::sqrt(dirX * dirX + dirY * dirY);
+    if (dl < 0.001f) { dirX = 1.0f; dirY = 0.0f; dl = 1.0f; }
+    dirX /= dl; dirY /= dl;
+    auto rnd01 = []() { return (float)(rand() % 1000) / 1000.0f; };
+    const float dist = 240.0f + rnd01() * 190.0f;            // 踢飞 240~430px
+    const float side = (rnd01() - 0.5f) * 120.0f;            // 一点随机偏斜
+    const float perpX = -dirY, perpY = dirX;
     const float cw = (float)m_cellW, ch = (float)m_cellH;
-    for (size_t n = 0; n < pick.size(); ++n) {
-        const int idx = pick[n];
-        DeskIcon& it = m_items[(size_t)idx];
-        float cdx, cdy, crot; PrankCur(idx, cdx, cdy, crot);
-        const float sign = (rand() & 1) ? 1.0f : -1.0f;
-        float ndx = cdx + sign * (30.0f + (float)(rand() % 46));          // 被踢得横移 30~75px
-        float ndy = cdy + ((rand() & 1) ? 1.0f : -1.0f) * (6.0f + (float)(rand() % 16));
-        float nrot = crot + sign * (22.0f + (float)(rand() % 26));        // 又歪 22~47°
-        if (nrot > 68.0f) nrot = 68.0f; else if (nrot < -68.0f) nrot = -68.0f;
-        // 别把图标踢出屏幕
-        const float vx = it.x + ndx, vy = it.y + ndy;
-        if (vx < L + 4.0f) ndx += (L + 4.0f) - vx;
-        else if (vx > L + W - cw - 4.0f) ndx -= vx - (L + W - cw - 4.0f);
-        if (vy < T + 4.0f) ndy += (T + 4.0f) - vy;
-        else if (vy > T + H - ch - 4.0f) ndy -= vy - (T + H - ch - 4.0f);
-        it.prankX0 = cdx; it.prankY0 = cdy; it.prankR0 = crot;
-        it.prankDX = ndx; it.prankDY = ndy; it.prankRot = nrot;
-        it.prankAnimKind = 2;
-        it.prankKicked = true;
-        const float delay = (float)n * 0.10f + (float)(rand() % 100) / 1000.0f;
-        it.prankStart = now + (long long)((double)delay * freq);
-        it.prankDurTicks = (long long)(0.46 * freq);
-    }
+    float landX = it.x + cdx + dirX * dist + perpX * side;
+    float landY = it.y + cdy + dirY * dist + perpY * side;
+    // 落点夹在工作区内，别飞出屏幕看不见
+    if (landX < L + 6.0f) landX = L + 6.0f;
+    else if (landX > L + W - cw - 6.0f) landX = L + W - cw - 6.0f;
+    if (landY < T + 6.0f) landY = T + 6.0f;
+    else if (landY > T + H - ch - 6.0f) landY = T + H - ch - 6.0f;
+    const float ndx = landX - it.x, ndy = landY - it.y;
+    const float tiltSign = ((rand() & 1) ? 1.0f : -1.0f);
+    const float landRot = tiltSign * (32.0f + rnd01() * 30.0f);   // 落地歪 32~62°
+    const int turns = 1 + (rand() % 2);                            // 空中翻滚 1~2 圈
+    it.prankX0 = cdx; it.prankY0 = cdy; it.prankR0 = crot;
+    it.prankDX = ndx; it.prankDY = ndy; it.prankRot = landRot;
+    it.prankLift = 80.0f + rnd01() * 80.0f;
+    it.prankSpinDeg = tiltSign * 360.0f * (float)turns;
+    it.prankAnimKind = 4;
+    it.prankKicked = true;
+    const float dur = 0.62f + dist / 1500.0f;               // 约 0.78 ~ 0.91 秒
+    it.prankStart = now;
+    it.prankDurTicks = (long long)((double)dur * freq);
     m_prankRestoring = false;
     m_prankRestoreEnd = 0;
     return true;
@@ -6639,8 +6637,11 @@ bool DesktopIcons::PrankRestore()
         DeskIcon& it = m_items[(size_t)i];
         if (!PrankItemMoved(it)) { it.prankDurTicks = 0; continue; }
         float cdx, cdy, crot; PrankCur(i, cdx, cdy, crot);
+        crot = std::fmod(crot, 360.0f);
+        if (crot > 180.0f) crot -= 360.0f; else if (crot < -180.0f) crot += 360.0f;
         it.prankX0 = cdx; it.prankY0 = cdy; it.prankR0 = crot;
         it.prankDX = 0.0f; it.prankDY = 0.0f; it.prankRot = 0.0f;
+        it.prankLift = 0.0f; it.prankSpinDeg = 0.0f;
         it.prankAnimKind = 3;
         it.prankKicked = false;
         const float delay = (float)(rand() % 1000) / 1000.0f * 0.22f;
