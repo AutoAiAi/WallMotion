@@ -1,5 +1,6 @@
-// widget.h —— 桌面小组件（天气 / 日历 / 计算器）
+// widget.h —— 桌面小组件（天气 / 日历 / 换算器 / 待办 / 截图 / 倒计时）
 // 由主程序托盘菜单「桌面宠物 ▸」下方的「小组件 ▸」分类开关；每个小组件是一个独立的无边框桌面弹窗。
+// 天气 / 日历 / 换算器 / 待办 / 倒计时 采用「小 → 中 → 大 → 展开」四级排列，点一下依次切换。
 #pragma once
 
 #include <windows.h>
@@ -8,11 +9,13 @@
 namespace widgets {
 
 enum WidgetId {
-    kWeather  = 0,
-    kCalendar = 1,
-    kCalculator = 2,
-    kNote       = 3,
-    kShot       = 4,
+    kWeather    = 0,
+    kCalendar   = 1,
+    kCalculator = 2,   // 换算器（计算器 + 房贷 + 个税 + 单位换算）
+    kNote       = 3,   // 待办（To do）
+    kShot       = 4,   // 截图
+    kCountdown  = 5,   // 倒计时
+    kWidgetCount = 6,
 };
 
 // 在主线程调用：注册窗口类、初始化 GDI+、读取 widgets.ini 并恢复上次开启的小组件

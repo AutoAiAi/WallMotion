@@ -689,7 +689,7 @@ enum {
     IDM_WP_GALLERY = 1044, IDM_SEARCHBOX_BIGGER = 1045, IDM_SEARCHBOX_SMALLER = 1046,
     IDM_PET_START = 1047, IDM_PET_EXIT = 1048, IDM_TRANSFER = 1049,
     IDM_WIDGET_WEATHER = 1050, IDM_WIDGET_CALENDAR = 1051, IDM_WIDGET_CALC = 1052, IDM_WIDGET_NOTE = 1053, IDM_WIDGET_NEWNOTE = 1054,
-    IDM_NAV = 1055, IDM_WIDGET_SHOT = 1056, IDM_WP_SPACE = 1057, IDM_WP_WOLF = 1058,
+    IDM_NAV = 1055, IDM_WIDGET_SHOT = 1056, IDM_WP_SPACE = 1057, IDM_WP_WOLF = 1058, IDM_WIDGET_COUNTDOWN = 1059,
     IDM_RECORDER = 1060,
     IDM_FEAT_WALLPAPER = 1070, IDM_FEAT_TRANSFER = 1071, IDM_FEAT_TIDY = 1072,
     IDM_FEAT_PET = 1073, IDM_FEAT_WIDGETS = 1074, IDM_FEAT_NAV = 1075, IDM_FEAT_TOOLS = 1076,
@@ -2213,10 +2213,11 @@ static HMENU BuildWidgetSubMenu()
     AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kCalendar) ? MF_CHECKED : 0),
                 IDM_WIDGET_CALENDAR, L"日历");
     AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kCalculator) ? MF_CHECKED : 0),
-                IDM_WIDGET_CALC, L"计算器");
+                IDM_WIDGET_CALC, L"换算器");
     AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kNote) ? MF_CHECKED : 0),
-                IDM_WIDGET_NOTE, L"便签");
-    AppendMenuW(widgetMenu, MF_STRING, IDM_WIDGET_NEWNOTE, L"新建便签");
+                IDM_WIDGET_NOTE, L"待办");
+    AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kCountdown) ? MF_CHECKED : 0),
+                IDM_WIDGET_COUNTDOWN, L"倒计时");
     {
         // 截图项右侧显示当前生效的全局快捷键（\t 让菜单右对齐显示，如「截图    Ctrl+Alt+A」）
         const std::wstring shotItem = L"截图\t" + widgets::ShotHotkey();
@@ -6332,19 +6333,36 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
             else
                 TextCenterTint(r, lbl, 8, tcx + 0.5f, tcy + 0.5f, 0.88f * dim, 38, 52, 84, false);
         }
-    } else {
-        // 便签：暖黄纸面 + 浅蓝灰书写区
+    } else if (id == widgets::kNote) {
+        // 待办：白底 + 蓝色圆角图标 + To do
         r.DrawRoundRect(x, y, w, h, 12.0f,
-                        1.0f, 0.985f, 0.88f, 0.97f * dim, 0.995f, 0.94f, 0.76f, 0.97f * dim,
+                        1.0f, 1.0f, 1.0f, 0.97f * dim, 0.94f, 0.965f, 1.0f, 0.97f * dim,
                         1.0f, 1.0f, 1.0f, 0.30f, 0.45f);
-        MiniCircle(r, x + 13.0f, y + 12.0f, 2.6f, 0.90f, 0.62f, 0.20f, 0.92f * dim);
-        TextAtTint(r, L"便签", 10, x + 20.0f, y + 5.0f, 0.88f * dim, 112, 76, 28, false);
-        r.DrawRoundRect(x + 10.0f, y + 24.0f, w - 20.0f, h - 34.0f, 8.0f,
-                        0.93f, 0.945f, 0.97f, 0.96f * dim, 0.91f, 0.93f, 0.96f, 0.96f * dim,
-                        0.4f, 0.55f, 0.68f, 0.35f, 0.5f);
-        TextAtTint(r, L"随手记录待办与想法…", 10, x + 17.0f, y + 32.0f, 0.72f * dim, 96, 108, 132, false);
-        TextAtTint(r, L"· 明天 10:00 开会", 10, x + 17.0f, y + 50.0f, 0.62f * dim, 104, 116, 140, false);
-        TextAtTint(r, L"· 记得买牛奶", 10, x + 17.0f, y + 68.0f, 0.62f * dim, 104, 116, 140, false);
+        r.DrawRoundRect(x + 12.0f, y + 14.0f, 32.0f, 32.0f, 8.0f,
+                        0.42f, 0.59f, 0.97f, 0.96f * dim, 0.24f, 0.43f, 0.90f, 0.96f * dim,
+                        0.4f, 0.6f, 0.95f, 0.35f, 0.5f);
+        TextCenterTint(r, L"✓", 13, x + 28.5f, y + 30.5f, 0.95f * dim, 255, 255, 255, true);
+        TextAtTint(r, L"To do", 14, x + 52.0f, y + 12.0f, 0.92f * dim, 64, 108, 222, true);
+        TextAtTint(r, L"新建计划 >>", 9, x + 52.0f, y + 33.0f, 0.80f * dim, 112, 146, 236, false);
+        for (int i = 0; i < 3; ++i) {
+            const float ry = y + 62.0f + i * 16.0f;
+            r.DrawRoundRect(x + 14.0f, ry + 2.0f, 3.0f, 8.0f, 1.5f,
+                            0.96f, 0.67f, 0.25f, 0.94f * dim, 0.90f, 0.56f, 0.18f, 0.94f * dim);
+            TextAtTint(r, i == 0 ? L"1111" : (i == 1 ? L"添加新的待办事项" : L"点击切换大中小形态"), 9,
+                       x + 24.0f, ry, (i == 0 ? 0.85f : 0.55f) * dim, i == 0 ? 70 : 140, i == 0 ? 74 : 148, i == 0 ? 84 : 160, false);
+        }
+    } else {
+        // 倒计时：图片背景 + 深色遮罩
+        r.DrawRoundRect(x, y, w, h, 12.0f,
+                        0.20f, 0.26f, 0.20f, 0.98f * dim, 0.08f, 0.12f, 0.10f, 0.98f * dim,
+                        1.0f, 1.0f, 1.0f, 0.25f, 0.45f);
+        MiniCircle(r, x + w * 0.26f, y + h * 0.22f, w * 0.22f, 0.40f, 0.52f, 0.34f, 0.30f * dim);
+        MiniCircle(r, x + 22.0f, y + 24.0f, 9.0f, 0.26f, 0.77f, 0.46f, 0.96f * dim);
+        TextCenterTint(r, L"+", 13, x + 22.0f, y + 24.5f, 0.96f * dim, 255, 255, 255, true);
+        TextCenterTint(r, L"发工资", 10, x + w * 0.5f, y + 30.0f, 0.95f * dim, 255, 255, 255, false);
+        TextAtTint(r, L"14", 30, x + w * 0.5f - 26.0f, y + 52.0f, 0.97f * dim, 255, 255, 255, true);
+        TextAtTint(r, L"天", 10, x + w * 0.5f + 20.0f, y + 72.0f, 0.92f * dim, 255, 255, 255, false);
+        TextAtTint(r, L"2027年1月10日", 9, x + w * 0.5f - 34.0f, y + 96.0f, 0.82f * dim, 255, 255, 255, false);
     }
 }
 
@@ -6354,13 +6372,15 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
     static const WDef kW[] = {
         { widgets::kWeather,    L"天", L"天气" },
         { widgets::kCalendar,   L"历", L"日历" },
-        { widgets::kCalculator, L"算", L"计算器" },
-        { widgets::kNote,       L"记", L"便签" },
+        { widgets::kCalculator, L"算", L"换算器" },
+        { widgets::kNote,       L"待", L"待办" },
+        { widgets::kCountdown,  L"时", L"倒计时" },
     };
+    const int kWCount = (int)(sizeof(kW) / sizeof(kW[0]));
     TextAt(r, L"小组件开关", 13, L.cx, L.cy, 0.66f, true);
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < kWCount; ++i) {
         float x = 0, y = 0, w = 0;
-        GridCellRect(L, L.cy + kWidgetCardsOff, 4, i, kWidgetCardH, x, y, w);
+        GridCellRect(L, L.cy + kWidgetCardsOff, kWCount, i, kWidgetCardH, x, y, w);
         const bool on = widgets::IsEnabled(kW[i].id);
         const bool hot = InRect(mx, my, x, y, w, kWidgetCardH);
         DrawTileBg(r, x, y, w, kWidgetCardH, hot, on, true);
@@ -6385,9 +6405,10 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
 
 static bool WidgetsHandAt(const GLayout& L, float mx, float my)
 {
+    const int kWCount = 5;   // 天气/日历/换算器/待办/倒计时
     float x = 0, y = 0, w = 0;
-    for (int i = 0; i < 4; ++i) {
-        GridCellRect(L, L.cy + kWidgetCardsOff, 4, i, kWidgetCardH, x, y, w);
+    for (int i = 0; i < kWCount; ++i) {
+        GridCellRect(L, L.cy + kWidgetCardsOff, kWCount, i, kWidgetCardH, x, y, w);
         if (InRect(mx, my, x, y, w, kWidgetCardH)) return true;
     }
     return false;
@@ -6395,11 +6416,12 @@ static bool WidgetsHandAt(const GLayout& L, float mx, float my)
 
 static void WidgetsClick(const GLayout& L, float mx, float my)
 {
+    const int kWCount = 5;
     float x = 0, y = 0, w = 0;
-    static const int kW[] = { widgets::kWeather, widgets::kCalendar, widgets::kCalculator, widgets::kNote };
-    static const wchar_t* kNames[] = { L"天气", L"日历", L"计算器", L"便签" };
-    for (int i = 0; i < 4; ++i) {
-        GridCellRect(L, L.cy + kWidgetCardsOff, 4, i, kWidgetCardH, x, y, w);
+    static const int kW[] = { widgets::kWeather, widgets::kCalendar, widgets::kCalculator, widgets::kNote, widgets::kCountdown };
+    static const wchar_t* kNames[] = { L"天气", L"日历", L"换算器", L"待办", L"倒计时" };
+    for (int i = 0; i < kWCount; ++i) {
+        GridCellRect(L, L.cy + kWidgetCardsOff, kWCount, i, kWidgetCardH, x, y, w);
         if (!InRect(mx, my, x, y, w, kWidgetCardH)) continue;
         if (!g.cfg.featWidgets) return;
         widgets::Toggle(kW[i]);
@@ -8198,6 +8220,7 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_WIDGET_CALC:     if (g.cfg.featWidgets) widgets::Toggle(widgets::kCalculator); break;
         case IDM_WIDGET_NOTE:     if (g.cfg.featWidgets) widgets::Toggle(widgets::kNote); break;
         case IDM_WIDGET_NEWNOTE:  if (g.cfg.featWidgets) widgets::AddNote(); break;
+        case IDM_WIDGET_COUNTDOWN: if (g.cfg.featWidgets) widgets::Toggle(widgets::kCountdown); break;
         case IDM_WIDGET_SHOT:     if (g.cfg.featWidgets) widgets::Toggle(widgets::kShot); break;
         case IDM_TOOL_NEWNOTE:  if (!g.cfg.featWidgets) FeatureWidgetsSet(true); widgets::AddNote(); break;
         case IDM_TOOL_SHOT:     if (!g.cfg.featWidgets) FeatureWidgetsSet(true); widgets::Toggle(widgets::kShot); break;
@@ -9473,14 +9496,14 @@ static void FeatureWidgetsSet(bool on)
     g.cfg.featWidgets = on;
     if (on) {
         SaveConfig(g.cfgPath, g.cfg);
-        for (int i = 0; i < 5; ++i)
+        for (int i = 0; i < widgets::kWidgetCount; ++i)
             if (g.cfg.widgetsMask & (1 << i)) widgets::SetEnabled(i, true);
     } else {
         int mask = 0;
-        for (int i = 0; i < 5; ++i) if (widgets::IsEnabled(i)) mask |= (1 << i);
+        for (int i = 0; i < widgets::kWidgetCount; ++i) if (widgets::IsEnabled(i)) mask |= (1 << i);
         g.cfg.widgetsMask = mask;
         SaveConfig(g.cfgPath, g.cfg);
-        for (int i = 0; i < 5; ++i) widgets::SetEnabled(i, false);
+        for (int i = 0; i < widgets::kWidgetCount; ++i) widgets::SetEnabled(i, false);
     }
     LogA(on ? "feature: widgets ON" : "feature: widgets OFF");
     WakeUi();
@@ -12975,7 +12998,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         widgets::Init(inst, wdir);
         if (!g.cfg.featWidgets) {
             // 小组件功能已关闭：不显示任何小组件（上次开启组合已记在 cfg.widgetsMask，重新开启时恢复）
-            for (int i = 0; i < 5; ++i) if (widgets::IsEnabled(i)) widgets::SetEnabled(i, false);
+            for (int i = 0; i < widgets::kWidgetCount; ++i) if (widgets::IsEnabled(i)) widgets::SetEnabled(i, false);
         }
         widgets::SetShotSaveDir(Utf8ToWide(g.cfg.shotDir));   // 上次另存为的目录（空 = 默认 图片\Screenshots）
         // 截图「另存为」里换了目录时记住它：写入配置并传给录像保存目录等复用
