@@ -125,6 +125,11 @@ struct St {
     bool resizing = false;
     int rzStartW = 0, rzStartH = 0;
     POINT rzStartCursor = {0, 0};
+
+    // 系统拖动（HTCAPTION 自带的移动循环）：记录按下时窗口矩形，松手时若只挪了几像素
+    // （点击时的手抖 / 远程鼠标漂移）就还原原位——点一下小组件不应让它“跳一下”
+    bool mvActive = false;
+    RECT mvStart = {0, 0, 0, 0};
 };
 
 St g_w[5];
@@ -3269,11 +3274,29 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             break;
         }
         return DefWindowProcW(h, msg, wp, lp);
-    case WM_EXITSIZEMOVE:
+    case WM_ENTERSIZEMOVE:
+        // 系统移动/缩放循环开始（点住小组件本体或拖拽缩放角）：记下原始矩形
+        s.mvActive = GetWindowRect(h, &s.mvStart) != 0;
+        break;
+    case WM_EXITSIZEMOVE: {
         KillTimer(h, kTimerSavePos);
+        RECT rc = {};
+        if (s.mvActive && GetWindowRect(h, &rc)) {
+            s.mvActive = false;
+            const int dx = abs(rc.left - s.mvStart.left), dy = abs(rc.top - s.mvStart.top);
+            const int dw = abs((rc.right - rc.left) - (s.mvStart.right - s.mvStart.left));
+            const int dh = abs((rc.bottom - rc.top) - (s.mvStart.bottom - s.mvStart.top));
+            // 尺寸没变、位移 ≤ 10px：属于“点一下”时的手抖/远程鼠标漂移，弹回原位，不当作拖动
+            if (dw == 0 && dh == 0 && dx <= 10 && dy <= 10 && (dx || dy)) {
+                SetWindowPos(h, nullptr, s.mvStart.left, s.mvStart.top, 0, 0,
+                             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                KillTimer(h, kTimerSavePos);      // 弹回触发的 WM_MOVE 会重设保存定时器，立刻清掉
+            }
+        }
         SavePos(s);
         if (s.id == kNote) SyncNoteEdit(s);
         break;
+    }
     case WM_PAINT: {
         PAINTSTRUCT ps;
         BeginPaint(h, &ps);
@@ -3291,15 +3314,20 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (!wd || wd->gen != s.wGen) { delete wd; return 0; }   // 选了别的城市后旧结果作废
             s.wFetching = false;
             KillTimer(h, kTimerSpin);
+            const bool hadData = s.wHave || s.wd.ok;
             if (wd && wd->ok) {
                 s.wHave = true;
                 s.wd = *wd;
                 s.wErr.clear();
+            } else if (hadData) {
+                // 已经有上一次的数据：这次刷新失败（断网/城市查询失败）就保留旧数据继续显示，
+                // 不把整张卡片切成“获取失败”占位版式再跳回来
+                s.wHave = true;
             } else if (wd && !wd->err.empty()) {
                 s.wHave = false;
                 s.wd = *wd;
                 s.wErr = wd->err;
-            } else if (!s.wHave) {
+            } else {
                 s.wErr = L"天气获取失败，点击刷新重试";
             }
             delete wd;
