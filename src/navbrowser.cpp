@@ -2,6 +2,7 @@
 // 顶部工具栏：返回导航 / 后退 / 前进 / 刷新 / 下载 / 默认浏览器打开 / 地址 / 最小化 / 最大化·还原
 #include <windows.h>
 #include <windowsx.h>
+#include "config.h"
 #include <objbase.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -269,7 +270,7 @@ void ShowDownloadsMenu() {
         AppendMenuW(menu, MF_STRING, (UINT_PTR)(shown + 1), name.c_str());
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, 1000, L"打开下载文件夹");
+    AppendMenuW(menu, MF_STRING, 1000, Tr(L"打开下载文件夹", L"Open Downloads Folder"));
     POINT pt;
     GetCursorPos(&pt);
     if (g_h) SetForegroundWindow(g_h);

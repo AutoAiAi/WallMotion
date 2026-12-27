@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cwctype>
 #include "nav.h"
+#include "config.h"
 #include "navbrowser.h"
 #include "deskzorder.h"
 #ifndef EM_SETCUEBANNER
@@ -234,14 +235,22 @@ struct SearchEngine {
     const wchar_t* query;
     int r, g, b;
 };
-static const SearchEngine kSearchEngines[] = {
+static const SearchEngine kEnginesZh[] = {
     { L"百度", L"百",  L"https://www.baidu.com",      L"https://www.baidu.com/s?wd=",       41, 103, 255 },
     { L"必应", L"必",  L"https://cn.bing.com",        L"https://cn.bing.com/search?q=",      0, 114, 196 },
     { L"谷歌", L"G",   L"https://www.google.com",     L"https://www.google.com/search?q=",  66, 133, 244 },
     { L"搜狗", L"搜",  L"https://www.sogou.com",      L"https://www.sogou.com/web?query=", 255, 102,   0 },
     { L"360",  L"360", L"https://www.so.com",         L"https://www.so.com/s?q=",           28, 156,  88 },
 };
-static const int kSearchEngineCount = (int)(sizeof(kSearchEngines) / sizeof(kSearchEngines[0]));
+static const SearchEngine kEnginesEn[] = {
+    { L"Google",     L"G",   L"https://www.google.com",     L"https://www.google.com/search?q=",           66, 133, 244 },
+    { L"Bing",       L"B",   L"https://www.bing.com",       L"https://www.bing.com/search?q=",              0, 114, 196 },
+    { L"DuckDuckGo", L"DDG", L"https://duckduckgo.com",     L"https://duckduckgo.com/?q=",                222,  90,  44 },
+    { L"Yahoo",      L"Y!",  L"https://search.yahoo.com",   L"https://search.yahoo.com/search?p=",         96,  46, 168 },
+    { L"YouTube",    L"YT",  L"https://www.youtube.com",    L"https://www.youtube.com/results?search_query=", 255, 0, 0 },
+};
+static const SearchEngine* Engines() { return UiIsEN() ? kEnginesEn : kEnginesZh; }
+static const int EngineCount() { return 5; }   // 中英文各 5 个引擎
 int g_engine = 0;              // 当前搜索引擎下标
 bool g_engineMenu = false;     // 下拉列表是否展开
 bool g_hotSearchIcon = false;  // 鼠标在搜索框左侧引擎按钮上
@@ -377,7 +386,7 @@ int EngineMenuW() { return 156; }
 int EngineItemH() { return 38; }
 int EngineMenuX() { return SearchX(); }
 int EngineMenuY() { return kSearchY + kSearchH + 8; }
-int EngineMenuH() { return kSearchEngineCount * EngineItemH() + 12; }
+int EngineMenuH() { return EngineCount() * EngineItemH() + 12; }
 bool EnginePanelAt(int x, int y) {
     return x >= EngineMenuX() && x < EngineMenuX() + EngineMenuW() &&
            y >= EngineMenuY() && y < EngineMenuY() + EngineMenuH();
@@ -387,13 +396,13 @@ int EngineItemAt(int x, int y) {
     int rel = y - (EngineMenuY() + 6);
     if (rel < 0) return -1;
     int i = rel / EngineItemH();
-    if (i < 0 || i >= kSearchEngineCount) return -1;
+    if (i < 0 || i >= EngineCount()) return -1;
     return i;
 }
 std::wstring EngineIniPath() { return g_cfgDir + L"\\nav_search.ini"; }
 void LoadSearchEngine() {
     int e = GetPrivateProfileIntW(L"search", L"engine", 0, EngineIniPath().c_str());
-    if (e < 0 || e >= kSearchEngineCount) e = 0;
+    if (e < 0 || e >= EngineCount()) e = 0;
     g_engine = e;
 }
 void SaveSearchEngine() {
@@ -837,7 +846,7 @@ void PaintNav(Graphics& g) {
         FillRoundGrad(g, sx, sy, (float)sw, (float)kSearchH, kSearchH / 2.0f, C(255, 255, 255, 252), C(244, 247, 252, 252));
         StrokeRound(g, sx + 0.5f, sy + 0.5f, (float)sw - 1.0f, (float)kSearchH - 1.0f, kSearchH / 2.0f,
                     g_hotSearch ? C(255, 110, 150, 226) : C(150, 150, 172, 200), 1.2f);
-        const SearchEngine& eng = kSearchEngines[g_engine];
+        const SearchEngine& eng = Engines()[g_engine];
         FillCircleGrad(g, sx + 28, sy + kSearchH / 2.0f, 14,
                        C(255, eng.r + 30, eng.g + 30, eng.b + 20), C(255, eng.r, eng.g, eng.b));
         const float gpx = (wcslen(eng.glyph) >= 3) ? 9.0f : 13.0f;
@@ -918,7 +927,7 @@ void PaintNav(Graphics& g) {
                 pp.SetEndCap(LineCapRound);
                 g.DrawLine(&pp, cx - 11, iy + kIcon / 2.0f, cx + 11, iy + kIcon / 2.0f);
                 g.DrawLine(&pp, cx, iy + kIcon / 2.0f - 11, cx, iy + kIcon / 2.0f + 11);
-                TextIn(g, L"添加", RectF((float)tx, (float)ty + 74, (float)kTileW, 22), 13.5f,
+                TextIn(g, Tr(L"添加", L"Add"), RectF((float)tx, (float)ty + 74, (float)kTileW, 22), 13.5f,
                        hov ? C(255, 30, 84, 198) : C(255, 76, 90, 122), FontStyleRegular, 1, 0);
             }
         }
@@ -932,8 +941,8 @@ void PaintNav(Graphics& g) {
         FillRound(g, mx0, my0 + 4.0f, mw, mh, 16, C(46, 20, 34, 60));
         FillRoundGrad(g, mx0, my0, mw, mh, 16, C(252, 255, 255, 255), C(248, 246, 251, 255));
         StrokeRound(g, mx0 + 0.5f, my0 + 0.5f, mw - 1.0f, mh - 1.0f, 16, C(190, 160, 172, 210), 1.0f);
-        for (int i = 0; i < kSearchEngineCount; ++i) {
-            const SearchEngine& e = kSearchEngines[i];
+        for (int i = 0; i < EngineCount(); ++i) {
+            const SearchEngine& e = Engines()[i];
             float iy = my0 + 6.0f + i * (float)EngineItemH();
             const bool cur = (i == g_engine), hov = (i == g_hotEngine);
             if (cur || hov)
@@ -1042,6 +1051,14 @@ void SaveGeo() {
     RewriteIni();
 }
 
+// 内置分类在中文 / 英文下的默认名：用于判断 nav.ini 里保存的分类名是「默认名」还是用户改过的名字
+static bool IsBuiltinCatName(int idx, const std::wstring& nm) {
+    static const wchar_t* zh[10] = { L"主页", L"AI工具", L"设计", L"影视", L"程序", L"购物", L"音乐", L"游戏", L"广告", L"网络" };
+    static const wchar_t* en[10] = { L"Home", L"AI", L"Design", L"Video", L"Dev", L"Shop", L"Music", L"Games", L"Social", L"Tools" };
+    if (idx < 0 || idx >= 10) return false;
+    return nm == zh[idx] || nm == en[idx];
+}
+
 void LoadIni() {
     if (g_iniPath.empty()) return;
     HANDLE f = CreateFileW(g_iniPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
@@ -1090,6 +1107,7 @@ void LoadIni() {
                 if (ic < 0 || ic > 10) ic = 10;
                 if (!nm.empty() && idx >= 0 && idx <= 20) {
                     if (idx < (int)g_cats.size()) {
+                        if (idx < 10 && IsBuiltinCatName(idx, nm)) continue;   // 旧语言默认名不覆盖当前语言默认名
                         g_cats[idx].name = nm;
                         g_cats[idx].glyph = MakeGlyph(nm);
                         g_cats[idx].icon = ic;
@@ -1173,14 +1191,112 @@ Color PaletteColor(const std::wstring& name) {
 }
 
 void BuildDefaults() {
-    g_cats = {
-        {L"主页", L"主", 0}, {L"AI工具", L"AI", 1}, {L"设计", L"设", 2}, {L"影视", L"影", 3}, {L"程序", L"码", 4},
-        {L"购物", L"购", 5}, {L"音乐", L"乐", 6}, {L"游戏", L"游", 7}, {L"广告", L"广", 8}, {L"网络", L"网", 9},
-    };
     auto add = [](int cat, const wchar_t* name, const wchar_t* url, const wchar_t* glyph, int r, int g, int b) {
         Item it;
         it.name = name; it.url = url; it.glyph = glyph; it.col = C(255, r, g, b); it.custom = false; it.cat = cat;
         g_items.push_back(it);
+    };
+    if (UiIsEN()) {
+        // 英文界面：推荐英文常用网址（10 个分类 × 8 个站点）
+        g_cats = {
+            {L"Home", L"H", 0}, {L"AI", L"AI", 1}, {L"Design", L"D", 2}, {L"Video", L"V", 3}, {L"Dev", L"C", 4},
+            {L"Shop", L"S", 5}, {L"Music", L"M", 6}, {L"Games", L"G", 7}, {L"Social", L"@", 8}, {L"Tools", L"T", 9},
+        };
+        // 0 Home
+        add(0, L"Google",    L"https://www.google.com",    L"G",  66, 133, 244);
+        add(0, L"YouTube",   L"https://www.youtube.com",   L"YT", 255, 0, 0);
+        add(0, L"Gmail",     L"https://mail.google.com",   L"M",  234, 67, 53);
+        add(0, L"Wikipedia", L"https://www.wikipedia.org", L"W",  60, 64, 72);
+        add(0, L"Reddit",    L"https://www.reddit.com",    L"R",  255, 69, 0);
+        add(0, L"X",         L"https://x.com",             L"X",  20, 22, 28);
+        add(0, L"Amazon",    L"https://www.amazon.com",    L"A",  255, 153, 0);
+        add(0, L"Netflix",   L"https://www.netflix.com",   L"N",  229, 9, 20);
+        // 1 AI
+        add(1, L"ChatGPT",     L"https://chatgpt.com",           L"GPT", 16, 163, 127);
+        add(1, L"Claude",      L"https://claude.ai",             L"CL",  217, 119, 87);
+        add(1, L"Gemini",      L"https://gemini.google.com",     L"GM",  66, 133, 244);
+        add(1, L"Perplexity",  L"https://www.perplexity.ai",     L"PX",  32, 148, 148);
+        add(1, L"Midjourney",  L"https://www.midjourney.com",    L"MJ",  40, 40, 60);
+        add(1, L"Grok",        L"https://grok.com",              L"GK",  20, 22, 28);
+        add(1, L"Copilot",     L"https://copilot.microsoft.com", L"CP",  0, 120, 212);
+        add(1, L"HuggingFace", L"https://huggingface.co",        L"HF",  255, 196, 32);
+        // 2 Design
+        add(2, L"Figma",    L"https://www.figma.com", L"F",  162, 89, 255);
+        add(2, L"Canva",    L"https://www.canva.com", L"C",  0, 196, 204);
+        add(2, L"Dribbble", L"https://dribbble.com",  L"D",  234, 76, 137);
+        add(2, L"Behance",  L"https://www.behance.net", L"B", 23, 110, 255);
+        add(2, L"Unsplash", L"https://unsplash.com",  L"U",  20, 22, 28);
+        add(2, L"Pexels",   L"https://www.pexels.com", L"PX", 5, 160, 129);
+        add(2, L"Adobe CC", L"https://www.adobe.com/creativecloud.html", L"Ad", 250, 0, 0);
+        add(2, L"Framer",   L"https://www.framer.com", L"FR", 0, 90, 255);
+        // 3 Video
+        add(3, L"YouTube",     L"https://www.youtube.com",  L"YT", 255, 0, 0);
+        add(3, L"Netflix",     L"https://www.netflix.com",  L"N",  229, 9, 20);
+        add(3, L"Twitch",      L"https://www.twitch.tv",    L"TW", 145, 70, 255);
+        add(3, L"Disney+",     L"https://www.disneyplus.com", L"D+", 17, 60, 207);
+        add(3, L"Hulu",        L"https://www.hulu.com",     L"H",  28, 180, 92);
+        add(3, L"Prime Video", L"https://www.primevideo.com", L"PV", 0, 168, 225);
+        add(3, L"Vimeo",       L"https://vimeo.com",        L"V",  26, 183, 234);
+        add(3, L"IMDb",        L"https://www.imdb.com",     L"I",  245, 197, 24);
+        // 4 Dev
+        add(4, L"GitHub",         L"https://github.com",            L"GH", 36, 41, 47);
+        add(4, L"Stack Overflow", L"https://stackoverflow.com",     L"SO", 244, 128, 36);
+        add(4, L"MDN",            L"https://developer.mozilla.org", L"MD", 0, 0, 0);
+        add(4, L"npm",            L"https://www.npmjs.com",         L"npm", 203, 56, 55);
+        add(4, L"Docker",         L"https://hub.docker.com",        L"D",  28, 136, 226);
+        add(4, L"Vercel",         L"https://vercel.com",            L"V",  20, 22, 28);
+        add(4, L"Hacker News",    L"https://news.ycombinator.com",  L"HN", 255, 102, 0);
+        add(4, L"LeetCode",       L"https://leetcode.com",          L"LC", 255, 161, 22);
+        // 5 Shop
+        add(5, L"Amazon",   L"https://www.amazon.com", L"A",  255, 153, 0);
+        add(5, L"eBay",     L"https://www.ebay.com",   L"eB", 230, 50, 40);
+        add(5, L"Walmart",  L"https://www.walmart.com", L"W", 0, 113, 206);
+        add(5, L"Etsy",     L"https://www.etsy.com",   L"E",  241, 100, 35);
+        add(5, L"Target",   L"https://www.target.com", L"T",  204, 0, 42);
+        add(5, L"Best Buy", L"https://www.bestbuy.com", L"BB", 0, 70, 190);
+        add(5, L"Alibaba",  L"https://www.alibaba.com", L"AL", 255, 106, 0);
+        add(5, L"Temu",     L"https://www.temu.com",   L"TM", 251, 98, 44);
+        // 6 Music
+        add(6, L"Spotify",       L"https://open.spotify.com",   L"S",  30, 185, 84);
+        add(6, L"Apple Music",   L"https://music.apple.com",    L"AM", 250, 45, 80);
+        add(6, L"SoundCloud",    L"https://soundcloud.com",     L"SC", 255, 85, 0);
+        add(6, L"YouTube Music", L"https://music.youtube.com",  L"YM", 255, 0, 0);
+        add(6, L"Bandcamp",      L"https://bandcamp.com",       L"BC", 28, 160, 190);
+        add(6, L"Tidal",         L"https://tidal.com",          L"TD", 20, 22, 28);
+        add(6, L"Deezer",        L"https://www.deezer.com",     L"DZ", 160, 60, 220);
+        add(6, L"Audible",       L"https://www.audible.com",    L"AU", 245, 140, 20);
+        // 7 Games
+        add(7, L"Steam",       L"https://store.steampowered.com", L"ST", 27, 60, 110);
+        add(7, L"Epic Games",  L"https://store.epicgames.com",    L"EP", 44, 44, 52);
+        add(7, L"IGN",         L"https://www.ign.com",            L"IGN", 191, 19, 19);
+        add(7, L"GameSpot",    L"https://www.gamespot.com",       L"GS", 226, 34, 34);
+        add(7, L"itch.io",     L"https://itch.io",                L"IT", 250, 92, 138);
+        add(7, L"GOG",         L"https://www.gog.com",            L"GOG", 134, 60, 200);
+        add(7, L"EA",          L"https://www.ea.com",             L"EA", 220, 30, 40);
+        add(7, L"PlayStation", L"https://www.playstation.com",    L"PS", 0, 67, 156);
+        // 8 Social
+        add(8, L"X",         L"https://x.com",         L"X",  20, 22, 28);
+        add(8, L"Reddit",    L"https://www.reddit.com", L"R", 255, 69, 0);
+        add(8, L"Discord",   L"https://discord.com",   L"DC", 88, 101, 242);
+        add(8, L"LinkedIn",  L"https://www.linkedin.com", L"IN", 10, 102, 194);
+        add(8, L"Instagram", L"https://www.instagram.com", L"IG", 225, 48, 108);
+        add(8, L"Facebook",  L"https://www.facebook.com", L"FB", 24, 119, 242);
+        add(8, L"TikTok",    L"https://www.tiktok.com", L"TT", 24, 24, 28);
+        add(8, L"Pinterest", L"https://www.pinterest.com", L"P", 230, 0, 35);
+        // 9 Tools
+        add(9, L"Speedtest",    L"https://www.speedtest.net",   L"SP", 30, 190, 110);
+        add(9, L"Cloudflare",   L"https://www.cloudflare.com",  L"CF", 243, 128, 32);
+        add(9, L"AWS",          L"https://aws.amazon.com",      L"AWS", 255, 153, 0);
+        add(9, L"Google Cloud", L"https://cloud.google.com",    L"GC", 66, 133, 244);
+        add(9, L"Azure",        L"https://azure.microsoft.com", L"AZ", 0, 120, 212);
+        add(9, L"DigitalOcean", L"https://www.digitalocean.com", L"DO", 0, 105, 255);
+        add(9, L"Archive.org",  L"https://archive.org",         L"AR", 54, 110, 90);
+        add(9, L"DownDetector", L"https://downdetector.com",    L"DD", 232, 72, 44);
+        return;
+    }
+    g_cats = {
+        {L"主页", L"主", 0}, {L"AI工具", L"AI", 1}, {L"设计", L"设", 2}, {L"影视", L"影", 3}, {L"程序", L"码", 4},
+        {L"购物", L"购", 5}, {L"音乐", L"乐", 6}, {L"游戏", L"游", 7}, {L"广告", L"广", 8}, {L"网络", L"网", 9},
     };
     // 0 主页
     add(0, L"今日头条", L"https://www.toutiao.com", L"头", 246, 72, 72);
@@ -1303,7 +1419,7 @@ void DoSearch() {
     wchar_t buf[512] = {0};
     if (g_search) GetWindowTextW(g_search, buf, 512);
     std::wstring q = Trim(buf);
-    const SearchEngine& eng = kSearchEngines[g_engine];
+    const SearchEngine& eng = Engines()[g_engine];
     std::wstring url = q.empty() ? std::wstring(eng.home) : (std::wstring(eng.query) + UrlEncodeUtf8(q));
     if (g_search) SetWindowTextW(g_search, L"");
     OpenUrlOrEmbedded(url);
@@ -1666,7 +1782,7 @@ LRESULT CALLBACK SearchProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_PAINT) {
         LRESULT r = CallWindowProcW(g_searchOldProc, h, msg, wp, lp);
         // 聚焦时只显示光标，不再叠画占位文字（否则会在窄条里被压扁）
-        if (GetFocus() != h) DrawCueEdit(h, L"输入搜索内容，回车搜索");
+        if (GetFocus() != h) DrawCueEdit(h, Tr(L"输入搜索内容，回车搜索", L"Search the web, press Enter"));
         return r;
     }
     if (msg == WM_CHAR && (wp == L'\r' || wp == L'\n')) return 0;
@@ -1683,7 +1799,7 @@ void CreateSearchEdit() {
                                0, 0, w, ht, g_searchHost, (HMENU)1001, g_inst, nullptr);
     if (!g_search) return;
     SendMessageW(g_search, WM_SETFONT, (WPARAM)g_editFont, TRUE);
-    SendMessageW(g_search, EM_SETCUEBANNER, TRUE, (LPARAM)L"输入搜索内容，回车搜索");
+    SendMessageW(g_search, EM_SETCUEBANNER, TRUE, (LPARAM)Tr(L"输入搜索内容，回车搜索", L"Search the web, press Enter"));
     SendMessageW(g_search, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(6, 10));
     g_searchOldProc = (WNDPROC)SetWindowLongPtrW(g_search, GWLP_WNDPROC, (LONG_PTR)SearchProc);
 }
@@ -2026,8 +2142,8 @@ LRESULT CALLBACK NavWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         ClientToScreen(h, &pt);
         if (ht.side >= 0) {
             // 侧栏分类：编辑 / 新建
-            AppendMenuW(m, MF_STRING, 10, L"编辑分类…");
-            AppendMenuW(m, MF_STRING, 11, L"新建分类…");
+            AppendMenuW(m, MF_STRING, 10, Tr(L"编辑分类…", L"Edit category…"));
+            AppendMenuW(m, MF_STRING, 11, Tr(L"新建分类…", L"New category…"));
             int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, h, nullptr);
             DestroyMenu(m);
             if (cmd == 10) OpenCatDialog(ht.side);
@@ -2038,16 +2154,16 @@ LRESULT CALLBACK NavWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (ht.tile >= 0) {
             std::vector<int> ids = CatItems(g_cat);
             if (ht.tile < (int)ids.size() && g_items[ids[ht.tile]].custom) {
-                AppendMenuW(m, MF_STRING, 1, L"删除此快捷方式");
+                AppendMenuW(m, MF_STRING, 1, Tr(L"删除此快捷方式", L"Delete this shortcut"));
                 customTile = true;
             }
         }
         if (customTile) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(m, MF_STRING, 11, L"新建分类…");
+        AppendMenuW(m, MF_STRING, 11, Tr(L"新建分类…", L"New category…"));
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(m, MF_STRING | (g_pinned ? MF_CHECKED : 0), 4, L"固定在桌面");
-        AppendMenuW(m, MF_STRING, 2, L"重置大小");
-        AppendMenuW(m, MF_STRING, 3, L"隐藏网址导航");
+        AppendMenuW(m, MF_STRING | (g_pinned ? MF_CHECKED : 0), 4, Tr(L"固定在桌面", L"Pin to desktop"));
+        AppendMenuW(m, MF_STRING, 2, Tr(L"重置大小", L"Reset size"));
+        AppendMenuW(m, MF_STRING, 3, Tr(L"隐藏网址导航", L"Hide navigator"));
         int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, h, nullptr);
         DestroyMenu(m);
         if (cmd == 1) RemoveCustomAt(ht.tile);
@@ -2139,6 +2255,39 @@ void Shutdown() {
     if (g_brushEdit) { DeleteObject(g_brushEdit); g_brushEdit = nullptr; }
     if (g_editFont) { DeleteObject(g_editFont); g_editFont = nullptr; }
     if (g_gdiReady) { GdiplusShutdown(g_gdiToken); g_gdiReady = false; }
+}
+
+void OnLanguageChanged() {
+    // 切换界面语言：搜索引擎回到当前语言的首选引擎
+    g_engine = 0;
+    SaveSearchEngine();
+    g_engineMenu = false; g_hotEngine = -1;
+    // 保留用户自定义快捷方式与自定义分类，按当前语言重建内置推荐站点（中文常用站 ↔ 英文常用站）
+    std::vector<Item> customItems;
+    for (const auto& it : g_items) if (it.custom) customItems.push_back(it);
+    std::vector<Cat> customCats;
+    for (size_t i = 10; i < g_cats.size(); ++i) customCats.push_back(g_cats[i]);
+    std::vector<int> renameIdx;
+    for (int i = 0; i < (int)g_cats.size() && i < 10; ++i)
+        if (!IsBuiltinCatName(i, g_cats[i].name)) renameIdx.push_back(i);
+    std::vector<Cat> renames;
+    for (int i : renameIdx) renames.push_back(g_cats[i]);
+    g_cats.clear(); g_items.clear();
+    BuildDefaults();
+    for (size_t k = 0; k < renames.size() && renameIdx[k] < (int)g_cats.size(); ++k) {
+        g_cats[renameIdx[k]].name = renames[k].name;
+        g_cats[renameIdx[k]].glyph = MakeGlyph(renames[k].name);
+        g_cats[renameIdx[k]].icon = renames[k].icon;
+    }
+    for (const auto& c : customCats) g_cats.push_back(c);
+    for (auto& it : customItems) {
+        if (it.cat < 0 || it.cat >= (int)g_cats.size()) it.cat = 0;
+        g_items.push_back(it);
+    }
+    g_cat = 0; g_hotSide = g_hotTile = -1;
+    RewriteIni();
+    if (g_search) SendMessageW(g_search, EM_SETCUEBANNER, TRUE, (LPARAM)Tr(L"输入搜索内容，回车搜索", L"Search the web, press Enter"));
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
 void Open() {

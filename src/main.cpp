@@ -57,6 +57,7 @@
 #include "scene_styles.h"
 #include "walllogo.h"
 #include "components.h"
+namespace wpgal { static const wchar_t* DynName(const wchar_t* zh); }
 #include "scene_video.h"
 #include "scene_image.h"
 #include "scene_desktop.h"
@@ -726,6 +727,7 @@ enum {
     IDM_PET_START = 1047, IDM_PET_EXIT = 1048, IDM_TRANSFER = 1049,
     IDM_WIDGET_WEATHER = 1050, IDM_WIDGET_CALENDAR = 1051, IDM_WIDGET_CALC = 1052, IDM_WIDGET_NOTE = 1053, IDM_WIDGET_NEWNOTE = 1054,
     IDM_NAV = 1055, IDM_WIDGET_SHOT = 1056, IDM_WP_SPACE = 1057, IDM_WP_WOLF = 1058, IDM_WIDGET_COUNTDOWN = 1059, IDM_WIDGET_NAV = 1061,
+    IDM_LANG_ZH = 1062, IDM_LANG_EN = 1063, IDM_LANG_MENU = 1064,
     IDM_RECORDER = 1060,
     IDM_FEAT_WALLPAPER = 1070, IDM_FEAT_TRANSFER = 1071, IDM_FEAT_TIDY = 1072,
     IDM_FEAT_PET = 1073, IDM_FEAT_WIDGETS = 1074, IDM_FEAT_NAV = 1075, IDM_FEAT_TOOLS = 1076,
@@ -841,6 +843,32 @@ static void ShowMessageAsync(const std::wstring& text, const std::wstring& title
 
 static void ShowHelpBox()
 {
+    if (UiIsEN()) {
+        const std::wstring en =
+            L"3A Dynamic Desktop (WALLMOTION)\n\n"
+            L"Wallpaper Gallery (tray menu > Dynamic Wallpaper, or the top menu bar > Wallpaper)\n"
+            L"  - Dynamic: 8 built-in animated wallpapers. Click a card to apply, or hover and click Preview.\n"
+            L"  - Online: Bing daily wallpapers. Click a card to download and set as wallpaper.\n"
+            L"  - Local: use your current system wallpaper, a local image or a local video.\n"
+            L"  - LOGO: overlay text and/or an image on the wallpaper with 9-grid position and size.\n"
+            L"  - Auto Wallpaper: rotates to a new online photo every 30 seconds.\n\n"
+            L"Desktop Organizer\n"
+            L"  - Group desktop icons into cards; drag icons in/out, resize, lock, rename, or sort automatically.\n"
+            L"  - Folder drawers map real folders directly onto the desktop.\n"
+            L"  - Desktop Search Box: click or start typing on the desktop to search local and cloud files.\n"
+            L"  - Hotkey Ctrl+Alt+Space briefly shows desktop groups above all windows.\n\n"
+            L"File Transfer (phone scan)\n"
+            L"  - Open File Transfer from the tray menu, then scan the QR code with your phone on the same Wi-Fi.\n"
+            L"  - Files are transferred directly on your local network and never leave it.\n\n"
+            L"Desktop Pet / Widgets / Quick Links / PC Tools\n"
+            L"  - Desktop Pet: cute pet that reacts to typing, mouse movement and videos.\n"
+            L"  - Widgets: Weather, Calendar, Converter, To-Do, Countdown and Quick Links.\n"
+            L"  - Quick Links: click a site to open it, double-click for the full navigator.\n"
+            L"  - PC Tools: sticky notes, screenshot, screen recording, uninstaller, driver installer, scheduled shutdown.\n\n"
+            L"Hotkeys: F1 skin  F2 rename  F8 Launchpad  F3/F4 density  Ctrl+Alt+F Search  Ctrl+Alt+A Screenshot  Ctrl+Alt+Q Record  Space Pause  F9 Exit";
+        ShowMessageAsync(en, L"3A Dynamic Desktop · User Guide", MB_ICONINFORMATION);
+        return;
+    }
     const std::wstring msg =
         L"3A动态桌面（WALLMOTION）\n\n"
         L"多款动态壁纸（托盘「动态壁纸」或 macOS 菜单栏「壁纸」打开壁纸选择器）\n"
@@ -910,7 +938,7 @@ static void ShowHelpBox()
 //     完成后「立即更新」→ 新 exe 的 --apply-update 等旧进程退出、覆盖、重启
 //   · 官网：https://autoaiai.com/wallmotion/
 //   · 交流群：GitHub Issues（问题反馈与功能建议）
-static const wchar_t* kAppVersion  = L"1.3.4";
+static const wchar_t* kAppVersion  = L"1.3.5";
 static const wchar_t* kWmSiteUrl   = L"https://autoaiai.com/wallmotion/";
 static const wchar_t* kWmGroupUrl  = L"https://github.com/AutoAiAi/WallMotion/issues";
 // 更新源：GitHub Releases 为主（latest/download 自动指向最新版本），官网作为备用镜像
@@ -1034,11 +1062,11 @@ static void AboutPaint(HWND hwnd, HDC dc0)
     RECT tr = { 24, 18, kAboutW - 24, 54 };
     SelectObject(mem, g_about.fTitle);
     SetTextColor(mem, RGB(24, 28, 36));
-    DrawTextW(mem, L"3A动态桌面", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(mem, Tr(L"3A动态桌面", L"3A Dynamic Desktop"), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     std::wstring sub = L"WALLMOTION · v";
     sub += kAppVersion;
-    sub += L" · 动态壁纸 + 桌面整理";
+    sub += Tr(L" · 动态壁纸 + 桌面整理", L" · Dynamic Wallpaper + Desktop Organizer");
     tr = { 24, 56, kAboutW - 24, 78 };
     SelectObject(mem, g_about.fSub);
     SetTextColor(mem, RGB(110, 118, 132));
@@ -1053,23 +1081,23 @@ static void AboutPaint(HWND hwnd, HDC dc0)
     tr = { 24, 102, kAboutW - 24, 122 };
     SelectObject(mem, g_about.fSect);
     SetTextColor(mem, kAccent);
-    DrawTextW(mem, L"软件更新", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(mem, Tr(L"软件更新", L"Software Update"), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-    std::wstring ver = L"当前版本  v";
+    std::wstring ver = Tr(L"当前版本  v", L"Current version  v");
     ver += kAppVersion;
-    if (!g_about.localDate.empty()) { ver += L"  ·  构建于 "; ver += g_about.localDate; }
+    if (!g_about.localDate.empty()) { ver += Tr(L"  ·  构建于 ", L"  ·  Built "); ver += g_about.localDate; }
     tr = { 24, 126, kAboutW - 24, 146 };
     SelectObject(mem, g_about.fText);
     SetTextColor(mem, kText);
     DrawTextW(mem, ver.c_str(), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-    AboutRoundButton(mem, g_about.rcCheck, g_about.phase == 1 ? L"检查中…" : L"检查更新",
+    AboutRoundButton(mem, g_about.rcCheck, g_about.phase == 1 ? Tr(L"检查中…", L"Checking…") : Tr(L"检查更新", L"Check for Updates"),
                      g_about.hover == 2, g_about.press == 2, g_about.fBtn);
     if (AboutDlBtnVisible()) {
-        const wchar_t* dlLabel = g_about.phase == 5 ? L"取消下载" :
-                                 g_about.phase == 6 ? L"继续下载" :
-                                 g_about.phase == 7 ? L"立即更新" :
-                                 g_about.phase == 8 ? L"重新下载" : L"立即下载";
+        const wchar_t* dlLabel = g_about.phase == 5 ? Tr(L"取消下载", L"Cancel Download") :
+                                 g_about.phase == 6 ? Tr(L"继续下载", L"Resume Download") :
+                                 g_about.phase == 7 ? Tr(L"立即更新", L"Update Now") :
+                                 g_about.phase == 8 ? Tr(L"重新下载", L"Download Again") : Tr(L"立即下载", L"Download Now");
         AboutRoundButton(mem, g_about.rcDownload, dlLabel,
                          g_about.hover == 3, g_about.press == 3, g_about.fBtn);
     }
@@ -1100,12 +1128,12 @@ static void AboutPaint(HWND hwnd, HDC dc0)
     tr = { 24, 246, kAboutW - 24, 266 };
     SelectObject(mem, g_about.fSect);
     SetTextColor(mem, kAccent);
-    DrawTextW(mem, L"官网", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(mem, Tr(L"官网", L"Website"), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     tr = { 24, 270, kAboutW - 24, 290 };
     SelectObject(mem, g_about.fText);
     SetTextColor(mem, kText);
     DrawTextW(mem, kWmSiteUrl, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    AboutRoundButton(mem, g_about.rcSite, L"访问官网", g_about.hover == 4, g_about.press == 4, g_about.fBtn);
+    AboutRoundButton(mem, g_about.rcSite, Tr(L"访问官网", L"Visit Website"), g_about.hover == 4, g_about.press == 4, g_about.fBtn);
 
     AboutFillRect(mem, 24, 338, kAboutW - 24, 339, RGB(230, 234, 241));
 
@@ -1113,26 +1141,26 @@ static void AboutPaint(HWND hwnd, HDC dc0)
     tr = { 24, 348, kAboutW - 24, 368 };
     SelectObject(mem, g_about.fSect);
     SetTextColor(mem, kAccent);
-    DrawTextW(mem, L"交流群", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(mem, Tr(L"交流群", L"Community"), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     tr = { 24, 372, kAboutW - 24, 390 };
     SelectObject(mem, g_about.fText);
     SetTextColor(mem, kText);
-    DrawTextW(mem, L"问题反馈与功能建议（GitHub Issues）", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(mem, Tr(L"问题反馈与功能建议（GitHub Issues）", L"Feedback & feature requests (GitHub Issues)"), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     tr = { 24, 390, kAboutW - 24, 406 };
     SelectObject(mem, g_about.fSmall);
     SetTextColor(mem, kDim);
     DrawTextW(mem, kWmGroupUrl, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    AboutRoundButton(mem, g_about.rcGroup, L"加入交流群", g_about.hover == 5, g_about.press == 5, g_about.fBtn);
-    AboutRoundButton(mem, g_about.rcHelp, L"使用说明", g_about.hover == 7, g_about.press == 7, g_about.fBtn);
+    AboutRoundButton(mem, g_about.rcGroup, Tr(L"加入交流群", L"Join Community"), g_about.hover == 5, g_about.press == 5, g_about.fBtn);
+    AboutRoundButton(mem, g_about.rcHelp, Tr(L"使用说明", L"User Guide"), g_about.hover == 7, g_about.press == 7, g_about.fBtn);
 
     // ---- 关闭
-    AboutRoundButton(mem, g_about.rcClose, L"关闭", g_about.hover == 1, g_about.press == 1, g_about.fBtn);
+    AboutRoundButton(mem, g_about.rcClose, Tr(L"关闭", L"Close"), g_about.hover == 1, g_about.press == 1, g_about.fBtn);
 
     // ---- 开源协议（AGPLv3 要求的版权/许可/无担保提示）
     tr = { 24, 448, kAboutW - 24, 469 };
     SelectObject(mem, g_about.fSmall);
     SetTextColor(mem, kDim);
-    DrawTextW(mem, L"开源协议：GNU AGPLv3 · 按原样提供、不附带任何担保 · 详见 LICENSE",
+    DrawTextW(mem, Tr(L"开源协议：GNU AGPLv3 · 按原样提供、不附带任何担保 · 详见 LICENSE", L"License: GNU AGPLv3 · Provided as-is without warranty · See LICENSE"),
               -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     BitBlt(dc, 0, 0, kAboutW, kAboutH, mem, 0, 0, SRCCOPY);
@@ -1164,7 +1192,7 @@ static DWORD WINAPI AboutUpdateThread(LPVOID param)
 {
     HWND hwnd = (HWND)param;
     int phase = 4;
-    std::wstring text = L"检查更新失败，请检查网络后重试";
+    std::wstring text = Tr(L"检查更新失败，请检查网络后重试", L"Update check failed. Check your network and try again.");
 
     wmupd::RemoteInfo info;
     {
@@ -1187,18 +1215,18 @@ static DWORD WINAPI AboutUpdateThread(LPVOID param)
             if (!info.remoteTag.empty()) {
                 std::wstring tag = info.remoteTag;
                 if (!tag.empty() && (tag[0] == L'v' || tag[0] == L'V')) tag.erase(0, 1);
-                swprintf(buf, 160, L"发现新版本 v%ls（%.1f MB）", tag.c_str(), info.total / 1048576.0);
+                if (UiIsEN()) swprintf(buf, 160, L"New version v%ls available (%.1f MB)", tag.c_str(), info.total / 1048576.0); else swprintf(buf, 160, L"发现新版本 v%ls（%.1f MB）", tag.c_str(), info.total / 1048576.0);
             } else {
-                swprintf(buf, 160, L"发现新版本（%04d-%02d-%02d 更新，%.1f MB）",
+                if (UiIsEN()) swprintf(buf, 160, L"New version available (updated %04d-%02d-%02d, %.1f MB)",
                          info.remoteTime.wYear, info.remoteTime.wMonth, info.remoteTime.wDay,
                          info.total / 1048576.0);
             }
             text = buf;
         } else {
             phase = 2;
-            text = L"已是最新版本";
+            text = Tr(L"已是最新版本", L"You are on the latest version");
             wchar_t buf[160] = {};
-            swprintf(buf, 160, L"已是最新版本（当前 v%ls）", kAppVersion);
+            if (UiIsEN()) swprintf(buf, 160, L"You are on the latest version (v%ls)", kAppVersion); else swprintf(buf, 160, L"已是最新版本（当前 v%ls）", kAppVersion);
             if (!info.remoteTag.empty() || info.remoteTime.wYear >= 2000) text = buf;
         }
     }
@@ -1232,7 +1260,7 @@ static DWORD WINAPI AboutDownloadThread(LPVOID param)
         const std::wstring url = kAboutSources[idx].url;
         if (si > 0) {
             wchar_t sbuf[160] = {};
-            swprintf(sbuf, 160, L"当前源下载失败，正在切换：%ls", kAboutSources[idx].label);
+            if (UiIsEN()) swprintf(sbuf, 160, L"Download failed, switching source: %ls", kAboutSources[idx].label); else swprintf(sbuf, 160, L"当前源下载失败，正在切换：%ls", kAboutSources[idx].label);
             g_about.status = sbuf;
             if (IsWindow(hwnd)) InvalidateRect(hwnd, nullptr, FALSE);
             LogA("about: switch download source");
@@ -1240,7 +1268,7 @@ static DWORD WINAPI AboutDownloadThread(LPVOID param)
         }
         for (int attempt = 0; attempt < 4 && !g_about.dlCancel; ++attempt) {
             if (attempt > 0) {
-                g_about.status = L"下载连接卡住，正在自动续传…";
+                g_about.status = Tr(L"下载连接卡住，正在自动续传…", L"Download stalled, resuming automatically…");
                 if (IsWindow(hwnd)) InvalidateRect(hwnd, nullptr, FALSE);
                 LogA("about: auto resume download");
                 Sleep(400);
@@ -1281,14 +1309,14 @@ static void AboutStartDownload(HWND hwnd)
             InterlockedExchange(&g_about.dlPct, 0);
         }
     }
-    g_about.status = L"正在连接更新服务器…";
+    g_about.status = Tr(L"正在连接更新服务器…", L"Connecting to update server…");
     InvalidateRect(hwnd, nullptr, FALSE);
     HANDLE th = CreateThread(nullptr, 0, AboutDownloadThread, hwnd, 0, nullptr);
     if (th) CloseHandle(th);
     else {
         InterlockedExchange(&s_dlRunning, 0);
         g_about.phase = 8;
-        g_about.status = L"无法启动下载线程";
+        g_about.status = Tr(L"无法启动下载线程", L"Could not start download thread");
         InvalidateRect(hwnd, nullptr, FALSE);
     }
 }
@@ -1298,7 +1326,7 @@ static void AboutLaunchApply(HWND hwnd)
     const std::wstring newExe = wmupd::NewExePath();
     if (GetFileAttributesW(newExe.c_str()) == INVALID_FILE_ATTRIBUTES) {
         g_about.phase = 3;
-        g_about.status = L"更新文件不存在，请重新下载";
+        g_about.status = Tr(L"更新文件不存在，请重新下载", L"Update file not found, please download again");
         InvalidateRect(hwnd, nullptr, FALSE);
         return;
     }
@@ -1323,7 +1351,7 @@ static void AboutLaunchApply(HWND hwnd)
         g.running = false;
         if (g_mainTid) PostThreadMessageW(g_mainTid, WM_QUIT, 0, 0);   // 立刻把主循环从等待里叫醒
     } else {
-        g_about.status = L"启动更新程序失败，请右键以管理员身份运行后重试";
+        g_about.status = Tr(L"启动更新程序失败，请右键以管理员身份运行后重试", L"Failed to launch updater. Run as administrator and try again.");
         InvalidateRect(hwnd, nullptr, FALSE);
     }
 }
@@ -1335,16 +1363,16 @@ static void AboutClick(HWND hwnd, int id)
     case 2:
         if (g_about.phase == 1 || g_about.phase == 5) break;
         g_about.phase = 1;
-        g_about.status = L"正在检查更新…";
+        g_about.status = Tr(L"正在检查更新…", L"Checking for updates…");
         InvalidateRect(hwnd, nullptr, FALSE);
         {
             HANDLE th = CreateThread(nullptr, 0, AboutUpdateThread, hwnd, 0, nullptr);
             if (th) CloseHandle(th);
-            else { g_about.phase = 4; g_about.status = L"检查更新失败，请稍后重试"; }
+            else { g_about.phase = 4; g_about.status = Tr(L"检查更新失败，请稍后重试", L"Update check failed, please try again later"); }
         }
         break;
     case 3:
-        if (g_about.phase == 5) { InterlockedExchange(&g_about.dlCancel, 1); g_about.status = L"正在取消…"; InvalidateRect(hwnd, nullptr, FALSE); }
+        if (g_about.phase == 5) { InterlockedExchange(&g_about.dlCancel, 1); g_about.status = Tr(L"正在取消…", L"Cancelling…"); InvalidateRect(hwnd, nullptr, FALSE); }
         else if (g_about.phase == 7) AboutLaunchApply(hwnd);
         else if (g_about.phase == 3 || g_about.phase == 6 || g_about.phase == 8) AboutStartDownload(hwnd);
         break;
@@ -1357,9 +1385,9 @@ static void AboutClick(HWND hwnd, int id)
         AboutSaveSource();
         g_about.phase = 0;
         {
-            std::wstring s = L"已切换更新源：";
+            std::wstring s = Tr(L"已切换更新源：", L"Update source switched: ");
             s += kAboutSources[g_about.source].label;
-            s += L"，请点击「检查更新」";
+            s += Tr(L"，请点击「检查更新」", L". Click \"Check for Updates\" to continue.");
             g_about.status = s;
         }
         LogA("about: update source switched");
@@ -1424,9 +1452,9 @@ static LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             const int pct = (int)InterlockedCompareExchange(&g_about.dlPct, 0, 0);
             wchar_t buf[160] = {};
             if (t > 0)
-                swprintf(buf, 160, L"正在下载 %d%%  %ls / %ls", pct, AboutFmtSize(d).c_str(), AboutFmtSize(t).c_str());
+                if (UiIsEN()) swprintf(buf, 160, L"Downloading %d%%  %ls / %ls", pct, AboutFmtSize(d).c_str(), AboutFmtSize(t).c_str()); else swprintf(buf, 160, L"正在下载 %d%%  %ls / %ls", pct, AboutFmtSize(d).c_str(), AboutFmtSize(t).c_str());
             else
-                swprintf(buf, 160, L"正在连接更新服务器…");
+                swprintf(buf, 160, UiIsEN() ? L"Connecting to update server…" : L"正在连接更新服务器…");
             std::wstring ns = buf;
             if (ns != g_about.status) { g_about.status = ns; }
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -1502,7 +1530,7 @@ static LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 const long long existing = ((long long)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
                 if (existing > 0) {
                     g_about.phase = 6;
-                    g_about.status += L"，检测到上次未下完的文件，可继续下载";
+                    g_about.status += Tr(L"，检测到上次未下完的文件，可继续下载", L". An unfinished download was found — you can resume it.");
                 }
             }
         }
@@ -1515,24 +1543,25 @@ static LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (r->ok) {
                 g_about.phase = 7;
                 InterlockedExchange(&g_about.dlPct, 100);
-                g_about.status = L"新版本已下载完成，点「立即更新」自动重启升级";
+                g_about.status = Tr(L"新版本已下载完成，点「立即更新」自动重启升级", L"New version downloaded. Click \"Update Now\" to restart and upgrade.");
             } else {
-                const bool canceled = (r->text == L"已取消");
+                const bool canceled = (r->text == L"已取消" || r->text == L"Cancelled");
                 const long long d = InterlockedCompareExchange64(&g_about.dlDone, 0, 0);
                 const long long t = InterlockedCompareExchange64(&g_about.dlTotal, 0, 0);
                 if (t > 0 && d > 0 && d < t) {
                     g_about.phase = 6;
                     wchar_t buf[200] = {};
-                    if (canceled)
-                        swprintf(buf, 200, L"已暂停下载（已完成 %d%%），点「继续下载」从断点续传",
-                                 (int)(d * 100 / t));
-                    else
-                        swprintf(buf, 200, L"下载中断（已完成 %d%%），点「继续下载」从断点续传",
-                                 (int)(d * 100 / t));
+                    if (canceled) {
+                        if (UiIsEN()) swprintf(buf, 200, L"Download paused (%d%% done). Click \"Resume Download\" to continue.", (int)(d * 100 / t));
+                        else swprintf(buf, 200, L"已暂停下载（已完成 %d%%），点「继续下载」从断点续传", (int)(d * 100 / t));
+                    } else {
+                        if (UiIsEN()) swprintf(buf, 200, L"Download interrupted (%d%% done). Click \"Resume Download\" to continue.", (int)(d * 100 / t));
+                        else swprintf(buf, 200, L"下载中断（已完成 %d%%），点「继续下载」从断点续传", (int)(d * 100 / t));
+                    }
                     g_about.status = buf;
                 } else {
                     g_about.phase = 8;
-                    g_about.status = r->text.empty() ? L"下载失败，请稍后重试" : r->text;
+                    g_about.status = r->text.empty() ? Tr(L"下载失败，请稍后重试", L"Download failed, please try again later") : r->text;
                 }
             }
             delete r;
@@ -1578,7 +1607,7 @@ static DWORD WINAPI AboutThreadProc(LPVOID)
     const int x = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - kAboutW) / 2;
     const int y = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - kAboutH) / 2;
 
-    HWND h = CreateWindowExW(WS_EX_TOOLWINDOW, kAboutClass, L"关于 3A动态桌面",
+    HWND h = CreateWindowExW(WS_EX_TOOLWINDOW, kAboutClass, Tr(L"关于 3A动态桌面", L"About 3A Dynamic Desktop"),
                              WS_POPUP, x, y, kAboutW, kAboutH, nullptr, nullptr, g.inst, nullptr);
     if (!h) {
         char b[96] = {};
@@ -1686,10 +1715,10 @@ static void UpdateToastPaint(HWND hwnd, HDC dc)
 
     // 副标题 / 进度
     std::wstring sub;
-    if (s_ut.phase == 1)      sub = L"点击自动下载并安装 · 退出旧版后打开新版";
-    else if (s_ut.phase == 2) { wchar_t b[64] = {}; swprintf(b, 64, L"正在下载新版本… %d%%", s_ut.pct); sub = b; }
-    else if (s_ut.phase == 3) sub = L"更新下载失败，点击重试";
-    else if (s_ut.phase == 4) sub = L"正在退出旧版并安装新版，马上重新打开…";
+    if (s_ut.phase == 1)      sub = Tr(L"点击自动下载并安装 · 退出旧版后打开新版", L"Click to download and install · Opens after the old version exits");
+    else if (s_ut.phase == 2) { wchar_t b[64] = {}; if (UiIsEN()) swprintf(b, 64, L"Downloading new version… %d%%", s_ut.pct); else swprintf(b, 64, L"正在下载新版本… %d%%", s_ut.pct); sub = b; }
+    else if (s_ut.phase == 3) sub = Tr(L"更新下载失败，点击重试", L"Download failed. Click to retry.");
+    else if (s_ut.phase == 4) sub = Tr(L"正在退出旧版并安装新版，马上重新打开…", L"Exiting old version and installing new version…");
     SelectObject(mem, s_ut.fSub);
     SetTextColor(mem, s_ut.phase == 3 ? RGB(255, 150, 140) : RGB(168, 178, 198));
     RECT sr = { 34, 40, (s_ut.phase == 4) ? W - 14 : W - 122, 66 };
@@ -1714,7 +1743,7 @@ static void UpdateToastPaint(HWND hwnd, HDC dc)
         const bool bHot = (s_ut.hover == 1 && clickable);
         UpdateToastFillRound(mem, s_ut.rcBtn.left, s_ut.rcBtn.top, s_ut.rcBtn.right, s_ut.rcBtn.bottom, 17,
                              clickable ? (bHot ? RGB(92, 166, 255) : RGB(64, 145, 245)) : RGB(48, 54, 70));
-        const wchar_t* label = s_ut.phase == 1 ? L"立即更新" : (s_ut.phase == 2 ? L"下载中" : L"重试");
+        const wchar_t* label = s_ut.phase == 1 ? Tr(L"立即更新", L"Update Now") : (s_ut.phase == 2 ? Tr(L"下载中", L"Downloading") : Tr(L"重试", L"Retry"));
         SelectObject(mem, s_ut.fBtn);
         SetTextColor(mem, clickable ? RGB(255, 255, 255) : RGB(188, 196, 214));
         RECT br = s_ut.rcBtn;
@@ -1901,7 +1930,7 @@ static void ShowUpdateToast(const std::wstring& title, const std::wstring& skipK
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
         const int x = wa.right - kUtW - 18, y = wa.bottom - kUtH - 18;
         s_ut.hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                                    L"WallMotionUpdateToast", L"发现新版本", WS_POPUP,
+                                    L"WallMotionUpdateToast", Tr(L"发现新版本", L"Update Available"), WS_POPUP,
                                     x, y, kUtW, kUtH, nullptr, nullptr, g.inst, nullptr);
         if (!s_ut.hwnd) { LogA("auto-update: toast window create FAILED"); return; }
         HRGN rgn = CreateRoundRectRgn(0, 0, kUtW + 1, kUtH + 1, 18, 18);
@@ -1940,12 +1969,12 @@ static DWORD WINAPI UpdateToastCheckThread(LPVOID)
             std::wstring tag = fullTag;
             if (!tag.empty() && (tag[0] == L'v' || tag[0] == L'V')) tag.erase(0, 1);
             newer = (AboutCompareVer(fullTag, kAppVersion) > 0);
-            if (newer) { title = L"发现新版本 v" + tag; skip = tag; }
+            if (newer) { title = Tr(L"发现新版本 v", L"New version v") + tag; skip = tag; }
         } else if (info.newer) {
             newer = true;
             wchar_t b[64] = {};
             swprintf(b, 64, L"%04d-%02d-%02d", info.remoteTime.wYear, info.remoteTime.wMonth, info.remoteTime.wDay);
-            title = std::wstring(L"发现新版本（") + b + L"）";
+            title = UiIsEN() ? (std::wstring(L"New version (") + b + L")") : (std::wstring(L"发现新版本（") + b + L"）");
             skip = b;
         }
     }
@@ -2001,13 +2030,13 @@ static void UpdateTrayTip()
     nid.uID    = kTrayId;
     nid.uFlags = NIF_TIP;
     Scene* sc = CurrentScene();
-    std::wstring tip = L"3A动态桌面 · ";
+    std::wstring tip = Tr(L"3A动态桌面 · ", L"3A Dynamic Desktop · ");
     if (g.sceneIndex == 3 && g_imageScene && g_imageScene->IsOpen() &&
         onlinephotos::IsOnlinePath(g_imageScene->File())) {
         const std::wstring t = onlinephotos::TitleFor(g_imageScene->File());
-        tip += t.empty() ? L"在线美图" : (L"在线美图 · " + t);
+        tip += t.empty() ? Tr(L"在线美图", L"Online Photo") : (Tr(L"在线美图 · ", L"Online Photo · ") + t);
     } else {
-        tip += sc ? sc->Name() : L"–";
+        tip += sc ? wpgal::DynName(sc->Name()) : L"–";
     }
     swprintf(nid.szTip, 128, L"%ls", tip.c_str());
     Shell_NotifyIconW(NIM_MODIFY, &nid);
@@ -2103,7 +2132,7 @@ static void RegisterShellContextMenu()
         HKEY hk = nullptr;
         if (RegCreateKeyExW(HKEY_CURRENT_USER, root, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &hk, nullptr) != ERROR_SUCCESS)
             continue;
-        const wchar_t* label = L"打开 3A动态桌面";
+        const wchar_t* label = Tr(L"打开 3A动态桌面", L"Open 3A Dynamic Desktop");
         RegSetValueExW(hk, nullptr, 0, REG_SZ, (const BYTE*)label, (DWORD)((wcslen(label) + 1) * sizeof(wchar_t)));
         RegSetValueExW(hk, L"Icon", 0, REG_SZ, (const BYTE*)exe, (DWORD)((wcslen(exe) + 1) * sizeof(wchar_t)));
         HKEY hcmd = nullptr;
@@ -2161,7 +2190,7 @@ static void StartDesktopPet()
     }
     // 手动启动只本次运行，不改写 enabled：关闭宠物后下次启动仍保持不自动打开
     if (!pet::Start()) {
-        ShowMessageAsync(L"桌面宠物启动失败。", L"桌面宠物", MB_ICONINFORMATION);
+        ShowMessageAsync(Tr(L"桌面宠物启动失败。", L"Failed to start desktop pet."), Tr(L"桌面宠物", L"Desktop Pet"), MB_ICONINFORMATION);
     }
 }
 
@@ -2177,31 +2206,33 @@ static void OpenTransferPanel()
 {
     std::wstring terr;
     if (!transfer::OpenPanel(&terr)) {
-        ShowMessageAsync(L"文件互传启动失败：" + (terr.empty() ? std::wstring(L"未知错误") : terr),
-                         L"文件互传", MB_ICONINFORMATION);
+        ShowMessageAsync(Tr(L"文件互传启动失败：", L"Failed to start File Transfer: ") + (terr.empty() ? std::wstring(Tr(L"未知错误", L"Unknown error")) : terr),
+                         Tr(L"文件互传", L"File Transfer"), MB_ICONINFORMATION);
     }
 }
 
 // ---- 功能开关行（自绘菜单项：胶囊开关 + 标签；开关区点击 = 启用/停用，文字区点击 = 打开对应面板/子菜单）
-struct FeatRowDef { int id; const wchar_t* label; bool hasSub; bool hasSwitch; };
+struct FeatRowDef { int id; const wchar_t* label; const wchar_t* labelEn; bool hasSub; bool hasSwitch; };
 static const FeatRowDef kFeatRows[] = {
-    { IDM_FEAT_WALLPAPER, L"动态壁纸",  false, true  },
-    { IDM_FEAT_TIDY,      L"桌面整理",  true,  true  },   // 胶囊开关 + 二级级联分类（不再弹窗）
-    { IDM_FEAT_PET,       L"桌面宠物",  true,  true  },   // 胶囊开关 + 二级级联分类（不再弹窗）
-    { IDM_FEAT_WIDGETS,   L"小组件",    false, true  },
-    { IDM_FEAT_TOOLS,     L"电脑工具",  true,  false },   // 无开关：二级导航级联子菜单
-    { IDM_FEAT_NAV,       L"网址导航",  false, false },   // 无开关，点击直接打开网址导航
-    { IDM_FEAT_TRANSFER,  L"文件互传…", false, false },   // 无开关，点击直接打开文件互传
+    { IDM_FEAT_WALLPAPER, L"动态壁纸", L"Dynamic Wallpaper", false, true  },
+    { IDM_FEAT_TIDY,      L"桌面整理", L"Desktop Tidy",      true,  true  },   // 胶囊开关 + 二级级联分类（不再弹窗）
+    { IDM_FEAT_PET,       L"桌面宠物", L"Desktop Pet",       true,  true  },   // 胶囊开关 + 二级级联分类（不再弹窗）
+    { IDM_FEAT_WIDGETS,   L"小组件",   L"Widgets",           false, true  },
+    { IDM_FEAT_TOOLS,     L"电脑工具", L"PC Tools",          true,  false },   // 无开关：二级导航级联子菜单
+    { IDM_FEAT_NAV,       L"网址导航", L"Web Navigator",     false, false },   // 无开关，点击直接打开网址导航
+    { IDM_FEAT_TRANSFER,  L"文件互传…", L"File Transfer…",  false, false },   // 无开关，点击直接打开文件互传
 };
 static constexpr int kFeatRowCount = (int)(sizeof(kFeatRows) / sizeof(kFeatRows[0]));
 // 托盘暂停动画行：自绘胶囊开关，点击直接切换暂停/播放，不再弹面板
-static const FeatRowDef kPauseRow = { IDM_PAUSE, L"暂停壁纸动画", false, true };
+static const FeatRowDef kPauseRow = { IDM_PAUSE, L"暂停壁纸动画", L"Pause Wallpaper", false, true };
 // 开机启动行：同样用胶囊开关，点击直接切换
-static const FeatRowDef kAutoStartRow = { IDM_AUTOSTART, L"开机启动", false, true };
+static const FeatRowDef kAutoStartRow = { IDM_AUTOSTART, L"开机启动", L"Start with Windows", false, true };
 // 其余普通菜单行统一用同样的行高和字体，避免和开关行大小不一致
-static const FeatRowDef kLaunchpadRow = { IDM_LAUNCHPAD, L"Launchpad 全屏面板", false, false };
-static const FeatRowDef kAboutRow = { IDM_ABOUT, L"关于 3A动态桌面", false, false };
-static const FeatRowDef kExitRow = { IDM_EXIT, L"退出", false, false };
+static const FeatRowDef kLaunchpadRow = { IDM_LAUNCHPAD, L"Launchpad 全屏面板", L"Launchpad", false, false };
+static const FeatRowDef kAboutRow = { IDM_ABOUT, L"关于 3A动态桌面", L"About 3A Wallpaper", false, false };
+static const FeatRowDef kExitRow = { IDM_EXIT, L"退出", L"Exit", false, false };
+// 语言子菜单父行（自绘，与其它菜单行同一套样式）
+static const FeatRowDef kLangRow = { IDM_LANG_MENU, L"语言", L"Language", true, false };
 static const FeatRowDef* ExtraSwitchRowByData(ULONG_PTR d)
 {
     if (d == (ULONG_PTR)&kPauseRow) return &kPauseRow;
@@ -2209,6 +2240,7 @@ static const FeatRowDef* ExtraSwitchRowByData(ULONG_PTR d)
     if (d == (ULONG_PTR)&kLaunchpadRow) return &kLaunchpadRow;
     if (d == (ULONG_PTR)&kAboutRow) return &kAboutRow;
     if (d == (ULONG_PTR)&kExitRow) return &kExitRow;
+    if (d == (ULONG_PTR)&kLangRow) return &kLangRow;
     return nullptr;
 }
 // 托盘菜单顶部的桌面模式图标行（Windows / macOS 横排）
@@ -2245,25 +2277,25 @@ static HMENU BuildWidgetSubMenu()
 {
     HMENU widgetMenu = CreatePopupMenu();
     AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kWeather) ? MF_CHECKED : 0),
-                IDM_WIDGET_WEATHER, L"天气");
+                IDM_WIDGET_WEATHER, Tr(L"天气", L"Weather"));
     AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kCalendar) ? MF_CHECKED : 0),
-                IDM_WIDGET_CALENDAR, L"日历");
+                IDM_WIDGET_CALENDAR, Tr(L"日历", L"Calendar"));
     AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kCalculator) ? MF_CHECKED : 0),
-                IDM_WIDGET_CALC, L"换算器");
+                IDM_WIDGET_CALC, Tr(L"换算器", L"Converter"));
     AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kNote) ? MF_CHECKED : 0),
-                IDM_WIDGET_NOTE, L"待办");
+                IDM_WIDGET_NOTE, Tr(L"待办", L"To-Do"));
     AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kCountdown) ? MF_CHECKED : 0),
-                IDM_WIDGET_COUNTDOWN, L"倒计时");
+                IDM_WIDGET_COUNTDOWN, Tr(L"倒计时", L"Countdown"));
     AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kNav) ? MF_CHECKED : 0),
-                IDM_WIDGET_NAV, L"网址导航");
+                IDM_WIDGET_NAV, Tr(L"网址导航", L"Quick Links"));
     {
         // 截图项右侧显示当前生效的全局快捷键（\t 让菜单右对齐显示，如「截图    Ctrl+Alt+A」）
-        const std::wstring shotItem = L"截图\t" + widgets::ShotHotkey();
+        const std::wstring shotItem = std::wstring(Tr(L"截图", L"Screenshot")) + L"\t" + widgets::ShotHotkey();
         AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kShot) ? MF_CHECKED : 0),
                     IDM_WIDGET_SHOT, shotItem.c_str());
     }
     // 屏幕录像：可选组件，首次使用时按需单独下载（不进安装包）；截图保存位置在每次截图时于「另存为」里选
-    AppendMenuW(widgetMenu, MF_STRING, IDM_RECORDER, L"屏幕录像\tCtrl+Alt+Q");
+    AppendMenuW(widgetMenu, MF_STRING, IDM_RECORDER, Tr(L"屏幕录像\tCtrl+Alt+Q", L"Screen Recorder\tCtrl+Alt+Q"));
     if (!g.cfg.featWidgets) {
         for (int i = 0; i < GetMenuItemCount(widgetMenu); ++i) {
             UINT id = GetMenuItemID(widgetMenu, i);
@@ -2274,37 +2306,41 @@ static HMENU BuildWidgetSubMenu()
 }
 
 // 电脑工具二级菜单项：自绘（与一级菜单同字号、前置矢量图标）；「新建便签」已从该菜单移除
-struct ToolMenuRowDef { int id; const wchar_t* label; int icon; };
+struct ToolMenuRowDef { int id; const wchar_t* label; const wchar_t* labelEn; int icon; };
 static const ToolMenuRowDef kToolRows[] = {
-    { IDM_TOOL_SHOT,      L"截图",     7 },
-    { IDM_TOOL_RECORDER,  L"屏幕录像", 8 },
-    { IDM_TOOL_UNINSTALL, L"软件卸载", 9 },
-    { IDM_TOOL_DRIVER,    L"驱动安装", 10 },
-    { IDM_TOOL_SHUTDOWN,  L"定时关机 / 重启", 11 },
+    { IDM_TOOL_SHOT,      L"截图", L"Screenshot", 7 },
+    { IDM_TOOL_RECORDER,  L"屏幕录像", L"Screen Recorder", 8 },
+    { IDM_TOOL_UNINSTALL, L"软件卸载", L"Uninstall Apps", 9 },
+    { IDM_TOOL_DRIVER,    L"驱动安装", L"Driver Installer", 10 },
+    { IDM_TOOL_SHUTDOWN,  L"定时关机 / 重启", L"Schedule Shutdown / Restart", 11 },
 };
 // 「桌面宠物」二级分类行：只列皮肤（小橘猫 / 蓝发鲸鱼女仆）。
 // 「启动/运行中（点击前置）」「退出桌面宠物」两行不再显示（用户要求）；启停改在桌面宠物面板 / 托盘功能开关里。
 static const ToolMenuRowDef kPetRows[] = {
-    { IDM_PET_SKIN_CAT,   L"小橘猫",            26 },
-    { IDM_PET_SKIN_WHALE, L"蓝发鲸鱼女仆",      27 },
+    { IDM_PET_SKIN_CAT,   L"小橘猫", L"Orange Cat", 26 },
+    { IDM_PET_SKIN_WHALE, L"蓝发鲸鱼女仆", L"Blue Whale Maid", 27 },
 };
 // 「桌面整理」二级分类行：与「电脑工具」同一套自绘样式（同字号 + 前置矢量图标），不再弹桌面面板
 static const ToolMenuRowDef kTidyRows[] = {
-    { IDM_NEW_FENCE,        L"新建桌面格子",       12 },
-    { IDM_PORTAL,           L"新建文件夹抽屉…",     13 },
-    { 0, nullptr, 0 },   // 分隔
-    { IDM_RULE,             L"自动归类规则…",       14 },
-    { IDM_RULE_MGR,         L"管理自动归类规则…",   15 },
-    { 0, nullptr, 0 },
-    { IDM_HIDE_ICONS,       L"隐藏桌面图标",        16 },
-    { IDM_TIDY,             L"整理桌面图标",        17 },
-    { IDM_RESCAN,           L"刷新桌面图标",        18 },
-    { 0, nullptr, 0 },
-    { IDM_SEARCH,           L"本地搜索",            19 },
-    { IDM_SEARCHBOX,        L"桌面搜索框",          20 },
-    { IDM_SEARCHBOX_RESET,  L"搜索框位置复位",      21 },
-    { IDM_SEARCHBOX_BIGGER, L"搜索框放大",          22 },
-    { IDM_SEARCHBOX_SMALLER, L"搜索框缩小",         23 },
+    { IDM_NEW_FENCE,        L"新建桌面格子", L"New Desktop Fence", 12 },
+    { IDM_PORTAL,           L"新建文件夹抽屉…", L"New Folder Drawer…", 13 },
+    { 0, nullptr, nullptr, 0 },   // 分隔
+    { IDM_RULE,             L"自动归类规则…", L"Auto-Sort Rules…", 14 },
+    { IDM_RULE_MGR,         L"管理自动归类规则…", L"Manage Sort Rules…", 15 },
+    { 0, nullptr, nullptr, 0 },
+    { IDM_HIDE_ICONS,       L"隐藏桌面图标", L"Hide Desktop Icons", 16 },
+    { IDM_TIDY,             L"整理桌面图标", L"Tidy Desktop Icons", 17 },
+    { IDM_RESCAN,           L"刷新桌面图标", L"Refresh Desktop Icons", 18 },
+    { 0, nullptr, nullptr, 0 },
+    { IDM_SEARCH,           L"本地搜索", L"Local Search", 19 },
+    { IDM_SEARCHBOX,        L"桌面搜索框", L"Desktop Search Box", 20 },
+    { IDM_SEARCHBOX_RESET,  L"搜索框位置复位", L"Reset Search Box Position", 21 },
+    { IDM_SEARCHBOX_BIGGER, L"搜索框放大", L"Enlarge Search Box", 22 },
+    { IDM_SEARCHBOX_SMALLER, L"搜索框缩小", L"Shrink Search Box", 23 },
+};
+static const ToolMenuRowDef kLangRows[] = {
+    { IDM_LANG_ZH, L"简体中文", L"简体中文", 29 },
+    { IDM_LANG_EN, L"English", L"English", 30 },
 };
 static const ToolMenuRowDef* FindToolRowByData(ULONG_PTR d)
 {
@@ -2312,6 +2348,7 @@ static const ToolMenuRowDef* FindToolRowByData(ULONG_PTR d)
     for (const ToolMenuRowDef& r : kToolRows) if ((ULONG_PTR)&r == d) return &r;
     for (const ToolMenuRowDef& r : kTidyRows) if ((ULONG_PTR)&r == d) return &r;
     for (const ToolMenuRowDef& r : kPetRows)  if ((ULONG_PTR)&r == d) return &r;
+    for (const ToolMenuRowDef& r : kLangRows) if ((ULONG_PTR)&r == d) return &r;
     return nullptr;
 }
 
@@ -2364,6 +2401,19 @@ static HMENU BuildTidySubMenu()
     return m;
 }
 
+// 切换界面语言（0 = 简体中文，1 = English）：保存配置并让网址导航面板 / 桌面导航小组件同步切换推荐站点与文案
+static void SetUiLanguage(int lang)
+{
+    lang = (lang == 1) ? 1 : 0;
+    g_uiLang = lang;
+    if (g.cfg.lang != lang) {
+        g.cfg.lang = lang;
+        SaveConfig(g.cfgPath, g.cfg);
+    }
+    widgets::OnLanguageChanged();
+    nav::OnLanguageChanged();
+}
+
 static HMENU BuildTrayMenu()
 {
     const bool macMode = macbar::Visible() && g.icons.Style() == 1 && g.icons.DockOn();
@@ -2390,7 +2440,7 @@ static HMENU BuildTrayMenu()
                 DestroyMenu(subMenu);
                 HMENU fb = (fr.id == IDM_FEAT_TIDY) ? BuildTidySubMenu()
                          : (fr.id == IDM_FEAT_PET) ? BuildPetSubMenu() : BuildComputerToolsMenu();
-                AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)fb, fr.label);
+                AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)fb, Tr(fr.label, fr.labelEn));
             }
         } else {
             AppendMenuW(m, MF_OWNERDRAW, (UINT_PTR)fr.id, (LPCWSTR)&fr);   // 保持可绘制；关闭态由自绘置灰 + 钩子拦截点击
@@ -2405,6 +2455,27 @@ static HMENU BuildTrayMenu()
     AppendMenuW(m, MF_OWNERDRAW, IDM_LAUNCHPAD, (LPCWSTR)&kLaunchpadRow);
     AppendMenuW(m, MF_OWNERDRAW, IDM_AUTOSTART, (LPCWSTR)&kAutoStartRow);   // 自绘胶囊开关：直接切换开机启动
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    // 界面语言：与其他菜单行同一套自绘样式（同字体/行高/底色 + 左侧图标 + 选中项右侧蓝勾）
+    HMENU langMenu = CreatePopupMenu();
+    for (const ToolMenuRowDef& r : kLangRows) {
+        UINT flags = MF_OWNERDRAW;
+        if (r.id == IDM_LANG_ZH && !UiIsEN()) flags |= MF_CHECKED;
+        if (r.id == IDM_LANG_EN && UiIsEN()) flags |= MF_CHECKED;
+        AppendMenuW(langMenu, flags, (UINT_PTR)r.id, (LPCWSTR)&r);
+    }
+    {
+        MENUITEMINFOW mii = {};
+        mii.cbSize = sizeof(mii);
+        mii.fMask = MIIM_ID | MIIM_FTYPE | MIIM_SUBMENU | MIIM_DATA;
+        mii.fType = MFT_OWNERDRAW;
+        mii.wID = (UINT)IDM_LANG_MENU;
+        mii.hSubMenu = langMenu;
+        mii.dwItemData = (ULONG_PTR)&kLangRow;
+        if (!InsertMenuItemW(m, GetMenuItemCount(m), TRUE, &mii)) {
+            AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)langMenu, Tr(L"语言", L"Language"));
+        }
+    }
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_OWNERDRAW, IDM_ABOUT, (LPCWSTR)&kAboutRow);
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_OWNERDRAW, IDM_EXIT, (LPCWSTR)&kExitRow);
@@ -2414,32 +2485,34 @@ static HMENU BuildTrayMenu()
 // 抽出来供托盘「壁纸选择」分类复用；顶部菜单栏的「壁纸」按钮仍用 BuildWallpaperMenu 单独成菜单。
 static void FillWallpaperMenu(HMENU m)
 {
-    AppendMenuW(m, MF_STRING | (g.sceneIndex == 0 ? MF_CHECKED : 0), WP_OCEAN,  L"捕鱼达人");
-    AppendMenuW(m, MF_STRING | (g.sceneIndex == 1 ? MF_CHECKED : 0), WP_NEBULA, L"星云磁场");
-    AppendMenuW(m, MF_STRING | (g.sceneIndex == 4 ? MF_CHECKED : 0), WP_AURORA, L"极光雪原");
-    AppendMenuW(m, MF_STRING | (g.sceneIndex == 5 ? MF_CHECKED : 0), WP_SAKURA, L"樱色黄昏");
-    AppendMenuW(m, MF_STRING | (g.sceneIndex == 6 ? MF_CHECKED : 0), WP_CYBER,  L"赛博霓虹");
-    AppendMenuW(m, MF_STRING | (g.sceneIndex == 7 ? MF_CHECKED : 0), WP_FOREST, L"萤火森林");
-    AppendMenuW(m, MF_STRING | (g.sceneIndex == 9 ? MF_CHECKED : 0), WP_SPACE,  L"星球日出");
-    AppendMenuW(m, MF_STRING | (g.sceneIndex == 10 ? MF_CHECKED : 0), WP_WOLF,  L"狼啸月");
-    AppendMenuW(m, MF_STRING | (g.sceneIndex == 8 ? MF_CHECKED : 0), WP_DESKTOP, L"本机壁纸");
-    std::wstring il = g.cfg.image.empty() ? L"图片壁纸（点击选择图片…）" : L"图片壁纸（本地图片）";
+    AppendMenuW(m, MF_STRING | (g.sceneIndex == 0 ? MF_CHECKED : 0), WP_OCEAN,  Tr(L"捕鱼达人", L"Ocean Fishing"));
+    AppendMenuW(m, MF_STRING | (g.sceneIndex == 1 ? MF_CHECKED : 0), WP_NEBULA, Tr(L"星云磁场", L"Nebula Field"));
+    AppendMenuW(m, MF_STRING | (g.sceneIndex == 4 ? MF_CHECKED : 0), WP_AURORA, Tr(L"极光雪原", L"Aurora Snowfield"));
+    AppendMenuW(m, MF_STRING | (g.sceneIndex == 5 ? MF_CHECKED : 0), WP_SAKURA, Tr(L"樱色黄昏", L"Sakura Dusk"));
+    AppendMenuW(m, MF_STRING | (g.sceneIndex == 6 ? MF_CHECKED : 0), WP_CYBER,  Tr(L"赛博霓虹", L"Cyber Neon"));
+    AppendMenuW(m, MF_STRING | (g.sceneIndex == 7 ? MF_CHECKED : 0), WP_FOREST, Tr(L"萤火森林", L"Firefly Forest"));
+    AppendMenuW(m, MF_STRING | (g.sceneIndex == 9 ? MF_CHECKED : 0), WP_SPACE,  Tr(L"星球日出", L"Planet Sunrise"));
+    AppendMenuW(m, MF_STRING | (g.sceneIndex == 10 ? MF_CHECKED : 0), WP_WOLF, Tr(L"狼啸月", L"Wolf Moon"));
+    AppendMenuW(m, MF_STRING | (g.sceneIndex == 8 ? MF_CHECKED : 0), WP_DESKTOP, Tr(L"本机壁纸", L"Local Wallpaper"));
+    std::wstring il = g.cfg.image.empty() ? std::wstring(Tr(L"图片壁纸（点击选择图片…）", L"Image Wallpaper (click to choose…)"))
+                                          : std::wstring(Tr(L"图片壁纸（本地图片）", L"Image Wallpaper (local image)"));
     if (g_imageScene && g_imageScene->IsOpen() && onlinephotos::IsOnlinePath(g_imageScene->File()))
-        il = L"图片壁纸（" + ImageDisplayName() + L"）";
+        il = std::wstring(Tr(L"图片壁纸（", L"Image Wallpaper (")) + ImageDisplayName() + L")";
     AppendMenuW(m, MF_STRING | (g.sceneIndex == 3 ? MF_CHECKED : 0), WP_IMAGE, il.c_str());
-    const std::wstring vl = g.cfg.video.empty() ? L"视频壁纸（点击选择视频…）" : L"视频壁纸（本地视频）";
+    const std::wstring vl = g.cfg.video.empty() ? std::wstring(Tr(L"视频壁纸（点击选择视频…）", L"Video Wallpaper (click to choose…)"))
+                                                : std::wstring(Tr(L"视频壁纸（本地视频）", L"Video Wallpaper (local video)"));
     AppendMenuW(m, MF_STRING | (g.sceneIndex == 2 ? MF_CHECKED : 0), WP_VIDEO, vl.c_str());
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING | (g.cfg.autoWallpaper ? MF_CHECKED : 0), WP_AUTO, L"自动壁纸（联网美图，每 30 秒换一张）");
+    AppendMenuW(m, MF_STRING | (g.cfg.autoWallpaper ? MF_CHECKED : 0), WP_AUTO, Tr(L"自动壁纸（联网美图，每 30 秒换一张）", L"Auto Wallpaper (online photos, every 30s)"));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, WP_PICK_IMAGE, L"选择本地图片…");
-    AppendMenuW(m, MF_STRING, WP_PICK_VIDEO, L"选择本地视频…");
+    AppendMenuW(m, MF_STRING, WP_PICK_IMAGE, Tr(L"选择本地图片…", L"Choose Local Image…"));
+    AppendMenuW(m, MF_STRING, WP_PICK_VIDEO, Tr(L"选择本地视频…", L"Choose Local Video…"));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     HMENU densMenu = CreatePopupMenu();
-    AppendMenuW(densMenu, MF_STRING, IDM_DENS_UP,    L"密度 +");
-    AppendMenuW(densMenu, MF_STRING, IDM_DENS_DOWN,  L"密度 -");
-    AppendMenuW(densMenu, MF_STRING, IDM_DENS_RESET, L"密度复位");
-    AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)densMenu, L"壁纸密度");
+    AppendMenuW(densMenu, MF_STRING, IDM_DENS_UP,    Tr(L"密度 +", L"Density +"));
+    AppendMenuW(densMenu, MF_STRING, IDM_DENS_DOWN,  Tr(L"密度 -", L"Density -"));
+    AppendMenuW(densMenu, MF_STRING, IDM_DENS_RESET, Tr(L"密度复位", L"Reset Density"));
+    AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)densMenu, Tr(L"壁纸密度", L"Wallpaper Density"));
 }
 
 static HMENU BuildWallpaperMenu()
@@ -2536,6 +2609,7 @@ static int RowIconId(UINT id)
     case IDM_TOOL_UNINSTALL: return 9;   // 软件卸载：垃圾桶
     case IDM_TOOL_DRIVER:    return 10;  // 驱动安装：芯片
     case IDM_TOOL_SHUTDOWN:  return 11;  // 定时关机：电源
+    case IDM_LANG_MENU:      return 28;  // 语言：地球 + 文字
     default: return 0;
     }
 }
@@ -2805,6 +2879,46 @@ static void DrawRowIcon(HDC dc, int kind, const RECT& r, COLORREF col)
         g.DrawLines(&pen, tail, 3);
         g.DrawLine(&pen, cx - 7.0f, cy + 0.4f, cx - 3.4f, cy + 0.4f);
         g.DrawArc(&pen, cx - 5.0f, cy - 8.4f, 5.6f, 5.6f, 200.0f, 140.0f);
+    } else if (kind == 28) {
+        // 语言：地球（外圆 + 经线 + 纬线）
+        g.DrawEllipse(&pen, cx - s, cy - s, s * 2.0f, s * 2.0f);
+        g.DrawEllipse(&pen, cx - s * 0.45f, cy - s, s * 0.9f, s * 2.0f);
+        g.DrawLine(&pen, cx - s, cy, cx + s, cy);
+        g.DrawArc(&pen, cx - s, cy - s * 1.6f, s * 2.0f, s * 1.3f, 20.0f, 140.0f);
+        g.DrawArc(&pen, cx - s, cy + s * 0.3f, s * 2.0f, s * 1.3f, 200.0f, 140.0f);
+    } else if (kind == 29) {
+        // 简体中文：五星红旗（红底圆角矩形 + 黄色五角星）
+        mdraw::FillRound(g, cx - 9.0f, cy - 6.0f, 18.0f, 12.0f, 2.0f, Gdiplus::Color(255, 222, 41, 16));
+        Gdiplus::SolidBrush yb(Gdiplus::Color(255, 255, 222, 0));
+        Gdiplus::PointF big[10];
+        for (int i = 0; i < 10; ++i) {
+            const float ang = -1.5708f + (float)i * 3.14159f / 5.0f;
+            const float rr = (i % 2 == 0) ? 3.0f : 1.25f;
+            big[i] = { cx - 4.4f + rr * cosf(ang), cy - 1.6f + rr * sinf(ang) };
+        }
+        g.FillPolygon(&yb, big, 10);
+        g.FillEllipse(&yb, cx - 0.6f, cy - 4.6f, 1.7f, 1.7f);
+        g.FillEllipse(&yb, cx + 1.6f, cy - 2.8f, 1.7f, 1.7f);
+        g.FillEllipse(&yb, cx + 1.6f, cy + 0.4f, 1.7f, 1.7f);
+        g.FillEllipse(&yb, cx - 0.6f, cy + 2.4f, 1.7f, 1.7f);
+    } else if (kind == 30) {
+        // English：星条旗（红白条纹 + 蓝底白点，圆角裁切）
+        Gdiplus::GraphicsPath clip;
+        mdraw::AddRoundRect(clip, cx - 9.0f, cy - 6.0f, 18.0f, 12.0f, 2.0f);
+        g.SetClip(&clip);
+        Gdiplus::SolidBrush red(Gdiplus::Color(255, 205, 32, 48));
+        Gdiplus::SolidBrush white(Gdiplus::Color(255, 246, 246, 250));
+        Gdiplus::SolidBrush blue(Gdiplus::Color(255, 36, 66, 158));
+        for (int i = 0; i < 7; ++i) {
+            Gdiplus::SolidBrush& b = (i % 2 == 0) ? red : white;
+            g.FillRectangle(&b, cx - 9.0f, cy - 6.0f + i * (12.0f / 7.0f), 18.0f, 12.0f / 7.0f + 0.3f);
+        }
+        g.FillRectangle(&blue, cx - 9.0f, cy - 6.0f, 8.0f, 6.4f);
+        Gdiplus::SolidBrush wd(Gdiplus::Color(255, 246, 246, 250));
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 4; ++c)
+                g.FillEllipse(&wd, cx - 8.2f + c * 1.9f, cy - 5.4f + r * 1.9f, 1.1f, 1.1f);
+        g.ResetClip();
     }
 }
 static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
@@ -2876,7 +2990,7 @@ static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
         const bool topFeat = FindFeatRow((UINT)fr.id) != nullptr;
         SetTextColor(dc, (topFeat && !on) ? RGB(166, 169, 176) : (sel ? RGB(16, 20, 28) : RGB(32, 36, 46)));
         lr = { (int)(px + pw) + 12, r.top, r.right - ((fr.hasSub || popupRow) ? 28 : 8), r.bottom };
-        DrawTextW(dc, fr.label, -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(dc, Tr(fr.label, fr.labelEn), -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         SelectObject(dc, of);
     } else {
         SelectObject(dc, g_featRowFont);
@@ -2890,7 +3004,7 @@ static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
         } else {
             lr = { r.left + 16, r.top, r.right - textRight, r.bottom };
         }
-        DrawTextW(dc, fr.label, -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(dc, Tr(fr.label, fr.labelEn), -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     }
     // 点击后打开弹窗 / 面板的行：右侧画「弹窗」小图标（窗口框 + 右上弹出箭头）；子菜单行仍由系统画 ▶
     if (popupRow) DrawPopupMenuGlyph(dc, r, sel, fr.hasSwitch && !on);
@@ -2900,7 +3014,7 @@ static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
 // 电脑工具二级菜单自绘行：与一级菜单同一字体（Microsoft YaHei UI -15px）、同样行高，前置矢量图标；截图行右侧显示快捷键
 static void DrawToolMenuRow(const DRAWITEMSTRUCT* di, const ToolMenuRowDef& tr)
 {
-    std::wstring labelText = tr.label;
+    std::wstring labelText = Tr(tr.label, tr.labelEn);
     HDC dc = di->hDC;
     RECT r = di->rcItem;
     const bool sel = (di->itemState & ODS_SELECTED) != 0;
@@ -3034,7 +3148,7 @@ static void DrawModeMenuRow(const DRAWITEMSTRUCT* di)
         SelectObject(dc, g_modeFont);
         SetTextColor(dc, active ? RGB(24, 70, 150) : RGB(45, 50, 60));
         RECT tr = { t.left + 2, t.bottom - 24, t.right - 2, t.bottom - 4 };
-        DrawTextW(dc, i == 0 ? L"Windows 桌面" : L"macOS 桌面", -1, &tr,
+        DrawTextW(dc, i == 0 ? Tr(L"Windows 桌面", L"Windows") : Tr(L"macOS 桌面", L"macOS"), -1, &tr,
                   DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 }
@@ -3419,13 +3533,13 @@ void WmShowTextEditMenu(HWND edit, POINT screenPt)
 
     HMENU m = CreatePopupMenu();
     if (!m) return;
-    AppendMenuW(m, MF_STRING | (canUndo ? 0 : MF_GRAYED), 1, L"撤销(&U)");
+    AppendMenuW(m, MF_STRING | (canUndo ? 0 : MF_GRAYED), 1, Tr(L"撤销(&U)", L"Undo(&U)"));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING | (hasSel ? 0 : MF_GRAYED), 2, L"剪切(&T)");
-    AppendMenuW(m, MF_STRING | (hasSel ? 0 : MF_GRAYED), 3, L"复制(&C)");
-    AppendMenuW(m, MF_STRING | (canPaste ? 0 : MF_GRAYED), 4, L"粘贴(&P)");
+    AppendMenuW(m, MF_STRING | (hasSel ? 0 : MF_GRAYED), 2, Tr(L"剪切(&T)", L"Cut(&T)"));
+    AppendMenuW(m, MF_STRING | (hasSel ? 0 : MF_GRAYED), 3, Tr(L"复制(&C)", L"Copy(&C)"));
+    AppendMenuW(m, MF_STRING | (canPaste ? 0 : MF_GRAYED), 4, Tr(L"粘贴(&P)", L"Paste(&P)"));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING | (hasText ? 0 : MF_GRAYED), 5, L"全选(&A)");
+    AppendMenuW(m, MF_STRING | (hasText ? 0 : MF_GRAYED), 5, Tr(L"全选(&A)", L"Select All(&A)"));
 
     HWND owner = GetAncestor(edit, GA_ROOT);
     if (!owner) owner = edit;
@@ -3574,11 +3688,11 @@ static void RnPaint(HWND hwnd)
     tr = { 26, 138, kRnW - 52, 156 };
     SelectObject(mem, g_rnFSmall);
     SetTextColor(mem, RGB(150, 160, 176));
-    DrawTextW(mem, L"按 Enter 确定 · Esc 取消", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(mem, Tr(L"按 Enter 确定 · Esc 取消", L"Press Enter to confirm · Esc to cancel"), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     // 主次按钮
-    RnButton(mem, g_rnRcCancel, L"取消", false, g_rnHover == 3, g_rnPress == 3, g_rnFBtn);
-    RnButton(mem, g_rnRcOk, L"确定", true, g_rnHover == 2, g_rnPress == 2, g_rnFBtnBold);
+    RnButton(mem, g_rnRcCancel, Tr(L"取消", L"Cancel"), false, g_rnHover == 3, g_rnPress == 3, g_rnFBtn);
+    RnButton(mem, g_rnRcOk, Tr(L"确定", L"OK"), true, g_rnHover == 2, g_rnPress == 2, g_rnFBtnBold);
 
     BitBlt(dc, 0, 0, kRnW, kRnH, mem, 0, 0, SRCCOPY);
     SelectObject(mem, oldBmp);
@@ -3761,7 +3875,7 @@ static bool PromptText(HWND owner, const wchar_t* title, const wchar_t* label,
 
 static bool PromptFenceRename(HWND owner, const std::wstring& oldName, std::wstring& out)
 {
-    return PromptText(owner, L"重命名整理框", L"整理框名称", oldName, out);
+    return PromptText(owner, Tr(L"重命名整理框", L"Rename Group"), Tr(L"整理框名称", L"Group Name"), oldName, out);
 }
 
 // ---------------------------------------------------------------- F2 桌面图标内联重命名
@@ -4009,7 +4123,7 @@ static void RenameSelectedDesktopIcon(int ri = -1)
             g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
             return;
         }
-        MessageBoxW(g.hwnd, err.c_str(), L"重命名失败", MB_OK | MB_ICONWARNING | MB_TOPMOST);
+        MessageBoxW(g.hwnd, err.c_str(), Tr(L"重命名失败", L"Rename Failed"), MB_OK | MB_ICONWARNING | MB_TOPMOST);
         text = nm;
         selEnd = (int)nm.size();
         if (g.icons.ItemLabelRect(ri, lr)) {     // 失败重试仍贴在文字上
@@ -4059,12 +4173,12 @@ static LRESULT CALLBACK RuleWndProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_CREATE: {
         g_ruleFont = CreateFontW(-15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
                                  CLEARTYPE_QUALITY, 0, L"Microsoft YaHei UI");
-        static const wchar_t* kLabels[5] = {
-            L"目标整理框名称（不存在会自动新建）",
-            L"扩展名（分号分隔，如 jpg;png;psd；留空 = 不限）",
-            L"文件名关键词（分号或逗号分隔；留空 = 不限）",
-            L"最小文件大小 MB（0 = 不限）",
-            L"最近修改天数（0 = 不限）"
+        const wchar_t* kLabels[5] = {
+            Tr(L"目标整理框名称（不存在会自动新建）", L"Target group name (created if missing)"),
+            Tr(L"扩展名（分号分隔，如 jpg;png;psd；留空 = 不限）", L"Extensions (semicolon-separated, e.g. jpg;png;psd; empty = any)"),
+            Tr(L"文件名关键词（分号或逗号分隔；留空 = 不限）", L"Filename keywords (semicolon or comma separated; empty = any)"),
+            Tr(L"最小文件大小 MB（0 = 不限）", L"Minimum size in MB (0 = any)"),
+            Tr(L"最近修改天数（0 = 不限）", L"Modified within N days (0 = any)")
         };
         for (int i = 0; i < 5; ++i) {
             const int y = 12 + i * 58;
@@ -4077,8 +4191,8 @@ static LRESULT CALLBACK RuleWndProc(HWND h, UINT m, WPARAM w, LPARAM l)
                 SendMessageW(g_ruleEdits[i], WM_SETFONT, (WPARAM)g_ruleFont, TRUE);
             }
         }
-        HWND ok = CreateWindowExW(0, L"BUTTON", L"确定", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 292, 310, 74, 28, h, (HMENU)RULE_BTN_OK, nullptr, nullptr);
-        HWND cancel = CreateWindowExW(0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE, 376, 310, 74, 28, h, (HMENU)RULE_BTN_CANCEL, nullptr, nullptr);
+        HWND ok = CreateWindowExW(0, L"BUTTON", Tr(L"确定", L"OK"), WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 292, 310, 74, 28, h, (HMENU)RULE_BTN_OK, nullptr, nullptr);
+        HWND cancel = CreateWindowExW(0, L"BUTTON", Tr(L"取消", L"Cancel"), WS_CHILD | WS_VISIBLE, 376, 310, 74, 28, h, (HMENU)RULE_BTN_CANCEL, nullptr, nullptr);
         if (g_ruleFont) {
             SendMessageW(ok, WM_SETFONT, (WPARAM)g_ruleFont, TRUE);
             SendMessageW(cancel, WM_SETFONT, (WPARAM)g_ruleFont, TRUE);
@@ -4156,7 +4270,7 @@ static bool PromptRule(HWND owner, const RuleInput& init, RuleInput& out)
     int x = pt.x - W / 2, y = pt.y - H / 2;
     if (x < 0) x = 0;
     if (y < 0) y = 0;
-    HWND h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"DynamicWallpaperRule", L"自动归类规则",
+    HWND h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"DynamicWallpaperRule", Tr(L"自动归类规则", L"Auto-Sort Rule"),
                              WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, x, y, W, H, owner, nullptr, g.inst, nullptr);
     if (!h) return false;
     SetForegroundWindow(h);
@@ -4204,8 +4318,7 @@ static bool PickFolderDialog(HWND owner, const wchar_t* title, std::wstring& out
 static void AddPortalByPicker(float px, float py, int convertFenceIdx)
 {
     std::wstring path;
-    if (!PickFolderDialog(g.trayHost, convertFenceIdx >= 0 ? L"选择要映射到此格子的文件夹"
-                                                          : L"选择要映射成桌面格子的文件夹", path))
+    if (!PickFolderDialog(g.trayHost, convertFenceIdx >= 0 ? Tr(L"选择要映射到此格子的文件夹", L"Choose a folder to map into this group") : Tr(L"选择要映射成桌面格子的文件夹", L"Choose a folder to map as a desktop group"), path))
         return;
     const bool ok = convertFenceIdx >= 0 ? g.icons.SetFencePortal(convertFenceIdx, path)
                                          : g.icons.AddPortalFence(path, px, py);
@@ -4238,17 +4351,18 @@ static HFONT g_rlFont = nullptr;
 
 static std::wstring DescribeRule(const AutoRule& r)
 {
-    std::wstring s = L"→ " + r.target + L"    ｜    ";
+    std::wstring s = L"→ " + r.target + Tr(L"    ｜    ", L"    |    ");
     bool any = false;
-    if (!r.exts.empty())      { s += L"扩展名: " + r.exts + L"    "; any = true; }
-    if (!r.keywords.empty())  { s += L"关键词: " + r.keywords + L"    "; any = true; }
+    if (!r.exts.empty())      { s += Tr(L"扩展名: ", L"Ext: ") + r.exts + L"    "; any = true; }
+    if (!r.keywords.empty())  { s += Tr(L"关键词: ", L"Keywords: ") + r.keywords + L"    "; any = true; }
     if (r.minBytes > 0) {
-        s += (r.minBytes >= 1048576 ? L"≥ " + FormatMB(r.minBytes) + L" MB    "
+        if (UiIsEN()) s += L"≥ " + FormatMB(r.minBytes) + L" MB    ";
+        else s += (r.minBytes >= 1048576 ? L"≥ " + FormatMB(r.minBytes) + L" MB    "
                                     : L"≥ " + std::to_wstring(r.minBytes) + L" 字节    ");
         any = true;
     }
-    if (r.maxAgeDays > 0)     { s += L"最近 " + std::to_wstring(r.maxAgeDays) + L" 天修改    "; any = true; }
-    if (!any) s += L"（所有新文件）";
+    if (r.maxAgeDays > 0)     { s += UiIsEN() ? (L"Modified within " + std::to_wstring(r.maxAgeDays) + L" days    ") : (L"最近 " + std::to_wstring(r.maxAgeDays) + L" 天修改    "); any = true; }
+    if (!any) s += Tr(L"（所有新文件）", L"(all new files)");
     while (!s.empty() && s.back() == L' ') s.pop_back();
     return s;
 }
@@ -4263,7 +4377,7 @@ static void RuleListRefresh()
         SendMessageW(g_rlList, LB_ADDSTRING, 0, (LPARAM)d.c_str());
     }
     if (rs.empty())
-        SendMessageW(g_rlList, LB_ADDSTRING, 0, (LPARAM)L"（还没有自动归类规则，点「新增规则…」创建）");
+        SendMessageW(g_rlList, LB_ADDSTRING, 0, (LPARAM)Tr(L"（还没有自动归类规则，点「新增规则…」创建）", L"(No auto-sort rules yet. Click “New Rule…” to create one.)"));
 }
 
 static void RuleListAdd(HWND owner)
@@ -4318,7 +4432,7 @@ static void RuleListDelete()
 static void RuleListPreview(HWND h)
 {
     const std::wstring t = g.icons.PreviewRules();
-    MessageBoxW(h, t.c_str(), L"规则命中预览（只读）", MB_OK | MB_ICONINFORMATION);
+    MessageBoxW(h, t.c_str(), Tr(L"规则命中预览（只读）", L"Rule Match Preview (Read-only)"), MB_OK | MB_ICONINFORMATION);
 }
 
 static void RuleListMove(int dir)
@@ -4340,24 +4454,24 @@ static LRESULT CALLBACK RuleListWndProc(HWND h, UINT m, WPARAM w, LPARAM l)
         g_rlFont = CreateFontW(-15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
                                CLEARTYPE_QUALITY, 0, L"Microsoft YaHei UI");
         HWND tip = CreateWindowExW(0, L"STATIC",
-            L"规则按从上到下优先匹配；只决定显示归属，不改动磁盘文件。整理/改规则后可按 Ctrl+Z 撤销上一步。",
+            Tr(L"规则按从上到下优先匹配；只决定显示归属，不改动磁盘文件。整理/改规则后可按 Ctrl+Z 撤销上一步。", L"Rules match from top to bottom; they only control display grouping and never touch files on disk."),
             WS_CHILD | WS_VISIBLE, 16, 12, 588, 20, h, nullptr, nullptr, nullptr);
         g_rlList = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", nullptr,
             WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
             16, 38, 588, 272, h, (HMENU)(INT_PTR)RL_LIST, nullptr, nullptr);
-        HWND bAdd = CreateWindowExW(0, L"BUTTON", L"新增规则…", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+        HWND bAdd = CreateWindowExW(0, L"BUTTON", Tr(L"新增规则…", L"New Rule…"), WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
                                     16, 328, 86, 30, h, (HMENU)RL_ADD, nullptr, nullptr);
-        HWND bEdit = CreateWindowExW(0, L"BUTTON", L"编辑选中…", WS_CHILD | WS_VISIBLE,
+        HWND bEdit = CreateWindowExW(0, L"BUTTON", Tr(L"编辑选中…", L"Edit…"), WS_CHILD | WS_VISIBLE,
                                      106, 328, 86, 30, h, (HMENU)RL_EDIT, nullptr, nullptr);
-        HWND bDel = CreateWindowExW(0, L"BUTTON", L"删除选中", WS_CHILD | WS_VISIBLE,
+        HWND bDel = CreateWindowExW(0, L"BUTTON", Tr(L"删除选中", L"Delete"), WS_CHILD | WS_VISIBLE,
                                     196, 328, 86, 30, h, (HMENU)RL_DEL, nullptr, nullptr);
-        HWND bPrev = CreateWindowExW(0, L"BUTTON", L"预览命中", WS_CHILD | WS_VISIBLE,
+        HWND bPrev = CreateWindowExW(0, L"BUTTON", Tr(L"预览命中", L"Preview"), WS_CHILD | WS_VISIBLE,
                                      286, 328, 92, 30, h, (HMENU)RL_PREVIEW, nullptr, nullptr);
-        HWND bUp = CreateWindowExW(0, L"BUTTON", L"↑ 上移", WS_CHILD | WS_VISIBLE,
+        HWND bUp = CreateWindowExW(0, L"BUTTON", Tr(L"↑ 上移", L"↑ Up"), WS_CHILD | WS_VISIBLE,
                                    382, 328, 58, 30, h, (HMENU)RL_UP, nullptr, nullptr);
-        HWND bDn = CreateWindowExW(0, L"BUTTON", L"↓ 下移", WS_CHILD | WS_VISIBLE,
+        HWND bDn = CreateWindowExW(0, L"BUTTON", Tr(L"↓ 下移", L"↓ Down"), WS_CHILD | WS_VISIBLE,
                                    444, 328, 58, 30, h, (HMENU)RL_DOWN, nullptr, nullptr);
-        HWND bClose = CreateWindowExW(0, L"BUTTON", L"关闭", WS_CHILD | WS_VISIBLE,
+        HWND bClose = CreateWindowExW(0, L"BUTTON", Tr(L"关闭", L"Close"), WS_CHILD | WS_VISIBLE,
                                       506, 328, 98, 30, h, (HMENU)RL_CLOSE, nullptr, nullptr);
         // 隐藏的取消按钮：注册 IDCANCEL，让 IsDialogMessage 把 Esc 转成 WM_COMMAND(IDCANCEL)
         CreateWindowExW(0, L"BUTTON", L"", WS_CHILD, 0, 0, 0, 0, h, (HMENU)IDCANCEL, nullptr, nullptr);
@@ -4414,7 +4528,7 @@ static void ManageRulesDialog(HWND owner)
     int x = (sx - W) / 2, y = (sy - H) / 2;
     if (x < 0) x = 0;
     if (y < 0) y = 0;
-    HWND h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"DynamicWallpaperRuleList", L"管理自动归类规则",
+    HWND h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"DynamicWallpaperRuleList", Tr(L"管理自动归类规则", L"Manage Auto-Sort Rules"),
                              WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, x, y, W, H, owner, nullptr, g.inst, nullptr);
     if (!h) return;
     SetForegroundWindow(h);
@@ -4460,13 +4574,13 @@ static void HandleFenceMenuCommand(int idx, int cmd)
     else if (cmd == FM_DRAWER_NEW) {
         std::wstring nm, dir;
         const std::wstring init = g.icons.FenceName(idx);
-        if (PromptText(g.trayHost, L"新建文件夹抽屉", L"抽屉文件夹名称（保存到 文档\\3A桌面抽屉）", init, nm)) {
+        if (PromptText(g.trayHost, Tr(L"新建文件夹抽屉", L"New Folder Drawer"), Tr(L"抽屉文件夹名称（保存到 文档\\3A桌面抽屉）", L"Drawer folder name (saved under Documents\\3A Desktop Drawers)"), init, nm)) {
             const int nfiles = g.icons.FenceMoveableFileCount(idx);
             bool go = true;
             if (nfiles > 0) {
                 wchar_t q[600] = {};
-                swprintf(q, 600, L"新建文件夹抽屉「%ls」，并把本格 %d 个文件收进抽屉？\n\n会先复制到抽屉并校验大小，再把原文件移入回收站（可还原）；子文件夹保持原位。", nm.c_str(), nfiles);
-                go = MessageBoxW(g.trayHost, q, L"文件夹抽屉", MB_YESNO | MB_ICONQUESTION) == IDYES;
+                if (UiIsEN()) swprintf(q, 600, L"Create folder drawer \"%ls\" and move %d files from this group into it?\n\nFiles are copied and verified first, then originals go to the Recycle Bin (restorable). Subfolders stay in place.", nm.c_str(), nfiles); else swprintf(q, 600, L"新建文件夹抽屉「%ls」，并把本格 %d 个文件收进抽屉？\n\n会先复制到抽屉并校验大小，再把原文件移入回收站（可还原）；子文件夹保持原位。", nm.c_str(), nfiles);
+                go = MessageBoxW(g.trayHost, q, Tr(L"文件夹抽屉", L"Folder Drawer"), MB_YESNO | MB_ICONQUESTION) == IDYES;
             }
             if (go) {
                 int moved = 0;
@@ -4501,53 +4615,53 @@ static DWORD WINAPI FenceMenuThread(LPVOID param)
     const bool nativeMode = g.cfg.nativeDesk && g.icons.Style() == 0;
 
     HMENU m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING, FM_NEW_FENCE, L"新建格子");
+    AppendMenuW(m, MF_STRING, FM_NEW_FENCE, Tr(L"新建格子", L"New Fence"));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING | (locked ? MF_CHECKED : 0), FM_LOCK, L"锁定位置");
+    AppendMenuW(m, MF_STRING | (locked ? MF_CHECKED : 0), FM_LOCK, Tr(L"锁定位置", L"Lock Position"));
     AppendMenuW(m, MF_STRING | (collapsed ? MF_CHECKED : 0) | (nativeMode ? (MF_GRAYED | MF_DISABLED) : 0),
-                FM_COLLAPSE, collapsed ? L"展开" : L"缩小");
+                FM_COLLAPSE, collapsed ? Tr(L"展开", L"Expand") : Tr(L"缩小", L"Collapse"));
     HMENU vm = CreatePopupMenu();
-    AppendMenuW(vm, MF_STRING | (viewMode == 0 ? MF_CHECKED : 0) | (nativeMode ? MF_GRAYED : 0), FM_VIEW_GRID, L"大图标网格");
-    AppendMenuW(vm, MF_STRING | (viewMode == 1 ? MF_CHECKED : 0) | (nativeMode ? MF_GRAYED : 0), FM_VIEW_LIST, L"紧凑列表");
-    AppendMenuW(m, MF_POPUP | MF_STRING | (nativeMode ? MF_GRAYED : 0), (UINT_PTR)vm, L"显示方式");
+    AppendMenuW(vm, MF_STRING | (viewMode == 0 ? MF_CHECKED : 0) | (nativeMode ? MF_GRAYED : 0), FM_VIEW_GRID, Tr(L"大图标网格", L"Large Icon Grid"));
+    AppendMenuW(vm, MF_STRING | (viewMode == 1 ? MF_CHECKED : 0) | (nativeMode ? MF_GRAYED : 0), FM_VIEW_LIST, Tr(L"紧凑列表", L"Compact List"));
+    AppendMenuW(m, MF_POPUP | MF_STRING | (nativeMode ? MF_GRAYED : 0), (UINT_PTR)vm, Tr(L"显示方式", L"View Mode"));
     // 排序方式（Fences 语义）：只调本格内图标先后顺序；真桌面模式下会把本格的真图标按新顺序重新摆位
     HMENU sm = CreatePopupMenu();
-    AppendMenuW(sm, MF_STRING | (sortKey < 0 ? MF_CHECKED : 0), FM_SORT_DEFAULT, L"跟随系统");
+    AppendMenuW(sm, MF_STRING | (sortKey < 0 ? MF_CHECKED : 0), FM_SORT_DEFAULT, Tr(L"跟随系统", L"System Default"));
     AppendMenuW(sm, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(sm, MF_STRING | (sortKey == 0 ? MF_CHECKED : 0), FM_SORT_NAME, L"名称");
-    AppendMenuW(sm, MF_STRING | (sortKey == 1 ? MF_CHECKED : 0), FM_SORT_SIZE, L"大小");
-    AppendMenuW(sm, MF_STRING | (sortKey == 2 ? MF_CHECKED : 0), FM_SORT_TYPE, L"类型");
-    AppendMenuW(sm, MF_STRING | (sortKey == 3 ? MF_CHECKED : 0), FM_SORT_TIME, L"修改时间");
+    AppendMenuW(sm, MF_STRING | (sortKey == 0 ? MF_CHECKED : 0), FM_SORT_NAME, Tr(L"名称", L"Name"));
+    AppendMenuW(sm, MF_STRING | (sortKey == 1 ? MF_CHECKED : 0), FM_SORT_SIZE, Tr(L"大小", L"Size"));
+    AppendMenuW(sm, MF_STRING | (sortKey == 2 ? MF_CHECKED : 0), FM_SORT_TYPE, Tr(L"类型", L"Type"));
+    AppendMenuW(sm, MF_STRING | (sortKey == 3 ? MF_CHECKED : 0), FM_SORT_TIME, Tr(L"修改时间", L"Date Modified"));
     AppendMenuW(sm, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(sm, MF_STRING | (sortDesc ? MF_CHECKED : 0) | (sortKey < 0 ? MF_GRAYED : 0), FM_SORT_DESC, L"降序排列");
-    AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)sm, L"排序方式");
-    AppendMenuW(m, MF_STRING, FM_RENAME, L"重命名…");
+    AppendMenuW(sm, MF_STRING | (sortDesc ? MF_CHECKED : 0) | (sortKey < 0 ? MF_GRAYED : 0), FM_SORT_DESC, Tr(L"降序排列", L"Descending"));
+    AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)sm, Tr(L"排序方式", L"Sort By"));
+    AppendMenuW(m, MF_STRING, FM_RENAME, Tr(L"重命名…", L"Rename…"));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     // 真实文件夹抽屉（绑定真实文件夹；可把本格文件复制校验后收纳进去）
     const bool isPortal = g.icons.FenceIsPortal(idx);
     if (isPortal) {
         const bool atRoot = g.icons.PortalView(idx) == g.icons.PortalPath(idx);
         HMENU pm = CreatePopupMenu();
-        AppendMenuW(pm, MF_STRING | (atRoot ? (MF_GRAYED | MF_DISABLED) : 0), FM_PORTAL_BACK, L"返回上一级");
-        AppendMenuW(pm, MF_STRING, FM_PORTAL_OPEN, L"在资源管理器中打开");
+        AppendMenuW(pm, MF_STRING | (atRoot ? (MF_GRAYED | MF_DISABLED) : 0), FM_PORTAL_BACK, Tr(L"返回上一级", L"Up One Level"));
+        AppendMenuW(pm, MF_STRING, FM_PORTAL_OPEN, Tr(L"在资源管理器中打开", L"Open in File Explorer"));
         AppendMenuW(pm, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(pm, MF_STRING, FM_PORTAL_CLEAR, L"解除抽屉绑定（文件保留）");
-        AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)pm, L"文件夹抽屉");
+        AppendMenuW(pm, MF_STRING, FM_PORTAL_CLEAR, Tr(L"解除抽屉绑定（文件保留）", L"Unbind Drawer (keep files)"));
+        AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)pm, Tr(L"文件夹抽屉", L"Folder Drawer"));
     } else {
         HMENU pm = CreatePopupMenu();
-        AppendMenuW(pm, MF_STRING, FM_PORTAL_MAP, L"绑定已有文件夹（就地映射）…");
-        AppendMenuW(pm, MF_STRING, FM_DRAWER_NEW, L"新建抽屉文件夹并收纳本格文件…");
-        AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)pm, L"文件夹抽屉");
+        AppendMenuW(pm, MF_STRING, FM_PORTAL_MAP, Tr(L"绑定已有文件夹（就地映射）…", L"Bind Existing Folder (in place)…"));
+        AppendMenuW(pm, MF_STRING, FM_DRAWER_NEW, Tr(L"新建抽屉文件夹并收纳本格文件…", L"New Drawer Folder & Collect Files…"));
+        AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)pm, Tr(L"文件夹抽屉", L"Folder Drawer"));
     }
-    AppendMenuW(m, MF_STRING, FM_RULE_ADD, L"添加自动归类规则…");
-    AppendMenuW(m, MF_STRING, FM_RULE_MGR, L"管理自动归类规则…");
+    AppendMenuW(m, MF_STRING, FM_RULE_ADD, Tr(L"添加自动归类规则…", L"Add Auto-Sort Rule…"));
+    AppendMenuW(m, MF_STRING, FM_RULE_MGR, Tr(L"管理自动归类规则…", L"Manage Sort Rules…"));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, FM_TIDY, L"整理这个格子");
-    AppendMenuW(m, MF_STRING, FM_DISSOLVE, L"解散格子（图标散放到桌面）");
-    AppendMenuW(m, MF_STRING, IDM_RESET_LAYOUT, L"整理框复位");
-    AppendMenuW(m, MF_STRING, IDM_RESCAN, L"重新扫描图标");
+    AppendMenuW(m, MF_STRING, FM_TIDY, Tr(L"整理这个格子", L"Tidy This Fence"));
+    AppendMenuW(m, MF_STRING, FM_DISSOLVE, Tr(L"解散格子（图标散放到桌面）", L"Dissolve Fence (spread icons)"));
+    AppendMenuW(m, MF_STRING, IDM_RESET_LAYOUT, Tr(L"整理框复位", L"Reset Fences"));
+    AppendMenuW(m, MF_STRING, IDM_RESCAN, Tr(L"重新扫描图标", L"Rescan Icons"));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, IDM_SEARCH, L"本地搜索…");
+    AppendMenuW(m, MF_STRING, IDM_SEARCH, Tr(L"本地搜索…", L"Local Search…"));
 
     int cmd = 0;
     WNDCLASSEXW wc = {};
@@ -4597,16 +4711,16 @@ static void ShowDesktopMenu(POINT screenPt)
         POINT pt = j->pt;
         delete j;
         HMENU m = CreatePopupMenu();
-        AppendMenuW(m, MF_STRING, DM_NEW_FOLDER, L"新建文件夹");
-        AppendMenuW(m, MF_STRING, DM_NEW_TXT,    L"新建文本文档");
-        AppendMenuW(m, MF_STRING, DM_PORTAL,     L"新建文件夹抽屉（映射已有文件夹）…");
-        AppendMenuW(m, MF_STRING, DM_RULE,       L"自动归类规则…");
-        AppendMenuW(m, MF_STRING, DM_RULE_MGR,   L"管理自动归类规则…");
+        AppendMenuW(m, MF_STRING, DM_NEW_FOLDER, Tr(L"新建文件夹", L"New Folder"));
+        AppendMenuW(m, MF_STRING, DM_NEW_TXT,    Tr(L"新建文本文档", L"New Text Document"));
+        AppendMenuW(m, MF_STRING, DM_PORTAL,     Tr(L"新建文件夹抽屉（映射已有文件夹）…", L"New Folder Drawer (map existing folder)…"));
+        AppendMenuW(m, MF_STRING, DM_RULE,       Tr(L"自动归类规则…", L"Auto-Sort Rules…"));
+        AppendMenuW(m, MF_STRING, DM_RULE_MGR,   Tr(L"管理自动归类规则…", L"Manage Sort Rules…"));
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(m, MF_STRING, DM_TIDY,       L"全部整理");
-        AppendMenuW(m, MF_STRING, DM_RESCAN,     L"刷新桌面图标");
+        AppendMenuW(m, MF_STRING, DM_TIDY,       Tr(L"全部整理", L"Tidy All"));
+        AppendMenuW(m, MF_STRING, DM_RESCAN,     Tr(L"刷新桌面图标", L"Refresh Desktop Icons"));
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(m, MF_STRING, DM_NATIVE,     L"Windows 原生右键菜单…");
+        AppendMenuW(m, MF_STRING, DM_NATIVE,     Tr(L"Windows 原生右键菜单…", L"Windows Native Menu…"));
         int cmd = 0;
         WNDCLASSEXW wc = {};
         wc.cbSize        = sizeof(wc);
@@ -4650,7 +4764,7 @@ static void SyncTrayIconWithMacBar()
         nid.uFlags           = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         nid.uCallbackMessage = WM_TRAYICON;
         nid.hIcon            = g.trayIcon;
-        wcscpy(nid.szTip, L"3A动态桌面");
+        wcscpy(nid.szTip, Tr(L"3A动态桌面", L"3A Dynamic Desktop"));
         Shell_NotifyIconW(NIM_ADD, &nid);
         LogA("tray icon shown (notification area)");
     }
@@ -4705,7 +4819,7 @@ static std::wstring ImageDisplayName()
     const std::wstring& f = g_imageScene->File();
     if (onlinephotos::IsOnlinePath(f)) {
         const std::wstring t = onlinephotos::TitleFor(f);
-        return t.empty() ? std::wstring(L"在线美图") : (L"在线美图 · " + t);
+        return t.empty() ? std::wstring(Tr(L"在线美图", L"Online Photo")) : (Tr(L"在线美图 · ", L"Online Photo · ") + t);
     }
     return BaseNameOf(f);
 }
@@ -4733,7 +4847,7 @@ static void ChooseVideoAndApply()
     OPENFILENAMEW of = {};
     of.lStructSize = sizeof(of);
     of.hwndOwner = g.trayHost ? g.trayHost : g.hwnd;
-    of.lpstrFilter = L"视频文件\0*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.webm;*.mpg;*.mpeg;*.ts;*.3gp\0所有文件\0*.*\0";
+    of.lpstrFilter = UiIsEN() ? L"Video files\0*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.webm;*.mpg;*.mpeg;*.ts;*.3gp\0All files\0*.*\0" : L"视频文件\0*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.webm;*.mpg;*.mpeg;*.ts;*.3gp\0所有文件\0*.*\0";
     of.lpstrFile = file;
     of.nMaxFile = MAX_PATH;
     of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
@@ -4741,9 +4855,9 @@ static void ChooseVideoAndApply()
 
     const std::wstring path(file);
     if (!g_videoScene->Open(path)) {
-        std::wstring msg = L"无法播放这个视频：\n" + path + L"\n\n" + g_videoScene->Error() +
-                           L"\n\n建议改用 MP4（H.264）或 WMV 格式的视频。";
-        ShowMessageAsync(msg, L"视频壁纸", MB_ICONERROR);
+        std::wstring msg = Tr(L"无法播放这个视频：\n", L"Cannot play this video:\n") + path + L"\n\n" + g_videoScene->Error() +
+                           Tr(L"\n\n建议改用 MP4（H.264）或 WMV 格式的视频。", L"\n\nTry an MP4 (H.264) or WMV video instead.");
+        ShowMessageAsync(msg, Tr(L"视频壁纸", L"Video Wallpaper"), MB_ICONERROR);
         return;
     }
     g.cfg.video = WideToUtf8(path);
@@ -4760,7 +4874,7 @@ static void ChooseImageAndApply()
     OPENFILENAMEW of = {};
     of.lStructSize = sizeof(of);
     of.hwndOwner = g.trayHost ? g.trayHost : g.hwnd;
-    of.lpstrFilter = L"图片文件\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff\0所有文件\0*.*\0";
+    of.lpstrFilter = UiIsEN() ? L"Image files\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff\0All files\0*.*\0" : L"图片文件\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff\0所有文件\0*.*\0";
     of.lpstrFile = file;
     of.nMaxFile = MAX_PATH;
     of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
@@ -4791,11 +4905,21 @@ namespace wpgal {
 
 struct DynDef { int scene; const wchar_t* name; };
 static const DynDef kDyn[] = {
-    { 0, L"捕鱼达人" }, { 1, L"星云磁场" }, { 4, L"极光雪原" },
-    { 5, L"樱色黄昏" }, { 6, L"赛博霓虹" }, { 7, L"萤火森林" },
-    { 9, L"星球日出" }, { 10, L"狼啸月" },
+    { 0, Tr(L"捕鱼达人", L"Fishing Frenzy") }, { 1, Tr(L"星云磁场", L"Nebula Field") }, { 4, Tr(L"极光雪原", L"Aurora Snowfield") },
+    { 5, Tr(L"樱色黄昏", L"Sakura Dusk") }, { 6, Tr(L"赛博霓虹", L"Cyber Neon") }, { 7, Tr(L"萤火森林", L"Firefly Forest") },
+    { 9, Tr(L"星球日出", L"Planet Sunrise") }, { 10, Tr(L"狼啸月", L"Wolf Moon") },
 };
 static const int kDynCount = (int)(sizeof(kDyn) / sizeof(kDyn[0]));
+static const wchar_t* DynName(const wchar_t* zh) {
+    if (!UiIsEN()) return zh;
+    static const struct { const wchar_t* zh; const wchar_t* en; } kMap[] = {
+        {L"捕鱼达人", L"Fishing Frenzy"}, {L"星云磁场", L"Nebula Field"}, {L"极光雪原", L"Aurora Snowfield"},
+        {L"樱色黄昏", L"Sakura Dusk"}, {L"赛博霓虹", L"Cyber Neon"}, {L"萤火森林", L"Firefly Forest"},
+        {L"星球日出", L"Planet Sunrise"}, {L"狼啸月", L"Wolf Moon"},
+    };
+    for (auto& m : kMap) if (wcscmp(zh, m.zh) == 0) return m.en;
+    return zh;
+}
 
 enum { LC_DESKTOP = 0, LC_IMAGE, LC_VIDEO, LC_COUNT };
 
@@ -4948,6 +5072,8 @@ static int HitCard(const GLayout& L, float mx, float my)
 }
 
 static const wchar_t* kTabNames[4] = { L"动态壁纸", L"在线壁纸", L"本地壁纸", L"壁纸 LOGO" };
+static const wchar_t* kTabNamesEn[4] = { L"Dynamic", L"Online", L"Local", L"LOGO" };
+static const wchar_t* TabName(int i) { return Tr(kTabNames[i], kTabNamesEn[i]); }
 static const int kTabCount = 4;
 static const float kTabW = 112.0f, kTabH = 34.0f;
 
@@ -5020,6 +5146,12 @@ static const wchar_t* kLogoPosNames[9] = {
     L"左侧居中", L"屏幕居中", L"右侧居中",
     L"左下角", L"底部居中", L"右下角"
 };
+static const wchar_t* kLogoPosNamesEn[9] = {
+    L"Top Left", L"Top Center", L"Top Right",
+    L"Middle Left", L"Center", L"Middle Right",
+    L"Bottom Left", L"Bottom Center", L"Bottom Right"
+};
+static const wchar_t* LogoPosName(int i) { return Tr(kLogoPosNames[i], kLogoPosNamesEn[i]); }
 static const float kLogoClearW = 74.0f;
 static const float kLogoPosBtnW = 46.0f, kLogoPosBtnH = 32.0f, kLogoPosGapX = 6.0f, kLogoPosGapY = 6.0f;
 static const float kLogoBtnW = 32.0f, kLogoBtnH = 26.0f, kLogoResetW = 56.0f;
@@ -5504,8 +5636,8 @@ static void LogoEditText()
 {
     std::wstring out;
     const std::wstring cur = Utf8ToWide(g.cfg.logoText);
-    const bool ok = PromptText(g.trayHost ? g.trayHost : g.hwnd, L"壁纸 Logo 文字",
-                               L"输入显示在壁纸上的 Logo 文字（支持中文；留空确定 = 不显示文字）",
+    const bool ok = PromptText(g.trayHost ? g.trayHost : g.hwnd, Tr(L"壁纸 Logo 文字", L"Wallpaper Logo Text"),
+                               Tr(L"输入显示在壁纸上的 Logo 文字（支持中文；留空确定 = 不显示文字）", L"Enter the Logo text shown on the wallpaper (leave empty for no text)"),
                                cur, out, true);
     s_modalGuardClicks = GetTickCount() + 450;   // 弹窗里的点击别当成选择器点击
     s_modalGuardEsc = GetTickCount() + 450;      // 弹窗里按 Esc 关掉弹窗，不应连带关掉选择器
@@ -5519,7 +5651,7 @@ static void LogoEditText()
     if (t.size() > 60) t.resize(60);
     g.cfg.logoText = WideToUtf8(t);
     LogoCommit();
-    SetMsg(t.empty() ? L"已清空 Logo 文字" : L"Logo 文字已保存，已显示在壁纸上");
+    SetMsg(t.empty() ? Tr(L"已清空 Logo 文字", L"Logo text cleared") : Tr(L"Logo 文字已保存，已显示在壁纸上", L"Logo text saved and shown on the wallpaper"));
 }
 
 static void LogoChooseImage()
@@ -5528,8 +5660,8 @@ static void LogoChooseImage()
     OPENFILENAMEW of = {};
     of.lStructSize = sizeof(of);
     of.hwndOwner = g.trayHost ? g.trayHost : g.hwnd;
-    of.lpstrFilter = L"图片文件\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.ico\0所有文件\0*.*\0";
-    of.lpstrTitle = L"选择壁纸 Logo 图片（推荐透明底 PNG）";
+    of.lpstrFilter = UiIsEN() ? L"Images\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.ico\0All files\0*.*\0" : L"图片文件\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.ico\0所有文件\0*.*\0";
+    of.lpstrTitle = Tr(L"选择壁纸 Logo 图片（推荐透明底 PNG）", L"Choose Wallpaper Logo Image (transparent PNG recommended)");
     of.lpstrFile = file;
     of.nMaxFile = MAX_PATH;
     of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
@@ -5539,12 +5671,12 @@ static void LogoChooseImage()
     if (!picked) return;
     const std::wstring path(file);
     if (!walllogo::LoadImage(g.renderer, path)) {
-        SetMsg(L"无法读取这张图片，请换 PNG / JPG / BMP 试试");
+        SetMsg(Tr(L"无法读取这张图片，请换 PNG / JPG / BMP 试试", L"Cannot read this image. Try PNG / JPG / BMP."));
         return;
     }
     g.cfg.logoImage = WideToUtf8(path);
     LogoCommit();
-    SetMsg(L"Logo 图片已保存，已显示在壁纸上");
+    SetMsg(Tr(L"Logo 图片已保存，已显示在壁纸上", L"Logo image saved and shown on the wallpaper"));
 }
 
 static void LogoTabClick(const GLayout& L, float mx, float my)
@@ -5556,7 +5688,7 @@ static void LogoTabClick(const GLayout& L, float mx, float my)
         if (InRect(mx, my, x, y, w, h)) { LogoEditText(); return; }
         LogoTextClearRect(L, x, y, w, h);
         if (InRect(mx, my, x, y, w, h)) {
-            if (!g.cfg.logoText.empty()) { g.cfg.logoText.clear(); LogoCommit(); SetMsg(L"已清空 Logo 文字"); }
+            if (!g.cfg.logoText.empty()) { g.cfg.logoText.clear(); LogoCommit(); SetMsg(Tr(L"已清空 Logo 文字", L"Logo text cleared")); }
             return;
         }
     }
@@ -5569,7 +5701,7 @@ static void LogoTabClick(const GLayout& L, float mx, float my)
         if (InRect(mx, my, x, y, w, h)) { LogoChooseImage(); return; }
         LogoImgClearRect(L, x, y, w, h);
         if (InRect(mx, my, x, y, w, h)) {
-            if (!g.cfg.logoImage.empty()) { g.cfg.logoImage.clear(); LogoCommit(); SetMsg(L"已清除 Logo 图片"); }
+            if (!g.cfg.logoImage.empty()) { g.cfg.logoImage.clear(); LogoCommit(); SetMsg(Tr(L"已清除 Logo 图片", L"Logo image cleared")); }
             return;
         }
     }
@@ -5581,7 +5713,7 @@ static void LogoTabClick(const GLayout& L, float mx, float my)
             if (g.cfg.logoPos != i) {
                 g.cfg.logoPos = i;
                 LogoCommit();
-                SetMsg(std::wstring(L"Logo 位置：") + kLogoPosNames[i]);
+                SetMsg(std::wstring(Tr(L"Logo 位置：", L"Logo position: ")) + LogoPosName(i));
             }
             return;
         }
@@ -5595,21 +5727,21 @@ static void LogoTabClick(const GLayout& L, float mx, float my)
         if (InRect(mx, my, x1, y1, kLogoBtnW, kLogoBtnH)) {
             if (g.cfg.logoSize > 50) {
                 g.cfg.logoSize -= 10; if (g.cfg.logoSize < 50) g.cfg.logoSize = 50;
-                LogoCommit(); SetMsg(L"Logo 大小 " + std::to_wstring(g.cfg.logoSize) + L"%");
+                LogoCommit(); SetMsg(Tr(L"Logo 大小 ", L"Logo size ") + std::to_wstring(g.cfg.logoSize) + L"%");
             }
             return;
         }
         if (InRect(mx, my, x2, y2, kLogoBtnW, kLogoBtnH)) {
             if (g.cfg.logoSize < 200) {
                 g.cfg.logoSize += 10; if (g.cfg.logoSize > 200) g.cfg.logoSize = 200;
-                LogoCommit(); SetMsg(L"Logo 大小 " + std::to_wstring(g.cfg.logoSize) + L"%");
+                LogoCommit(); SetMsg(Tr(L"Logo 大小 ", L"Logo size ") + std::to_wstring(g.cfg.logoSize) + L"%");
             }
             return;
         }
         if (InRect(mx, my, rx, ry, kLogoResetW, kLogoBtnH)) {
             g.cfg.logoSize = 100;
             LogoCommit();
-            SetMsg(L"Logo 大小已复位 100%");
+            SetMsg(Tr(L"Logo 大小已复位 100%", L"Logo size reset to 100%"));
             return;
         }
     }
@@ -5694,23 +5826,23 @@ static void DrawCard(Renderer& r, const GLayout& L, float x, float y,
 static const wchar_t* PageTitleText(int page)
 {
     switch (page) {
-    case 1: return L"桌面整理";
-    case 2: return L"桌面宠物";
-    case 3: return L"小组件";
-    case 4: return L"壁纸动画";
-    case 5: return L"电脑工具";
-    default: return L"壁纸";
+    case 1: return Tr(L"桌面整理", L"Desktop Organizer");
+    case 2: return Tr(L"桌面宠物", L"Desktop Pet");
+    case 3: return Tr(L"小组件", L"Widgets");
+    case 4: return Tr(L"壁纸动画", L"Wallpaper Animation");
+    case 5: return Tr(L"电脑工具", L"PC Tools");
+    default: return Tr(L"壁纸", L"Wallpaper");
     }
 }
 
 static const wchar_t* PageSubtitleText(int page)
 {
     switch (page) {
-    case 1: return L"桌面格子、图标归类与搜索框";
-    case 2: return L"宠物形象、状态与互动";
-    case 3: return L"小组件开关、搜索框与桌面组件";
-    case 4: return L"暂停或继续动态壁纸";
-    case 5: return L"常用动作与系统工具 · 二级导航";
+    case 1: return Tr(L"桌面格子、图标归类与搜索框", L"Desktop groups, icon sorting and search box");
+    case 2: return Tr(L"宠物形象、状态与互动", L"Pet skins, status and interaction");
+    case 3: return Tr(L"小组件开关、搜索框与桌面组件", L"Widget switches, search box and desktop widgets");
+    case 4: return Tr(L"暂停或继续动态壁纸", L"Pause or resume dynamic wallpaper");
+    case 5: return Tr(L"常用动作与系统工具 · 二级导航", L"Quick actions and system tools");
     default: return L"";
     }
 }
@@ -5718,35 +5850,35 @@ static const wchar_t* PageSubtitleText(int page)
 static const wchar_t* PageChipTitleText(int page)
 {
     switch (page) {
-    case 1: return L"桌面整理";
-    case 2: return L"桌面宠物";
-    case 3: return L"小组件";
-    case 4: return L"壁纸动画";
-    case 5: return L"电脑工具";
-    default: return L"壁纸选择器";
+    case 1: return Tr(L"桌面整理", L"Desktop Organizer");
+    case 2: return Tr(L"桌面宠物", L"Desktop Pet");
+    case 3: return Tr(L"小组件", L"Widgets");
+    case 4: return Tr(L"壁纸动画", L"Wallpaper Animation");
+    case 5: return Tr(L"电脑工具", L"PC Tools");
+    default: return Tr(L"壁纸选择器", L"Wallpaper Gallery");
     }
 }
 
 static const wchar_t* PageChipGlyphText(int page)
 {
     switch (page) {
-    case 1: return L"整";
-    case 2: return L"宠";
-    case 3: return L"件";
-    case 4: return L"播";
-    case 5: return L"具";
-    default: return L"壁";
+    case 1: return Tr(L"整", L"O");
+    case 2: return Tr(L"宠", L"P");
+    case 3: return Tr(L"件", L"W");
+    case 4: return Tr(L"播", L"P");
+    case 5: return Tr(L"具", L"L");
+    default: return Tr(L"壁", L"W");
     }
 }
 
 static const wchar_t* PageHintText(int page)
 {
     switch (page) {
-    case 1: return L"点击卡片执行操作 · 开关即时生效 · Esc 或右上角 × 关闭";
-    case 2: return L"切换宠物形象 / 启停宠物 / 调节蓝发鲸鱼女仆动画 · Esc 或右上角 × 关闭";
-    case 3: return L"点击卡片开关小组件 · 修改立即保存 · Esc 或右上角 × 关闭";
-    case 4: return L"点击卡片切换动画状态 · Esc 或右上角 × 关闭";
-    case 5: return L"左侧选择工具，右侧直接操作 · Esc 或右上角 × 关闭";
+    case 1: return Tr(L"点击卡片执行操作 · 开关即时生效 · Esc 或右上角 × 关闭", L"Click a card to run it · Switches apply instantly · Esc or × to close");
+    case 2: return Tr(L"切换宠物形象 / 启停宠物 / 调节蓝发鲸鱼女仆动画 · Esc 或右上角 × 关闭", L"Switch pet skin / start or stop pet / tune blue-haired whale maid animation · Esc or × to close");
+    case 3: return Tr(L"点击卡片开关小组件 · 修改立即保存 · Esc 或右上角 × 关闭", L"Click cards to toggle widgets · Changes save instantly · Esc or × to close");
+    case 4: return Tr(L"点击卡片切换动画状态 · Esc 或右上角 × 关闭", L"Click a card to toggle animation · Esc or × to close");
+    case 5: return Tr(L"左侧选择工具，右侧直接操作 · Esc 或右上角 × 关闭", L"Pick a tool on the left, operate on the right · Esc or × to close");
     default: return L"";
     }
 }
@@ -5852,12 +5984,12 @@ static void DrawTidyPage(Renderer& r, const GLayout& L, float mx, float my)
 {
     struct TDef { const wchar_t* glyph; const wchar_t* title; const wchar_t* desc; };
     static const TDef kTiles[] = {
-        { L"＋", L"新建桌面格子", L"在桌面圈出一块区域，把图标归拢进来" },
-        { L"夹", L"新建文件夹抽屉", L"映射已有文件夹，在桌面直接查看内容" },
-        { L"整", L"整理桌面图标", L"按格子规则自动整理一次桌面图标" },
-        { L"刷", L"刷新桌面图标", L"重新扫描桌面图标并刷新格子内容" },
+        { L"＋", Tr(L"新建桌面格子", L"New Desktop Group"), Tr(L"在桌面圈出一块区域，把图标归拢进来", L"Draw an area on the desktop to group icons into it") },
+        { Tr(L"夹", L"D"), Tr(L"新建文件夹抽屉", L"New Folder Drawer"), Tr(L"映射已有文件夹，在桌面直接查看内容", L"Map an existing folder and view its contents on the desktop") },
+        { Tr(L"整", L"O"), Tr(L"整理桌面图标", L"Organize Desktop Icons"), Tr(L"按格子规则自动整理一次桌面图标", L"Run the folder rules once to organize desktop icons") },
+        { Tr(L"刷", L"R"), Tr(L"刷新桌面图标", L"Refresh Desktop Icons"), Tr(L"重新扫描桌面图标并刷新格子内容", L"Rescan desktop icons and refresh groups") },
     };
-    TextAt(r, L"常用操作", 13, L.cx, L.cy, 0.66f, true);
+    TextAt(r, Tr(L"常用操作", L"Common Actions"), 13, L.cx, L.cy, 0.66f, true);
     for (int i = 0; i < 4; ++i) {
         float x = 0, y = 0, w = 0;
         GridCellRect(L, L.cy + kTidyTilesOff, 4, i, kTidyTileH, x, y, w);
@@ -5868,11 +6000,11 @@ static void DrawTidyPage(Renderer& r, const GLayout& L, float mx, float my)
         TextAt(r, Cut(kTiles[i].desc, 18), 12, x + 16.0f, y + 74.0f, 0.58f);
     }
 
-    TextAt(r, L"自动归类", 13, L.cx, L.cy + 164.0f, 0.66f, true);
+    TextAt(r, Tr(L"自动归类", L"Auto-Sort"), 13, L.cx, L.cy + 164.0f, 0.66f, true);
     struct RDef { const wchar_t* glyph; const wchar_t* title; const wchar_t* desc; };
     static const RDef kRules[] = {
-        { L"规", L"自动归类规则…", L"按名称 / 扩展名 / 来源，把新图标自动放进对应格子" },
-        { L"管", L"管理自动归类规则…", L"查看、修改或删除已有的自动归类规则" },
+        { Tr(L"规", L"A"), Tr(L"自动归类规则…", L"Auto-Sort Rules…"), Tr(L"按名称 / 扩展名 / 来源，把新图标自动放进对应格子", L"Auto-place new icons into matching groups by name / extension / source") },
+        { Tr(L"管", L"R"), Tr(L"管理自动归类规则…", L"Manage Auto-Sort Rules…"), Tr(L"查看、修改或删除已有的自动归类规则", L"View, edit or delete existing auto-sort rules") },
     };
     for (int i = 0; i < 2; ++i) {
         float x = 0, y = 0, w = 0;
@@ -5881,11 +6013,11 @@ static void DrawTidyPage(Renderer& r, const GLayout& L, float mx, float my)
                            InRect(mx, my, x, y, w, kTidyRuleH));
     }
 
-    TextAt(r, L"桌面显示", 13, L.cx, L.cy + 284.0f, 0.66f, true);
+    TextAt(r, Tr(L"桌面显示", L"Desktop Display"), 13, L.cx, L.cy + 284.0f, 0.66f, true);
     struct GDef { const wchar_t* glyph; const wchar_t* title; const wchar_t* desc; };
     static const GDef kToggles[] = {
-        { L"隐", L"隐藏桌面图标", L"隐藏 Windows 原生桌面图标，只保留格子与壁纸" },
-        { L"搜", L"桌面搜索框", L"在桌面显示搜索框，快速搜索本地文件与云文件" },
+        { Tr(L"隐", L"H"), Tr(L"隐藏桌面图标", L"Hide Desktop Icons"), Tr(L"隐藏 Windows 原生桌面图标，只保留格子与壁纸", L"Hide native Windows desktop icons, keeping groups and wallpaper") },
+        { Tr(L"搜", L"S"), Tr(L"桌面搜索框", L"Desktop Search Box"), Tr(L"在桌面显示搜索框，快速搜索本地文件与云文件", L"Show a search box on the desktop to find local and cloud files") },
     };
     const bool tgOn[2] = { g.icons.IconsHidden(), g.icons.SearchBoxOn() };
     for (int i = 0; i < 2; ++i) {
@@ -5895,18 +6027,18 @@ static void DrawTidyPage(Renderer& r, const GLayout& L, float mx, float my)
                            kToggles[i].desc, tgOn[i], InRect(mx, my, x, y, w, kTidyToggleH));
     }
 
-    TextAt(r, L"桌面搜索框调节", 13, L.cx, L.cy + 406.0f, 0.66f, true);
+    TextAt(r, Tr(L"桌面搜索框调节", L"Desktop Search Box"), 13, L.cx, L.cy + 406.0f, 0.66f, true);
     {
         const float by = L.cy + kTidyBtnsOff;
         float bx = L.cx;
-        DrawPillBtn(r, bx, by, 120.0f, kTidyBtnH, L"位置复位", 14, InRect(mx, my, bx, by, 120.0f, kTidyBtnH), true);
+        DrawPillBtn(r, bx, by, 120.0f, kTidyBtnH, Tr(L"位置复位", L"Reset Position"), 14, InRect(mx, my, bx, by, 120.0f, kTidyBtnH), true);
         bx += 132.0f;
-        DrawPillBtn(r, bx, by, 96.0f, kTidyBtnH, L"放大", 14, InRect(mx, my, bx, by, 96.0f, kTidyBtnH), true);
+        DrawPillBtn(r, bx, by, 96.0f, kTidyBtnH, Tr(L"放大", L"Larger"), 14, InRect(mx, my, bx, by, 96.0f, kTidyBtnH), true);
         bx += 108.0f;
-        DrawPillBtn(r, bx, by, 96.0f, kTidyBtnH, L"缩小", 14, InRect(mx, my, bx, by, 96.0f, kTidyBtnH), true);
+        DrawPillBtn(r, bx, by, 96.0f, kTidyBtnH, Tr(L"缩小", L"Smaller"), 14, InRect(mx, my, bx, by, 96.0f, kTidyBtnH), true);
         bx += 108.0f;
-        DrawPillBtn(r, bx, by, 132.0f, kTidyBtnH, L"本地搜索", 14, InRect(mx, my, bx, by, 132.0f, kTidyBtnH), true);
-        TextAt(r, L"搜索框可拖动、可缩放；本地搜索支持按文件名快速查找", 12, bx + 150.0f, by + 13.0f, 0.50f);
+        DrawPillBtn(r, bx, by, 132.0f, kTidyBtnH, Tr(L"本地搜索", L"Local Search"), 14, InRect(mx, my, bx, by, 132.0f, kTidyBtnH), true);
+        TextAt(r, Tr(L"搜索框可拖动、可缩放；本地搜索支持按文件名快速查找", L"The search box is draggable and resizable; local search finds files by name"), 12, bx + 150.0f, by + 13.0f, 0.50f);
     }
 }
 
@@ -5955,12 +6087,12 @@ static void TidyClick(const GLayout& L, float mx, float my)
             break;
         case 2:
             g.icons.Organize(); g.icons.ReflowLoose(); g.icons.SaveMap(); TidyRealDesktopIcons();
-            SetMsg(L"已整理桌面图标");
+            SetMsg(Tr(L"已整理桌面图标", L"Desktop icons organized"));
             break;
         default:
             g.icons.Refresh(g.renderer.Device(), g.width, g.height);
             TidyRealDesktopIcons();
-            SetMsg(L"已刷新并重排桌面图标");
+            SetMsg(Tr(L"已刷新并重排桌面图标", L"Desktop icons refreshed and rearranged"));
             break;
         }
         return;
@@ -5978,20 +6110,20 @@ static void TidyClick(const GLayout& L, float mx, float my)
         if (!InRect(mx, my, x, y, w, kTidyToggleH)) continue;
         if (i == 0) {
             ApplyDesktopIconsHidden(!g.icons.IconsHidden());
-            SetMsg(g.icons.IconsHidden() ? L"已隐藏桌面图标" : L"已显示桌面图标");
+            SetMsg(g.icons.IconsHidden() ? Tr(L"已隐藏桌面图标", L"Desktop icons hidden") : Tr(L"已显示桌面图标", L"Desktop icons shown"));
         } else {
             g.icons.SetSearchBoxOn(!g.icons.SearchBoxOn());
-            SetMsg(g.icons.SearchBoxOn() ? L"桌面搜索框已开启" : L"桌面搜索框已关闭");
+            SetMsg(g.icons.SearchBoxOn() ? Tr(L"桌面搜索框已开启", L"Desktop search box turned on") : Tr(L"桌面搜索框已关闭", L"Desktop search box turned off"));
         }
         return;
     }
     const float by = L.cy + kTidyBtnsOff;
     float bx = L.cx;
-    if (InRect(mx, my, bx, by, 120.0f, kTidyBtnH)) { g.icons.ResetSearchBoxPos(); SetMsg(L"搜索框位置已复位"); return; }
+    if (InRect(mx, my, bx, by, 120.0f, kTidyBtnH)) { g.icons.ResetSearchBoxPos(); SetMsg(Tr(L"搜索框位置已复位", L"Search box position reset")); return; }
     bx += 132.0f;
-    if (InRect(mx, my, bx, by, 96.0f, kTidyBtnH)) { g.icons.NudgeSearchBoxSize(32.0f, 4.0f); SetMsg(L"搜索框已放大"); return; }
+    if (InRect(mx, my, bx, by, 96.0f, kTidyBtnH)) { g.icons.NudgeSearchBoxSize(32.0f, 4.0f); SetMsg(Tr(L"搜索框已放大", L"Search box enlarged")); return; }
     bx += 108.0f;
-    if (InRect(mx, my, bx, by, 96.0f, kTidyBtnH)) { g.icons.NudgeSearchBoxSize(-32.0f, -4.0f); SetMsg(L"搜索框已缩小"); return; }
+    if (InRect(mx, my, bx, by, 96.0f, kTidyBtnH)) { g.icons.NudgeSearchBoxSize(-32.0f, -4.0f); SetMsg(Tr(L"搜索框已缩小", L"Search box shrunk")); return; }
     bx += 108.0f;
     if (InRect(mx, my, bx, by, 132.0f, kTidyBtnH)) { Finish(false); dwsearch::OpenWindow(g.inst, nullptr); return; }
 }
@@ -6003,10 +6135,10 @@ static void DrawPetPage(Renderer& r, const GLayout& L, float mx, float my)
     const bool running = pet::IsRunning();
     const float sx = L.cx, sy = L.cy + kPetStatusOff, sw = L.cw, sh = kPetStatusH;
     DrawTileBg(r, sx, sy, sw, sh, false, false, true, 16.0f);
-    DrawGlyphSquare(r, sx + 22.0f, sy + 26.0f, 76.0f, L"宠", true, 1);
-    TextAt(r, L"桌面宠物", 22, sx + 120.0f, sy + 24.0f, 0.98f, true);
-    TextAt(r, running ? L"运行中 · 会跟着你打字、移动鼠标、看视频，还会自己跳舞"
-                      : L"未启动 · 点击下方「启动桌面宠物」把它叫出来",
+    DrawGlyphSquare(r, sx + 22.0f, sy + 26.0f, 76.0f, Tr(L"宠", L"P"), true, 1);
+    TextAt(r, Tr(L"桌面宠物", L"Desktop Pet"), 22, sx + 120.0f, sy + 24.0f, 0.98f, true);
+    TextAt(r, running ? Tr(L"运行中 · 会跟着你打字、移动鼠标、看视频，还会自己跳舞", L"Running · reacts to typing, mouse and videos, and dances on its own")
+                      : Tr(L"未启动 · 点击下方「启动桌面宠物」把它叫出来", L"Stopped · Click “Start Desktop Pet” below to bring it out"),
            14, sx + 120.0f, sy + 62.0f, 0.70f);
     {
         const float pw = 96.0f, ph = 32.0f;
@@ -6017,28 +6149,28 @@ static void DrawPetPage(Renderer& r, const GLayout& L, float mx, float my)
         else
             r.DrawRoundRect(px, py, pw, ph, ph * 0.5f, 1, 1, 1, 0.10f, 1, 1, 1, 0.10f,
                             1.0f, 1, 1, 1, 0.18f);
-        TextCenterAt(r, running ? L"运行中" : L"未启动", 13, px + pw * 0.5f, py + ph * 0.5f, 0.95f, true);
+        TextCenterAt(r, running ? Tr(L"运行中", L"Running") : Tr(L"未启动", L"Stopped"), 13, px + pw * 0.5f, py + ph * 0.5f, 0.95f, true);
     }
 
     {
         float x = 0, y = 0, w = 0;
         GridCellRect(L, L.cy + kPetActionsOff, 2, 0, kPetActionH, x, y, w);
-        DrawWideActionTile(r, x, y, w, kPetActionH, running ? L"前" : L"启",
-                           running ? L"前置桌面宠物" : L"启动桌面宠物",
-                           running ? L"把宠物窗口提到最前，和它互动" : L"启动当前形象的宠物，让它出现在桌面上",
+        DrawWideActionTile(r, x, y, w, kPetActionH, running ? Tr(L"前", L"F") : Tr(L"启", L"S"),
+                           running ? Tr(L"前置桌面宠物", L"Bring Pet to Front") : Tr(L"启动桌面宠物", L"Start Desktop Pet"),
+                           running ? Tr(L"把宠物窗口提到最前，和它互动", L"Bring the pet window to front and interact with it") : Tr(L"启动当前形象的宠物，让它出现在桌面上", L"Start the pet with the current skin and show it on the desktop"),
                            InRect(mx, my, x, y, w, kPetActionH));
         GridCellRect(L, L.cy + kPetActionsOff, 2, 1, kPetActionH, x, y, w);
-        DrawWideActionTile(r, x, y, w, kPetActionH, L"退", L"退出桌面宠物",
-                           running ? L"关闭宠物窗口，下次可在本面板重新启动" : L"宠物当前未运行",
+        DrawWideActionTile(r, x, y, w, kPetActionH, Tr(L"退", L"Q"), Tr(L"退出桌面宠物", L"Exit Desktop Pet"),
+                           running ? Tr(L"关闭宠物窗口，下次可在本面板重新启动", L"Close the pet window; you can restart it from this panel") : Tr(L"宠物当前未运行", L"Pet is not running"),
                            InRect(mx, my, x, y, w, kPetActionH), running);
     }
 
     const int curSkin = pet::Skin();
-    TextAt(r, L"宠物形象", 13, L.cx, L.cy + 278.0f, 0.66f, true);
+    TextAt(r, Tr(L"宠物形象", L"Pet Skins"), 13, L.cx, L.cy + 278.0f, 0.66f, true);
     struct SkinDef { const wchar_t* glyph; const wchar_t* title; const wchar_t* desc; int tone; };
     static const SkinDef kSkins[] = {
-        { L"猫", L"小橘猫", L"橘猫与电脑桌 · 敲键盘 / 推鼠标 / 陪看视频", 1 },
-        { L"鲸", L"蓝发鲸鱼女仆", L"蓝发 Q 版女仆 · 全屏溜达 / 跳舞 / 无聊去踢图标", 2 },
+        { Tr(L"猫", L"C"), Tr(L"小橘猫", L"Orange Cat"), Tr(L"橘猫与电脑桌 · 敲键盘 / 推鼠标 / 陪看视频", L"Orange cat at a desk · types / pushes mouse / watches videos"), 1 },
+        { Tr(L"鲸", L"W"), Tr(L"蓝发鲸鱼女仆", L"Blue-haired Whale Maid"), Tr(L"蓝发 Q 版女仆 · 全屏溜达 / 跳舞 / 无聊去踢图标", L"Blue-haired chibi maid · roams / dances / kicks icons"), 2 },
     };
     for (int i = 0; i < 2; ++i) {
         float x = 0, y = 0, w = 0;
@@ -6054,11 +6186,11 @@ static void DrawPetPage(Renderer& r, const GLayout& L, float mx, float my)
         if (cur) {
             r.DrawRoundRect(bx, by, bw, bh, bh * 0.5f, 0.20f, 0.62f, 0.42f, 0.85f,
                             0.12f, 0.46f, 0.32f, 0.88f, 1.0f, 0.55f, 0.95f, 0.78f, 0.45f);
-            TextCenterAt(r, L"使用中", 12, bx + bw * 0.5f, by + bh * 0.5f, 0.96f, true);
+            TextCenterAt(r, Tr(L"使用中", L"In Use"), 12, bx + bw * 0.5f, by + bh * 0.5f, 0.96f, true);
         } else {
             r.DrawRoundRect(bx, by, bw, bh, bh * 0.5f, 1, 1, 1, hot ? 0.18f : 0.08f,
                             1, 1, 1, hot ? 0.18f : 0.08f, 1.0f, 1, 1, 1, hot ? 0.34f : 0.18f);
-            TextCenterAt(r, L"点击选择", 12, bx + bw * 0.5f, by + bh * 0.5f, hot ? 0.95f : 0.66f, true);
+            TextCenterAt(r, Tr(L"点击选择", L"Click to Select"), 12, bx + bw * 0.5f, by + bh * 0.5f, hot ? 0.95f : 0.66f, true);
         }
     }
 
@@ -6067,9 +6199,9 @@ static void DrawPetPage(Renderer& r, const GLayout& L, float mx, float my)
         const pet::AnimCfg ac = pet::Anim();
         const float ax = L.cx, ay = L.cy + kPetAnimOff, aw = L.cw, ah = kPetAnimH;
         DrawTileBg(r, ax, ay, aw, ah, false, curSkin == 1, true, 16.0f);
-        TextAt(r, L"动画调节", 15, ax + 20.0f, ay + 9.0f, 0.94f, true);
-        TextAt(r, curSkin == 1 ? L"蓝发鲸鱼女仆（代码矢量绘制）· 改动实时生效，自动记住"
-                               : L"蓝发鲸鱼女仆专属动画 · 切换到该形象后生效", 12, ax + 96.0f, ay + 12.0f, 0.56f);
+        TextAt(r, Tr(L"动画调节", L"Animation Settings"), 15, ax + 20.0f, ay + 9.0f, 0.94f, true);
+        TextAt(r, curSkin == 1 ? Tr(L"蓝发鲸鱼女仆（代码矢量绘制）· 改动实时生效，自动记住", L"Blue-haired Whale Maid (vector drawn) · Changes apply live and are saved")
+                               : Tr(L"蓝发鲸鱼女仆专属动画 · 切换到该形象后生效", L"Blue-haired Whale Maid animation · Applies when this skin is active"), 12, ax + 96.0f, ay + 12.0f, 0.56f);
 
         auto drawBtn = [&](int ctl, const wchar_t* text, int fs, bool active, bool enabled) {
             float bx = 0, by = 0, bw = 0, bh = 0;
@@ -6092,35 +6224,35 @@ static void DrawPetPage(Renderer& r, const GLayout& L, float mx, float my)
 
         wchar_t vbuf[32];
         // 速度
-        TextAt(r, L"速度", 13, ax + 22.0f, ay + 45.0f, 0.66f);
+        TextAt(r, Tr(L"速度", L"Speed"), 13, ax + 22.0f, ay + 45.0f, 0.66f);
         drawBtn(PAC_SPD_MINUS, L"−", 16, false, ac.speed > 0.31f);
         drawBtn(PAC_SPD_PLUS, L"+", 16, false, ac.speed < 2.49f);
         swprintf_s(vbuf, L"%.1f×", (double)ac.speed);
         TextCenterAt(r, vbuf, 14, ax + 128.0f, centerY(PAC_SPD_MINUS) - 1.0f, 0.94f, true);
         // 幅度
-        TextAt(r, L"幅度", 13, ax + 206.0f, ay + 45.0f, 0.66f);
+        TextAt(r, Tr(L"幅度", L"Amplitude"), 13, ax + 206.0f, ay + 45.0f, 0.66f);
         drawBtn(PAC_AMP_MINUS, L"−", 16, false, ac.amp > 0.31f);
         drawBtn(PAC_AMP_PLUS, L"+", 16, false, ac.amp < 1.99f);
         swprintf_s(vbuf, L"%d%%", (int)(ac.amp * 100.0f + 0.5f));
         TextCenterAt(r, vbuf, 14, ax + 317.0f, centerY(PAC_AMP_MINUS) - 1.0f, 0.94f, true);
         // 重置 + 速度预设
-        drawBtn(PAC_RESET, L"重置默认", 12, false, true);
-        drawBtn(PAC_PRE_SLOW, L"慢 0.6×", 12, std::fabs(ac.speed - 0.6f) < 0.05f, true);
-        drawBtn(PAC_PRE_STD, L"标准 1.0×", 12, std::fabs(ac.speed - 1.0f) < 0.05f, true);
-        drawBtn(PAC_PRE_FAST, L"快 1.6×", 12, std::fabs(ac.speed - 1.6f) < 0.05f, true);
+        drawBtn(PAC_RESET, Tr(L"重置默认", L"Reset Defaults"), 12, false, true);
+        drawBtn(PAC_PRE_SLOW, Tr(L"慢 0.6×", L"Slow 0.6×"), 12, std::fabs(ac.speed - 0.6f) < 0.05f, true);
+        drawBtn(PAC_PRE_STD, Tr(L"标准 1.0×", L"Normal 1.0×"), 12, std::fabs(ac.speed - 1.0f) < 0.05f, true);
+        drawBtn(PAC_PRE_FAST, Tr(L"快 1.6×", L"Fast 1.6×"), 12, std::fabs(ac.speed - 1.6f) < 0.05f, true);
 
         // 分部件 / 播放开关
         struct TogDef { const wchar_t* onText; const wchar_t* offText; bool on; };
         const TogDef togs[9] = {
-            { L"● 播放中", L"○ 已暂停", !ac.paused },
-            { L"● 自动表演", L"○ 自动表演", ac.autoAct },
-            { L"● 头发飘动", L"○ 头发飘动", ac.hair },
-            { L"● 尾巴摆动", L"○ 尾巴摆动", ac.tail },
-            { L"● 自动眨眼", L"○ 自动眨眼", ac.blink },
-            { L"● 鱼鳍扇动", L"○ 鱼鳍扇动", ac.fin },
-            { L"● 海洋气泡", L"○ 海洋气泡", ac.steam },
-            { L"● 全屏溜达", L"○ 全屏溜达", ac.roam },
-            { L"● 会捣蛋", L"○ 会捣蛋", ac.prank },
+            { Tr(L"● 播放中", L"● Playing"), Tr(L"○ 已暂停", L"○ Paused"), !ac.paused },
+            { Tr(L"● 自动表演", L"● Auto Act"), Tr(L"○ 自动表演", L"○ Auto Act"), ac.autoAct },
+            { Tr(L"● 头发飘动", L"● Hair Flow"), Tr(L"○ 头发飘动", L"○ Hair Flow"), ac.hair },
+            { Tr(L"● 尾巴摆动", L"● Tail Sway"), Tr(L"○ 尾巴摆动", L"○ Tail Sway"), ac.tail },
+            { Tr(L"● 自动眨眼", L"● Blink"), Tr(L"○ 自动眨眼", L"○ Blink"), ac.blink },
+            { Tr(L"● 鱼鳍扇动", L"● Fins"), Tr(L"○ 鱼鳍扇动", L"○ Fins"), ac.fin },
+            { Tr(L"● 海洋气泡", L"● Bubbles"), Tr(L"○ 海洋气泡", L"○ Bubbles"), ac.steam },
+            { Tr(L"● 全屏溜达", L"● Roam"), Tr(L"○ 全屏溜达", L"○ Roam"), ac.roam },
+            { Tr(L"● 会捣蛋", L"● Mischief"), Tr(L"○ 会捣蛋", L"○ Mischief"), ac.prank },
         };
         for (int i = 0; i < 9; ++i)
             drawBtn(PAC_TOGGLES_BASE + i, togs[i].on ? togs[i].onText : togs[i].offText, 11, togs[i].on, true);
@@ -6163,47 +6295,47 @@ static void PetAnimClick(const GLayout& L, float mx, float my)
     };
     if (hit(PAC_SPD_MINUS)) {
         c.speed = std::max(0.3f, std::min(2.5f, c.speed - 0.1f)); changed = true;
-        swprintf_s(buf, L"动画速度 %.1f×", (double)c.speed); msg = buf;
+        if (UiIsEN()) swprintf_s(buf, L"Animation speed %.1f×", (double)c.speed); else swprintf_s(buf, L"动画速度 %.1f×", (double)c.speed); msg = buf;
     } else if (hit(PAC_SPD_PLUS)) {
         c.speed = std::max(0.3f, std::min(2.5f, c.speed + 0.1f)); changed = true;
-        swprintf_s(buf, L"动画速度 %.1f×", (double)c.speed); msg = buf;
+        if (UiIsEN()) swprintf_s(buf, L"Animation speed %.1f×", (double)c.speed); else swprintf_s(buf, L"动画速度 %.1f×", (double)c.speed); msg = buf;
     } else if (hit(PAC_AMP_MINUS)) {
         c.amp = std::max(0.3f, std::min(2.0f, c.amp - 0.1f)); changed = true;
-        swprintf_s(buf, L"动作幅度 %d%%", (int)(c.amp * 100.0f + 0.5f)); msg = buf;
+        if (UiIsEN()) swprintf_s(buf, L"Animation amplitude %d%%", (int)(c.amp * 100.0f + 0.5f)); else swprintf_s(buf, L"动作幅度 %d%%", (int)(c.amp * 100.0f + 0.5f)); msg = buf;
     } else if (hit(PAC_AMP_PLUS)) {
         c.amp = std::max(0.3f, std::min(2.0f, c.amp + 0.1f)); changed = true;
-        swprintf_s(buf, L"动作幅度 %d%%", (int)(c.amp * 100.0f + 0.5f)); msg = buf;
+        if (UiIsEN()) swprintf_s(buf, L"Animation amplitude %d%%", (int)(c.amp * 100.0f + 0.5f)); else swprintf_s(buf, L"动作幅度 %d%%", (int)(c.amp * 100.0f + 0.5f)); msg = buf;
     } else if (hit(PAC_RESET)) {
         c = pet::AnimCfg(); changed = true;
-        msg = L"已重置为默认动画（标准速度 · 100% 幅度）";
+        msg = Tr(L"已重置为默认动画（标准速度 · 100% 幅度）", L"Animation reset to defaults (normal speed · 100% amplitude)");
     } else if (hit(PAC_PRE_SLOW)) {
-        c.speed = 0.6f; changed = true; msg = L"动画速度 0.6×（慢）";
+        c.speed = 0.6f; changed = true; msg = Tr(L"动画速度 0.6×（慢）", L"Animation speed 0.6× (Slow)");
     } else if (hit(PAC_PRE_STD)) {
-        c.speed = 1.0f; changed = true; msg = L"动画速度 1.0×（标准）";
+        c.speed = 1.0f; changed = true; msg = Tr(L"动画速度 1.0×（标准）", L"Animation speed 1.0× (Normal)");
     } else if (hit(PAC_PRE_FAST)) {
-        c.speed = 1.6f; changed = true; msg = L"动画速度 1.6×（快）";
+        c.speed = 1.6f; changed = true; msg = Tr(L"动画速度 1.6×（快）", L"Animation speed 1.6× (Fast)");
     } else if (hit(PAC_TOGGLES_BASE + 0)) {
-        c.paused = !c.paused; changed = true; msg = c.paused ? L"动画已暂停（定格）" : L"动画继续播放";
+        c.paused = !c.paused; changed = true; msg = c.paused ? Tr(L"动画已暂停（定格）", L"Animation paused (frozen)") : Tr(L"动画继续播放", L"Animation resumed");
     } else if (hit(PAC_TOGGLES_BASE + 1)) {
-        c.autoAct = !c.autoAct; changed = true; msg = c.autoAct ? L"已开启待机自动表演" : L"已关闭待机自动表演（点击仍会表演）";
+        c.autoAct = !c.autoAct; changed = true; msg = c.autoAct ? Tr(L"已开启待机自动表演", L"Idle auto-act turned on") : Tr(L"已关闭待机自动表演（点击仍会表演）", L"Idle auto-act turned off (click still triggers actions)");
     } else if (hit(PAC_TOGGLES_BASE + 2)) {
-        c.hair = !c.hair; changed = true; msg = c.hair ? L"头发飘动：开" : L"头发飘动：关";
+        c.hair = !c.hair; changed = true; msg = c.hair ? Tr(L"头发飘动：开", L"Hair flow: On") : Tr(L"头发飘动：关", L"Hair flow: Off");
     } else if (hit(PAC_TOGGLES_BASE + 3)) {
-        c.tail = !c.tail; changed = true; msg = c.tail ? L"尾巴摆动：开" : L"尾巴摆动：关";
+        c.tail = !c.tail; changed = true; msg = c.tail ? Tr(L"尾巴摆动：开", L"Tail sway: On") : Tr(L"尾巴摆动：关", L"Tail sway: Off");
     } else if (hit(PAC_TOGGLES_BASE + 4)) {
-        c.blink = !c.blink; changed = true; msg = c.blink ? L"自动眨眼：开" : L"自动眨眼：关";
+        c.blink = !c.blink; changed = true; msg = c.blink ? Tr(L"自动眨眼：开", L"Auto blink: On") : Tr(L"自动眨眼：关", L"Auto blink: Off");
     } else if (hit(PAC_TOGGLES_BASE + 5)) {
-        c.fin = !c.fin; changed = true; msg = c.fin ? L"鱼鳍扇动：开" : L"鱼鳍扇动：关";
+        c.fin = !c.fin; changed = true; msg = c.fin ? Tr(L"鱼鳍扇动：开", L"Fins: On") : Tr(L"鱼鳍扇动：关", L"Fins: Off");
     } else if (hit(PAC_TOGGLES_BASE + 6)) {
-        c.steam = !c.steam; changed = true; msg = c.steam ? L"海洋气泡：开" : L"海洋气泡：关";
+        c.steam = !c.steam; changed = true; msg = c.steam ? Tr(L"海洋气泡：开", L"Ocean bubbles: On") : Tr(L"海洋气泡：关", L"Ocean bubbles: Off");
     } else if (hit(PAC_TOGGLES_BASE + 7)) {
         c.roam = !c.roam; changed = true;
-        msg = c.roam ? L"全屏溜达：开（平时会在桌面上四处溜达）"
-                     : L"全屏溜达：关（乖乖待在一个地方，也不会跑去踢图标）";
+        msg = c.roam ? Tr(L"全屏溜达：开（平时会在桌面上四处溜达）", L"Roam: On (she wanders around the desktop)")
+                     : Tr(L"全屏溜达：关（乖乖待在一个地方，也不会跑去踢图标）", L"Roam: Off (she stays in one place and will not kick icons)");
     } else if (hit(PAC_TOGGLES_BASE + 8)) {
         c.prank = !c.prank; changed = true;
-        msg = c.prank ? L"会捣蛋：开（约 45 秒不陪她玩，就溜达到一个图标面前把它踢飞；喂小鱼干或摸摸头就摆回去）"
-                      : L"会捣蛋：关（她会乖乖待着，不再动桌面图标）";
+        msg = c.prank ? Tr(L"会捣蛋：开（约 45 秒不陪她玩，就溜达到一个图标面前把它踢飞；喂小鱼干或摸摸头就摆回去）", L"Mischief: On (after ~45s idle she kicks a desktop icon; feed or pet her to restore it)")
+                      : Tr(L"会捣蛋：关（她会乖乖待着，不再动桌面图标）", L"Mischief: Off (she will stay put and not touch desktop icons)");
     }
     if (changed) {
         pet::SetAnim(c);
@@ -6237,21 +6369,21 @@ static void PetClick(const GLayout& L, float mx, float my)
     if (InRect(mx, my, x, y, w, kPetActionH)) {
         const bool wasRunning = pet::IsRunning();
         StartDesktopPet();
-        SetMsg(wasRunning ? L"已前置桌面宠物" : (pet::IsRunning() ? L"桌面宠物已启动" : L"桌面宠物启动失败"));
+        SetMsg(wasRunning ? Tr(L"已前置桌面宠物", L"Desktop pet brought to front") : (pet::IsRunning() ? Tr(L"桌面宠物已启动", L"Desktop pet started") : Tr(L"桌面宠物启动失败", L"Failed to start desktop pet")));
         return;
     }
     GridCellRect(L, L.cy + kPetActionsOff, 2, 1, kPetActionH, x, y, w);
     if (InRect(mx, my, x, y, w, kPetActionH)) {
-        if (pet::IsRunning()) { StopDesktopPet(); SetMsg(L"桌面宠物已退出"); }
-        else SetMsg(L"宠物当前未运行");
+        if (pet::IsRunning()) { StopDesktopPet(); SetMsg(Tr(L"桌面宠物已退出", L"Desktop pet stopped")); }
+        else SetMsg(Tr(L"宠物当前未运行", L"Pet is not running"));
         return;
     }
     for (int i = 0; i < 2; ++i) {
         GridCellRect(L, L.cy + kPetSkinOff, 2, i, kPetSkinH, x, y, w);
         if (InRect(mx, my, x, y, w, kPetSkinH)) {
-            if (pet::Skin() == i) { SetMsg(i == 1 ? L"当前已是蓝发鲸鱼女仆" : L"当前已是小橘猫"); return; }
+            if (pet::Skin() == i) { SetMsg(i == 1 ? Tr(L"当前已是蓝发鲸鱼女仆", L"Already using Blue-haired Whale Maid") : Tr(L"当前已是小橘猫", L"Already using Orange Cat")); return; }
             pet::SetSkin(i);
-            SetMsg(i == 1 ? L"已切换为蓝发鲸鱼女仆" : L"已切换为小橘猫");
+            SetMsg(i == 1 ? Tr(L"已切换为蓝发鲸鱼女仆", L"Switched to Blue-haired Whale Maid") : Tr(L"已切换为小橘猫", L"Switched to Orange Cat"));
             return;
         }
     }
@@ -6276,12 +6408,12 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
         widgets::Preview pv;
         widgets::GetPreview(widgets::kWeather, pv);
         MiniCircle(r, x + 13.0f, y + 12.0f, 2.6f, 0.16f, 0.44f, 0.91f, 0.92f * dim);
-        TextAtTint(r, L"天气", 10, x + 20.0f, y + 5.0f, 0.88f * dim, 36, 76, 172, false);
-        TextRightTint(r, Cut(pv.city.empty() ? L"当前位置" : pv.city, 6), 10, x + w - 10.0f, y + 5.0f,
+        TextAtTint(r, Tr(L"天气", L"Weather"), 10, x + 20.0f, y + 5.0f, 0.88f * dim, 36, 76, 172, false);
+        TextRightTint(r, Cut(pv.city.empty() ? Tr(L"当前位置", L"Current Location") : pv.city, 6), 10, x + w - 10.0f, y + 5.0f,
                       0.80f * dim, 40, 56, 88, true);
         const std::wstring tempStr = pv.weatherOk ? (std::to_wstring(pv.temp) + L"°") : L"—°";
         TextAtTint(r, tempStr, 24, x + 11.0f, y + 17.0f, 0.95f * dim, 24, 34, 56, true);
-        TextAtTint(r, pv.weatherOk ? Cut(pv.cond, 5) : L"实时天气", 10, x + 12.0f, y + 51.0f,
+        TextAtTint(r, pv.weatherOk ? Cut(pv.cond, 5) : Tr(L"实时天气", L"Live Weather"), 10, x + 12.0f, y + 51.0f,
                    0.82f * dim, 48, 62, 92, true);
         // 太阳 + 云朵图标
         const float ix = x + w - 38.0f, iy = y + 46.0f;
@@ -6291,8 +6423,8 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
         MiniCircle(r, ix + 3.0f, iy - 2.0f, 10.5f, 0.88f, 0.92f, 0.98f, 0.96f * dim);
         MiniCircle(r, ix + 12.0f, iy + 4.0f, 7.0f, 0.80f, 0.87f, 0.95f, 0.95f * dim);
         wchar_t info[64] = {};
-        if (pv.weatherOk) swprintf_s(info, L"湿度 %d%%  ·  风速 %.0f km/h", pv.hum, pv.wind);
-        else wcscpy_s(info, _countof(info), L"开启后显示实时天气");
+        if (pv.weatherOk) { if (UiIsEN()) swprintf_s(info, L"Humidity %d%%  ·  Wind %.0f km/h", pv.hum, pv.wind); else swprintf_s(info, L"湿度 %d%%  ·  风速 %.0f km/h", pv.hum, pv.wind); }
+        else wcscpy_s(info, _countof(info), Tr(L"开启后显示实时天气", L"Turn on to show live weather"));
         TextAtTint(r, info, 10, x + 12.0f, y + 73.0f, 0.78f * dim, 52, 68, 100, false);
     } else if (id == widgets::kCalendar) {
         // 米白 → 暖桃色卡片 + 月历格子
@@ -6302,7 +6434,7 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
         SYSTEMTIME st = {};
         GetLocalTime(&st);
         wchar_t mb[24] = {};
-        swprintf_s(mb, L"%d月", (int)st.wMonth);
+        if (UiIsEN()) swprintf_s(mb, L"%d/%d", (int)st.wMonth, (int)st.wDay); else swprintf_s(mb, L"%d月", (int)st.wMonth);
         TextAtTint(r, mb, 15, x + 10.0f, y + 5.0f, 0.95f * dim, 70, 42, 28, true);
         wchar_t yb[16] = {};
         swprintf_s(yb, L"%d", (int)st.wYear);
@@ -6381,12 +6513,12 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
                         0.4f, 0.6f, 0.95f, 0.35f, 0.5f);
         TextCenterTint(r, L"✓", 13, x + 28.5f, y + 30.5f, 0.95f * dim, 255, 255, 255, true);
         TextAtTint(r, L"To do", 14, x + 52.0f, y + 12.0f, 0.92f * dim, 64, 108, 222, true);
-        TextAtTint(r, L"新建计划 >>", 9, x + 52.0f, y + 33.0f, 0.80f * dim, 112, 146, 236, false);
+        TextAtTint(r, Tr(L"新建计划 >>", L"New List >>"), 9, x + 52.0f, y + 33.0f, 0.80f * dim, 112, 146, 236, false);
         for (int i = 0; i < 3; ++i) {
             const float ry = y + 62.0f + i * 16.0f;
             r.DrawRoundRect(x + 14.0f, ry + 2.0f, 3.0f, 8.0f, 1.5f,
                             0.96f, 0.67f, 0.25f, 0.94f * dim, 0.90f, 0.56f, 0.18f, 0.94f * dim);
-            TextAtTint(r, i == 0 ? L"1111" : (i == 1 ? L"添加新的待办事项" : L"点击切换大中小形态"), 9,
+            TextAtTint(r, i == 0 ? L"1111" : (i == 1 ? Tr(L"添加新的待办事项", L"Add a new to-do") : Tr(L"点击切换大中小形态", L"Click to switch Small / Medium / Large")), 9,
                        x + 24.0f, ry, (i == 0 ? 0.85f : 0.55f) * dim, i == 0 ? 70 : 140, i == 0 ? 74 : 148, i == 0 ? 84 : 160, false);
         }
     } else if (id == widgets::kNav) {
@@ -6401,8 +6533,8 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
             if (i == 1 && j == 1) MiniCircle(r, x + 23.0f, y + 23.0f, 1.9f, 1.0f, 0.79f, 0.34f, 0.95f * dim);
             else MiniCircle(r, x + 16.4f + j * 6.6f, y + 16.4f + i * 6.6f, 1.8f, 1.0f, 1.0f, 1.0f, 0.94f * dim);
         }
-        TextAtTint(r, L"网址导航", 13, x + 44.0f, y + 8.0f, 0.94f * dim, 28, 46, 86, true);
-        TextAtTint(r, L"常用网址 一键直达", 9, x + 44.0f, y + 26.0f, 0.74f * dim, 72, 94, 140, false);
+        TextAtTint(r, Tr(L"网址导航", L"Quick Links"), 13, x + 44.0f, y + 8.0f, 0.94f * dim, 28, 46, 86, true);
+        TextAtTint(r, Tr(L"常用网址 一键直达", L"One-click favorites"), 9, x + 44.0f, y + 26.0f, 0.74f * dim, 72, 94, 140, false);
         static const float tc[8][3] = {
             {0.31f, 0.53f, 0.98f}, {0.98f, 0.60f, 0.25f}, {0.95f, 0.35f, 0.37f}, {0.95f, 0.46f, 0.66f},
             {0.27f, 0.58f, 0.98f}, {0.96f, 0.56f, 0.28f}, {0.20f, 0.22f, 0.28f}, {0.20f, 0.72f, 0.64f}
@@ -6421,10 +6553,10 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
         MiniCircle(r, x + w * 0.26f, y + h * 0.22f, w * 0.22f, 0.40f, 0.52f, 0.34f, 0.30f * dim);
         MiniCircle(r, x + 22.0f, y + 24.0f, 9.0f, 0.26f, 0.77f, 0.46f, 0.96f * dim);
         TextCenterTint(r, L"+", 13, x + 22.0f, y + 24.5f, 0.96f * dim, 255, 255, 255, true);
-        TextCenterTint(r, L"发工资", 10, x + w * 0.5f, y + 30.0f, 0.95f * dim, 255, 255, 255, false);
+        TextCenterTint(r, Tr(L"发工资", L"Payday"), 10, x + w * 0.5f, y + 30.0f, 0.95f * dim, 255, 255, 255, false);
         TextAtTint(r, L"14", 30, x + w * 0.5f - 26.0f, y + 52.0f, 0.97f * dim, 255, 255, 255, true);
-        TextAtTint(r, L"天", 10, x + w * 0.5f + 20.0f, y + 72.0f, 0.92f * dim, 255, 255, 255, false);
-        TextAtTint(r, L"2027年1月10日", 9, x + w * 0.5f - 34.0f, y + 96.0f, 0.82f * dim, 255, 255, 255, false);
+        TextAtTint(r, Tr(L"天", L"d"), 10, x + w * 0.5f + 20.0f, y + 72.0f, 0.92f * dim, 255, 255, 255, false);
+        TextAtTint(r, Tr(L"2027年1月10日", L"Jan 10, 2027"), 9, x + w * 0.5f - 34.0f, y + 96.0f, 0.82f * dim, 255, 255, 255, false);
     }
 }
 
@@ -6432,15 +6564,15 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
 {
     struct WDef { int id; const wchar_t* glyph; const wchar_t* title; };
     static const WDef kW[] = {
-        { widgets::kWeather,    L"天", L"天气" },
-        { widgets::kCalendar,   L"历", L"日历" },
-        { widgets::kCalculator, L"算", L"换算器" },
-        { widgets::kNote,       L"待", L"待办" },
-        { widgets::kCountdown,  L"时", L"倒计时" },
-        { widgets::kNav,        L"导", L"网址导航" },
+        { widgets::kWeather,    Tr(L"天", L"d"), Tr(L"天气", L"Weather") },
+        { widgets::kCalendar,   Tr(L"历", L"C"), Tr(L"日历", L"Calendar") },
+        { widgets::kCalculator, Tr(L"算", L"F"), Tr(L"换算器", L"Converter") },
+        { widgets::kNote,       Tr(L"待", L"T"), Tr(L"待办", L"To-Do") },
+        { widgets::kCountdown,  Tr(L"时", L"D"), Tr(L"倒计时", L"Countdown") },
+        { widgets::kNav,        Tr(L"导", L"L"), Tr(L"网址导航", L"Quick Links") },
     };
     const int kWCount = (int)(sizeof(kW) / sizeof(kW[0]));
-    TextAt(r, L"小组件开关", 13, L.cx, L.cy, 0.66f, true);
+    TextAt(r, Tr(L"小组件开关", L"Widget Switches"), 13, L.cx, L.cy, 0.66f, true);
     for (int i = 0; i < kWCount; ++i) {
         float x = 0, y = 0, w = 0;
         GridCellRect(L, L.cy + kWidgetCardsOff, kWCount, i, kWidgetCardH, x, y, w);
@@ -6453,15 +6585,15 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
         DrawGlyphSquare(r, x + 16.0f, y + 124.0f, 28.0f, kW[i].glyph, true, i % 3);
         TextAt(r, kW[i].title, 15, x + 52.0f, y + 129.0f, hot ? 1.0f : 0.92f, true);
         DrawTogglePill(r, x + 16.0f, y + 161.0f, on, true);
-        TextAt(r, on ? L"已开启" : L"已关闭", 12, x + 80.0f, y + 166.0f,
+        TextAt(r, on ? Tr(L"已开启", L"On") : Tr(L"已关闭", L"Off"), 12, x + 80.0f, y + 166.0f,
                on ? 0.78f : 0.48f, true);
     }
 
     {
         const float ty = L.cy + 262.0f;
         DrawTileBg(r, L.cx, ty, L.cw, 46.0f, false, false, true);
-        TextAt(r, L"提示", 13, L.cx + 18.0f, ty + 14.0f, 0.70f, true);
-        TextAt(r, L"关闭「小组件」开关会隐藏桌面上的全部小组件；重新开启会恢复上次的组件组合。", 13,
+        TextAt(r, Tr(L"提示", L"Tip"), 13, L.cx + 18.0f, ty + 14.0f, 0.70f, true);
+        TextAt(r, Tr(L"关闭「小组件」开关会隐藏桌面上的全部小组件；重新开启会恢复上次的组件组合。", L"Turning off Widgets hides all desktop widgets; turning it back on restores your previous selection."), 13,
                L.cx + 70.0f, ty + 14.0f, 0.58f);
     }
 }
@@ -6483,25 +6615,39 @@ static void WidgetsClick(const GLayout& L, float mx, float my)
     float x = 0, y = 0, w = 0;
     static const int kW[] = { widgets::kWeather, widgets::kCalendar, widgets::kCalculator, widgets::kNote, widgets::kCountdown, widgets::kNav };
     static const wchar_t* kNames[] = { L"天气", L"日历", L"换算器", L"待办", L"倒计时", L"网址导航" };
+    static const wchar_t* kNamesEn[] = { L"Weather", L"Calendar", L"Converter", L"To-Do", L"Countdown", L"Quick Links" };
+    auto WidgetName = [](int i) { return Tr(kNames[i], kNamesEn[i]); };
     for (int i = 0; i < kWCount; ++i) {
         GridCellRect(L, L.cy + kWidgetCardsOff, kWCount, i, kWidgetCardH, x, y, w);
         if (!InRect(mx, my, x, y, w, kWidgetCardH)) continue;
         if (!g.cfg.featWidgets) return;
         widgets::Toggle(kW[i]);
-        SetMsg(std::wstring(kNames[i]) + (widgets::IsEnabled(kW[i]) ? L"小组件已开启" : L"小组件已关闭"));
+        SetMsg(std::wstring(WidgetName(i)) + (widgets::IsEnabled(kW[i]) ? Tr(L"小组件已开启", L" widget turned on") : Tr(L"小组件已关闭", L" widget turned off")));
         return;
     }
 }
 
 // ---- 电脑工具页（二级导航：左侧工具列表，右侧为工具内容；不再弹出独立窗口）
 struct ToolPageDef { const wchar_t* glyph; const wchar_t* title; const wchar_t* desc; };
-static const ToolPageDef kToolPages[] = {
-    { L"便", L"新建便签", L"在桌面新建一张便签，随手记录想法" },
-    { L"截", L"截图",     L"使用截图快捷键框选区域，复制或标注" },
-    { L"录", L"屏幕录像", L"录制桌面或窗口，使用内置录像组件" },
-    { L"卸", L"软件卸载", L"扫描已安装软件，一键卸载并清理登记" },
-    { L"驱", L"驱动安装", L"检测缺失或异常驱动，在线更新或本地安装" },
-    { L"时", L"定时关机", L"延时、指定时刻或每日循环定时关机 / 重启，随时可取消" },
+static ToolPageDef ToolPageAt(int i) {
+    static const ToolPageDef zh[] = {
+        { L"便", L"新建便签", L"在桌面新建一张便签，随手记录想法" },
+        { L"截", L"截图", L"使用截图快捷键框选区域，复制或标注" },
+        { L"录", L"屏幕录像", L"录制桌面或窗口，使用内置录像组件" },
+        { L"卸", L"软件卸载", L"扫描已安装软件，一键卸载并清理登记" },
+        { L"驱", L"驱动安装", L"检测缺失或异常驱动，在线更新或本地安装" },
+        { L"时", L"定时关机", L"延时、指定时刻或每日循环定时关机 / 重启，随时可取消" },
+    };
+    static const ToolPageDef en[] = {
+        { L"N", L"New Sticky Note", L"Create a sticky note on the desktop for quick ideas" },
+        { L"C", L"Screenshot", L"Use the screenshot hotkey to select an area, copy or annotate" },
+        { L"R", L"Screen Recording", L"Record the desktop or a window with the built-in recorder" },
+        { L"U", L"Uninstall Software", L"Scan installed apps, uninstall and clean up in one click" },
+        { L"D", L"Driver Installer", L"Detect missing or problematic drivers; update online or install locally" },
+        { L"D", L"Scheduled Shutdown", L"Delayed, scheduled or daily shutdown / restart, cancellable anytime" },
+    };
+    i = std::max(0, std::min(5, i));
+    return UiIsEN() ? en[i] : zh[i];
 };
 static const int kToolPageCount = 6;
 static const float kToolNavW = 176.0f, kToolNavItemH = 64.0f, kToolNavGap = 9.0f, kToolNavTop = 28.0f;
@@ -6548,15 +6694,15 @@ static void SyncEmbeddedTools()
 
 static void DrawToolsPage(Renderer& r, const GLayout& L, float mx, float my)
 {
-    TextAt(r, L"工具列表", 13, L.cx, L.cy, 0.66f, true);
+    TextAt(r, Tr(L"工具列表", L"Tools"), 13, L.cx, L.cy, 0.66f, true);
     for (int i = 0; i < kToolPageCount; ++i) {
         float x = 0, y = 0, w = 0, h = 0;
         ToolNavRect(L, i, x, y, w, h);
         const bool hot = InRect(mx, my, x, y, w, h);
         const bool cur = (s_tool == i);
         DrawTileBg(r, x, y, w, h, hot, cur, true, 12.0f);
-        DrawGlyphSquare(r, x + 12.0f, y + (h - 32.0f) * 0.5f, 32.0f, kToolPages[i].glyph, true, i % 3);
-        TextAt(r, kToolPages[i].title, 14, x + 54.0f, y + 21.0f, cur ? 0.98f : (hot ? 0.92f : 0.78f), cur);
+        DrawGlyphSquare(r, x + 12.0f, y + (h - 32.0f) * 0.5f, 32.0f, ToolPageAt(i).glyph, true, i % 3);
+        TextAt(r, ToolPageAt(i).title, 14, x + 54.0f, y + 21.0f, cur ? 0.98f : (hot ? 0.92f : 0.78f), cur);
         TextAt(r, L"›", 17, x + w - 20.0f, y + 20.0f, cur ? 0.85f : 0.38f);
     }
 
@@ -6569,28 +6715,28 @@ static void DrawToolsPage(Renderer& r, const GLayout& L, float mx, float my)
     }
 
     DrawTileBg(r, cx, cy, cw, ch, false, false, true, 16.0f);
-    const ToolPageDef& d = kToolPages[s_tool];
+    const ToolPageDef d = ToolPageAt(s_tool);
     const float centerX = cx + cw * 0.5f;
     DrawGlyphSquare(r, centerX - 36.0f, cy + 48.0f, 72.0f, d.glyph, true, s_tool % 3);
     TextCenter(r, d.title, 24, centerX, cy + 142.0f, 0.98f, true);
     TextCenter(r, d.desc, 14, centerX, cy + 188.0f, 0.64f);
     if (s_tool == 0) {
-        TextCenter(r, L"新便签会直接出现在桌面上，可随时拖动和编辑", 13, centerX, cy + 232.0f, 0.52f);
+        TextCenter(r, Tr(L"新便签会直接出现在桌面上，可随时拖动和编辑", L"New sticky notes appear on the desktop and can be dragged and edited anytime"), 13, centerX, cy + 232.0f, 0.52f);
     } else if (s_tool == 1) {
         const bool on = widgets::IsEnabled(widgets::kShot);
-        const std::wstring st = on ? (L"当前状态：已开启 · 快捷键 " + widgets::ShotHotkey())
-                                   : (L"当前状态：已关闭 · 快捷键 " + widgets::ShotHotkey());
+        const std::wstring st = on ? (Tr(L"当前状态：已开启 · 快捷键 ", L"Status: On · Hotkey ") + widgets::ShotHotkey())
+                                   : (Tr(L"当前状态：已关闭 · 快捷键 ", L"Status: Off · Hotkey ") + widgets::ShotHotkey());
         TextCenter(r, st, 13, centerX, cy + 232.0f, on ? 0.82f : 0.52f, on);
     } else {
-        TextCenter(r, L"点击下方按钮进入屏幕录像模式，可录制桌面或窗口", 13, centerX, cy + 232.0f, 0.52f);
+        TextCenter(r, Tr(L"点击下方按钮进入屏幕录像模式，可录制桌面或窗口", L"Click the button below to start screen recording of the desktop or a window"), 13, centerX, cy + 232.0f, 0.52f);
     }
 
     float bx = 0, by = 0, bw = 0, bh = 0;
     ToolActionBtnRect(L, bx, by, bw, bh);
     const bool hot = InRect(mx, my, bx, by, bw, bh);
     const bool shotOn = (s_tool == 1) && widgets::IsEnabled(widgets::kShot);
-    const std::wstring label = s_tool == 0 ? L"＋ 新建便签"
-                             : (s_tool == 1 ? (shotOn ? L"关闭截图" : L"开启截图") : L"启动屏幕录像");
+    const std::wstring label = s_tool == 0 ? Tr(L"＋ 新建便签", L"＋ New Sticky Note")
+                             : (s_tool == 1 ? (shotOn ? Tr(L"关闭截图", L"Disable Screenshot") : Tr(L"开启截图", L"Enable Screenshot")) : Tr(L"启动屏幕录像", L"Start Screen Recording"));
     if (shotOn) {
         r.DrawRoundRect(bx, by, bw, bh, bh * 0.5f,
                         1, 1, 1, hot ? 0.24f : 0.13f, 1, 1, 1, hot ? 0.24f : 0.13f,
@@ -6636,14 +6782,14 @@ static void ToolsClick(const GLayout& L, float mx, float my)
     ToolActionBtnRect(L, bx, by, bw, bh);
     if (!InRect(mx, my, bx, by, bw, bh)) return;
     if (s_tool == 0) {
-        if (!g.cfg.featWidgets) { SetMsg(L"请先在「小组件」中开启小组件功能"); return; }
+        if (!g.cfg.featWidgets) { SetMsg(Tr(L"请先在「小组件」中开启小组件功能", L"Please enable Widgets first in “Widgets”")); return; }
         widgets::AddNote();
-        SetMsg(L"已新建便签");
+        SetMsg(Tr(L"已新建便签", L"New sticky note created"));
     } else if (s_tool == 1) {
-        if (!g.cfg.featWidgets) { SetMsg(L"请先在「小组件」中开启小组件功能"); return; }
+        if (!g.cfg.featWidgets) { SetMsg(Tr(L"请先在「小组件」中开启小组件功能", L"Please enable Widgets first in “Widgets”")); return; }
         widgets::Toggle(widgets::kShot);
-        SetMsg(widgets::IsEnabled(widgets::kShot) ? L"截图已开启，快捷键 " + widgets::ShotHotkey()
-                                                  : L"截图已关闭");
+        SetMsg(widgets::IsEnabled(widgets::kShot) ? Tr(L"截图已开启，快捷键 ", L"Screenshot enabled, hotkey ") + widgets::ShotHotkey()
+                                                  : Tr(L"截图已关闭", L"Screenshot disabled"));
     } else if (s_tool == 2) {
         const std::wstring shotDir = Utf8ToWide(g.cfg.shotDir);
         Finish(false);
@@ -6663,10 +6809,14 @@ static void PauseCardRect(const GLayout& L, int i, float& x, float& y)
 static void DrawPausePage(Renderer& r, const GLayout& L, float mx, float my)
 {
     static const wchar_t* kGlyph[2] = { L"停", L"播" };
+    static const wchar_t* kGlyphEn[2] = { L"P", L"P" };
     static const wchar_t* kTitle[2] = { L"暂停动画", L"播放动画" };
+    static const wchar_t* kTitleEn[2] = { L"Pause Animation", L"Play Animation" };
+    auto GlyphAt = [](int i) { return Tr(kGlyph[i], kGlyphEn[i]); };
+    auto TitleAt = [](int i) { return Tr(kTitle[i], kTitleEn[i]); };
     static const wchar_t* kDesc[2] = {
-        L"停在当前画面，停止动画刷新，更省电",
-        L"继续播放动态壁纸，让画面动起来",
+        Tr(L"停在当前画面，停止动画刷新，更省电", L"Freeze the current frame and stop animation to save power"),
+        Tr(L"继续播放动态壁纸，让画面动起来", L"Resume the dynamic wallpaper"),
     };
     const bool curState[2] = { g.paused, !g.paused };
     for (int i = 0; i < 2; ++i) {
@@ -6674,11 +6824,11 @@ static void DrawPausePage(Renderer& r, const GLayout& L, float mx, float my)
         PauseCardRect(L, i, x, y);
         const bool hot = InRect(mx, my, x, y, kPauseCardW, kPauseCardH);
         DrawTileBg(r, x, y, kPauseCardW, kPauseCardH, hot, curState[i], true, 18.0f);
-        DrawGlyphSquare(r, x + (kPauseCardW - 76.0f) * 0.5f, y + 38.0f, 76.0f, kGlyph[i], true, i == 0 ? 2 : 1);
-        TextCenter(r, kTitle[i], 24, x + kPauseCardW * 0.5f, y + 136.0f, hot ? 1.0f : 0.92f);
+        DrawGlyphSquare(r, x + (kPauseCardW - 76.0f) * 0.5f, y + 38.0f, 76.0f, GlyphAt(i), true, i == 0 ? 2 : 1);
+        TextCenter(r, TitleAt(i), 24, x + kPauseCardW * 0.5f, y + 136.0f, hot ? 1.0f : 0.92f);
         TextCenter(r, kDesc[i], 14, x + kPauseCardW * 0.5f, y + 174.0f, 0.62f);
         {
-            const std::wstring label = curState[i] ? L"当前状态" : (i == 0 ? L"点击暂停" : L"点击播放");
+            const std::wstring label = curState[i] ? Tr(L"当前状态", L"Current State") : (i == 0 ? Tr(L"点击暂停", L"Click to Pause") : Tr(L"点击播放", L"Click to Play"));
             const float pw = 116.0f, ph = 34.0f;
             const float px = x + (kPauseCardW - pw) * 0.5f, py = y + kPauseCardH - 58.0f;
             if (curState[i])
@@ -6847,7 +6997,7 @@ void UpdateFrame(float dt)
         if (onlinephotos::TakeGalleryDownloaded(done)) {
             s_dlFile.clear();
             if (ApplyOnlineFile(done)) { Finish(true); return; }
-            SetMsg(L"下载完成，但图片无法显示");
+            SetMsg(Tr(L"下载完成，但图片无法显示", L"Downloaded, but the image cannot be displayed"));
         } else if (!onlinephotos::GalleryDownloading()) {
             const std::wstring full = JoinPath(onlinephotos::GalleryDir(), s_dlFile);
             if (GetFileAttributesW(full.c_str()) != INVALID_FILE_ATTRIBUTES && ApplyOnlineFile(full)) {
@@ -6856,7 +7006,7 @@ void UpdateFrame(float dt)
                 return;
             }
             s_dlFile.clear();
-            SetMsg(L"下载失败：请检查网络后重试");
+            SetMsg(Tr(L"下载失败：请检查网络后重试", L"Download failed. Check your network and try again."));
         }
     }
 
@@ -6975,7 +7125,7 @@ void Click(float mx, float my)
         AutoBtnRect(L, abx, aby);
         if (InRect(mx, my, abx, aby, kAutoBtnW, kAutoBtnH)) {
             ToggleAutoWallpaper();
-            SetMsg(g.cfg.autoWallpaper ? L"自动壁纸已开启：每 30 秒换一张联网美图" : L"自动壁纸已关闭");
+            SetMsg(g.cfg.autoWallpaper ? Tr(L"自动壁纸已开启：每 30 秒换一张联网美图", L"Auto wallpaper on: a new online photo every 30 seconds") : Tr(L"自动壁纸已关闭", L"Auto wallpaper turned off"));
             return;
         }
     }
@@ -7022,17 +7172,17 @@ void Click(float mx, float my)
         DensityResetRect(L, rx, ry);
         if (InRect(mx, my, mx1, my1, kDensBtnW, kDensBtnH)) {
             if (g.cfg.density > 0.25f) SetDensity(g.cfg.density - 0.15f);
-            SetMsg(L"壁纸密度 " + std::to_wstring((int)(g.cfg.density * 100.0f + 0.5f)) + L"%");
+            SetMsg(Tr(L"壁纸密度 ", L"Wallpaper density ") + std::to_wstring((int)(g.cfg.density * 100.0f + 0.5f)) + L"%");
             return;
         }
         if (InRect(mx, my, mx2, my2, kDensBtnW, kDensBtnH)) {
             if (g.cfg.density < 2.5f) SetDensity(g.cfg.density + 0.15f);
-            SetMsg(L"壁纸密度 " + std::to_wstring((int)(g.cfg.density * 100.0f + 0.5f)) + L"%");
+            SetMsg(Tr(L"壁纸密度 ", L"Wallpaper density ") + std::to_wstring((int)(g.cfg.density * 100.0f + 0.5f)) + L"%");
             return;
         }
         if (InRect(mx, my, rx, ry, kDensResetW, kDensBtnH)) {
             SetDensity(1.0f);
-            SetMsg(L"壁纸密度已复位 100%");
+            SetMsg(Tr(L"壁纸密度已复位 100%", L"Wallpaper density reset to 100%"));
             return;
         }
         if (hover >= 0 && hover < kDynCount) {
@@ -7059,7 +7209,7 @@ void Click(float mx, float my)
             if (InRect(mx, my, L.cx + 166.0f, btnY, 118.0f, 30.0f)) {
                 onlinephotos::GalleryPrefetch(true);
                 s_onlineTick = 0;
-                SetMsg(L"正在从必应获取更多壁纸…");
+                SetMsg(Tr(L"正在从必应获取更多壁纸…", L"Fetching more wallpapers from Bing…"));
                 LogA("wallgallery: refresh online list");
                 return;
             }
@@ -7072,11 +7222,11 @@ void Click(float mx, float my)
                 const std::wstring full = JoinPath(onlinephotos::GalleryDir(), item.file);
                 if (GetFileAttributesW(full.c_str()) != INVALID_FILE_ATTRIBUTES) {
                     if (ApplyOnlineFile(full)) Finish(true);
-                    else SetMsg(L"无法显示这张壁纸");
+                    else SetMsg(Tr(L"无法显示这张壁纸", L"Cannot display this wallpaper"));
                 } else if (s_dlFile.empty() && !onlinephotos::GalleryDownloading()) {
                     s_dlFile = item.file;
                     onlinephotos::RequestGalleryFull(item.file);
-                    SetMsg(L"正在下载壁纸原图…");
+                    SetMsg(Tr(L"正在下载壁纸原图…", L"Downloading full wallpaper…"));
                     LogA("wallgallery: full image download requested");
                 }
             }
@@ -7169,7 +7319,7 @@ static void DrawChip(Renderer& r, int W, int H)
                     0.16f, 0.30f, 0.78f, 0.95f);
     TextCenterAt(r, PageChipGlyphText(s_page), 15, cx + 31.0f, cy + 28.0f, 0.98f, true);
     TextAt(r, PageChipTitleText(s_page), 16, cx + 58.0f, cy + 9.0f, 0.95f, true);
-    TextAt(r, L"已最小化 · 点击展开", 12, cx + 58.0f, cy + 33.0f, 0.64f);
+    TextAt(r, Tr(L"已最小化 · 点击展开", L"Minimized · Click to expand"), 12, cx + 58.0f, cy + 33.0f, 0.64f);
     // 关闭
     r.DrawRoundRect(cx + cw - 46.0f, cy + 12.0f, 32.0f, 32.0f, 16.0f,
                     1, 1, 1, hotClose ? 0.22f : 0.08f,
@@ -7189,9 +7339,9 @@ static void DrawPreview(Renderer& r, int W, int H)
                     1.0f, 1.0f, 1.0f, 1.0f, 0.24f);
 
     Scene* sc = (s_previewScene >= 0 && s_previewScene < (int)g.scenes.size()) ? g.scenes[s_previewScene] : nullptr;
-    const std::wstring name = sc ? sc->Name() : std::wstring();
+    const std::wstring name = sc ? wpgal::DynName(sc->Name()) : std::wstring();
     TextAt(r, name, 22, bx + 26.0f, by + 18.0f, 0.98f, true);
-    TextAt(r, L"实时预览中 · 点击屏幕任意处应用 · 点小图换一款 · Esc 返回列表", 13, bx + 26.0f, by + 58.0f, 0.66f);
+    TextAt(r, Tr(L"实时预览中 · 点击屏幕任意处应用 · 点小图换一款 · Esc 返回列表", L"Live preview · Click anywhere to apply · Click a thumbnail to switch · Esc to go back"), 13, bx + 26.0f, by + 58.0f, 0.66f);
 
     // 返回列表按钮
     float rx = 0, ry = 0;
@@ -7201,7 +7351,7 @@ static void DrawPreview(Renderer& r, int W, int H)
                     1, 1, 1, backHot ? 0.22f : 0.11f,
                     1, 1, 1, backHot ? 0.22f : 0.11f,
                     1.0f, 1, 1, 1, backHot ? 0.48f : 0.22f);
-    TextCenterAt(r, L"‹ 返回列表", 13, rx + 52.0f, ry + 15.0f, backHot ? 1.0f : 0.92f, true);
+    TextCenterAt(r, Tr(L"‹ 返回列表", L"‹ Back to List"), 13, rx + 52.0f, ry + 15.0f, backHot ? 1.0f : 0.92f, true);
 
     for (int i = 0; i < kDynCount; ++i) {
         float x = 0, y = 0;
@@ -7225,7 +7375,7 @@ static void DrawPreview(Renderer& r, int W, int H)
 static void DrawLogoTab(Renderer& r, const GLayout& L, float mx, float my)
 {
     // ---- 文字 Logo
-    TextAt(r, L"文字 LOGO", 14, L.cx, L.cy + 20.0f, 0.82f, true);
+    TextAt(r, Tr(L"文字 LOGO", L"Text LOGO"), 14, L.cx, L.cy + 20.0f, 0.82f, true);
     {
         float x = 0, y = 0, w = 0, h = 0;
         LogoTextInputRect(L, x, y, w, h);
@@ -7236,16 +7386,16 @@ static void DrawLogoTab(Renderer& r, const GLayout& L, float mx, float my)
                         1.0f, 1, 1, 1, hot ? 0.46f : 0.20f);
         const std::wstring txt = Utf8ToWide(g.cfg.logoText);
         if (txt.empty()) {
-            TextAt(r, L"点击输入 Logo 文字（支持中文）…", 15, x + 14.0f, y + 11.0f, 0.44f);
+            TextAt(r, Tr(L"点击输入 Logo 文字（支持中文）…", L"Click to enter Logo text…"), 15, x + 14.0f, y + 11.0f, 0.44f);
         } else if (TextLayer* t = GetText(r, Cut(txt, 26), 16, true)) {
             r.DrawText(*t, x + 14.0f, y + (h - (float)t->h) * 0.5f, 0.96f);
         }
         LogoTextClearRect(L, x, y, w, h);
-        DrawPillBtn(r, x, y, w, h, L"清空", 14, InRect(mx, my, x, y, w, h), !txt.empty());
+        DrawPillBtn(r, x, y, w, h, Tr(L"清空", L"Clear"), 14, InRect(mx, my, x, y, w, h), !txt.empty());
     }
 
     // ---- 图片 Logo
-    TextAt(r, L"图片 LOGO", 14, L.cx, L.cy + 95.0f, 0.82f, true);
+    TextAt(r, Tr(L"图片 LOGO", L"Image LOGO"), 14, L.cx, L.cy + 95.0f, 0.82f, true);
     {
         float x = 0, y = 0, w = 0, h = 0;
         const std::wstring imgPath = Utf8ToWide(g.cfg.logoImage);
@@ -7264,18 +7414,18 @@ static void DrawLogoTab(Renderer& r, const GLayout& L, float mx, float my)
             const float dw = (float)iw * sc, dh = (float)ih * sc;
             r.DrawTexture(srv, x + (w - dw) * 0.5f, y + (h - dh) * 0.5f, dw, dh, 1.0f);
         } else {
-            TextCenterAt(r, imgPath.empty() ? L"未选择图片" : L"图片无法显示", 14,
+            TextCenterAt(r, imgPath.empty() ? Tr(L"未选择图片", L"No image selected") : Tr(L"图片无法显示", L"Image cannot be displayed"), 14,
                          x + w * 0.5f, y + h * 0.5f, 0.44f);
         }
         float bx = 0, by = 0, bw = 0, bh = 0;
         LogoImgPickRect(L, bx, by, bw, bh);
-        DrawPillBtn(r, bx, by, bw, bh, L"选择图片…", 14, InRect(mx, my, bx, by, bw, bh), true);
+        DrawPillBtn(r, bx, by, bw, bh, Tr(L"选择图片…", L"Choose Image…"), 14, InRect(mx, my, bx, by, bw, bh), true);
         const float pickRight = bx + bw;
         LogoImgClearRect(L, bx, by, bw, bh);
-        DrawPillBtn(r, bx, by, bw, bh, L"清除", 14, InRect(mx, my, bx, by, bw, bh), !imgPath.empty());
+        DrawPillBtn(r, bx, by, bw, bh, Tr(L"清除", L"Remove"), 14, InRect(mx, my, bx, by, bw, bh), !imgPath.empty());
         std::wstring name;
         if (imgPath.empty()) {
-            name = L"未设置图片（推荐透明底 PNG）";
+            name = Tr(L"未设置图片（推荐透明底 PNG）", L"No image selected (transparent PNG recommended)");
         } else {
             const size_t sl = imgPath.find_last_of(L"\\/");
             name = (sl == std::wstring::npos) ? imgPath : imgPath.substr(sl + 1);
@@ -7285,7 +7435,7 @@ static void DrawLogoTab(Renderer& r, const GLayout& L, float mx, float my)
     }
 
     // ---- 九宫格位置
-    TextAt(r, L"显示位置", 14, L.cx, L.cy + 199.0f, 0.82f, true);
+    TextAt(r, Tr(L"显示位置", L"Display Position"), 14, L.cx, L.cy + 199.0f, 0.82f, true);
     const int curPos = (g.cfg.logoPos >= 0 && g.cfg.logoPos <= 8) ? g.cfg.logoPos : 8;
     for (int i = 0; i < 9; ++i) {
         float x = 0, y = 0;
@@ -7314,11 +7464,11 @@ static void DrawLogoTab(Renderer& r, const GLayout& L, float mx, float my)
         if (sel) r.DrawRoundRect(dx, dy, dotW, dotH, 2.0f, 0.94f, 0.98f, 1.0f, 1.0f, 0.94f, 0.98f, 1.0f, 1.0f);
         else     r.DrawRoundRect(dx, dy, dotW, dotH, 2.0f, 1, 1, 1, hot ? 0.85f : 0.50f, 1, 1, 1, hot ? 0.85f : 0.50f);
     }
-    TextAt(r, std::wstring(L"当前位置：") + kLogoPosNames[curPos], 13,
+    TextAt(r, std::wstring(Tr(L"当前位置：", L"Current position: ")) + LogoPosName(curPos), 13,
            L.cx + 96.0f + 3.0f * (kLogoPosBtnW + kLogoPosGapX) + 12.0f, L.cy + 236.0f, 0.68f);
 
     // ---- 大小
-    TextAt(r, L"LOGO 大小", 14, L.cx, LogoSizeBarY(L) + 6.0f, 0.82f, true);
+    TextAt(r, Tr(L"LOGO 大小", L"LOGO Size"), 14, L.cx, LogoSizeBarY(L) + 6.0f, 0.82f, true);
     {
         float x1 = 0, y1 = 0, x2 = 0, y2 = 0, rx = 0, ry = 0;
         LogoSizeMinusRect(L, x1, y1);
@@ -7328,7 +7478,7 @@ static void DrawLogoTab(Renderer& r, const GLayout& L, float mx, float my)
         DrawPillBtn(r, x1, y1, kLogoBtnW, kLogoBtnH, L"−", 18, InRect(mx, my, x1, y1, kLogoBtnW, kLogoBtnH), curSz > 50);
         TextCenterAt(r, std::to_wstring(curSz) + L"%", 13, x1 + kLogoBtnW + 28.0f, y1 + kLogoBtnH * 0.5f, 0.86f, true);
         DrawPillBtn(r, x2, y2, kLogoBtnW, kLogoBtnH, L"+", 18, InRect(mx, my, x2, y2, kLogoBtnW, kLogoBtnH), curSz < 200);
-        DrawPillBtn(r, rx, ry, kLogoResetW, kLogoBtnH, L"复位", 13, InRect(mx, my, rx, ry, kLogoResetW, kLogoBtnH), true);
+        DrawPillBtn(r, rx, ry, kLogoResetW, kLogoBtnH, Tr(L"复位", L"Reset"), 13, InRect(mx, my, rx, ry, kLogoResetW, kLogoBtnH), true);
     }
 
     // ---- 右侧壁纸效果预览（按当前屏幕比例缩小，所见即所得）
@@ -7344,9 +7494,9 @@ static void DrawLogoTab(Renderer& r, const GLayout& L, float mx, float my)
             walllogo::DrawPreview(g.renderer, x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f,
                                   g.width, g.height, g.cfg);
         } else {
-            TextCenterAt(r, L"设置文字或图片后，这里会预览效果", 14, x + w * 0.5f, y + h * 0.5f, 0.52f);
+            TextCenterAt(r, Tr(L"设置文字或图片后，这里会预览效果", L"Set text or an image to preview the effect here"), 14, x + w * 0.5f, y + h * 0.5f, 0.52f);
         }
-        TextAt(r, L"壁纸效果预览（按当前屏幕比例缩小）", 12, x, y + h + 10.0f, 0.52f);
+        TextAt(r, Tr(L"壁纸效果预览（按当前屏幕比例缩小）", L"Wallpaper preview (scaled to screen aspect ratio)"), 12, x, y + h + 10.0f, 0.52f);
     }
 }
 
@@ -7403,7 +7553,7 @@ void Draw(Renderer& r, int W, int H)
             if (ba > 0.0f)
                 r.DrawRoundRect(tx, ty, kTabW, kTabH, 17.0f, 1, 1, 1, ba, 1, 1, 1, ba,
                                 cur ? 1.0f : 0.0f, 1, 1, 1, cur ? 0.22f : 0.0f);
-            TextCenterAt(r, kTabNames[i], 15, tx + kTabW * 0.5f, ty + kTabH * 0.5f,
+            TextCenterAt(r, TabName(i), 15, tx + kTabW * 0.5f, ty + kTabH * 0.5f,
                          cur ? 0.98f : (hot ? 0.85f : 0.60f), cur);
         }
     }
@@ -7447,7 +7597,7 @@ void Draw(Renderer& r, int W, int H)
         else
             r.DrawRoundRect(dx - 4.5f, dy - 4.5f, 9.0f, 9.0f, 4.5f,
                             1, 1, 1, 0.34f, 1, 1, 1, 0.34f);
-        const std::wstring label = autoOn ? L"自动壁纸：已开启" : L"自动壁纸：已关闭";
+        const std::wstring label = autoOn ? Tr(L"自动壁纸：已开启", L"Auto Wallpaper: On") : Tr(L"自动壁纸：已关闭", L"Auto Wallpaper: Off");
         if (TextLayer* t = GetText(r, label, 14, autoOn))
             r.DrawText(*t, abx + 34.0f, aby + (kAutoBtnH - (float)t->h) * 0.5f,
                        aHot ? 1.0f : (autoOn ? 0.98f : 0.76f));
@@ -7479,8 +7629,8 @@ void Draw(Renderer& r, int W, int H)
             ID3D11ShaderResourceView* srv = (it != s_dynThumb.end()) ? it->second : nullptr;
             const bool cur = (g.sceneIndex == kDyn[i].scene);
             Scene* sc = (kDyn[i].scene >= 0 && kDyn[i].scene < (int)g.scenes.size()) ? g.scenes[kDyn[i].scene] : nullptr;
-            const std::wstring nm = sc ? std::wstring(sc->Name()) : std::wstring(kDyn[i].name);
-            DrawCard(r, L, x, y, srv, nm, kDyn[i].name, cur ? L"使用中" : L"", hover == i, cur);
+            const std::wstring nm = sc ? std::wstring(DynName(sc->Name())) : std::wstring(wpgal::DynName(kDyn[i].name));
+            DrawCard(r, L, x, y, srv, nm, wpgal::DynName(kDyn[i].name), cur ? Tr(L"使用中", L"In Use") : L"", hover == i, cur);
             if (hover == i) {
                 // 悬停：只高亮 + 出现「▶ 预览」按钮，不会自动把面板藏掉
                 float pbx = 0, pby = 0, pbw = 0, pbh = 0;
@@ -7490,14 +7640,14 @@ void Draw(Renderer& r, int W, int H)
                                 0.04f, 0.05f, 0.08f, pbHot ? 0.92f : 0.74f,
                                 0.04f, 0.05f, 0.08f, pbHot ? 0.92f : 0.74f,
                                 1.0f, 1, 1, 1, pbHot ? 0.60f : 0.26f);
-                TextCenterAt(r, L"▶ 预览", 13, pbx + pbw * 0.5f, pby + pbh * 0.5f, 0.98f, true);
+                TextCenterAt(r, Tr(L"▶ 预览", L"▶ Preview"), 13, pbx + pbw * 0.5f, pby + pbh * 0.5f, 0.98f, true);
             }
         }
 
         // 壁纸密度调节条（放在动态壁纸页底部）
         {
             const float barY = DensityBarY(L);
-            TextAt(r, L"壁纸密度", 13, L.cx, barY + 6.0f, 0.66f);
+            TextAt(r, Tr(L"壁纸密度", L"Wallpaper Density"), 13, L.cx, barY + 6.0f, 0.66f);
             float mx1 = 0, my1 = 0, mx2 = 0, my2 = 0, rx = 0, ry = 0;
             DensityMinusRect(L, mx1, my1);
             DensityPlusRect(L, mx2, my2);
@@ -7509,7 +7659,7 @@ void Draw(Renderer& r, int W, int H)
             const std::wstring dval = std::to_wstring((int)(g.cfg.density * 100.0f + 0.5f)) + L"%";
             TextCenterAt(r, dval, 13, mx1 + kDensBtnW + 22.0f, my1 + kDensBtnH * 0.5f, 0.82f, true);
             DrawPillBtn(r, mx2, my2, kDensBtnW, kDensBtnH, L"+", 18, pHot, g.cfg.density < 2.5f);
-            DrawPillBtn(r, rx, ry, kDensResetW, kDensBtnH, L"复位", 13, rHot, true);
+            DrawPillBtn(r, rx, ry, kDensResetW, kDensBtnH, Tr(L"复位", L"Reset"), 13, rHot, true);
         }
     } else if (s_tab == 1) {
         const int pages = OnlinePages(L);
@@ -7517,8 +7667,8 @@ void Draw(Renderer& r, int W, int H)
         if (s_onlinePage < 0) s_onlinePage = 0;
         if (s_online.empty()) {
             const std::wstring t = onlinephotos::GalleryFetching()
-                ? L"正在从必应获取在线壁纸…"
-                : L"暂未获取到在线壁纸，点击底部「刷新在线列表」重试";
+                ? Tr(L"正在从必应获取在线壁纸…", L"Fetching online wallpapers from Bing…")
+                : Tr(L"暂未获取到在线壁纸，点击底部「刷新在线列表」重试", L"No online wallpapers yet. Click “Refresh Online List” at the bottom to retry.");
             TextCenterAt(r, t, 17, L.px + L.pw * 0.5f, L.cy + L.ch * 0.5f - 10.0f, 0.72f);
         } else {
             const int start = s_onlinePage * L.per;
@@ -7533,11 +7683,11 @@ void Draw(Renderer& r, int W, int H)
                 CardPos(L, i, x, y);
                 const onlinephotos::GalleryItem& e = s_online[(size_t)idx];
                 ID3D11ShaderResourceView* srv = e.thumb ? FileTex(onlinephotos::ThumbPathFor(e.file)) : nullptr;
-                const std::wstring ph = e.thumb ? L"加载中…" : (onlinephotos::GalleryFetching() ? L"加载中…" : L"暂无缩略图");
+                const std::wstring ph = e.thumb ? Tr(L"加载中…", L"Loading…") : (onlinephotos::GalleryFetching() ? Tr(L"加载中…", L"Loading…") : Tr(L"暂无缩略图", L"No thumbnail"));
                 std::wstring badge;
-                if (!s_dlFile.empty() && s_dlFile == e.file) badge = L"下载中…";
-                else if (e.cached) badge = L"已下载";
-                else badge = L"可下载";
+                if (!s_dlFile.empty() && s_dlFile == e.file) badge = Tr(L"下载中…", L"Downloading…");
+                else if (e.cached) badge = Tr(L"已下载", L"Downloaded");
+                else badge = Tr(L"可下载", L"Download");
                 const bool cur = !curPath.empty() && curPath == JoinPath(onlinephotos::GalleryDir(), e.file);
                 const std::wstring title = Cut(e.title.empty() ? e.file : e.title, 13);
                 DrawCard(r, L, x, y, srv, title, ph, badge, hover == i, cur);
@@ -7553,19 +7703,19 @@ void Draw(Renderer& r, int W, int H)
         TextCenterAt(r, std::to_wstring(s_onlinePage + 1) + L" / " + std::to_wstring(pages), 14,
                      L.cx + 76.0f, btnY + 15.0f, 0.78f);
         DrawPillBtn(r, L.cx + 116.0f, btnY, 36.0f, 30.0f, L"›", 18, hNext, s_onlinePage + 1 < pages);
-        DrawPillBtn(r, L.cx + 166.0f, btnY, 118.0f, 30.0f, L"刷新在线列表", 14, hRef, true);
+        DrawPillBtn(r, L.cx + 166.0f, btnY, 118.0f, 30.0f, Tr(L"刷新在线列表", L"Refresh Online List"), 14, hRef, true);
 
         std::wstring status;
         if (onlinephotos::GalleryFetching()) {
             int readyThumb = 0;
             for (const auto& e : s_online) if (e.thumb) ++readyThumb;
-            if (s_online.empty()) status = L"正在从必应获取在线壁纸…";
-            else status = L"正在下载缩略图…（" + std::to_wstring(readyThumb) + L"/" + std::to_wstring(s_online.size()) + L"）";
+            if (s_online.empty()) status = Tr(L"正在从必应获取在线壁纸…", L"Fetching online wallpapers from Bing…");
+            else status = Tr(L"正在下载缩略图…（", L"Downloading thumbnails… (") + std::to_wstring(readyThumb) + L"/" + std::to_wstring(s_online.size()) + L"）";
         } else if (s_online.empty()) {
-            status = onlinephotos::GalleryFailed() ? L"在线壁纸获取失败，请检查网络后点「刷新在线列表」"
-                                                   : L"正在准备在线壁纸…";
+            status = onlinephotos::GalleryFailed() ? Tr(L"在线壁纸获取失败，请检查网络后点「刷新在线列表」", L"Failed to fetch online wallpapers. Check your network and click “Refresh Online List”.")
+                                                   : Tr(L"正在准备在线壁纸…", L"Preparing online wallpapers…");
         } else {
-            status = L"必应每日壁纸 · 共 " + std::to_wstring(s_online.size()) + L" 张 · 点击卡片下载并设为壁纸";
+            status = UiIsEN() ? (L"Bing daily wallpapers · " + std::to_wstring(s_online.size()) + L" total · Click a card to download and set as wallpaper") : (L"必应每日壁纸 · 共 " + std::to_wstring(s_online.size()) + L" 张 · 点击卡片下载并设为壁纸");
         }
         TextAt(r, status, 13, L.cx + 296.0f, btnY + 7.0f, 0.62f);
     } else if (s_tab == 2) {
@@ -7586,24 +7736,24 @@ void Draw(Renderer& r, int W, int H)
             case LC_DESKTOP: {
                 const std::wstring p = OsWallpaperPath();
                 srv = p.empty() ? nullptr : FileTex(p);
-                title = L"本机壁纸"; ph = L"本机壁纸";
+                title = Tr(L"本机壁纸", L"System Wallpaper"); ph = Tr(L"本机壁纸", L"System Wallpaper");
                 cur = (g.sceneIndex == 8);
-                if (cur) badge = L"使用中";
+                if (cur) badge = Tr(L"使用中", L"In Use");
                 break;
             }
             case LC_IMAGE:
                 srv = imgPath.empty() ? nullptr : FileTex(imgPath);
-                title = L"图片壁纸"; ph = L"点击选择图片…";
+                title = Tr(L"图片壁纸", L"Image Wallpaper"); ph = Tr(L"点击选择图片…", L"Click to Choose Image…");
                 cur = (g.sceneIndex == 3 && !onlineCur);
-                if (cur) badge = L"使用中";
-                else if (imgPath.empty()) badge = L"未选择";
+                if (cur) badge = Tr(L"使用中", L"In Use");
+                else if (imgPath.empty()) badge = Tr(L"未选择", L"Not Selected");
                 break;
             case LC_VIDEO:
                 srv = vidPath.empty() ? nullptr : VideoThumbTex(vidPath);
-                title = L"视频壁纸"; ph = L"点击选择视频…";
+                title = Tr(L"视频壁纸", L"Video Wallpaper"); ph = Tr(L"点击选择视频…", L"Click to Choose Video…");
                 cur = (g.sceneIndex == 2);
-                if (cur) badge = L"使用中";
-                else if (vidPath.empty()) badge = L"未选择";
+                if (cur) badge = Tr(L"使用中", L"In Use");
+                else if (vidPath.empty()) badge = Tr(L"未选择", L"Not Selected");
                 break;
             default: break;
             }
@@ -7618,7 +7768,7 @@ void Draw(Renderer& r, int W, int H)
                                 0.04f, 0.05f, 0.08f, bHot ? 0.92f : 0.74f,
                                 0.04f, 0.05f, 0.08f, bHot ? 0.92f : 0.74f,
                                 1.0f, 1, 1, 1, bHot ? 0.60f : 0.26f);
-                TextCenterAt(r, L"更换", 12, bx + bw * 0.5f, by + bh * 0.5f, 0.98f, true);
+                TextCenterAt(r, Tr(L"更换", L"Replace"), 12, bx + bw * 0.5f, by + bh * 0.5f, 0.98f, true);
             }
         }
     } else {
@@ -7631,13 +7781,13 @@ void Draw(Renderer& r, int W, int H)
         TextCenter(r, s_msg, 14, L.px + L.pw * 0.5f, hintY, 0.92f);
     } else if (s_tab == 0) {
         if (hover >= 0 && hover < kDynCount)
-            TextAt(r, L"点击卡片设为壁纸 · 点卡片左上角「▶ 预览」实时看动画 · 不会自动隐藏 · Esc 关闭", 13, L.cx, hintY, 0.66f);
+            TextAt(r, Tr(L"点击卡片设为壁纸 · 点卡片左上角「▶ 预览」实时看动画 · 不会自动隐藏 · Esc 关闭", L"Click a card to set as wallpaper · Click “▶ Preview” on the card for a live preview · Stays open · Esc to close"), 13, L.cx, hintY, 0.66f);
         else
-            TextAt(r, L"点击卡片设为壁纸 · 悬停卡片可点「▶ 预览」实时看动画 · 点右上角「—」最小化", 13, L.cx, hintY, 0.55f);
+            TextAt(r, Tr(L"点击卡片设为壁纸 · 悬停卡片可点「▶ 预览」实时看动画 · 点右上角「—」最小化", L"Click a card to set as wallpaper · Hover and click “▶ Preview” to see it live · Click “—” at top-right to minimize"), 13, L.cx, hintY, 0.55f);
     } else if (s_tab == 2) {
-        TextAt(r, L"点击卡片直接切换 · 图片/视频壁纸首次点击选择本地文件，悬停左上角可「更换」 · 右上角可开关自动壁纸", 13, L.cx, hintY, 0.55f);
+        TextAt(r, Tr(L"点击卡片直接切换 · 图片/视频壁纸首次点击选择本地文件，悬停左上角可「更换」 · 右上角可开关自动壁纸", L"Click a card to switch · For image/video wallpaper, click to pick a file; hover top-left to Replace · Toggle Auto Wallpaper at top-right"), 13, L.cx, hintY, 0.55f);
     } else {
-        TextAt(r, L"文字和图片可单独或同时使用，将组合显示在壁纸上 · 修改立即保存生效 · 全部留空则不显示 LOGO", 13, L.cx, hintY, 0.55f);
+        TextAt(r, Tr(L"文字和图片可单独或同时使用，将组合显示在壁纸上 · 修改立即保存生效 · 全部留空则不显示 LOGO", L"Text and image can be used alone or together on the wallpaper · Changes save instantly · Leave both empty to hide the LOGO"), 13, L.cx, hintY, 0.55f);
     }
 }
 
@@ -8124,10 +8274,10 @@ static void EmptyRecycleBinFromDesktop(bool confirmOnly)
     }
     wchar_t msg[200];
     if (q && rbi.i64NumItems > 0)
-        swprintf(msg, 200, L"确定要永久删除回收站中的全部 %lld 个项目吗？", (long long)rbi.i64NumItems);
+        if (UiIsEN()) swprintf(msg, 200, L"Permanently delete all %lld items in the Recycle Bin?", (long long)rbi.i64NumItems); else swprintf(msg, 200, L"确定要永久删除回收站中的全部 %lld 个项目吗？", (long long)rbi.i64NumItems);
     else
-        lstrcpyW(msg, L"确定要永久删除回收站中的全部项目吗？");
-    if (MessageBoxW(g.trayHost ? g.trayHost : nullptr, msg, L"清空回收站",
+        lstrcpyW(msg, Tr(L"确定要永久删除回收站中的全部项目吗？", L"Permanently delete all items in the Recycle Bin?"));
+    if (MessageBoxW(g.trayHost ? g.trayHost : nullptr, msg, Tr(L"清空回收站", L"Empty Recycle Bin"),
                     MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
         LogA("empty recycle bin: cancelled by user");
         return;
@@ -8203,7 +8353,7 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case DM_RESCAN:     g.icons.Refresh(g.renderer.Device(), g.width, g.height); break;
         case DM_NATIVE:     { POINT cp = {}; GetCursorPos(&cp); PostDesktopContextMenu(cp); } break;
         case DM_PORTAL:     AddPortalByPicker((float)g.mousePos.x, (float)g.mousePos.y, -1); break;
-        case DM_RULE:       AddRuleByDialog(g.trayHost, L"新格子"); break;
+        case DM_RULE:       AddRuleByDialog(g.trayHost, Tr(L"新格子", L"New Group")); break;
         case DM_RULE_MGR:   ManageRulesDialog(g.trayHost); break;
         default: break;
         }
@@ -8336,6 +8486,8 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_PICK_IMAGE:   if (!g.cfg.featWallpaper) FeatureWallpaperSet(true); ChooseImageAndApply(); break;
         case IDM_AUTOSTART:    SetAutoStart(!IsAutoStartEnabled()); break;
         case IDM_HELP:         ShowHelpBox(); break;
+        case IDM_LANG_ZH:      SetUiLanguage(0); break;
+        case IDM_LANG_EN:      SetUiLanguage(1); break;
         case IDM_ABOUT:        ShowAboutWindow(); break;
         case IDM_EXIT:         g.running = false; break;
         default:
@@ -8373,7 +8525,7 @@ static bool InitTray(HINSTANCE inst)
     nid.uFlags           = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid.uCallbackMessage = WM_TRAYICON;
     nid.hIcon            = g.trayIcon;
-    wcscpy(nid.szTip, L"3A动态桌面");
+    wcscpy(nid.szTip, Tr(L"3A动态桌面", L"3A Dynamic Desktop"));
     if (!Shell_NotifyIconW(NIM_ADD, &nid)) return false;
 
     UpdateTrayTip();
@@ -9639,7 +9791,7 @@ static bool PointOnDesktopRefreshItem(POINT pt) {
     for (int i = 0; i < n; ++i) {
         wchar_t txt[64] = {};
         if (GetMenuStringW(hm, i, txt, 63, MF_BYPOSITION) <= 0) continue;
-        if (!wcsstr(txt, L"刷新") && !wcsstr(txt, L"Refresh")) continue;
+        if (!wcsstr(txt, Tr(L"刷新", L"Refresh")) && !wcsstr(txt, L"Refresh")) continue;
         RECT r = {};
         return GetMenuItemRect(fg, hm, i, &r) && PtInRect(&r, pt);
     }
@@ -9656,7 +9808,7 @@ static bool PointOnDesktopRefreshItem(POINT pt) {
 // 屏幕矩形记下来；低级鼠标钩子在 WM_LBUTTONDOWN 里比对坐标，命中就转成软刷新（重排桌面图标）。
 static bool NameIsRefreshMenuItem(const wchar_t* s) {
     if (!s || !*s) return false;
-    if (wcsstr(s, L"刷新")) return true;
+    if (wcsstr(s, Tr(L"刷新", L"Refresh"))) return true;
     return _wcsicmp(s, L"Refresh") == 0;
 }
 
@@ -12876,7 +13028,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             PostMessageW(existing, g.newFenceAtStart ? (WM_APP + 81) : (WM_APP + 77), 0, 0);
             return 0;
         }
-        MessageBoxW(nullptr, L"3A动态桌面已经在运行（右下角托盘图标或右上角白色小鱼图标）。",
+        MessageBoxW(nullptr, Tr(L"3A动态桌面已经在运行（右下角托盘图标或右上角白色小鱼图标）。", L"3A Dynamic Desktop is already running (tray icon at bottom-right or white fish icon at top-right)."),
                     kAppTitle, MB_ICONINFORMATION | MB_OK | MB_TOPMOST | MB_SETFOREGROUND);
         return 0;
     }
@@ -12885,6 +13037,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     RepairTxtShellNew();
     g.cfgPath = UserCfgFile(L"wallpaper.ini");
     LoadConfig(g.cfgPath, g.cfg);
+    g_uiLang = (g.cfg.lang == 1) ? 1 : 0;
     g.cfg.featTransfer = true;   // 文件互传已取消开关，始终可用
     g.cfg.featNav = true;        // 网址导航已取消开关，始终可用
     // 退出/异常退出时兜底：把被覆盖层隐藏的 explorer 真实桌面图标列表恢复显示
@@ -12910,7 +13063,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 
     if (!g.renderer.Init(g.hwnd, g.width, g.height)) {
         LogA("d3d init FAILED");
-        MessageBoxW(nullptr, L"Direct3D 11 初始化失败，无法运行。", kAppTitle, MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+        MessageBoxW(nullptr, Tr(L"Direct3D 11 初始化失败，无法运行。", L"Direct3D 11 initialization failed. Cannot run."), kAppTitle, MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
         return 0;
     }
     LogA("d3d init ok");

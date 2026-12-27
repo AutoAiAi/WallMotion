@@ -35,7 +35,13 @@ struct Config {
     bool  featWidgets   = true;   // 小组件
     bool  featNav       = true;   // 网址导航
     int   widgetsMask   = 0x1F;   // 小组件功能关闭前各小组件的开启状态（位图）
+    int   lang          = 0;      // 界面语言：0 = 简体中文，1 = English（导航推荐站点同步切换）
 };
+
+// 全局界面语言（0 中文 / 1 English）：主程序读入配置后设置，各模块用 UiIsEN()/Tr() 取当前语言文案
+extern int g_uiLang;
+inline bool UiIsEN() { return g_uiLang == 1; }
+inline const wchar_t* Tr(const wchar_t* zh, const wchar_t* en) { return g_uiLang == 1 ? en : zh; }
 
 std::wstring ExeDir();
 // 用户配置目录：%LOCALAPPDATA%\3A Wall Motion\config

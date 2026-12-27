@@ -1,4 +1,5 @@
 #include "search.h"
+#include "config.h"
 #include "icons.h"
 
 #include <windows.h>
@@ -1191,9 +1192,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
         if ((HWND)w != s_list) break;
         const int sel = ListView_GetNextItem(s_list, -1, LVNI_SELECTED);
         HMENU m = CreatePopupMenu();
-        AppendMenuW(m, MF_STRING, 1, L"打开");
-        AppendMenuW(m, MF_STRING, 2, L"打开所在位置");
-        AppendMenuW(m, MF_STRING, 3, L"复制完整路径");
+        AppendMenuW(m, MF_STRING, 1, Tr(L"打开", L"Open"));
+        AppendMenuW(m, MF_STRING, 2, Tr(L"打开所在位置", L"Open File Location"));
+        AppendMenuW(m, MF_STRING, 3, Tr(L"复制完整路径", L"Copy Full Path"));
         if (pt.x == -1 && pt.y == -1) {
             RECT rc;
             GetWindowRect(s_list, &rc);

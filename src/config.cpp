@@ -6,6 +6,8 @@
 #include <cstdlib>
 #include <cstring>
 
+int g_uiLang = 0;
+
 std::wstring ExeDir()
 {
     wchar_t buf[MAX_PATH * 2] = {};
@@ -122,6 +124,7 @@ bool LoadConfig(const std::wstring& path, Config& c)
         else if (!strcmp(key, "feat_widgets"))   c.featWidgets   = atoi(val) != 0;
         else if (!strcmp(key, "feat_nav"))       c.featNav       = atoi(val) != 0;
         else if (!strcmp(key, "widgets_mask"))   c.widgetsMask   = atoi(val) & 0x1F;
+        else if (!strcmp(key, "lang"))           c.lang          = atoi(val) == 1 ? 1 : 0;
     }
     fclose(f);
     if (!sawRdi) {
@@ -165,5 +168,6 @@ void SaveConfig(const std::wstring& path, const Config& c)
     fprintf(f, "feat_widgets=%d\n",   c.featWidgets ? 1 : 0);
     fprintf(f, "feat_nav=%d\n",       c.featNav ? 1 : 0);
     fprintf(f, "widgets_mask=%d\n",   c.widgetsMask);
+    fprintf(f, "lang=%d\n",         c.lang == 1 ? 1 : 0);
     fclose(f);
 }

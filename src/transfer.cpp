@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "transfer.h"
+extern int g_uiLang;
 
 namespace {
 
@@ -1115,8 +1116,37 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
 <script>
 (function(){
   'use strict';
+
+  function localizeStatic(){
+    if (!EN) return;
+    document.documentElement.lang = 'en';
+    document.title = '3A File Transfer';
+    var q = function(sel){ return document.querySelector(sel); };
+    var set = function(sel, txt){ var e = q(sel); if (e) e.textContent = txt; };
+    set('h1', '3A File Transfer');
+    var pill = q('.pill'); if (pill) pill.innerHTML = '<span class="dot"></span>Transfer is on';
+    var hs = document.querySelectorAll('h2');
+    var h2en = ['Scan with your phone', 'Phone \u2192 PC', 'PC \u2192 Phone'];
+    for (var i = 0; i < hs.length && i < h2en.length; i++) hs[i].textContent = h2en[i];
+    var steps = document.querySelectorAll('.steps li span');
+    var sp = ['Connect your phone and PC to the same Wi-Fi', 'Scan the QR code with your phone camera', 'Pick files on your phone to send, or download files from your PC'];
+    for (var j = 0; j < steps.length && j < sp.length; j++) steps[j].textContent = sp[j];
+    set('.hint', 'Can\u2019t open it? Make sure both devices are on the same network. If Windows Firewall pops up on first use, click \u201cAllow access\u201d.');
+    set('#copyBtn', 'Copy Address');
+    set('#uploadRecvBtn', '\uff0b Choose Files to Upload');
+    set('#openRecvBtn', 'Open Folder');
+    set('#recvDrop', 'Drag files here to upload them to your PC');
+    set('#uploadSendBtn', '\uff0b Choose Files to Send');
+    set('#openSendBtn', 'Open Folder');
+    set('#sendDrop', 'Drag files here to send them to your phone');
+    set('footer', '3A Dynamic Desktop \u00b7 File Transfer \u00b7 Works on your local network only, never over the internet');
+    var lc = q('#lightboxClose'); if (lc) lc.setAttribute('aria-label', 'Close');
+  }
   var TOKEN = "__TOKEN__";
   var PHONE_URL = "__PHONEURL__";
+  var EN = "__LANGEN__" === "1";
+  function L(zh, en){ return EN ? en : zh; }
+  localizeStatic();
   var isMobile = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS|OpenHarmony/i.test(navigator.userAgent) || window.innerWidth < 860;
   function $(id){ return document.getElementById(id); }
   function api(p){
@@ -1140,8 +1170,8 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
     var d = new Date(sec * 1000), now = new Date();
     var pad = function(x){ return x < 10 ? '0' + x : '' + x; };
     var hm = pad(d.getHours()) + ':' + pad(d.getMinutes());
-    if (d.toDateString() === now.toDateString()) return '今天 ' + hm;
-    return (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + hm;
+    if (d.toDateString() === now.toDateString()) return L('今天 ', 'Today ') + hm;
+    return EN ? ((d.getMonth() + 1) + '/' + d.getDate() + ' ' + hm) : ((d.getMonth() + 1) + '月' + d.getDate() + '日 ' + hm);
   }
   function extOf(name){
     var i = name.lastIndexOf('.');
@@ -1154,12 +1184,12 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
   var AUD = /^(mp3|wav|flac|aac|m4a|ogg|wma|ape)$/;
   function badgeOf(name){
     var e = extOf(name);
-    if (IMG.test(e)) return { cls: 'img', label: '图' };
-    if (VID.test(e)) return { cls: 'vid', label: '视' };
-    if (DOC.test(e)) return { cls: 'doc', label: '文' };
-    if (ZIP.test(e)) return { cls: 'zip', label: '压' };
-    if (AUD.test(e)) return { cls: 'aud', label: '音' };
-    return { cls: 'other', label: '档' };
+    if (IMG.test(e)) return { cls: 'img', label: L('图', 'IMG') };
+    if (VID.test(e)) return { cls: 'vid', label: L('视', 'VID') };
+    if (DOC.test(e)) return { cls: 'doc', label: L('文', 'DOC') };
+    if (ZIP.test(e)) return { cls: 'zip', label: L('压', 'ZIP') };
+    if (AUD.test(e)) return { cls: 'aud', label: L('音', 'AUD') };
+    return { cls: 'other', label: L('档', 'FILE') };
   }
   function isImg(name){ return IMG.test(extOf(name)); }
 
@@ -1174,8 +1204,8 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
       var li0 = document.createElement('li');
       li0.className = 'empty';
       li0.textContent = side === 'recv'
-        ? (isMobile ? '还没有收到文件，点上方「选择文件上传」试试' : '还没有收到文件，用手机扫码后上传，文件会出现在这里')
-        : (isMobile ? '电脑还没有发来文件' : '发送区还是空的，点「选择文件发送」添加要发给手机的文件');
+        ? L(isMobile ? '还没有收到文件，点上方「选择文件上传」试试' : '还没有收到文件，用手机扫码后上传，文件会出现在这里', isMobile ? 'No files yet. Tap “Choose Files to Upload” above.' : 'No files yet. Scan the QR code with your phone to upload.')
+        : L(isMobile ? '电脑还没有发来文件' : '发送区还是空的，点「选择文件发送」添加要发给手机的文件', isMobile ? 'No files from the PC yet.' : 'Nothing here yet. Click “Choose Files to Send” to add files for your phone.');
       ul.appendChild(li0);
       return;
     }
@@ -1207,7 +1237,7 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
       if (side === 'send'){
         var a = document.createElement('a');
         a.className = 'icbtn';
-        a.textContent = '下载';
+        a.textContent = L('下载', 'Download');
         a.href = api('/api/download?side=' + side + '&name=' + encodeURIComponent(it.name));
         a.setAttribute('download', it.name);
         ops.appendChild(a);
@@ -1215,7 +1245,7 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
       var del = document.createElement('button');
       del.className = 'icbtn danger';
       del.type = 'button';
-      del.textContent = '删除';
+      del.textContent = L('删除', 'Delete');
       del.addEventListener('click', function(name, s){ return function(){ removeItem(s, name); }; }(it.name, side));
       ops.appendChild(del);
       li.appendChild(ic);
@@ -1240,10 +1270,10 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
       state.sendDir = j.sendDir || '';
       state.recvDir = j.recvDir || '';
       if (state.recvDir){
-        $('recvDesc').textContent = (isMobile ? '上传的文件保存在电脑：' : '手机上传的文件保存在电脑：') + state.recvDir;
+        $('recvDesc').textContent = L(isMobile ? '上传的文件保存在电脑：' : '手机上传的文件保存在电脑：', isMobile ? 'Uploaded files are saved on your PC: ' : 'Phone uploads are saved on your PC: ') + state.recvDir;
       }
       if (state.sendDir){
-        $('sendDesc').textContent = (isMobile ? '电脑发来的文件（点「下载」保存到手机）：' : '发送区目录：') + state.sendDir;
+        $('sendDesc').textContent = L(isMobile ? '电脑发来的文件（点「下载」保存到手机）：' : '发送区目录：', isMobile ? 'Files from your PC (tap “Download” to save): ' : 'Send folder: ') + state.sendDir;
       }
       var sig = JSON.stringify([state.send, state.recv]);
       if (sig !== lastSig){
@@ -1268,7 +1298,7 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
     var b = document.createElement('b');
     b.textContent = name;
     var sp = document.createElement('span');
-    sp.textContent = '准备上传…';
+    sp.textContent = L('准备上传…', 'Preparing…');
     xt.appendChild(b); xt.appendChild(sp);
     var bar = document.createElement('div');
     bar.className = 'bar';
@@ -1283,11 +1313,11 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
       },
       finish: function(ok, msg){
         if (ok){
-          sp.textContent = msg || '完成';
+          sp.textContent = msg || L('完成', 'Done');
           if (row.parentNode) row.parentNode.removeChild(row);
         } else {
           row.classList.add('bad');
-          sp.textContent = msg || '失败';
+          sp.textContent = msg || L('失败', 'Failed');
           fill.style.width = '100%';
           setTimeout(function(){ if (row.parentNode) row.parentNode.removeChild(row); }, 4000);
         }
@@ -1307,16 +1337,16 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
       try { r = JSON.parse(xhr.responseText || '{}'); } catch (e) {}
       if (xhr.status === 200 && r.ok){
         row.finish(true);
-        toast(side === 'recv' ? ('已收到：' + (r.name || file.name)) : ('已添加到发送区：' + (r.name || file.name)));
+        toast(side === 'recv' ? (L('已收到：', 'Received: ') + (r.name || file.name)) : (L('已添加到发送区：', 'Added to Send: ') + (r.name || file.name)));
       } else {
-        row.finish(false, r.error || ('失败 ' + xhr.status));
-        toast('上传失败：' + file.name);
+        row.finish(false, r.error || (L('失败 ', 'Failed ') + xhr.status));
+        toast(L('上传失败：', 'Upload failed: ') + file.name);
       }
       refresh(true);
     };
     xhr.onerror = function(){
-      row.finish(false, '网络中断');
-      toast('上传失败：' + file.name);
+      row.finish(false, L('网络中断', 'Network interrupted'));
+      toast(L('上传失败：', 'Upload failed: ') + file.name);
     };
     xhr.send(file);
   }
@@ -1327,13 +1357,13 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
   }
 
   function removeItem(side, name){
-    if (!window.confirm('删除「' + name + '」？此操作不可恢复。')) return;
+    if (!window.confirm(L('删除「' + name + '」？此操作不可恢复。', 'Delete “' + name + '”? This cannot be undone.'))) return;
     fetch(api('/api/item?side=' + side + '&name=' + encodeURIComponent(name)), { method: 'DELETE' })
       .then(function(r){ return r.json(); })
       .then(function(j){
-        if (j.ok) { toast('已删除：' + name); refresh(true); }
-        else toast(j.error || '删除失败');
-      }).catch(function(){ toast('删除失败'); });
+        if (j.ok) { toast(L('已删除：', 'Deleted: ') + name); refresh(true); }
+        else toast(j.error || L('删除失败', 'Delete failed'));
+      }).catch(function(){ toast(L('删除失败', 'Delete failed')); });
   }
 
   function openPreview(side, name){
@@ -1347,8 +1377,8 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
 
   function openFolder(side){
     fetch(api('/api/open?side=' + side), { method: 'POST' }).then(function(r){
-      if (!r.ok) toast('打开文件夹失败');
-    }).catch(function(){ toast('打开文件夹失败'); });
+      if (!r.ok) toast(L('打开文件夹失败', 'Failed to open folder'));
+    }).catch(function(){ toast(L('打开文件夹失败', 'Failed to open folder')); });
   }
 
   function bindDrop(zone, side){
@@ -1373,12 +1403,12 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
   /* ---- 初始化 ---- */
   if (isMobile){
     document.body.classList.add('mobile');
-    $('subtitle').textContent = '选文件上传到电脑，或下载电脑发来的文件';
+    $('subtitle').textContent = L('选文件上传到电脑，或下载电脑发来的文件', 'Choose files to send to your PC, or download files from your PC');
   } else {
     $('qrImg').src = api('/qr.svg');
     $('addr').textContent = PHONE_URL;
     $('copyBtn').addEventListener('click', function(){
-      var done = function(){ toast('地址已复制'); };
+      var done = function(){ toast(L('地址已复制', 'Address copied')); };
       if (navigator.clipboard && navigator.clipboard.writeText){
         navigator.clipboard.writeText(PHONE_URL).then(done, function(){ fallbackCopy(PHONE_URL); done(); });
       } else {
@@ -1422,6 +1452,7 @@ static void SendPage(SOCKET cs)
     std::string html = kPageHtml;
     html = ReplaceAll(html, "__TOKEN__", g_token);
     html = ReplaceAll(html, "__PHONEURL__", phoneUrl);
+    html = ReplaceAll(html, "__LANGEN__", (g_uiLang == 1) ? "1" : "0");
     SendResponse(cs, 200, "OK", "text/html; charset=utf-8", html);
 }
 
@@ -1502,6 +1533,11 @@ static void HandleClient(SOCKET cs)
     } else if (req.method == "GET" && (req.path == "/" || req.path == "/index.html" || req.path == "/m")) {
         if (!tokenOk) {
             SendResponse(cs, 403, "Forbidden", "text/html; charset=utf-8",
+                         (g_uiLang == 1) ?
+                         "<!doctype html><meta charset=\"utf-8\"><title>3A File Transfer</title>"
+                         "<body style=\"font-family:sans-serif;padding:40px;text-align:center;color:#334155\">"
+                         "<h2>QR code expired</h2><p>Reopen File Transfer on your PC and scan the new QR code.</p></body>"
+                         :
                          "<!doctype html><meta charset=\"utf-8\"><title>3A 文件互传</title>"
                          "<body style=\"font-family:sans-serif;padding:40px;text-align:center;color:#334155\">"
                          "<h2>二维码已失效</h2><p>请在电脑上重新打开「文件互传」面板，用最新的二维码扫码。</p></body>");

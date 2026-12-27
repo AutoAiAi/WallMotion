@@ -19,6 +19,7 @@
 #include <vector>
 #include <algorithm>
 #include "widget.h"
+#include "config.h"
 #include "lunar.h"
 #include "deskzorder.h"
 #include "nav.h"
@@ -61,13 +62,13 @@ std::wstring DefaultShotDir() {
 }
 // 截图保存位置的简短显示名：默认 → 图片\Screenshots；自定义 → 最后一段文件夹名
 std::wstring ShotDirLabel() {
-    if (g_shotSaveDir.empty()) return L"图片\\Screenshots";
+    if (g_shotSaveDir.empty()) return Tr(L"图片\\Screenshots", L"Pictures\\Screenshots");
     std::wstring d = g_shotSaveDir;
     while (d.size() > 3 && (d.back() == L'\\' || d.back() == L'/')) d.pop_back();
     const size_t sl = d.find_last_of(L"\\/");
     return (sl == std::wstring::npos) ? d : d.substr(sl + 1);
 }
-std::wstring ShotSavedHint() { return L"已保存到 " + ShotDirLabel() + L" 并复制到剪贴板"; }
+std::wstring ShotSavedHint() { return Tr(L"已保存到 ", L"Saved to ") + ShotDirLabel() + Tr(L" 并复制到剪贴板", L" and copied to clipboard"); }
 
 struct HourW { int hour = 0; double temp = 0.0; int code = 0; };
 struct DayW { int month = 0, day = 0, wd = 0; double tmax = 0.0, tmin = 0.0; int code = 0; };
@@ -476,28 +477,28 @@ void DrawWeatherIcon(Graphics& g, float cx, float cy, float sz, int code) {
 // ---------------------------------------------------------------- 天气
 std::wstring WeatherDesc(int code) {
     switch (code) {
-    case 0: return L"晴";
-    case 1: return L"少云";
-    case 2: return L"多云";
-    case 3: return L"阴";
-    case 45: case 48: return L"雾";
-    case 51: case 53: case 55: return L"毛毛雨";
-    case 56: case 57: return L"冻毛毛雨";
-    case 61: return L"小雨";
-    case 63: return L"中雨";
-    case 65: return L"大雨";
-    case 66: case 67: return L"冻雨";
-    case 71: return L"小雪";
-    case 73: return L"中雪";
-    case 75: return L"大雪";
-    case 77: return L"米雪";
-    case 80: return L"阵雨";
-    case 81: return L"强阵雨";
-    case 82: return L"暴雨";
-    case 85: case 86: return L"阵雪";
-    case 95: return L"雷阵雨";
-    case 96: case 99: return L"雷暴冰雹";
-    default: return L"多云";
+    case 0: return Tr(L"晴", L"Clear");
+    case 1: return Tr(L"少云", L"Partly Cloudy");
+    case 2: return Tr(L"多云", L"Cloudy");
+    case 3: return Tr(L"阴", L"Overcast");
+    case 45: case 48: return Tr(L"雾", L"Fog");
+    case 51: case 53: case 55: return Tr(L"毛毛雨", L"Drizzle");
+    case 56: case 57: return Tr(L"冻毛毛雨", L"Freezing Drizzle");
+    case 61: return Tr(L"小雨", L"Light Rain");
+    case 63: return Tr(L"中雨", L"Rain");
+    case 65: return Tr(L"大雨", L"Heavy Rain");
+    case 66: case 67: return Tr(L"冻雨", L"Freezing Rain");
+    case 71: return Tr(L"小雪", L"Light Snow");
+    case 73: return Tr(L"中雪", L"Snow");
+    case 75: return Tr(L"大雪", L"Heavy Snow");
+    case 77: return Tr(L"米雪", L"Snow Grains");
+    case 80: return Tr(L"阵雨", L"Showers");
+    case 81: return Tr(L"强阵雨", L"Heavy Showers");
+    case 82: return Tr(L"暴雨", L"Rainstorm");
+    case 85: case 86: return Tr(L"阵雪", L"Snow Showers");
+    case 95: return Tr(L"雷阵雨", L"Thunderstorm");
+    case 96: case 99: return Tr(L"雷暴冰雹", L"Thunderstorm & Hail");
+    default: return Tr(L"多云", L"Cloudy");
     }
 }
 
@@ -686,7 +687,7 @@ DWORD WINAPI WeatherThread(LPVOID lp) {
             gotGeo = true;
         }
         if (!gotGeo) {
-            wd->err = L"找不到城市「" + mcity + L"」，点击右上角重试或重新选择";
+            wd->err = Tr(L"找不到城市「", L"City not found: \"") + mcity + Tr(L"」，点击右上角重试或重新选择", L"\". Tap retry at top-right or choose another city.");
             if (!PostMessageW(hwnd, kMsgWeatherDone, 0, (LPARAM)wd)) delete wd;
             return 0;
         }
@@ -812,7 +813,7 @@ void FetchWeather(St& s) {
     } else {
         delete a;
         s.wFetching = false;
-        s.wErr = L"网络线程创建失败";
+        s.wErr = Tr(L"网络线程创建失败", L"Could not start network thread");
         KillTimer(s.hwnd, kTimerSpin);
     }
     if (!hadData) InvalidateRect(s.hwnd, nullptr, FALSE);
@@ -867,7 +868,7 @@ void PaintWeatherOld(Graphics& g, St& s, int w, int h) {
         std::wstring msg = s.wFetching ? L"正在获取天气…"
                           : (s.wErr.empty() ? L"点击右上角按钮刷新天气" : s.wErr);
         TextIn(g, msg, RectF(20, 82, (float)w - 40.0f, 30.0f), 14.0f, Color(220, 66, 82, 116), 0, 0, 1);
-        TextIn(g, s.wManual ? L"手动选择城市 · 点击城市名可修改" : L"自动定位 · 点击城市名可手动选择",
+        TextIn(g, s.wManual ? Tr(L"手动选择城市 · 点击城市名可修改", L"Manual city · click city to change") : Tr(L"自动定位 · 点击城市名可手动选择", L"Auto located · click city to select"),
                RectF(20, (float)h - 30.0f, (float)w - 40.0f, 18.0f), 11.5f, Color(190, 96, 110, 140), 0, 0, 0);
         return;
     }
@@ -895,7 +896,7 @@ void PaintWeatherOld(Graphics& g, St& s, int w, int h) {
     float cw = MeasureW(g, cond, 14.0f, 1);
     if (s.wd.hasFeels) {
         wchar_t fb[48];
-        swprintf(fb, 48, L"体感 %.0f°", s.wd.feels);
+        if (UiIsEN()) swprintf(fb, 48, L"Feels %.0f°", s.wd.feels); else swprintf(fb, 48, L"体感 %.0f°", s.wd.feels);
         TextIn(g, L"  ·  " + std::wstring(fb), RectF(20.0f + cw - 6.0f, 118, 160, 22), 13.0f,
                Color(215, 72, 88, 122), 0, 0, 0);
     }
@@ -1068,8 +1069,10 @@ bool WeatherSameDisplay(const WeatherData& a, const WeatherData& b) {
 
 std::wstring WindDirName(int deg) {
     static const wchar_t* kN[8] = {L"北风", L"东北风", L"东风", L"东南风", L"南风", L"西南风", L"西风", L"西北风"};
+    static const wchar_t* kE[8] = {L"N Wind", L"NE Wind", L"E Wind", L"SE Wind", L"S Wind", L"SW Wind", L"W Wind", L"NW Wind"};
     const int d = ((deg % 360) + 360) % 360;
-    return kN[((d + 22) / 45) % 8];
+    const int k = ((d + 22) / 45) % 8;
+    return Tr(kN[k], kE[k]);
 }
 
 int BeaufortKmh(double kmh) {
@@ -1079,6 +1082,7 @@ int BeaufortKmh(double kmh) {
 }
 
 std::wstring WindLevelStr(const WeatherData& wd) {
+    if (UiIsEN()) return L"F" + std::to_wstring(BeaufortKmh(wd.wind));
     return std::to_wstring(BeaufortKmh(wd.wind)) + L"级";
 }
 
@@ -1138,7 +1142,7 @@ void PaintWeather(Graphics& g, St& s, int w, int h) {
         if (!has) {
             TextIn(g, city, RectF(60, 150, 400, 40), 34.0f, ink, 1, 0, 0);
             TextIn(g, cond, RectF(60, 205, (float)w - 120, 30), 16.0f, sub, 0, 0, 0);
-            TextIn(g, L"右键小组件可切换城市、刷新天气 · 点击左上角 × 收起", RectF(60, 245, (float)w - 120, 24), 13.0f, dimc, 0, 0, 0);
+            TextIn(g, Tr(L"右键小组件可切换城市、刷新天气 · 点击左上角 × 收起", L"Right-click the widget to change city or refresh · Click × at top-left to collapse"), RectF(60, 245, (float)w - 120, 24), 13.0f, dimc, 0, 0, 0);
             return;
         }
         // 大号温度
@@ -1150,14 +1154,14 @@ void PaintWeather(Graphics& g, St& s, int w, int h) {
         TextIn(g, WeatherRangeStr(wd), RectF(ix + 20.0f, 92.0f, 360.0f, 26.0f), 16.0f, ink, 0, 0, 0);
         DrawWeatherGlyph(g, ix + 20.0f + MeasureW(g, WeatherRangeStr(wd), 16.0f, 0) + 24.0f, 106.0f, 30.0f, wd.code, !wd.isDay);
         wchar_t mb[256];
-        swprintf(mb, 256, L"风速: %.0fkm/h      相对湿度: %d%%      大气压强: %dhPa",
-                 wd.wind, wd.hum, wd.pressure);
+        if (UiIsEN()) swprintf(mb, 256, L"Wind: %.0fkm/h      Humidity: %d%%      Pressure: %dhPa", wd.wind, wd.hum, wd.pressure);
+        else swprintf(mb, 256, L"风速: %.0fkm/h      相对湿度: %d%%      大气压强: %dhPa", wd.wind, wd.hum, wd.pressure);
         const std::wstring mline = WindDirName(wd.windDir) + L": " + WindLevelStr(wd) + L"      " + mb;
         TextIn(g, mline, RectF(ix + 20.0f, 128.0f, 700.0f, 24.0f), 14.0f, Color(255, 98, 108, 126), 0, 0, 0);
         // 右上角仅静态显示当前城市（切换城市统一在右键菜单里，界面上不提供修改入口）
         TextIn(g, city, RectF(800.0f, 94.0f, 176.0f, 24.0f), 16.0f, ink, 0, 2, 0);
         // 24 小时预报
-        TextIn(g, L"24小时预报", RectF(58.0f, 218.0f, 300.0f, 24.0f), 16.0f, ink, 0, 0, 0);
+        TextIn(g, Tr(L"24小时预报", L"24-Hour Forecast"), RectF(58.0f, 218.0f, 300.0f, 24.0f), 16.0f, ink, 0, 0, 0);
         if (!wd.hours.empty()) {
             const float x0 = 52.0f, cw = ((float)w - 104.0f) / 24.0f;
             for (int i = 0; i < 24 && i < (int)wd.hours.size(); ++i) {
@@ -1172,12 +1176,13 @@ void PaintWeather(Graphics& g, St& s, int w, int h) {
                 TextIn(g, hb, RectF(cx - cw * 0.5f, 336.0f, cw, 20.0f), 12.5f, Color(235, 104, 114, 132), 0, 1, 0);
             }
         } else {
-            TextIn(g, L"暂无逐小时数据", RectF(58.0f, 276.0f, 400.0f, 22.0f), 14.0f, dimc, 0, 0, 0);
+            TextIn(g, Tr(L"暂无逐小时数据", L"No hourly data"), RectF(58.0f, 276.0f, 400.0f, 22.0f), 14.0f, dimc, 0, 0, 0);
         }
         // 未来 7 天预报
-        TextIn(g, L"未来7天预报", RectF(58.0f, 428.0f, 300.0f, 24.0f), 16.0f, ink, 0, 0, 0);
+        TextIn(g, Tr(L"未来7天预报", L"7-Day Forecast"), RectF(58.0f, 428.0f, 300.0f, 24.0f), 16.0f, ink, 0, 0, 0);
         if (!wd.days.empty()) {
             static const wchar_t* kWd[7] = {L"周一", L"周二", L"周三", L"周四", L"周五", L"周六", L"周日"};
+        static const wchar_t* kWdEn[7] = {L"Mon", L"Tue", L"Wed", L"Thu", L"Fri", L"Sat", L"Sun"};
             const float x0 = 58.0f, cw = ((float)w - 116.0f) / 7.0f;
             for (int i = 0; i < 7 && i < (int)wd.days.size(); ++i) {
                 const DayW& dw = wd.days[i];
@@ -1187,11 +1192,11 @@ void PaintWeather(Graphics& g, St& s, int w, int h) {
                 TextIn(g, rg, RectF(cx - cw * 0.5f, 520.0f, cw, 22.0f), 13.5f, Color(255, 86, 96, 114), 0, 1, 0);
                 wchar_t db[48];
                 swprintf(db, 48, L"%d月%d日 ", dw.month, dw.day);
-                const std::wstring dline = std::wstring(db) + kWd[((dw.wd % 7) + 7) % 7];
+                const std::wstring dline = UiIsEN() ? (std::to_wstring(dw.month) + L"/" + std::to_wstring(dw.day) + L" " + kWdEn[((dw.wd % 7) + 7) % 7]) : (std::wstring(db) + kWd[((dw.wd % 7) + 7) % 7]);
                 TextIn(g, dline, RectF(cx - cw * 0.5f, 544.0f, cw, 22.0f), 12.5f, Color(235, 104, 114, 132), 0, 1, 0);
             }
         } else {
-            TextIn(g, L"暂无未来天气预报", RectF(58.0f, 488.0f, 400.0f, 22.0f), 14.0f, dimc, 0, 0, 0);
+            TextIn(g, Tr(L"暂无未来天气预报", L"No forecast data"), RectF(58.0f, 488.0f, 400.0f, 22.0f), 14.0f, dimc, 0, 0, 0);
         }
         return;
     }
@@ -1288,6 +1293,7 @@ void PaintWeather(Graphics& g, St& s, int w, int h) {
         }
         // 右下 5 天预报
         static const wchar_t* kWd[7] = {L"周一", L"周二", L"周三", L"周四", L"周五", L"周六", L"周日"};
+        static const wchar_t* kWdEn[7] = {L"Mon", L"Tue", L"Wed", L"Thu", L"Fri", L"Sat", L"Sun"};
         const float fx0 = 158.0f, fcw = ((float)w - fx0 - 8.0f) / 5.0f;
         if (!wd.days.empty()) {
             for (int i = 0; i < 5 && i < (int)wd.days.size(); ++i) {
@@ -1297,7 +1303,7 @@ void PaintWeather(Graphics& g, St& s, int w, int h) {
                 wchar_t db[16];
                 swprintf(db, 16, L"%d日", dw.day);
                 TextIn(g, db, RectF(cx - fcw * 0.5f, 128.0f, fcw, 18.0f), 12.5f, Color(255, 40, 48, 68), 0, 1, 0);
-                TextIn(g, kWd[dw.wd % 7], RectF(cx - fcw * 0.5f, 148.0f, fcw, 18.0f), 12.0f, Color(235, 106, 116, 134), 0, 1, 0);
+                TextIn(g, UiIsEN() ? kWdEn[dw.wd % 7] : kWd[dw.wd % 7], RectF(cx - fcw * 0.5f, 148.0f, fcw, 18.0f), 12.0f, Color(235, 106, 116, 134), 0, 1, 0);
             }
         }
     }
@@ -1353,7 +1359,7 @@ void PaintCalendarOld(Graphics& g, St& s, int w, int h) {
         else if (hot) FillRound(g, x, y, bw, bh, 13.0f, Color(215, 255, 255, 255));
         else FillRound(g, x, y, bw, bh, 13.0f, Color(120, 255, 255, 255));
         StrokeRound(g, x + 0.5f, y + 0.5f, bw - 1.0f, bh - 1.0f, 13.0f, Color(84, 56, 74, 118));
-        TextIn(g, L"今天", RectF(x, y - 1.0f, bw, bh), 12.5f, Color(255, 34, 40, 66), 0, 1, 1);
+        TextIn(g, Tr(L"今天", L"Today"), RectF(x, y - 1.0f, bw, bh), 12.5f, Color(255, 34, 40, 66), 0, 1, 1);
     }
 
     auto navBtn = [&](float cx, float cy, int key, bool right) {
@@ -1378,6 +1384,7 @@ void PaintCalendarOld(Graphics& g, St& s, int w, int h) {
 
     // 星期表头
     static const wchar_t* kWd[7] = {L"一", L"二", L"三", L"四", L"五", L"六", L"日"};
+        static const wchar_t* kWdEn[7] = {L"M", L"T", L"W", L"T", L"F", L"S", L"S"};
     const float margin = 12.0f;
     const float cw = ((float)w - margin * 2.0f) / 7.0f;
     for (int col = 0; col < 7; ++col) {
@@ -1428,10 +1435,14 @@ const Color kCalGray(255, 138, 140, 148);
 std::wstring WeekdayCN(int wdMon, bool shortForm) {
     static const wchar_t* kLong[7] = {L"星期一", L"星期二", L"星期三", L"星期四", L"星期五", L"星期六", L"星期天"};
     static const wchar_t* kShort[7] = {L"周一", L"周二", L"周三", L"周四", L"周五", L"周六", L"周日"};
+    static const wchar_t* kE[7] = {L"Monday", L"Tuesday", L"Wednesday", L"Thursday", L"Friday", L"Saturday", L"Sunday"};
+    static const wchar_t* kES[7] = {L"Mon", L"Tue", L"Wed", L"Thu", L"Fri", L"Sat", L"Sun"};
+    if (UiIsEN()) return shortForm ? kES[wdMon % 7] : kE[wdMon % 7];
     return shortForm ? kShort[wdMon % 7] : kLong[wdMon % 7];
 }
 
 std::wstring CalendarSubText(int y, int m, int d) {
+    if (UiIsEN()) return L"";
     if (const wchar_t* t = lunar::SolarTerm(y, m, d)) return t;
     const lunar::Date ld = lunar::FromSolar(y, m, d);
     std::wstring f = lunar::Festival(y, m, d, ld);
@@ -1449,7 +1460,7 @@ void PaintCalendar(Graphics& g, St& s, int w, int h) {
     SYSTEMTIME lt;
     GetLocalTime(&lt);
     const lunar::Date todayL = lunar::FromSolar(lt.wYear, lt.wMonth, lt.wDay);
-    const std::wstring todayLunar = todayL.valid ? lunar::MonthDay(todayL.month, todayL.day, true) : L"";
+    const std::wstring todayLunar = (todayL.valid && !UiIsEN()) ? lunar::MonthDay(todayL.month, todayL.day, true) : L"";
     const int lv = s.sizeLevel;
     const Color warm(255, 190, 150, 250);
     const int viewY = s.calY ? s.calY : lt.wYear;
@@ -1472,7 +1483,7 @@ void PaintCalendar(Graphics& g, St& s, int w, int h) {
             g.DrawLine(&xp, cx - 3.8f, cy - 3.8f, cx + 3.8f, cy + 3.8f);
             g.DrawLine(&xp, cx + 3.8f, cy - 3.8f, cx - 3.8f, cy + 3.8f);
         }
-        if (todayL.valid) TextIn(g, lunar::Full(todayL), RectF(46, 15, 300, 22), 13.5f, kCalGray, 0, 0, 0);
+        if (todayL.valid && !UiIsEN()) TextIn(g, lunar::Full(todayL), RectF(46, 15, 300, 22), 13.5f, kCalGray, 0, 0, 0);
         // 年份切换
         {
             const float cx = (float)w * 0.5f;
@@ -1499,14 +1510,15 @@ void PaintCalendar(Graphics& g, St& s, int w, int h) {
             if (cur) FillRound(g, 26.0f, cy - 13.0f, 46.0f, 26.0f, 6.0f, kCalRed);
             else if (hot) FillRound(g, 26.0f, cy - 13.0f, 46.0f, 26.0f, 6.0f, Color(255, 232, 232, 236));
             wchar_t mb[16];
-            swprintf(mb, 16, L"%d月", i + 1);
+            if (UiIsEN()) { static const wchar_t* kM[12] = {L"Jan",L"Feb",L"Mar",L"Apr",L"May",L"Jun",L"Jul",L"Aug",L"Sep",L"Oct",L"Nov",L"Dec"}; wcscpy(mb, kM[i]); } else swprintf(mb, 16, L"%d月", i + 1);
             TextIn(g, mb, RectF(26.0f, cy - 14.0f, 46.0f, 26.0f), 14.5f, cur ? Color(255, 255, 255, 255) : Color(255, 58, 60, 68), cur ? 1 : 0, 1, 1);
         }
         // 星期表头 + 6×7 网格
         const float gx = 184.0f, gy = 133.0f, cw = 112.0f, ch = 78.0f;
         static const wchar_t* kWd[7] = {L"周一", L"周二", L"周三", L"周四", L"周五", L"周六", L"周日"};
+        static const wchar_t* kWdEn[7] = {L"Mon", L"Tue", L"Wed", L"Thu", L"Fri", L"Sat", L"Sun"};
         for (int c = 0; c < 7; ++c)
-            TextIn(g, kWd[c], RectF(gx + cw * c, 88.0f, cw, 24.0f), 14.0f, kCalGray, 0, 1, 1);
+            TextIn(g, UiIsEN() ? kWdEn[c] : kWd[c], RectF(gx + cw * c, 88.0f, cw, 24.0f), 14.0f, kCalGray, 0, 1, 1);
         const int first = lunar::WeekdayMon(viewY, viewM, 1);
         for (int idx = 0; idx < 42; ++idx) {
             int cyy = 0, cmm = 0, cdd = 0;
@@ -1535,7 +1547,7 @@ void PaintCalendar(Graphics& g, St& s, int w, int h) {
             if (holiday) {
                 const float bx = x + cw - 30.0f, by = y + 10.0f;
                 FillRound(g, bx, by, 19.0f, 19.0f, 4.0f, Color(255, 244, 78, 66));
-                TextIn(g, L"休", RectF(bx, by - 1.0f, 19.0f, 19.0f), 11.5f, Color(255, 255, 255, 255), 1, 1, 1);
+                TextIn(g, Tr(L"休", L"H"), RectF(bx, by - 1.0f, 19.0f, 19.0f), 11.5f, Color(255, 255, 255, 255), 1, 1, 1);
             }
         }
         return;
@@ -1552,7 +1564,7 @@ void PaintCalendar(Graphics& g, St& s, int w, int h) {
         Pen sep(Color(60, 120, 128, 140), 1.0f);
         g.DrawLine(&sep, 70.5f, 12.0f, 70.5f, (float)h - 12.0f);
         wchar_t ymb[32];
-        swprintf(ymb, 32, L"%d年%d月", (int)lt.wYear, (int)lt.wMonth);
+        if (UiIsEN()) swprintf(ymb, 32, L"%s %d", (const wchar_t*[]){L"Jan",L"Feb",L"Mar",L"Apr",L"May",L"Jun",L"Jul",L"Aug",L"Sep",L"Oct",L"Nov",L"Dec"}[(int)lt.wMonth-1], (int)lt.wYear); else swprintf(ymb, 32, L"%d年%d月", (int)lt.wYear, (int)lt.wMonth);
         TextIn(g, ymb, RectF(80.0f, 10.0f, (float)w - 88.0f, 22.0f), 14.5f, kCalInk, 0, 0, 0);
         TextIn(g, todayLunar, RectF(80.0f, 31.0f, (float)w - 88.0f, 20.0f), 13.0f, kCalGray, 0, 0, 0);
         return;
@@ -1561,15 +1573,16 @@ void PaintCalendar(Graphics& g, St& s, int w, int h) {
     if (lv == 1) {
         // 中：迷你月历 180×180
         wchar_t mb[16];
-        swprintf(mb, 16, L"%d月", viewM);
+        if (UiIsEN()) { static const wchar_t* kM[12] = {L"Jan",L"Feb",L"Mar",L"Apr",L"May",L"Jun",L"Jul",L"Aug",L"Sep",L"Oct",L"Nov",L"Dec"}; wcscpy(mb, kM[viewM-1]); } else swprintf(mb, 16, L"%d月", viewM);
         TextIn(g, mb, RectF(13.0f, 7.0f, 80.0f, 24.0f), 17.0f, kCalRed, 1, 0, 0);
         TextIn(g, todayLunar, RectF((float)w - 100.0f, 10.0f, 88.0f, 20.0f), 12.5f, kCalGray, 0, 2, 0);
         Separator(g, 10.0f, (float)w - 10.0f, 33.5f);
         static const wchar_t* kWd[7] = {L"一", L"二", L"三", L"四", L"五", L"六", L"日"};
+        static const wchar_t* kWdEn[7] = {L"M", L"T", L"W", L"T", L"F", L"S", L"S"};
         const float x0 = 8.0f, cw = ((float)w - 16.0f) / 7.0f, y0 = 54.0f, rh = 21.0f;
         for (int c = 0; c < 7; ++c) {
             const float cx = x0 + cw * ((float)c + 0.5f);
-            TextIn(g, kWd[c], RectF(cx - cw * 0.5f, 38.0f, cw, 18.0f), 13.0f, c >= 5 ? kCalRed : kCalInk, 1, 1, 1);
+            TextIn(g, UiIsEN() ? kWdEn[c] : kWd[c], RectF(cx - cw * 0.5f, 38.0f, cw, 18.0f), 13.0f, c >= 5 ? kCalRed : kCalInk, 1, 1, 1);
         }
         const int first = lunar::WeekdayMon(viewY, viewM, 1);
         const int dim = lunar::DaysInMonth(viewY, viewM);
@@ -1608,17 +1621,18 @@ void PaintCalendar(Graphics& g, St& s, int w, int h) {
         TextIn(g, db, RectF(16.0f, 8.0f, 100.0f, 54.0f), 44.0f, kCalRed, 1, 0, 0);
         TextIn(g, WeekdayCN((lt.wDayOfWeek + 6) % 7, false), RectF(16.0f, 60.0f, 110.0f, 20.0f), 13.5f, kCalRed, 0, 0, 0);
         wchar_t ymb[64];
-        swprintf(ymb, 64, L"%d年%d月 ", (int)lt.wYear, (int)lt.wMonth);
+        if (UiIsEN()) swprintf(ymb, 64, L"%s %d ", (const wchar_t*[]){L"Jan",L"Feb",L"Mar",L"Apr",L"May",L"Jun",L"Jul",L"Aug",L"Sep",L"Oct",L"Nov",L"Dec"}[(int)lt.wMonth-1], (int)lt.wYear); else swprintf(ymb, 64, L"%d年%d月 ", (int)lt.wYear, (int)lt.wMonth);
         const std::wstring yline = std::wstring(ymb) + todayLunar;
         TextIn(g, yline, RectF(14.0f, 84.0f, 136.0f, 20.0f), 12.0f, kCalGray, 0, 0, 0);
         TextIn(g, L"0", RectF(15.0f, 110.0f, 60.0f, 30.0f), 23.0f, kCalInk, 1, 0, 0);
-        TextIn(g, L"今日事件 »", RectF(16.0f, 144.0f, 120.0f, 20.0f), 13.0f, Color(255, 70, 74, 84), 0, 0, 0);
+        TextIn(g, Tr(L"今日事件 »", L"Today's Events »"), RectF(16.0f, 144.0f, 120.0f, 20.0f), 13.0f, Color(255, 70, 74, 84), 0, 0, 0);
 
         static const wchar_t* kWd[7] = {L"一", L"二", L"三", L"四", L"五", L"六", L"日"};
+        static const wchar_t* kWdEn[7] = {L"M", L"T", L"W", L"T", L"F", L"S", L"S"};
         const float x0 = 168.0f, cw = ((float)w - x0 - 12.0f) / 7.0f, y0 = 44.0f, rh = 22.0f;
         for (int c = 0; c < 7; ++c) {
             const float cx = x0 + cw * ((float)c + 0.5f);
-            TextIn(g, kWd[c], RectF(cx - cw * 0.5f, 16.0f, cw, 20.0f), 12.5f, (c >= 5 || c == 6) ? kCalRed : kCalInk, 0, 1, 1);
+            TextIn(g, UiIsEN() ? kWdEn[c] : kWd[c], RectF(cx - cw * 0.5f, 16.0f, cw, 20.0f), 12.5f, (c >= 5 || c == 6) ? kCalRed : kCalInk, 0, 1, 1);
         }
         const int first = lunar::WeekdayMon(viewY, viewM, 1);
         const int dim = lunar::DaysInMonth(viewY, viewM);
@@ -1776,7 +1790,7 @@ void PaintCalcOld(Graphics& g, St& s, int w, int h) {
     DrawCardBase(g, w, h, Color(255, 255, 255, 255), Color(255, 236, 242, 255), accGlow, kRadius / k);
 
     // 标题
-    TextIn(g, L"计算器", RectF(19, 12, 100, 20), 12.5f, Color(215, 70, 84, 126), 0, 0, 0);
+    TextIn(g, Tr(L"计算器", L"Calculator"), RectF(19, 12, 100, 20), 12.5f, Color(215, 70, 84, 126), 0, 0, 0);
 
     // 显示屏内嵌面板（浅色玻璃）
     {
@@ -1786,7 +1800,7 @@ void PaintCalcOld(Graphics& g, St& s, int w, int h) {
 
         // 小号预览 / 错误
         if (s.calcErr) {
-            TextIn(g, L"表达式错误", RectF(px + 12.0f, py + 7.0f, pw - 24.0f, 18.0f), 12.0f,
+            TextIn(g, Tr(L"表达式错误", L"Invalid expression"), RectF(px + 12.0f, py + 7.0f, pw - 24.0f, 18.0f), 12.0f,
                    Color(255, 216, 64, 78), 0, 2, 0);
         } else if (!s.result.empty()) {
             TextIn(g, L"= " + s.result, RectF(px + 12.0f, py + 7.0f, pw - 24.0f, 18.0f), 12.5f,
@@ -1902,6 +1916,38 @@ const ConvToolDef kConvTools[14] = {
 };
 const int kConvToolCount = 14;
 const int kConvGridTools[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };   // 中/大卡片上的快捷入口
+
+static const wchar_t* ConvToolName(int i) {
+    static const wchar_t* en[] = {L"Calculator", L"Mortgage", L"Income Tax", L"Length", L"Weight", L"Area", L"Volume",
+        L"Temperature", L"Speed", L"Base Convert", L"Heat", L"Pressure", L"Power", L"Force"};
+    if (i < 0 || i >= 14) return L"";
+    return UiIsEN() ? en[i] : kConvTools[i].name;
+}
+static const wchar_t* UnitName(const wchar_t* zh) {
+    if (!UiIsEN()) return zh;
+    static const struct { const wchar_t* zh; const wchar_t* en; } kM[] = {
+        {L"毫米",L"Millimeter"},{L"厘米",L"Centimeter"},{L"分米",L"Decimeter"},{L"米",L"Meter"},{L"千米",L"Kilometer"},
+        {L"英寸",L"Inch"},{L"英尺",L"Foot"},{L"码",L"Yard"},{L"英里",L"Mile"},{L"海里",L"Nautical Mile"},
+        {L"毫克",L"Milligram"},{L"克",L"Gram"},{L"千克",L"Kilogram"},{L"吨",L"Tonne"},{L"斤",L"Jin"},{L"两",L"Liang"},
+        {L"盎司",L"Ounce"},{L"磅",L"Pound"},{L"克拉",L"Carat"},
+        {L"平方毫米",L"Sq Millimeter"},{L"平方厘米",L"Sq Centimeter"},{L"平方米",L"Sq Meter"},{L"公顷",L"Hectare"},
+        {L"平方千米",L"Sq Kilometer"},{L"亩",L"Mu"},{L"平方英尺",L"Sq Foot"},{L"平方英寸",L"Sq Inch"},
+        {L"毫升",L"Milliliter"},{L"升",L"Liter"},{L"立方米",L"Cubic Meter"},{L"立方厘米",L"Cubic Centimeter"},
+        {L"加仑(美)",L"Gallon (US)"},{L"品脱(美)",L"Pint (US)"},{L"立方英尺",L"Cubic Foot"},
+        {L"摄氏度",L"Celsius"},{L"华氏度",L"Fahrenheit"},{L"开尔文",L"Kelvin"},
+        {L"米/秒",L"Meter/sec"},{L"千米/时",L"km/hour"},{L"英里/时",L"Mile/hour"},{L"节",L"Knot"},{L"英尺/秒",L"Foot/sec"},
+        {L"十进制",L"Decimal"},{L"二进制",L"Binary"},{L"八进制",L"Octal"},{L"十六进制",L"Hexadecimal"},
+        {L"焦耳",L"Joule"},{L"千焦",L"Kilojoule"},{L"千瓦时",L"Kilowatt-hour"},{L"千克米",L"kgf·m"},{L"米制马力时",L"Metric hp·h"},
+        {L"卡",L"Calorie"},{L"千卡",L"Kilocalorie"},{L"英热单位",L"BTU"},{L"英尺磅",L"Foot-pound"},
+        {L"帕斯卡",L"Pascal"},{L"千帕",L"Kilopascal"},{L"兆帕",L"Megapascal"},{L"巴",L"Bar"},{L"毫巴",L"Millibar"},
+        {L"标准大气压",L"Atmosphere"},{L"毫米汞柱",L"mmHg"},{L"磅/平方英寸",L"psi"},
+        {L"瓦",L"Watt"},{L"千瓦",L"Kilowatt"},{L"兆瓦",L"Megawatt"},{L"米制马力",L"Metric hp"},{L"英制马力",L"Horsepower"},
+        {L"卡/秒",L"cal/sec"},{L"千卡/时",L"kcal/hour"},
+        {L"牛顿",L"Newton"},{L"千牛",L"Kilonewton"},{L"千克力",L"kgf"},{L"达因",L"Dyne"},{L"磅力",L"lbf"},{L"吨力",L"tf"},
+    };
+    for (auto& m : kM) if (wcscmp(zh, m.zh) == 0) return m.en;
+    return zh;
+}
 
 double ConvConvert(int tool, int from, int to, double v) {
     const ConvToolDef& td = kConvTools[tool];
@@ -2075,8 +2121,8 @@ void PaintConvCards(Graphics& g, St& s, int w, int h) {
         TextIn(g, L"+", RectF(31.0f, 13.0f, 14.5f, 16.5f), 12.0f, Color(255, 255, 255, 255), 1, 1, 1);
         TextIn(g, L"±", RectF(14.5f, 29.5f, 14.5f, 16.5f), 11.0f, Color(255, 150, 130, 100), 1, 1, 1);
         TextIn(g, L"−", RectF(31.0f, 29.5f, 14.5f, 16.5f), 13.0f, Color(255, 255, 255, 255), 1, 1, 1);
-        TextIn(g, L"换算器", RectF(58.0f, 8.0f, 116.0f, 24.0f), 16.0f, kDarkTxt, 1, 0, 0);
-        TextIn(g, L"便捷换算工具", RectF(58.0f, 31.0f, 116.0f, 20.0f), 11.5f, kDarkDim, 0, 0, 0);
+        TextIn(g, Tr(L"换算器", L"Converter"), RectF(58.0f, 8.0f, 116.0f, 24.0f), 16.0f, kDarkTxt, 1, 0, 0);
+        TextIn(g, Tr(L"便捷换算工具", L"Handy conversion tools"), RectF(58.0f, 31.0f, 116.0f, 20.0f), 11.5f, kDarkDim, 0, 0, 0);
         return;
     }
     if (lv == 1) {
@@ -2093,7 +2139,7 @@ void PaintConvCards(Graphics& g, St& s, int w, int h) {
         g.SetClip(&oldRgn);
         Pen sep(Color(70, 255, 255, 255), 1.0f);
         g.DrawLine(&sep, 0.0f, 34.0f, (float)w, 34.0f);
-        TextIn(g, L"换算器", RectF(0, 6.0f, (float)w, 22.0f), 14.5f, kDarkTxt, 1, 1, 1);
+        TextIn(g, Tr(L"换算器", L"Converter"), RectF(0, 6.0f, (float)w, 22.0f), 14.5f, kDarkTxt, 1, 1, 1);
         TextIn(g, L"‹", RectF(14.0f, 5.0f, 18.0f, 22.0f), 16.0f, kDarkDim, 0, 1, 1);
         TextIn(g, L"›", RectF((float)w - 32.0f, 5.0f, 18.0f, 22.0f), 16.0f, kDarkDim, 0, 1, 1);
         const float gx = 0.0f, gy = 34.0f, cw = (float)w * 0.5f, chh = ((float)h - 34.0f) * 0.5f;
@@ -2108,7 +2154,7 @@ void PaintConvCards(Graphics& g, St& s, int w, int h) {
             if (i / 2 == 0) g.DrawLine(&line, x, y + chh, x + cw, y + chh);
             const Color col = sel ? kDarkTxt : kDarkDim;
             DrawConvIcon(g, tool, x + cw * 0.5f, y + chh * 0.40f, 26.0f, col);
-            TextIn(g, kConvTools[tool].name, RectF(x, y + chh * 0.66f, cw, 22.0f), 14.0f, col, sel ? 1 : 0, 1, 1);
+            TextIn(g, ConvToolName(tool), RectF(x, y + chh * 0.66f, cw, 22.0f), 14.0f, col, sel ? 1 : 0, 1, 1);
         }
         // 圆角遮罩：四角补回
         StrokeRound(g, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, 16.0f, Color(110, 130, 132, 140));
@@ -2127,7 +2173,7 @@ void PaintConvCards(Graphics& g, St& s, int w, int h) {
         g.SetClip(&oldRgn);
         Pen sep(Color(70, 255, 255, 255), 1.0f);
         g.DrawLine(&sep, 0.0f, 32.0f, (float)w, 32.0f);
-        TextIn(g, L"换算器", RectF(0, 5.0f, (float)w, 22.0f), 14.5f, kDarkTxt, 1, 1, 1);
+        TextIn(g, Tr(L"换算器", L"Converter"), RectF(0, 5.0f, (float)w, 22.0f), 14.5f, kDarkTxt, 1, 1, 1);
         TextIn(g, L"‹", RectF(14.0f, 4.0f, 18.0f, 22.0f), 16.0f, kDarkDim, 0, 1, 1);
         TextIn(g, L"›", RectF((float)w - 32.0f, 4.0f, 18.0f, 22.0f), 16.0f, kDarkDim, 0, 1, 1);
         const float cw = (float)w / 4.0f, chh = ((float)h - 32.0f) / 2.0f;
@@ -2141,7 +2187,7 @@ void PaintConvCards(Graphics& g, St& s, int w, int h) {
             if (i / 4 == 0) g.DrawLine(&line, x, y + chh, x + cw, y + chh);
             const Color col = sel ? kDarkTxt : kDarkDim;
             DrawConvIcon(g, tool, x + cw * 0.5f, y + chh * 0.40f, 22.0f, col);
-            TextIn(g, kConvTools[tool].name, RectF(x, y + chh * 0.67f, cw, 20.0f), 13.0f, col, sel ? 1 : 0, 1, 1);
+            TextIn(g, ConvToolName(tool), RectF(x, y + chh * 0.67f, cw, 20.0f), 13.0f, col, sel ? 1 : 0, 1, 1);
         }
         StrokeRound(g, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, 16.0f, Color(110, 130, 132, 140));
         return;
@@ -2167,7 +2213,7 @@ void PaintCalcExpanded(Graphics& g, St& s, int w, int h, float cx0, float cy0) {
     std::wstring small = s.expr.empty() ? L"" : s.expr;
     if (small.size() > 40) small = small.substr(small.size() - 40);
     TextIn(g, small, RectF(px + 34.0f, py + 164.0f, pw - 68.0f, 46.0f), 17.0f, kDarkTxt, 0, 2, 1);
-    if (s.calcErr) TextIn(g, L"表达式错误", RectF(px + 34.0f, py + 164.0f, 160.0f, 46.0f), 14.0f, Color(255, 244, 100, 90), 0, 0, 1);
+    if (s.calcErr) TextIn(g, Tr(L"表达式错误", L"Invalid expression"), RectF(px + 34.0f, py + 164.0f, 160.0f, 46.0f), 14.0f, Color(255, 244, 100, 90), 0, 0, 1);
     // 键盘 4×5
     const float kx = px + 20.0f, ky = py + 230.0f, kw = (pw - 40.0f - 3.0f * 10.0f) / 4.0f, kh = 44.0f, gap = 10.0f;
     for (int r = 0; r < 5; ++r) {
@@ -2212,13 +2258,13 @@ void PaintUnitExpanded(Graphics& g, St& s, int w, int h, float cx0, int tool) {
     DarkRoundRect(g, px, py, pw, ph, 14.0f, Color(255, 58, 59, 64), Color(255, 54, 55, 60), Color(255, 78, 80, 86));
     // 基础单位卡片
     DarkRoundRect(g, px + 10.0f, py + 10.0f, pw - 20.0f, 74.0f, 10.0f, Color(255, 48, 49, 54), Color(255, 46, 47, 52), Color(255, 64, 66, 72));
-    TextIn(g, L"基础单位", RectF(px + 24.0f, py + 18.0f, 120.0f, 18.0f), 12.5f, kOrange, 1, 0, 0);
-    TextIn(g, td.units[base].name, RectF(px + 24.0f, py + 40.0f, 140.0f, 28.0f), 19.0f, kDarkTxt, 0, 0, 0);
+    TextIn(g, Tr(L"基础单位", L"Base Unit"), RectF(px + 24.0f, py + 18.0f, 120.0f, 18.0f), 12.5f, kOrange, 1, 0, 0);
+    TextIn(g, UnitName(td.units[base].name), RectF(px + 24.0f, py + 40.0f, 140.0f, 28.0f), 19.0f, kDarkTxt, 0, 0, 0);
     const std::wstring baseStr = (s.convValueFocus == 0 && !s.convBuf.empty()) ? s.convBuf : ConvValueStr(tool, base, s.convBaseVal, base);
     float bfs = 26.0f;
     while (bfs > 14.0f && MeasureW(g, baseStr, bfs, 1) > 190.0f) bfs -= 1.5f;
     TextIn(g, baseStr, RectF(px + pw - 200.0f, py + 18.0f, 184.0f, 36.0f), bfs, kDarkTxt, 1, 2, 1);
-    if (s.convValueFocus == 0) TextIn(g, L"输入中…", RectF(px + pw - 150.0f, py + 52.0f, 140.0f, 16.0f), 10.5f, kOrange, 0, 2, 0);
+    if (s.convValueFocus == 0) TextIn(g, Tr(L"输入中…", L"Typing…"), RectF(px + pw - 150.0f, py + 52.0f, 140.0f, 16.0f), 10.5f, kOrange, 0, 2, 0);
     TextIn(g, td.units[base].sym, RectF(px + pw - 110.0f, py + 54.0f, 94.0f, 20.0f), 12.5f, kDarkDim, 0, 2, 0);
     // 其余单位卡片
     int idx = 0;
@@ -2235,16 +2281,16 @@ void PaintUnitExpanded(Graphics& g, St& s, int w, int h, float cx0, int tool) {
         float vfs = 15.0f;
         while (vfs > 11.0f && MeasureW(g, vs, vfs, 1) > cw - 24.0f) vfs -= 0.5f;
         TextIn(g, vs, RectF(x + 10.0f, y + 5.0f, cw - 20.0f, 22.0f), vfs, kDarkTxt, 1, 2, 0);
-        TextIn(g, td.units[i].name, RectF(x + 12.0f, y + 29.0f, cw - 60.0f, 18.0f), 12.5f, kDarkDim, 0, 0, 0);
+        TextIn(g, UnitName(td.units[i].name), RectF(x + 12.0f, y + 29.0f, cw - 60.0f, 18.0f), 12.5f, kDarkDim, 0, 0, 0);
         TextIn(g, td.units[i].sym, RectF(x + cw - 64.0f, y + 31.0f, 52.0f, 16.0f), 11.0f, Color(255, 120, 124, 132), 0, 2, 0);
     }
-    TextIn(g, L"点击基础数值可直接输入，点其它卡片可把它设为基础单位", RectF(px, py + ph + 8.0f, pw, 20.0f), 11.5f, Color(255, 130, 134, 142), 0, 1, 0);
+    TextIn(g, Tr(L"点击基础数值可直接输入，点其它卡片可把它设为基础单位", L"Click the base value to type; click another card to make it the base unit"), RectF(px, py + ph + 8.0f, pw, 20.0f), 11.5f, Color(255, 130, 134, 142), 0, 1, 0);
 }
 
 void PaintLoanExpanded(Graphics& g, St& s, float cx0, int w, int h) {
     const float pw = 520.0f, ph = 520.0f, px = cx0 - pw * 0.5f, py = 82.0f;
     DarkRoundRect(g, px, py, pw, ph, 14.0f, Color(255, 58, 59, 64), Color(255, 54, 55, 60), Color(255, 78, 80, 86));
-    TextIn(g, L"住房贷款计算", RectF(px, py + 22.0f, pw, 28.0f), 19.0f, kDarkTxt, 1, 1, 1);
+    TextIn(g, Tr(L"住房贷款计算", L"Mortgage Calculator"), RectF(px, py + 22.0f, pw, 28.0f), 19.0f, kDarkTxt, 1, 1, 1);
     struct Field { const wchar_t* label; std::wstring val; int key; };
     wchar_t b1[48], b2[48], b3[48];
     swprintf(b1, 48, L"%.1f 万元", s.loanAmount / 10000.0);
@@ -2300,7 +2346,7 @@ void PaintLoanExpanded(Graphics& g, St& s, float cx0, int w, int h) {
         const float ry = py + 320.0f;
         DarkRoundRect(g, px + 28.0f, ry, pw - 56.0f, 170.0f, 12.0f, Color(255, 48, 49, 54), Color(255, 45, 46, 51), Color(255, 70, 72, 78));
         wchar_t rb[96];
-        TextIn(g, s.loanEqualPrincipal ? L"首月月供" : L"每月月供", RectF(px + 48.0f, ry + 16.0f, 200.0f, 20.0f), 13.0f, kDarkDim, 0, 0, 0);
+        TextIn(g, s.loanEqualPrincipal ? Tr(L"首月月供", L"First Payment") : Tr(L"每月月供", L"Monthly Payment"), RectF(px + 48.0f, ry + 16.0f, 200.0f, 20.0f), 13.0f, kDarkDim, 0, 0, 0);
         swprintf(rb, 96, L"¥ %.2f", monthly);
         TextIn(g, rb, RectF(px + 48.0f, ry + 38.0f, pw - 96.0f, 44.0f), 32.0f, kOrange, 1, 0, 0);
         if (s.loanEqualPrincipal) {
@@ -2317,7 +2363,7 @@ void PaintLoanExpanded(Graphics& g, St& s, float cx0, int w, int h) {
 void PaintTaxExpanded(Graphics& g, St& s, float cx0, int w, int h) {
     const float pw = 520.0f, ph = 520.0f, px = cx0 - pw * 0.5f, py = 82.0f;
     DarkRoundRect(g, px, py, pw, ph, 14.0f, Color(255, 58, 59, 64), Color(255, 54, 55, 60), Color(255, 78, 80, 86));
-    TextIn(g, L"个人所得税计算（月度）", RectF(px, py + 22.0f, pw, 28.0f), 19.0f, kDarkTxt, 1, 1, 1);
+    TextIn(g, Tr(L"个人所得税计算（月度）", L"Income Tax (Monthly)"), RectF(px, py + 22.0f, pw, 28.0f), 19.0f, kDarkTxt, 1, 1, 1);
     wchar_t b1[48], b2[48], b3[48];
     swprintf(b1, 48, L"%.0f 元", s.taxSalary);
     swprintf(b2, 48, L"%.0f 元", s.taxInsure);
@@ -2348,7 +2394,7 @@ void PaintTaxExpanded(Graphics& g, St& s, float cx0, int w, int h) {
     const float ry = py + 266.0f;
     DarkRoundRect(g, px + 28.0f, ry, pw - 56.0f, 224.0f, 12.0f, Color(255, 48, 49, 54), Color(255, 45, 46, 51), Color(255, 70, 72, 78));
     wchar_t rb[128];
-    TextIn(g, L"应纳税额", RectF(px + 48.0f, ry + 16.0f, 200.0f, 20.0f), 13.0f, kDarkDim, 0, 0, 0);
+    TextIn(g, Tr(L"应纳税额", L"Tax Due"), RectF(px + 48.0f, ry + 16.0f, 200.0f, 20.0f), 13.0f, kDarkDim, 0, 0, 0);
     swprintf(rb, 128, L"¥ %.2f", tax);
     TextIn(g, rb, RectF(px + 48.0f, ry + 38.0f, pw - 96.0f, 44.0f), 32.0f, kOrange, 1, 0, 0);
     swprintf(rb, 128, L"应纳税所得额  ¥ %.2f", taxable);
@@ -2357,7 +2403,7 @@ void PaintTaxExpanded(Graphics& g, St& s, float cx0, int w, int h) {
     TextIn(g, rb, RectF(px + 48.0f, ry + 124.0f, pw - 96.0f, 22.0f), 14.5f, kDarkTxt, 0, 0, 0);
     swprintf(rb, 128, L"税后月收入  ¥ %.2f", s.taxSalary - s.taxInsure - tax);
     TextIn(g, rb, RectF(px + 48.0f, ry + 152.0f, pw - 96.0f, 22.0f), 14.5f, kDarkTxt, 0, 0, 0);
-    TextIn(g, L"按月度综合所得税率表估算，不含年终奖等特殊计税", RectF(px + 48.0f, ry + 186.0f, pw - 96.0f, 18.0f), 11.5f, kDarkDim, 0, 0, 0);
+    TextIn(g, Tr(L"按月度综合所得税率表估算，不含年终奖等特殊计税", L"Estimated with the monthly tax table; excludes bonuses and special items"), RectF(px + 48.0f, ry + 186.0f, pw - 96.0f, 18.0f), 11.5f, kDarkDim, 0, 0, 0);
 }
 
 void PaintConvExpanded(Graphics& g, St& s, int w, int h) {
@@ -2367,7 +2413,7 @@ void PaintConvExpanded(Graphics& g, St& s, int w, int h) {
     SolidBrush tb(Color(255, 46, 47, 52));
     FillRectF(g, &tb, 0, 0, (float)w, 48.0f);
     Separator(g, 0.0f, (float)w, 48.5f);
-    TextIn(g, L"换算器", RectF(0, 12.0f, (float)w, 24.0f), 16.0f, kDarkTxt, 1, 1, 1);
+    TextIn(g, Tr(L"换算器", L"Converter"), RectF(0, 12.0f, (float)w, 24.0f), 16.0f, kDarkTxt, 1, 1, 1);
     {
         const float cx = 24.0f, cy = 24.0f, r = 10.0f;
         const bool hot = s.hotKey == 900, pr = s.pressKey == 900;
@@ -2401,7 +2447,7 @@ void PaintConvExpanded(Graphics& g, St& s, int w, int h) {
         }
         const Color col = cur ? Color(255, 255, 255, 255) : Color(255, 168, 172, 182);
         DrawConvIcon(g, i, 34.0f, y + 17.0f, 17.0f, col);
-        TextIn(g, kConvTools[i].name, RectF(56.0f, y - 1.0f, 155.0f, 34.0f), 14.5f, col, cur ? 1 : 0, 0, 1);
+        TextIn(g, ConvToolName(i), RectF(56.0f, y - 1.0f, 155.0f, 34.0f), 14.5f, col, cur ? 1 : 0, 0, 1);
     }
     // 右侧内容
     const float cx0 = (240.0f + (float)w) * 0.5f;
@@ -2423,13 +2469,13 @@ void PaintNoteOld(Graphics& g, St& s) {
     DrawCardBase(g, w, h, Color(255, 255, 255, 255), Color(255, 250, 240, 224), accGlow, kRadius);
 
     FillCircle(g, 22.0f, 27.0f, 3.0f, Color(245, 232, 156, 40));
-    TextIn(g, L"便签", RectF(31, 15, 90, 24), 13.0f, Color(225, 72, 62, 38), 0, 0, 0);
+    TextIn(g, Tr(L"便签", L"Sticky Note"), RectF(31, 15, 90, 24), 13.0f, Color(225, 72, 62, 38), 0, 0, 0);
 
     // 清空按钮
     bool hot = s.hotKey == 0, pr = s.pressKey == 0;
     if (hot || pr) FillRound(g, (float)w - 58.0f, 13.0f, 42.0f, 24.0f, 12.0f,
                              pr ? Color(150, 220, 226, 244) : Color(205, 255, 255, 255));
-    TextIn(g, L"清空", RectF((float)w - 58.0f, 12.0f, 42.0f, 24.0f), 12.0f,
+    TextIn(g, Tr(L"清空", L"Clear"), RectF((float)w - 58.0f, 12.0f, 42.0f, 24.0f), 12.0f,
            hot ? Color(255, 216, 70, 82) : Color(205, 106, 100, 104), 0, 1, 1);
 
     // 输入区底板（子 EDIT 背景色与它一致 RGB(236,240,248)）
@@ -2441,9 +2487,9 @@ void TodoEnsure(St& s) {
     if (s.todoLoaded) return;
     s.todoLoaded = true;
     s.todoLists.clear();
-    s.todoLists.push_back({ L"日常计划", { { L"1111", false } } });
-    s.todoLists.push_back({ L"工作计划", {} });
-    s.todoLists.push_back({ L"新建列表", {} });
+    s.todoLists.push_back({ Tr(L"日常计划", L"Daily Plan"), { { L"1111", false } } });
+    s.todoLists.push_back({ Tr(L"工作计划", L"Work Plan"), {} });
+    s.todoLists.push_back({ Tr(L"新建列表", L"New List"), {} });
     s.todoList = 0;
     const std::wstring path = g_cfgDir + L"todo.txt";
     FILE* f = _wfopen(path.c_str(), L"rb");
@@ -2560,7 +2606,7 @@ void PaintTodo(Graphics& g, St& s, int w, int h) {
         FillCircle(g, 124.0f, 44.0f, 5.0f, Color(36, 120, 160, 250));
         DrawTodoBlueIcon(g, 10.0f, 11.0f, 38.0f, 10.0f, Color(255, 106, 150, 246), Color(255, 62, 110, 228));
         TextIn(g, L"To do", RectF(57.0f, 8.0f, 100.0f, 24.0f), 17.0f, Color(255, 64, 108, 222), 1, 0, 0);
-        TextIn(g, L"新建计划 >>", RectF(57.0f, 31.0f, 110.0f, 20.0f), 12.0f, Color(255, 112, 146, 236), 0, 0, 0);
+        TextIn(g, Tr(L"新建计划 >>", L"New List >>"), RectF(57.0f, 31.0f, 110.0f, 20.0f), 12.0f, Color(255, 112, 146, 236), 0, 0, 0);
         return;
     }
     if (lv == 1) {
@@ -2585,7 +2631,7 @@ void PaintTodo(Graphics& g, St& s, int w, int h) {
             TextIn(g, tx, RectF(27.0f, y + 1.0f, (float)w - 40.0f, rh - 4.0f), 14.0f, it.done ? Color(255, 172, 176, 184) : Color(255, 78, 82, 92), 0, 0, 1);
             ++shown;
         }
-        if (shown == 0) TextIn(g, L"点击 To do + 添加待办", RectF(0.0f, 90.0f, (float)w, 20.0f), 12.0f, Color(255, 170, 176, 190), 0, 1, 1);
+        if (shown == 0) TextIn(g, Tr(L"点击 To do + 添加待办", L"Tap To-Do + to add an item"), RectF(0.0f, 90.0f, (float)w, 20.0f), 12.0f, Color(255, 170, 176, 190), 0, 1, 1);
         return;
     }
     if (lv == 2) {
@@ -2606,10 +2652,10 @@ void PaintTodo(Graphics& g, St& s, int w, int h) {
         wchar_t nb[16];
         swprintf(nb, 16, L"%d", totalItems);
         TextIn(g, nb, RectF(21.0f, 118.0f, 70.0f, 46.0f), 40.0f, Color(255, 46, 104, 240), 1, 0, 0);
-        TextIn(g, L"条记录", RectF(57.0f, 144.0f, 80.0f, 20.0f), 13.5f, Color(255, 74, 120, 234), 0, 0, 0);
+        TextIn(g, Tr(L"条记录", L" items"), RectF(57.0f, 144.0f, 80.0f, 20.0f), 13.5f, Color(255, 74, 120, 234), 0, 0, 0);
         // 右列表
         const bool newHot = s.hotKey == 0;
-        TextIn(g, L"新建计划 >>", RectF(160.0f, 14.0f, 140.0f, 22.0f), 14.0f, newHot ? Color(255, 36, 88, 230) : Color(255, 86, 136, 244), newHot ? 1 : 0, 0, 0);
+        TextIn(g, Tr(L"新建计划 >>", L"New List >>"), RectF(160.0f, 14.0f, 140.0f, 22.0f), 14.0f, newHot ? Color(255, 36, 88, 230) : Color(255, 86, 136, 244), newHot ? 1 : 0, 0, 0);
         const float y0 = 46.0f, rh = 26.0f;
         int shown = 0;
         for (int i = 0; i < totalItems && shown < 5; ++i) {
@@ -2627,7 +2673,7 @@ void PaintTodo(Graphics& g, St& s, int w, int h) {
             TextIn(g, tx, RectF(185.0f, y + 1.0f, 225.0f, rh - 4.0f), 14.0f, it.done ? Color(255, 172, 176, 184) : Color(255, 78, 82, 92), 0, 0, 1);
             ++shown;
         }
-        if (shown == 0) TextIn(g, L"点击「新建计划 >>」开始记录待办", RectF(160.0f, 90.0f, 240.0f, 20.0f), 12.0f, Color(255, 170, 176, 190), 0, 0, 0);
+        if (shown == 0) TextIn(g, Tr(L"点击「新建计划 >>」开始记录待办", L"Click “New List >>” to start adding to-dos"), RectF(160.0f, 90.0f, 240.0f, 20.0f), 12.0f, Color(255, 170, 176, 190), 0, 0, 0);
         return;
     }
 
@@ -2672,7 +2718,7 @@ void PaintTodo(Graphics& g, St& s, int w, int h) {
         g.DrawEllipse(&mg, bx + 10.0f, by + 10.0f, 11.0f, 11.0f);
         g.DrawLine(&mg, bx + 19.0f, by + 19.0f, bx + 24.0f, by + 24.0f);
         std::wstring stx = s.todoSearch;
-        if (!s.todoSearchFocus && stx.empty()) stx = L"搜索";
+        if (!s.todoSearchFocus && stx.empty()) stx = Tr(L"搜索", L"Search");
         TextIn(g, stx + (s.todoSearchFocus ? L"|" : L""), RectF(bx + 32.0f, by - 1.0f, bw - 42.0f, bh), 13.5f,
                (s.todoSearchFocus || !s.todoSearch.empty()) ? Color(255, 40, 44, 52) : Color(255, 150, 154, 162), 0, 0, 1);
     }
@@ -2681,7 +2727,7 @@ void PaintTodo(Graphics& g, St& s, int w, int h) {
         int doneCnt = 0;
         for (const TodoItem& it : list.items) if (it.done) ++doneCnt;
         struct Stat { int cnt; const wchar_t* label; bool green; int key; };
-        Stat stt[2] = { { 0, L"今天", false, 66 }, { (int)list.items.size(), L"计划", true, 67 } };
+        Stat stt[2] = { { 0, Tr(L"今天", L"Today"), false, 66 }, { (int)list.items.size(), Tr(L"计划", L"Planned"), true, 67 } };
         for (int i = 0; i < 2; ++i) {
             const float x = 14.0f + i * (134.0f + 8.0f), y = 108.0f, cw = 134.0f, chh = 58.0f;
             const bool hot = s.hotKey == stt[i].key;
@@ -2695,7 +2741,7 @@ void PaintTodo(Graphics& g, St& s, int w, int h) {
             else DrawTodoBlueIcon(g, x + cw - 44.0f, y + 14.0f, 30.0f, 8.0f, Color(255, 100, 148, 246), Color(255, 62, 110, 228));
         }
     }
-    TextIn(g, L"我的列表", RectF(14.0f, 186.0f, sw - 28.0f, 18.0f), 12.0f, Color(255, 150, 154, 162), 0, 1, 0);
+    TextIn(g, Tr(L"我的列表", L"My Lists"), RectF(14.0f, 186.0f, sw - 28.0f, 18.0f), 12.0f, Color(255, 150, 154, 162), 0, 1, 0);
     // 列表
     {
         const float y0 = 212.0f, rh = 34.0f;
@@ -2713,7 +2759,7 @@ void PaintTodo(Graphics& g, St& s, int w, int h) {
             Pen lp(Color(255, 255, 255, 255), 1.4f);
             lp.SetStartCap(LineCapRound);
             for (int k = 0; k < 3; ++k) g.DrawLine(&lp, 27.5f, y + 11.5f + k * 3.2f, 35.5f, y + 11.5f + k * 3.2f);
-            TextIn(g, s.todoLists[i].name, RectF(48.0f, y - 1.0f, sw - 110.0f, rh - 4.0f), 13.5f, Color(255, 48, 52, 60), cur ? 1 : 0, 0, 1);
+            TextIn(g, UiIsEN() && s.todoLists[i].name == L"日常计划" ? L"Daily Plan" : (UiIsEN() && s.todoLists[i].name == L"工作计划" ? L"Work Plan" : (UiIsEN() && s.todoLists[i].name == L"新建列表" ? L"New List" : s.todoLists[i].name.c_str())), RectF(48.0f, y - 1.0f, sw - 110.0f, rh - 4.0f), 13.5f, Color(255, 48, 52, 60), cur ? 1 : 0, 0, 1);
             wchar_t cnt[16];
             swprintf(cnt, 16, L"%d", (int)s.todoLists[i].items.size());
             TextIn(g, cnt, RectF(sw - 60.0f, y - 1.0f, 34.0f, rh - 4.0f), 13.5f, Color(255, 110, 114, 122), 0, 2, 1);
@@ -2737,16 +2783,16 @@ void PaintTodo(Graphics& g, St& s, int w, int h) {
         const float bx = 652.0f, by = 18.0f, bw = 262.0f, bh = 30.0f;
         FillRound(g, bx, by, bw, bh, 6.0f, Color(255, 236, 236, 238));
         wchar_t cb[64];
-        swprintf(cb, 64, L"%d 已完成 · ", doneCnt);
+        if (UiIsEN()) swprintf(cb, 64, L"%d done · ", doneCnt); else swprintf(cb, 64, L"%d 已完成 · ", doneCnt);
         const float cw = MeasureW(g, cb, 13.0f, 0);
         TextIn(g, cb, RectF(bx + 10.0f, by - 1.0f, cw + 4.0f, bh), 13.0f, Color(255, 130, 134, 142), 0, 0, 1);
         const bool clrHot = s.hotKey == 63;
-        TextIn(g, L"清理", RectF(bx + 10.0f + cw, by - 1.0f, 50.0f, bh), 13.0f, clrHot ? Color(255, 30, 100, 230) : Color(255, 64, 126, 232), clrHot ? 1 : 0, 0, 1);
+        TextIn(g, Tr(L"清理", L"Clear"), RectF(bx + 10.0f + cw, by - 1.0f, 50.0f, bh), 13.0f, clrHot ? Color(255, 30, 100, 230) : Color(255, 64, 126, 232), clrHot ? 1 : 0, 0, 1);
         // 显示/隐藏已完成
         const float dx = (float)w - 94.0f, dw = 66.0f;
         const bool dHot = s.hotKey == 64;
         FillRound(g, dx, by, dw, bh, 6.0f, dHot ? Color(255, 52, 104, 220) : Color(255, 64, 124, 232));
-        TextIn(g, s.todoShowDone ? L"显示" : L"隐藏", RectF(dx, by - 1.0f, dw, bh), 13.0f, Color(255, 255, 255, 255), 1, 1, 1);
+        TextIn(g, s.todoShowDone ? Tr(L"显示", L"Show") : Tr(L"隐藏", L"Hide"), RectF(dx, by - 1.0f, dw, bh), 13.0f, Color(255, 255, 255, 255), 1, 1, 1);
     }
     Separator(g, mx, (float)w - 24.0f, 58.5f);
     // 待办列表
@@ -2793,7 +2839,7 @@ void PaintTodo(Graphics& g, St& s, int w, int h) {
         static int unusedVis = 0; (void)unusedVis;
         (void)visIdx;
         if (list.items.empty() || (!s.todoShowDone && doneCnt == (int)list.items.size() && !list.items.empty())) {
-            const wchar_t* hint = !s.todoSearch.empty() ? L"没有匹配的待办" : L"还没有待办，在下方输入框添加一条吧";
+            const wchar_t* hint = !s.todoSearch.empty() ? Tr(L"没有匹配的待办", L"No matching to-dos") : Tr(L"还没有待办，在下方输入框添加一条吧", L"No to-dos yet. Add one below.");
             TextIn(g, hint, RectF(mx, y0 + 24.0f, (float)w - mx - 40.0f, 24.0f), 14.0f, Color(255, 176, 180, 188), 0, 0, 0);
         }
     }
@@ -2810,7 +2856,7 @@ void PaintTodo(Graphics& g, St& s, int w, int h) {
         g.DrawLine(&pp, bx + 14.0f, by + 27.0f, bx + 13.0f, by + 31.0f);
         g.DrawLine(&pp, bx + 13.0f, by + 31.0f, bx + 17.0f, by + 30.0f);
         if (s.todoInput.empty() && !s.todoInputFocus) {
-            TextIn(g, L"添加待办", RectF(bx + 40.0f, by - 1.0f, bw - 52.0f, bh), 14.0f, Color(255, 156, 160, 168), 0, 0, 1);
+            TextIn(g, Tr(L"添加待办", L"Add a to-do"), RectF(bx + 40.0f, by - 1.0f, bw - 52.0f, bh), 14.0f, Color(255, 156, 160, 168), 0, 0, 1);
         } else {
             std::wstring tx = s.todoInput + (s.todoInputFocus ? L"|" : L"");
             TextIn(g, tx, RectF(bx + 40.0f, by - 1.0f, bw - 52.0f, bh), 14.5f, Color(255, 44, 48, 56), 0, 0, 1);
@@ -2826,7 +2872,7 @@ void PaintShot(Graphics& g, St& s, int w, int h) {
                  Color(255, 126, 176, 250), kRadius / k);
 
     FillCircle(g, 22.0f, 27.0f, 3.0f, acc);
-    TextIn(g, L"截图", RectF(31, 15, 90, 24), 13.0f, Color(225, 48, 96, 204), 0, 0, 0);
+    TextIn(g, Tr(L"截图", L"Screenshot"), RectF(31, 15, 90, 24), 13.0f, Color(225, 48, 96, 204), 0, 0, 0);
     // 右上角小相机图标
     {
         const float cx = (float)w - 30.0f, cy = 27.0f;
@@ -2855,9 +2901,9 @@ void PaintShot(Graphics& g, St& s, int w, int h) {
         g.DrawLine(&pen, ix + 2.0f, iy + 7.0f, ix + 9.0f, iy + 7.0f);
         g.DrawLine(&pen, ix - 7.0f, iy - 4.0f, ix + 8.0f, iy + 4.0f);
         g.DrawLine(&pen, ix + 7.0f, iy - 4.0f, ix - 8.0f, iy + 4.0f);
-        TextIn(g, L"区域截图", RectF(bx + 58.0f, by + 9.0f, bw - 70.0f, 24.0f), 16.0f,
+        TextIn(g, Tr(L"区域截图", L"Region Capture"), RectF(bx + 58.0f, by + 9.0f, bw - 70.0f, 24.0f), 16.0f,
                Color(255, 255, 255, 255), 1, 0, 0);
-        TextIn(g, g_shotHotkeyLabel + L" 快捷截图，拖动框选后标注", RectF(bx + 58.0f, by + 33.0f, bw - 70.0f, 18.0f), 11.5f,
+        TextIn(g, g_shotHotkeyLabel + Tr(L" 快捷截图，拖动框选后标注", L" quick capture · drag to select and annotate"), RectF(bx + 58.0f, by + 33.0f, bw - 70.0f, 18.0f), 11.5f,
                Color(220, 255, 255, 255), 0, 0, 0);
     }
 
@@ -2867,7 +2913,7 @@ void PaintShot(Graphics& g, St& s, int w, int h) {
         const bool hot = s.hotKey == 1, pr = s.pressKey == 1;
         FillRound(g, bx, by, bw, bh, 12.0f, pr ? Color(160, 214, 222, 244) : (hot ? Color(225, 255, 255, 255) : Color(125, 255, 255, 255)));
         StrokeRound(g, bx + 0.5f, by + 0.5f, bw - 1.0f, bh - 1.0f, 12.0f, Color(56, 60, 78, 110));
-        TextIn(g, L"全屏截图", RectF(bx, by - 1.0f, bw, bh), 14.0f,
+        TextIn(g, Tr(L"全屏截图", L"Full Screen"), RectF(bx, by - 1.0f, bw, bh), 14.0f,
                hot ? Color(255, 42, 112, 232) : Color(255, 42, 68, 108), 1, 1, 1);
     }
 
@@ -2882,6 +2928,8 @@ void PaintShot(Graphics& g, St& s, int w, int h) {
 
 // ================================================================ 倒计时（小 / 中 / 大 / 展开）
 const wchar_t* kCdRepeats[5] = { L"不重复", L"每天", L"每周", L"每月", L"每年" };
+const wchar_t* kCdRepeatsEn[5] = { L"Once", L"Daily", L"Weekly", L"Monthly", L"Yearly" };
+static const wchar_t* CdRepeatName(int i) { i = std::max(0, std::min(4, i)); return Tr(kCdRepeats[i], kCdRepeatsEn[i]); }
 
 void LoadCountdown(St& s) {
     if (s.cdLoaded) return;
@@ -2956,7 +3004,7 @@ int CountdownRemain(const St& s) {
 
 std::wstring CountdownDateStr(const St& s) {
     wchar_t b[64];
-    swprintf(b, 64, L"%d年%d月%d日", s.cdYear, s.cdMonth, s.cdDay);
+    if (UiIsEN()) swprintf(b, 64, L"%04d-%02d-%02d", s.cdYear, s.cdMonth, s.cdDay); else swprintf(b, 64, L"%d年%d月%d日", s.cdYear, s.cdMonth, s.cdDay);
     return b;
 }
 
@@ -3068,11 +3116,11 @@ void PaintCountdownView(Graphics& g, St& s, int lv, int w, int h, bool preview) 
         const float badgeW = max(19.0f, numW + 8.0f), badgeH = 19.0f;
         const float total = preW + badgeW + sufW;
         const float x = ((float)w - total) * 0.5f;
-        TextIn(g, L"还有", RectF(x, 20.0f, preW, 19.0f), 11.5f, Color(245, 255, 255, 255), 0, 0, 1);
+        TextIn(g, Tr(L"还有", L"in"), RectF(x, 20.0f, preW, 19.0f), 11.5f, Color(245, 255, 255, 255), 0, 0, 1);
         const float bx = x + preW;
         FillRoundGrad(g, bx, 20.0f, badgeW, badgeH, 5.0f, Color(255, 228, 96, 34), Color(255, 190, 70, 22));
         TextIn(g, num, RectF(bx, 19.0f, badgeW, badgeH), 13.5f, Color(255, 255, 255, 255), 1, 1, 1);
-        TextIn(g, L"天", RectF(bx + badgeW, 20.0f, sufW + 4.0f, 19.0f), 11.5f, Color(245, 255, 255, 255), 0, 0, 1);
+        TextIn(g, Tr(L"天", L"days"), RectF(bx + badgeW, 20.0f, sufW + 4.0f, 19.0f), 11.5f, Color(245, 255, 255, 255), 0, 0, 1);
         TextIn(g, dateStr, RectF(8.0f, 41.0f, (float)w - 16.0f, 16.0f), 11.5f, Color(240, 255, 255, 255), 0, 1, 0);
         if (!preview) {
             // 悬停提示可忽略
@@ -3088,7 +3136,7 @@ void PaintCountdownView(Graphics& g, St& s, int lv, int w, int h, bool preview) 
             title += L"…";
         }
         TextIn(g, title, RectF(30.0f, 20.0f, (float)w - 60.0f, 20.0f), 13.0f, Color(245, 255, 255, 255), 0, 1, 0);
-        TextIn(g, L"倒计时", RectF(30.0f, 38.0f, (float)w - 60.0f, 20.0f), 12.5f, Color(235, 255, 255, 255), 0, 1, 0);
+        TextIn(g, Tr(L"倒计时", L"Countdown"), RectF(30.0f, 38.0f, (float)w - 60.0f, 20.0f), 12.5f, Color(235, 255, 255, 255), 0, 1, 0);
         const float fs = 60.0f;
         const float nw = MeasureW(g, num, fs, 1);
         const float preW = MeasureW(g, L"还有", 13.0f, 0);
@@ -3097,9 +3145,9 @@ void PaintCountdownView(Graphics& g, St& s, int lv, int w, int h, bool preview) 
         const float total = preW + gap + nw + gap + sufW;
         const float x = ((float)w - total) * 0.5f;
         const float baseY = 66.0f;
-        TextIn(g, L"还有", RectF(x, baseY + 38.0f, preW + 4.0f, 20.0f), 13.0f, Color(245, 255, 255, 255), 0, 0, 0);
+        TextIn(g, Tr(L"还有", L"in"), RectF(x, baseY + 38.0f, preW + 4.0f, 20.0f), 13.0f, Color(245, 255, 255, 255), 0, 0, 0);
         TextIn(g, num, RectF(x + preW + gap - 4.0f, baseY, nw + 12.0f, 78.0f), fs, Color(255, 255, 255, 255), 1, 0, 0);
-        TextIn(g, L"天", RectF(x + preW + gap + nw + gap - 4.0f, baseY + 38.0f, sufW + 6.0f, 20.0f), 13.0f, Color(245, 255, 255, 255), 0, 0, 0);
+        TextIn(g, Tr(L"天", L"days"), RectF(x + preW + gap + nw + gap - 4.0f, baseY + 38.0f, sufW + 6.0f, 20.0f), 13.0f, Color(245, 255, 255, 255), 0, 0, 0);
         TextIn(g, dateStr, RectF(8.0f, (float)h - 26.0f, (float)w - 16.0f, 20.0f), 12.5f, Color(240, 255, 255, 255), 0, 1, 0);
         return;
     }
@@ -3111,12 +3159,12 @@ void PaintCountdownView(Graphics& g, St& s, int lv, int w, int h, bool preview) 
         title += L"…";
     }
     TextIn(g, title, RectF(38.0f, 26.0f, 180.0f, 22.0f), 14.0f, Color(245, 255, 255, 255), 0, 0, 0);
-    TextIn(g, L"倒计时", RectF(38.0f, 47.0f, 180.0f, 20.0f), 13.0f, Color(232, 255, 255, 255), 0, 0, 0);
+    TextIn(g, Tr(L"倒计时", L"Countdown"), RectF(38.0f, 47.0f, 180.0f, 20.0f), 13.0f, Color(232, 255, 255, 255), 0, 0, 0);
     const float fs = 72.0f;
     const float nw = MeasureW(g, num, fs, 1);
     TextIn(g, num, RectF(90.0f, 70.0f, nw + 20.0f, 96.0f), fs, Color(255, 255, 255, 255), 1, 0, 0);
-    TextIn(g, L"还有", RectF(36.0f, 138.0f, 52.0f, 22.0f), 13.5f, Color(245, 255, 255, 255), 0, 0, 0);
-    TextIn(g, L"天", RectF(90.0f + nw + 8.0f, 138.0f, 30.0f, 22.0f), 13.5f, Color(245, 255, 255, 255), 0, 0, 0);
+    TextIn(g, Tr(L"还有", L"in"), RectF(36.0f, 138.0f, 52.0f, 22.0f), 13.5f, Color(245, 255, 255, 255), 0, 0, 0);
+    TextIn(g, Tr(L"天", L"days"), RectF(90.0f + nw + 8.0f, 138.0f, 30.0f, 22.0f), 13.5f, Color(245, 255, 255, 255), 0, 0, 0);
     TextIn(g, dateStr, RectF((float)w - 160.0f, (float)h - 32.0f, 136.0f, 22.0f), 13.0f, Color(242, 255, 255, 255), 0, 2, 0);
 }
 
@@ -3128,7 +3176,7 @@ void PaintCountdown(Graphics& g, St& s, int w, int h) {
     }
     // ---------------- 展开设置面板
     DrawPanelBase(g, w, h, Color(255, 252, 252, 253), Color(255, 246, 246, 248), Color(255, 228, 230, 236), 18.0f, 250, 248);
-    TextIn(g, L"倒计时", RectF(0, 13.0f, (float)w, 24.0f), 16.0f, Color(255, 48, 52, 60), 1, 1, 1);
+    TextIn(g, Tr(L"倒计时", L"Countdown"), RectF(0, 13.0f, (float)w, 24.0f), 16.0f, Color(255, 48, 52, 60), 1, 1, 1);
     {
         const float cx = 24.0f, cy = 24.0f, r = 10.0f;
         const bool hot = s.hotKey == 0, pr = s.pressKey == 0;
@@ -3177,15 +3225,15 @@ void PaintCountdown(Graphics& g, St& s, int w, int h) {
     }
     // 重复
     {
-        TextIn(g, L"重复", RectF(30.0f, 122.0f, 80.0f, 22.0f), 13.5f, Color(255, 48, 52, 60), 0, 0, 0);
+        TextIn(g, Tr(L"重复", L"Repeat"), RectF(30.0f, 122.0f, 80.0f, 22.0f), 13.5f, Color(255, 48, 52, 60), 0, 0, 0);
         const bool hot = s.hotKey == 4;
         if (hot) FillRound(g, sw - 122.0f, 119.0f, 94.0f, 26.0f, 6.0f, Color(255, 238, 240, 246));
-        TextIn(g, kCdRepeats[s.cdRepeat], RectF(sw - 118.0f, 122.0f, 76.0f, 22.0f), 13.5f, hot ? Color(255, 36, 88, 220) : Color(255, 60, 64, 74), 0, 2, 0);
+        TextIn(g, CdRepeatName(s.cdRepeat), RectF(sw - 118.0f, 122.0f, 76.0f, 22.0f), 13.5f, hot ? Color(255, 36, 88, 220) : Color(255, 60, 64, 74), 0, 2, 0);
         TextIn(g, L"▾", RectF(sw - 40.0f, 120.0f, 16.0f, 22.0f), 12.0f, Color(255, 90, 94, 102), 0, 1, 0);
     }
     // 字体颜色
     {
-        TextIn(g, L"字体颜色", RectF(30.0f, 158.0f, 120.0f, 20.0f), 13.5f, Color(255, 48, 52, 60), 0, 0, 0);
+        TextIn(g, Tr(L"字体颜色", L"Text Color"), RectF(30.0f, 158.0f, 120.0f, 20.0f), 13.5f, Color(255, 48, 52, 60), 0, 0, 0);
         const Color cols[8] = { Color(255, 255, 255, 255), Color(255, 28, 28, 32), Color(255, 58, 60, 66),
                                 Color(255, 124, 126, 134), Color(255, 184, 186, 192), Color(255, 255, 255, 255),
                                 Color(255, 240, 240, 244), Color(255, 0, 0, 0) };
@@ -3211,7 +3259,7 @@ void PaintCountdown(Graphics& g, St& s, int w, int h) {
     }
     // 背景
     {
-        TextIn(g, L"背景", RectF(30.0f, 224.0f, 80.0f, 20.0f), 13.5f, Color(255, 48, 52, 60), 0, 0, 0);
+        TextIn(g, Tr(L"背景", L"Background"), RectF(30.0f, 224.0f, 80.0f, 20.0f), 13.5f, Color(255, 48, 52, 60), 0, 0, 0);
         const float tx = 24.0f, ty = 250.0f, tw = sw - 48.0f, th = 30.0f;
         FillRound(g, tx, ty, tw, th, 8.0f, Color(255, 216, 216, 220));
         // 图片 / 颜色 选项卡
@@ -3223,7 +3271,7 @@ void PaintCountdown(Graphics& g, St& s, int w, int h) {
                 FillRound(g, x, ty + 3.0f, half, th - 6.0f, 6.0f, Color(255, 255, 255, 255));
                 StrokeRound(g, x + 0.5f, ty + 3.5f, half - 1.0f, th - 7.0f, 6.0f, Color(50, 190, 194, 202));
             }
-            TextIn(g, i == 0 ? L"图片" : L"颜色", RectF(x, ty - 1.0f, half, th), 13.5f, Color(255, 48, 52, 60), i == selTab, 1, 1);
+            TextIn(g, i == 0 ? Tr(L"图片", L"Image") : Tr(L"颜色", L"Color"), RectF(x, ty - 1.0f, half, th), 13.5f, Color(255, 48, 52, 60), i == selTab, 1, 1);
         }
         if (!s.cdColorTab) {
             // 缩略图：+ 与 5 个预设
@@ -3263,7 +3311,7 @@ void PaintCountdown(Graphics& g, St& s, int w, int h) {
     }
     // 遮罩滑杆
     {
-        TextIn(g, L"遮罩", RectF(30.0f, 370.0f, 60.0f, 20.0f), 13.5f, Color(255, 48, 52, 60), 0, 0, 0);
+        TextIn(g, Tr(L"遮罩", L"Overlay"), RectF(30.0f, 370.0f, 60.0f, 20.0f), 13.5f, Color(255, 48, 52, 60), 0, 0, 0);
         const float sx = 98.0f, ex = 286.0f, sy = 382.0f;
         Pen track(Color(255, 208, 208, 214), 3.0f);
         track.SetStartCap(LineCapRound);
@@ -3287,7 +3335,7 @@ void PaintCountdown(Graphics& g, St& s, int w, int h) {
         const float bx = 24.0f, bw = sw - 48.0f, bh = 36.0f, by = (float)h - 54.0f;
         const bool hot = s.hotKey == 50, pr = s.pressKey == 50;
         FillRoundGrad(g, bx, by, bw, bh, 8.0f, pr ? Color(255, 52, 100, 214) : (hot ? Color(255, 86, 140, 246) : Color(255, 68, 128, 238)), Color(255, 52, 108, 222));
-        TextIn(g, L"完成", RectF(bx, by - 1.0f, bw, bh), 15.0f, Color(255, 255, 255, 255), 1, 1, 1);
+        TextIn(g, Tr(L"完成", L"Done"), RectF(bx, by - 1.0f, bw, bh), 15.0f, Color(255, 255, 255, 255), 1, 1, 1);
     }
     // 右侧预览区
     {
@@ -3306,7 +3354,7 @@ void PaintCountdown(Graphics& g, St& s, int w, int h) {
             }
             TextIn(g, kSeg[i], RectF(x, sy - 1.0f, cw3 - 4.0f, sh2), 13.0f, cur ? Color(255, 48, 52, 60) : Color(255, 104, 108, 116), cur, 1, 1);
         }
-        TextIn(g, L"预览 · 1x2", RectF(rcx - 100.0f, 122.0f, 200.0f, 20.0f), 12.5f, Color(255, 132, 136, 144), 0, 1, 0);
+        TextIn(g, Tr(L"预览 · 1x2", L"Preview · 1x2"), RectF(rcx - 100.0f, 122.0f, 200.0f, 20.0f), 12.5f, Color(255, 132, 136, 144), 0, 1, 0);
         // 预览卡片
         const int plv = max(0, min(2, s.cdPreview));
         int pw = 180, ph = 60;
@@ -3322,7 +3370,7 @@ void PaintCountdown(Graphics& g, St& s, int w, int h) {
 
 // ---------------------------------------------------------------- 网址导航（小 / 中 / 大；展开 = 弹出主程序的网址导航面板）
 struct NavTileDef { const wchar_t* glyph; const wchar_t* name; const wchar_t* url; Color c1; Color c2; };
-static const NavTileDef kNavSites[8] = {
+static const NavTileDef kNavSitesZh[8] = {
     { L"百", L"百度", L"https://www.baidu.com",    Color(255, 78, 136, 255), Color(255, 44, 98, 236) },
     { L"淘", L"淘宝", L"https://www.taobao.com",   Color(255, 255, 154, 64), Color(255, 244, 104, 34) },
     { L"京", L"京东", L"https://www.jd.com",       Color(255, 248, 90, 92),  Color(255, 224, 50, 54) },
@@ -3332,6 +3380,18 @@ static const NavTileDef kNavSites[8] = {
     { L"抖", L"抖音", L"https://www.douyin.com",   Color(255, 62, 66, 80),   Color(255, 24, 26, 34) },
     { L"邮", L"邮箱", L"https://mail.qq.com",      Color(255, 54, 198, 178), Color(255, 22, 158, 142) },
 };
+// 英文界面推荐：英文常用网址（Google / YouTube / Gmail / Wikipedia / Reddit / X / Amazon / Netflix）
+static const NavTileDef kNavSitesEn[8] = {
+    { L"G",  L"Google",  L"https://www.google.com",   Color(255, 86, 142, 255), Color(255, 48, 104, 236) },
+    { L"YT", L"YouTube", L"https://www.youtube.com",  Color(255, 255, 82, 82),  Color(255, 226, 30, 34) },
+    { L"M",  L"Gmail",   L"https://mail.google.com",  Color(255, 248, 98, 92),  Color(255, 214, 48, 44) },
+    { L"W",  L"Wiki",    L"https://www.wikipedia.org", Color(255, 110, 116, 128), Color(255, 62, 66, 78) },
+    { L"R",  L"Reddit",  L"https://www.reddit.com",   Color(255, 255, 112, 62), Color(255, 240, 72, 24) },
+    { L"X",  L"X",       L"https://x.com",            Color(255, 72, 76, 88),   Color(255, 20, 22, 28) },
+    { L"A",  L"Amazon",  L"https://www.amazon.com",   Color(255, 255, 168, 62), Color(255, 240, 128, 24) },
+    { L"N",  L"Netflix", L"https://www.netflix.com",  Color(255, 244, 60, 72),  Color(255, 196, 18, 28) },
+};
+static const NavTileDef* NavSites() { return UiIsEN() ? kNavSitesEn : kNavSitesZh; }
 
 void DrawNavAppIcon(Graphics& g, float x, float y, float sz, float rad) {
     LinearGradientBrush b(PointF(x, y), PointF(x + sz, y + sz), Color(255, 98, 146, 255), Color(255, 42, 94, 232));
@@ -3365,7 +3425,7 @@ void PaintNavWidget(Graphics& g, St& s, int w, int h) {
     const Color acc(255, 64, 120, 246);
     DrawCardBase(g, w, h, Color(255, 255, 255, 255), Color(255, 230, 240, 255), Color(255, 110, 166, 252), 16.0f);
 
-    const NavTileDef* sites = kNavSites;   // 中/大卡片上的站点可直接点击打开对应网址（见 HitKey / OnKey）
+    const NavTileDef* sites = NavSites();   // 中/大卡片上的站点可直接点击打开对应网址（见 HitKey / OnKey；随界面语言切换）
     const int hotIdx = (s.hotKey >= 300 && s.hotKey < 308) ? s.hotKey - 300 : -1;
     const int prsIdx = (s.pressKey >= 300 && s.pressKey < 308) ? s.pressKey - 300 : -1;
     auto drawTile = [&](int idx, float cx, float cy, float sz, float fs) {
@@ -3380,16 +3440,17 @@ void PaintNavWidget(Graphics& g, St& s, int w, int h) {
     if (lv == 0) {
         // 小：180×60 胶囊
         DrawNavAppIcon(g, 11.0f, 12.0f, 36.0f, 10.0f);
-        TextIn(g, L"网址导航", RectF(56.0f, 6.0f, 116.0f, 24.0f), 15.5f, ink, 1, 0, 0);
-        TextIn(g, L"常用网址 一键直达", RectF(56.0f, 29.0f, 120.0f, 20.0f), 11.5f, sub, 0, 0, 0);
+        TextIn(g, Tr(L"网址导航", L"Quick Links"), RectF(56.0f, 6.0f, 116.0f, 24.0f), 15.5f, ink, 1, 0, 0);
+        TextIn(g, Tr(L"常用网址 一键直达", L"Your favorite sites"), RectF(56.0f, 29.0f, 120.0f, 20.0f), 11.5f, sub, 0, 0, 0);
         return;
     }
 
     if (lv == 1) {
         // 中：180×180 方形，4×2 站点九宫格
         DrawNavAppIcon(g, 14.0f, 12.0f, 26.0f, 8.0f);
-        TextIn(g, L"网址导航", RectF(48.0f, 12.0f, 110.0f, 26.0f), 16.0f, ink, 1, 0, 0);
-        TextIn(g, L"8 个站点", RectF((float)w - 74.0f, 16.0f, 62.0f, 18.0f), 10.5f, sub, 0, 2, 0);
+        const bool en = UiIsEN();
+        TextIn(g, Tr(L"网址导航", L"Quick Links"), RectF(48.0f, 12.0f, 110.0f, 26.0f), en ? 13.5f : 16.0f, ink, 1, 0, 0);
+        TextIn(g, Tr(L"8 个站点", L"8 sites"), en ? RectF((float)w - 48.0f, 16.0f, 40.0f, 18.0f) : RectF((float)w - 74.0f, 16.0f, 62.0f, 18.0f), 10.5f, sub, 0, 2, 0);
         const float cw = ((float)w - 16.0f) / 4.0f;
         const float rowCy[2] = { 62.0f, 114.0f };
         for (int i = 0; i < 8; ++i) {
@@ -3404,9 +3465,10 @@ void PaintNavWidget(Graphics& g, St& s, int w, int h) {
                 g.FillPath(&hb, &hp);
             }
             drawTile(i, cx, rowCy[r], hot ? 32.5f : 30.0f, hot ? 14.0f : 13.0f);
-            TextIn(g, sites[i].name, RectF(cx - 24.0f, rowCy[r] + 17.0f, 48.0f, 16.0f), hot ? 11.0f : 10.5f, Color(255, 52, 60, 78), 0, 1, 0);
+            TextIn(g, sites[i].name, en ? RectF(cx - 20.5f, rowCy[r] + 17.0f, 41.0f, 16.0f) : RectF(cx - 24.0f, rowCy[r] + 17.0f, 48.0f, 16.0f),
+                   en ? (hot ? 9.0f : 8.5f) : (hot ? 11.0f : 10.5f), Color(255, 52, 60, 78), 0, 1, 0);
         }
-        TextIn(g, L"单击站点直达 · 双击打开导航", RectF(0.0f, 153.0f, (float)w, 18.0f), 10.0f, Color(255, 116, 126, 144), 0, 1, 1);
+        TextIn(g, Tr(L"单击站点直达 · 双击打开导航", L"Click a site · Double-click for all"), RectF(0.0f, 153.0f, (float)w, 18.0f), 10.0f, Color(255, 116, 126, 144), 0, 1, 1);
         return;
     }
 
@@ -3414,10 +3476,10 @@ void PaintNavWidget(Graphics& g, St& s, int w, int h) {
     FillRound(g, 10.0f, 10.0f, 140.0f, 160.0f, 14.0f, Color(135, 255, 255, 255));
     StrokeRound(g, 10.5f, 10.5f, 139.0f, 159.0f, 14.0f, Color(60, 90, 110, 140));
     DrawNavAppIcon(g, 24.0f, 22.0f, 42.0f, 12.0f);
-    TextIn(g, L"网址导航", RectF(24.0f, 72.0f, 116.0f, 30.0f), 20.0f, ink, 1, 0, 0);
-    TextIn(g, L"常用网址 一键直达", RectF(24.0f, 103.0f, 120.0f, 20.0f), 12.0f, sub, 0, 0, 0);
+    TextIn(g, Tr(L"网址导航", L"Quick Links"), RectF(24.0f, 72.0f, 116.0f, 30.0f), UiIsEN() ? 17.0f : 20.0f, ink, 1, 0, 0);
+    TextIn(g, Tr(L"常用网址 一键直达", L"One-click favorites"), RectF(24.0f, 103.0f, 120.0f, 20.0f), 12.0f, sub, 0, 0, 0);
     FillRound(g, 24.0f, 130.0f, 100.0f, 26.0f, 13.0f, Color(34, acc.GetR(), acc.GetG(), acc.GetB()));
-    TextIn(g, L"双击打开完整导航", RectF(24.0f, 130.0f, 100.0f, 25.0f), 10.5f, acc, 1, 1, 1);
+    TextIn(g, Tr(L"双击打开完整导航", L"Full navigator"), RectF(24.0f, 130.0f, 100.0f, 25.0f), 10.5f, acc, 1, 1, 1);
     const float gx0 = 166.0f, cellW = ((float)w - gx0 - 10.0f) / 4.0f;
     const float rowCy[2] = { 52.0f, 116.0f };
     for (int i = 0; i < 8; ++i) {
@@ -4132,18 +4194,18 @@ bool PromptCityName(HWND owner, std::wstring& out) {
     const int y = (orc.top + orc.bottom) / 2 - 80;
     CityDlgState st;
     g_cityDlg = &st;
-    HWND h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_DLGMODALFRAME, L"WmCityDlg", L"手动选择城市",
+    HWND h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_DLGMODALFRAME, L"WmCityDlg", Tr(L"手动选择城市", L"Choose City"),
                              WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, x, y, 348, 178,
                              owner, nullptr, g_inst, nullptr);
     if (!h) { g_cityDlg = nullptr; return false; }
     st.hwnd = h;
-    HWND lab = CreateWindowExW(0, L"STATIC", L"输入城市名称（中文，如：合肥、北京、上海）", WS_CHILD | WS_VISIBLE,
+    HWND lab = CreateWindowExW(0, L"STATIC", Tr(L"输入城市名称（中文，如：合肥、北京、上海）", L"Enter a city name (e.g. Hefei, Beijing, Shanghai)"), WS_CHILD | WS_VISIBLE,
                                16, 14, 310, 20, h, nullptr, g_inst, nullptr);
     HWND ed = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
                               16, 40, 310, 26, h, (HMENU)100, g_inst, nullptr);
-    HWND ok = CreateWindowExW(0, L"BUTTON", L"确定", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+    HWND ok = CreateWindowExW(0, L"BUTTON", Tr(L"确定", L"OK"), WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
                               162, 82, 80, 28, h, (HMENU)1, g_inst, nullptr);
-    HWND ca = CreateWindowExW(0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+    HWND ca = CreateWindowExW(0, L"BUTTON", Tr(L"取消", L"Cancel"), WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
                               248, 82, 78, 28, h, (HMENU)2, g_inst, nullptr);
     if (g_noteFont) {
         SendMessageW(lab, WM_SETFONT, (WPARAM)g_noteFont, TRUE);
@@ -4189,7 +4251,7 @@ void ApplyWeatherCity(St& s, bool manual, const std::wstring& name, double lat, 
 
 void ShowCityMenu(St& s) {
     HMENU m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING | (s.wManual ? 0 : MF_CHECKED), 1, L"自动定位（按当前网络位置）");
+    AppendMenuW(m, MF_STRING | (s.wManual ? 0 : MF_CHECKED), 1, Tr(L"自动定位（按当前网络位置）", L"Auto Locate (by network)"));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     const int n = (int)(sizeof(kCityPresets) / sizeof(kCityPresets[0]));
     for (int i = 0; i < n; ++i) {
@@ -4197,7 +4259,7 @@ void ShowCityMenu(St& s) {
         AppendMenuW(m, MF_STRING | (cur ? MF_CHECKED : 0), 100 + i, kCityPresets[i].name);
     }
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, 2, L"自定义城市…");
+    AppendMenuW(m, MF_STRING, 2, Tr(L"自定义城市…", L"Custom City…"));
     POINT pt = {};
     GetCursorPos(&pt);
     SetForegroundWindow(s.hwnd);
@@ -4715,7 +4777,7 @@ void PaintShotOverlay(HWND h) {
         Graphics g(mem);
         g.SetSmoothingMode(SmoothingModeAntiAlias);
         g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-        const std::wstring tip = L"拖动鼠标框选截图区域   ·   框选后可用工具栏标注、保存、复制   ·   Esc / 右键取消";
+        const std::wstring tip = Tr(L"拖动鼠标框选截图区域   ·   框选后可用工具栏标注、保存、复制   ·   Esc / 右键取消", L"Drag to select a screenshot area   ·   Annotate, save or copy from the toolbar   ·   Esc / right-click to cancel");
         Font f(L"Microsoft YaHei UI", 15.0f, FontStyleRegular, UnitPixel);
         StringFormat sf;
         sf.SetFormatFlags(StringFormatFlagsNoWrap);
@@ -5389,7 +5451,7 @@ void OnKey(St& s, int key) {
     if (s.id == kNav) {
         // 中/大卡片上的站点瓦片：单击直接用默认浏览器打开对应网址
         if (key >= 300 && key < 308) {
-            ShellExecuteW(s.hwnd, L"open", kNavSites[key - 300].url, nullptr, nullptr, SW_SHOWNORMAL);
+            ShellExecuteW(s.hwnd, L"open", NavSites()[key - 300].url, nullptr, nullptr, SW_SHOWNORMAL);
         }
         return;
     }
@@ -5468,7 +5530,7 @@ void OnKey(St& s, int key) {
                 s.todoInputFocus = true;
                 s.todoSearchFocus = false;
             } else if (key == 62) {
-                s.todoLists.push_back({ L"新建列表 " + std::to_wstring(s.todoLists.size() + 1), {} });
+                s.todoLists.push_back({ Tr(L"新建列表 ", L"New List ") + std::to_wstring(s.todoLists.size() + 1), {} });
                 s.todoList = (int)s.todoLists.size() - 1;
                 SaveTodoData(s);
             } else if (key == 63) {
@@ -5653,13 +5715,13 @@ void OpenWidget(St& s) {
     if (s.hwnd) return;
     ClampToWork(s);
     wchar_t title[64] = {};
-    if (s.id == kWeather) lstrcpyW(title, L"桌面小组件 · 天气");
-    else if (s.id == kCalendar) lstrcpyW(title, L"桌面小组件 · 日历");
-    else if (s.id == kNote) lstrcpyW(title, L"桌面小组件 · 待办");
-    else if (s.id == kShot) lstrcpyW(title, L"桌面小组件 · 截图");
-    else if (s.id == kCountdown) lstrcpyW(title, L"桌面小组件 · 倒计时");
-    else if (s.id == kNav) lstrcpyW(title, L"桌面小组件 · 网址导航");
-    else lstrcpyW(title, L"桌面小组件 · 换算器");
+    if (s.id == kWeather) lstrcpyW(title, Tr(L"桌面小组件 · 天气", L"Desktop Widget · Weather"));
+    else if (s.id == kCalendar) lstrcpyW(title, Tr(L"桌面小组件 · 日历", L"Desktop Widget · Calendar"));
+    else if (s.id == kNote) lstrcpyW(title, Tr(L"桌面小组件 · 待办", L"Desktop Widget · To-Do"));
+    else if (s.id == kShot) lstrcpyW(title, Tr(L"桌面小组件 · 截图", L"Desktop Widget · Screenshot"));
+    else if (s.id == kCountdown) lstrcpyW(title, Tr(L"桌面小组件 · 倒计时", L"Desktop Widget · Countdown"));
+    else if (s.id == kNav) lstrcpyW(title, Tr(L"桌面小组件 · 网址导航", L"Desktop Widget · Quick Links"));
+    else lstrcpyW(title, Tr(L"桌面小组件 · 换算器", L"Desktop Widget · Converter"));
 
     HWND h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, kClass, title, WS_POPUP | WS_CLIPCHILDREN,
                              s.x, s.y, s.w, s.h, nullptr, nullptr, g_inst, &s);
@@ -5744,17 +5806,18 @@ void ShowWidgetMenu(St& s, POINT pt) {
     const bool lv = HasLevels(s.id);
     if (lv) {
         static const wchar_t* kLvName[4] = { L"小尺寸", L"中尺寸", L"大尺寸", L"展开面板" };
+        static const wchar_t* kLvNameEn[4] = { L"Small", L"Medium", L"Large", L"Expanded Panel" };
         for (int i = 0; i < 4; ++i) {
-            const wchar_t* lbl = (s.id == kNav && i == 3) ? L"打开网址导航" : kLvName[i];
+            const wchar_t* lbl = (s.id == kNav && i == 3) ? Tr(L"打开网址导航", L"Open Quick Links") : Tr(kLvName[i], kLvNameEn[i]);
             const bool checked = (s.sizeLevel == i);
             AppendMenuW(m, MF_STRING | (checked ? MF_CHECKED : 0), 11 + i, lbl);
         }
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     }
     if (s.id == kWeather) {
-        AppendMenuW(m, MF_STRING, 6, L"刷新天气");
+        AppendMenuW(m, MF_STRING, 6, Tr(L"刷新天气", L"Refresh Weather"));
         HMENU cityMenu = CreatePopupMenu();
-        AppendMenuW(cityMenu, MF_STRING | (s.wManual ? 0 : MF_CHECKED), 200, L"自动定位（按当前网络位置）");
+        AppendMenuW(cityMenu, MF_STRING | (s.wManual ? 0 : MF_CHECKED), 200, Tr(L"自动定位（按当前网络位置）", L"Auto Locate (by network)"));
         AppendMenuW(cityMenu, MF_SEPARATOR, 0, nullptr);
         const int cn = (int)(sizeof(kCityPresets) / sizeof(kCityPresets[0]));
         for (int i = 0; i < cn; ++i) {
@@ -5762,14 +5825,14 @@ void ShowWidgetMenu(St& s, POINT pt) {
             AppendMenuW(cityMenu, MF_STRING | (cur ? MF_CHECKED : 0), 210 + i, kCityPresets[i].name);
         }
         AppendMenuW(cityMenu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(cityMenu, MF_STRING, 201, L"自定义城市…");
-        AppendMenuW(m, MF_POPUP, (UINT_PTR)cityMenu, L"切换城市");
+        AppendMenuW(cityMenu, MF_STRING, 201, Tr(L"自定义城市…", L"Custom City…"));
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)cityMenu, Tr(L"切换城市", L"Change City"));
     }
-    if (s.id == kCalendar) AppendMenuW(m, MF_STRING, 7, L"回到今天");
-    if (s.id == kNote) AppendMenuW(m, MF_STRING, 8, L"清理已完成待办");
-    AppendMenuW(m, MF_STRING, 1, L"移到默认位置");
+    if (s.id == kCalendar) AppendMenuW(m, MF_STRING, 7, Tr(L"回到今天", L"Go to Today"));
+    if (s.id == kNote) AppendMenuW(m, MF_STRING, 8, Tr(L"清理已完成待办", L"Clear Completed To-Dos"));
+    AppendMenuW(m, MF_STRING, 1, Tr(L"移到默认位置", L"Move to Default Position"));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, 2, L"移除小组件");
+    AppendMenuW(m, MF_STRING, 2, Tr(L"移除小组件", L"Remove Widget"));
     SetForegroundWindow(s.hwnd);
     int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0, s.hwnd, nullptr);
     DestroyMenu(m);
@@ -5973,7 +6036,13 @@ bool OtherDesktopWidgetAbove(HWND h) {
         if (!IsWindowVisible(w)) continue;
         wchar_t cls[64] = {};
         if (GetClassNameW(w, cls, 63) &&
-            (!wcscmp(cls, L"WmDesktopWidget") || !wcscmp(cls, L"WmDesktopNav"))) return true;
+            (!wcscmp(cls, L"WmDesktopWidget") || !wcscmp(cls, L"WmDesktopNav"))) {
+            // 两个同时展开的面板互相看见对方在上层时，若各自定时置顶会每 40ms 来回抢 z 序导致不停闪烁：
+            // 对方也是展开状态就视为“同级”，不再触发自动置顶；只有点击/展开瞬间才主动置顶一次。
+            St* ow = (St*)GetWindowLongPtrW(w, GWLP_USERDATA);
+            if (ow && HasLevels(ow->id) && ow->sizeLevel == 3) continue;
+            return true;
+        }
     }
     return false;
 }
@@ -6412,7 +6481,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 s.wd = *wd;
                 s.wErr = wd->err;
             } else {
-                s.wErr = L"天气获取失败，点击刷新重试";
+                s.wErr = Tr(L"天气获取失败，点击刷新重试", L"Failed to fetch weather. Tap to retry.");
             }
             delete wd;
             InvalidateRect(h, nullptr, FALSE);
@@ -6519,6 +6588,23 @@ void Shutdown() {
         UnregisterClassW(L"WmShotOverlay", g_inst);
     }
     g_inst = nullptr;
+}
+
+void OnLanguageChanged() {
+    for (int i = 0; i < kWidgetCount; ++i) {
+        St& s = g_w[i];
+        if (!s.hwnd || !IsWindow(s.hwnd)) continue;
+        const wchar_t* title = L"";
+        if (s.id == kWeather) title = Tr(L"桌面小组件 · 天气", L"Desktop Widget · Weather");
+        else if (s.id == kCalendar) title = Tr(L"桌面小组件 · 日历", L"Desktop Widget · Calendar");
+        else if (s.id == kNote) title = Tr(L"桌面小组件 · 待办", L"Desktop Widget · To-Do");
+        else if (s.id == kShot) title = Tr(L"桌面小组件 · 截图", L"Desktop Widget · Screenshot");
+        else if (s.id == kCountdown) title = Tr(L"桌面小组件 · 倒计时", L"Desktop Widget · Countdown");
+        else if (s.id == kNav) title = Tr(L"桌面小组件 · 网址导航", L"Desktop Widget · Quick Links");
+        else title = Tr(L"桌面小组件 · 换算器", L"Desktop Widget · Converter");
+        SetWindowTextW(s.hwnd, title);
+        InvalidateRect(s.hwnd, nullptr, FALSE);
+    }
 }
 
 void EnsureLayer() {

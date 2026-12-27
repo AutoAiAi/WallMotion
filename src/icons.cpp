@@ -5652,14 +5652,14 @@ void DesktopIcons::ShowItemMenu(int idx)
     if (idx < 0 || idx >= (int)m_items.size()) return;
 
     HMENU m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING, 1, L"打开");
+    AppendMenuW(m, MF_STRING, 1, Tr(L"打开", L"Open"));
 
     HMENU sub = CreatePopupMenu();
     for (int i = 0; i < (int)m_fences.size(); ++i) {
         const UINT flags = MF_STRING | ((i == m_items[idx].group) ? MF_CHECKED : 0);
         AppendMenuW(sub, flags, 100 + i, m_fences[i].name.c_str());
     }
-    AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)sub, L"移动到分类");
+    AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)sub, Tr(L"移动到分类", L"Move to Category"));
 
     POINT pt = {};
     GetCursorPos(&pt);

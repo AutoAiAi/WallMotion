@@ -521,67 +521,67 @@ static HMENU BuildBarMenu(int kind)
     HMENU m = CreatePopupMenu();
     switch (kind) {
     case MK_APPLE:
-        AddItem(m, L"关于本机", CMD_ABOUT);
+        AddItem(m, Tr(L"关于本机", L"About This PC"), CMD_ABOUT);
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AddItem(m, L"系统设置…", CMD_SETTINGS);
+        AddItem(m, Tr(L"系统设置…", L"System Settings…"), CMD_SETTINGS);
         AddItem(m, L"App Store…", CMD_APPSTORE);
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AddItem(m, L"强制退出…", CMD_FORCEQUIT);
-        AddItem(m, L"锁屏", CMD_LOCK);
-        AddItem(m, L"睡眠", CMD_SLEEP);
-        AddItem(m, L"重新启动…", CMD_REBOOT);
-        AddItem(m, L"关机…", CMD_SHUTDOWN);
+        AddItem(m, Tr(L"强制退出…", L"Force Quit…"), CMD_FORCEQUIT);
+        AddItem(m, Tr(L"锁屏", L"Lock Screen"), CMD_LOCK);
+        AddItem(m, Tr(L"睡眠", L"Sleep"), CMD_SLEEP);
+        AddItem(m, Tr(L"重新启动…", L"Restart…"), CMD_REBOOT);
+        AddItem(m, Tr(L"关机…", L"Shut Down…"), CMD_SHUTDOWN);
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AddItem(m, L"退出 3A动态桌面", CMD_QUITAPP);
+        AddItem(m, Tr(L"退出 3A动态桌面", L"Quit 3A Wallpaper"), CMD_QUITAPP);
         break;
     case MK_APP:
-        AddItem(m, L"关于 Finder", CMD_ABOUT);
-        AddItem(m, L"设置…", CMD_SETTINGS);
+        AddItem(m, Tr(L"关于 Finder", L"About Finder"), CMD_ABOUT);
+        AddItem(m, Tr(L"设置…", L"Settings…"), CMD_SETTINGS);
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AddItem(m, L"清空废纸篓…", CMD_FORCEQUIT);
+        AddItem(m, Tr(L"清空废纸篓…", L"Empty Trash…"), CMD_FORCEQUIT);
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AddItem(m, L"隐藏 Finder", CMD_MINIMIZE);
-        AddItem(m, L"退出 Finder", CMD_QUITAPP);
+        AddItem(m, Tr(L"隐藏 Finder", L"Hide Finder"), CMD_MINIMIZE);
+        AddItem(m, Tr(L"退出 Finder", L"Quit Finder"), CMD_QUITAPP);
         break;
     case MK_FILE:
-        AddItem(m, L"新建窗口", CMD_OPEN_DESKTOP);
-        AddItem(m, L"新建文件夹", CMD_NEWFOLDER);
+        AddItem(m, Tr(L"新建窗口", L"New Window"), CMD_OPEN_DESKTOP);
+        AddItem(m, Tr(L"新建文件夹", L"New Folder"), CMD_NEWFOLDER);
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AddItem(m, L"打开…", CMD_COMPUTER);
-        AddItem(m, L"关闭窗口", CMD_MINIMIZE);
+        AddItem(m, Tr(L"打开…", L"Open…"), CMD_COMPUTER);
+        AddItem(m, Tr(L"关闭窗口", L"Close Window"), CMD_MINIMIZE);
         break;
     case MK_EDIT:
-        AddItem(m, L"撤销", CMD_UNDO); AddItem(m, L"重做", CMD_REDO);
+        AddItem(m, Tr(L"撤销", L"Undo"), CMD_UNDO); AddItem(m, Tr(L"重做", L"Redo"), CMD_REDO);
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AddItem(m, L"剪切", CMD_CUT); AddItem(m, L"复制", CMD_COPY);
-        AddItem(m, L"粘贴", CMD_PASTE); AddItem(m, L"全选", CMD_SELECTALL);
+        AddItem(m, Tr(L"剪切", L"Cut"), CMD_CUT); AddItem(m, Tr(L"复制", L"Copy"), CMD_COPY);
+        AddItem(m, Tr(L"粘贴", L"Paste"), CMD_PASTE); AddItem(m, Tr(L"全选", L"Select All"), CMD_SELECTALL);
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AddItem(m, L"查找…", CMD_FIND);
+        AddItem(m, Tr(L"查找…", L"Find…"), CMD_FIND);
         break;
     case MK_VIEW:
-        AddItem(m, L"重新扫描图标", CMD_REFRESH);
-        AddItem(m, L"整理桌面", CMD_TIDY);
+        AddItem(m, Tr(L"重新扫描图标", L"Rescan Icons"), CMD_REFRESH);
+        AddItem(m, Tr(L"整理桌面", L"Tidy Desktop"), CMD_TIDY);
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AddItem(m, L"刷新", CMD_REFRESH);
+        AddItem(m, Tr(L"刷新", L"Refresh"), CMD_REFRESH);
         break;
     case MK_GO:
-        AddItem(m, L"个人", CMD_OPEN_DESKTOP);
-        AddItem(m, L"桌面", CMD_OPEN_DESKTOP);
-        AddItem(m, L"文档", CMD_DOCS);
-        AddItem(m, L"下载", CMD_DOWNLOADS);
-        AddItem(m, L"图片", CMD_PICTURES);
-        AddItem(m, L"音乐", CMD_MUSIC);
-        AddItem(m, L"影片", CMD_MOVIES);
+        AddItem(m, Tr(L"个人", L"Home"), CMD_OPEN_DESKTOP);
+        AddItem(m, Tr(L"桌面", L"Desktop"), CMD_OPEN_DESKTOP);
+        AddItem(m, Tr(L"文档", L"Documents"), CMD_DOCS);
+        AddItem(m, Tr(L"下载", L"Downloads"), CMD_DOWNLOADS);
+        AddItem(m, Tr(L"图片", L"Pictures"), CMD_PICTURES);
+        AddItem(m, Tr(L"音乐", L"Music"), CMD_MUSIC);
+        AddItem(m, Tr(L"影片", L"Movies"), CMD_MOVIES);
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AddItem(m, L"网络", CMD_NETWORK);
-        AddItem(m, L"此电脑", CMD_COMPUTER);
+        AddItem(m, Tr(L"网络", L"Network"), CMD_NETWORK);
+        AddItem(m, Tr(L"此电脑", L"This PC"), CMD_COMPUTER);
         break;
     case MK_WINDOW:
-        AddItem(m, L"最小化", CMD_MINIMIZE);
-        AddItem(m, L"前置全部窗口", CMD_OPEN_DESKTOP);
+        AddItem(m, Tr(L"最小化", L"Minimize"), CMD_MINIMIZE);
+        AddItem(m, Tr(L"前置全部窗口", L"Bring All to Front"), CMD_OPEN_DESKTOP);
         break;
     case MK_HELP:
-        AddItem(m, L"3A动态桌面帮助", CMD_HELP);
+        AddItem(m, Tr(L"3A动态桌面帮助", L"3A Wallpaper Help"), CMD_HELP);
         break;
     case MK_WALLPAPER:
         DestroyMenu(m);
@@ -589,29 +589,29 @@ static HMENU BuildBarMenu(int kind)
         return nullptr;
     case MK_CTRLCENTER:
         AddItem(m, L"Wi-Fi", CMD_WIFICFG);
-        AddItem(m, L"蓝牙", CMD_BTCFG);
-        AddItem(m, L"勿扰模式", CMD_DND);
+        AddItem(m, Tr(L"蓝牙", L"Bluetooth"), CMD_BTCFG);
+        AddItem(m, Tr(L"勿扰模式", L"Do Not Disturb"), CMD_DND);
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AddItem(m, L"声音", CMD_SOUND);
-        AddItem(m, L"显示器", CMD_DISPLAY);
-        AddItem(m, L"节能", CMD_POWERSAVE);
+        AddItem(m, Tr(L"声音", L"Sound"), CMD_SOUND);
+        AddItem(m, Tr(L"显示器", L"Displays"), CMD_DISPLAY);
+        AddItem(m, Tr(L"节能", L"Energy Saver"), CMD_POWERSAVE);
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AddItem(m, L"系统设置…", CMD_SETTINGS);
-        AddItem(m, L"锁屏", CMD_LOCK);
+        AddItem(m, Tr(L"系统设置…", L"System Settings…"), CMD_SETTINGS);
+        AddItem(m, Tr(L"锁屏", L"Lock Screen"), CMD_LOCK);
         break;
     case MK_WIFI:
-        AddItem(m, L"Wi-Fi 设置…", CMD_WIFICFG);
-        AddItem(m, L"网络设置…", CMD_SETTINGS);
+        AddItem(m, Tr(L"Wi-Fi 设置…", L"Wi-Fi Settings…"), CMD_WIFICFG);
+        AddItem(m, Tr(L"网络设置…", L"Network Settings…"), CMD_SETTINGS);
         break;
     case MK_BATTERY:
-        AddItem(m, L"节能模式", CMD_POWERSAVE);
-        AddItem(m, L"电源设置…", CMD_SETTINGS);
+        AddItem(m, Tr(L"节能模式", L"Energy Saver"), CMD_POWERSAVE);
+        AddItem(m, Tr(L"电源设置…", L"Power Settings…"), CMD_SETTINGS);
         break;
     case MK_TIME:
-        AddItem(m, L"打开日期与时间设置", CMD_DATETIME);
+        AddItem(m, Tr(L"打开日期与时间设置", L"Open Date & Time Settings"), CMD_DATETIME);
         break;
     case MK_SPOTLIGHT:
-        AddItem(m, L"本地搜索…", CMD_SEARCH);
+        AddItem(m, Tr(L"本地搜索…", L"Local Search…"), CMD_SEARCH);
         break;
     default:
         DestroyMenu(m);

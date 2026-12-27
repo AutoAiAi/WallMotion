@@ -12,6 +12,7 @@
 #define _WIN32_WINNT 0x0601
 #include <windows.h>
 #include <windowsx.h>
+#include "config.h"
 #include <objbase.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
@@ -2566,82 +2567,80 @@ static void HandleCommand(int cmd) {
 
 static void ShowMenu() {
     HMENU m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING, CMD_FEED, L"喂小鱼干");
-    AppendMenuW(m, MF_STRING, CMD_PET, L"摸摸头");
-    AppendMenuW(m, MF_STRING, CMD_SLEEP, s.sleeping ? L"叫醒它" : L"让它睡一会儿");
+    AppendMenuW(m, MF_STRING, CMD_FEED, Tr(L"喂小鱼干", L"Feed a Fish Snack"));
+    AppendMenuW(m, MF_STRING, CMD_PET, Tr(L"摸摸头", L"Pet Head"));
+    AppendMenuW(m, MF_STRING, CMD_SLEEP, s.sleeping ? Tr(L"叫醒它", L"Wake Up") : Tr(L"让它睡一会儿", L"Take a Nap"));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | (s.syncOn ? MF_CHECKED : MF_UNCHECKED), CMD_SYNC,
-                L"同步我的操作（打字 / 鼠标 / 看视频）");
-    AppendMenuW(m, MF_STRING | (s.topmost ? MF_CHECKED : MF_UNCHECKED), CMD_TOPMOST, L"窗口置顶");
+                Tr(L"同步我的操作（打字 / 鼠标 / 看视频）", L"Sync My Activity (typing / mouse / video)"));
+    AppendMenuW(m, MF_STRING | (s.topmost ? MF_CHECKED : MF_UNCHECKED), CMD_TOPMOST, Tr(L"窗口置顶", L"Always on Top"));
     {
         HMENU sizeMenu = CreatePopupMenu();
+        static const wchar_t* kSizeNamesEn[3] = { L"Small", L"Medium", L"Large" };
         for (int i = 0; i < 3; ++i) {
             AppendMenuW(sizeMenu,
                         MF_STRING | MFT_RADIOCHECK | (i == g_sizeIdx ? MF_CHECKED : MF_UNCHECKED),
-                        CMD_SIZE_SMALL + i, kSizeNames[i]);
+                        CMD_SIZE_SMALL + i, Tr(kSizeNames[i], kSizeNamesEn[i]));
         }
-        std::wstring label = std::wstring(L"大小（当前：") + kSizeNames[g_sizeIdx] + L"）";
+        std::wstring label = UiIsEN() ? (std::wstring(L"Size (current: ") + kSizeNamesEn[g_sizeIdx] + L")")
+                                      : (std::wstring(L"大小（当前：") + kSizeNames[g_sizeIdx] + L"）");
         AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)sizeMenu, label.c_str());
     }
-    {
-        HMENU skinMenu = CreatePopupMenu();
-        AppendMenuW(skinMenu, MF_STRING | MFT_RADIOCHECK | (s.skin == 0 ? MF_CHECKED : MF_UNCHECKED),
-                    CMD_SKIN_CAT, L"小橘猫");
-        AppendMenuW(skinMenu, MF_STRING | MFT_RADIOCHECK | (s.skin == 1 ? MF_CHECKED : MF_UNCHECKED),
-                    CMD_SKIN_WHALE, L"蓝发鲸鱼女仆");
-        std::wstring skinLabel = std::wstring(L"形象（当前：") + (s.skin == 1 ? L"蓝发鲸鱼女仆" : L"小橘猫") + L"）";
-        AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)skinMenu, skinLabel.c_str());
-    }
+    // 「形象（当前：…）」切换子菜单已按用户要求取消：桌面宠物右键菜单不再提供形象切换
     {
         // 蓝发鲸鱼女仆动画调节（速度 / 幅度 / 暂停 / 自动表演 / 分部件开关）
         HMENU animMenu = CreatePopupMenu();
         AppendMenuW(animMenu, MF_STRING | (s.anim.paused ? MF_CHECKED : MF_UNCHECKED),
-                    CMD_ANIM_PAUSE, L"暂停动画");
+                    CMD_ANIM_PAUSE, Tr(L"暂停动画", L"Pause Animation"));
         AppendMenuW(animMenu, MF_STRING | (s.anim.autoAct ? MF_CHECKED : MF_UNCHECKED),
-                    CMD_ANIM_AUTOACT, L"待机自动表演（转圈 / 跳舞）");
+                    CMD_ANIM_AUTOACT, Tr(L"待机自动表演（转圈 / 跳舞）", L"Idle Auto-Show (spin / dance)"));
         AppendMenuW(animMenu, MF_SEPARATOR, 0, nullptr);
         {
             HMENU spd = CreatePopupMenu();
             static const wchar_t* kSpdName[4] = { L"0.6×（慢）", L"1.0×（标准）", L"1.6×（快）", L"2.2×（很快）" };
+            static const wchar_t* kSpdNameEn[4] = { L"0.6× (Slow)", L"1.0× (Normal)", L"1.6× (Fast)", L"2.2× (Very Fast)" };
             static const float kSpdVals[4] = { 0.6f, 1.0f, 1.6f, 2.2f };
             int curSpd = 1;
             for (int i = 0; i < 4; ++i) if (std::fabs(s.anim.speed - kSpdVals[i]) < 0.31f) curSpd = i;
             for (int i = 0; i < 4; ++i)
                 AppendMenuW(spd, MF_STRING | MFT_RADIOCHECK | (i == curSpd ? MF_CHECKED : MF_UNCHECKED),
-                            CMD_ANIM_SPD0 + i, kSpdName[i]);
-            wchar_t sb[48];
-            swprintf(sb, 48, L"速度（当前 %.1f×）", s.anim.speed);
+                            CMD_ANIM_SPD0 + i, Tr(kSpdName[i], kSpdNameEn[i]));
+            wchar_t sb[64];
+            if (UiIsEN()) swprintf(sb, 64, L"Speed (current %.1f×)", s.anim.speed);
+            else          swprintf(sb, 64, L"速度（当前 %.1f×）", s.anim.speed);
             AppendMenuW(animMenu, MF_POPUP | MF_STRING, (UINT_PTR)spd, sb);
         }
         {
             HMENU ampM = CreatePopupMenu();
             static const wchar_t* kAmpName[3] = { L"0.6（小）", L"1.0（标准）", L"1.5（大）" };
+            static const wchar_t* kAmpNameEn[3] = { L"0.6 (Small)", L"1.0 (Normal)", L"1.5 (Large)" };
             static const float kAmpVals[3] = { 0.6f, 1.0f, 1.5f };
             int curAmp = 1;
             for (int i = 0; i < 3; ++i) if (std::fabs(s.anim.amp - kAmpVals[i]) < 0.24f) curAmp = i;
             for (int i = 0; i < 3; ++i)
                 AppendMenuW(ampM, MF_STRING | MFT_RADIOCHECK | (i == curAmp ? MF_CHECKED : MF_UNCHECKED),
-                            CMD_ANIM_AMP0 + i, kAmpName[i]);
-            wchar_t ab[48];
-            swprintf(ab, 48, L"幅度（当前 %.1f）", s.anim.amp);
+                            CMD_ANIM_AMP0 + i, Tr(kAmpName[i], kAmpNameEn[i]));
+            wchar_t ab[64];
+            if (UiIsEN()) swprintf(ab, 64, L"Amplitude (current %.1f)", s.anim.amp);
+            else          swprintf(ab, 64, L"幅度（当前 %.1f）", s.anim.amp);
             AppendMenuW(animMenu, MF_POPUP | MF_STRING, (UINT_PTR)ampM, ab);
         }
         AppendMenuW(animMenu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(animMenu, MF_STRING | (s.anim.hair ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_HAIR, L"头发飘动");
-        AppendMenuW(animMenu, MF_STRING | (s.anim.tail ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_TAIL, L"尾巴摆动");
-        AppendMenuW(animMenu, MF_STRING | (s.anim.blink ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_BLINK, L"自动眨眼");
-        AppendMenuW(animMenu, MF_STRING | (s.anim.fin ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_FIN, L"鱼鳍扇动");
-        AppendMenuW(animMenu, MF_STRING | (s.anim.steam ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_STEAM, L"海洋气泡");
+        AppendMenuW(animMenu, MF_STRING | (s.anim.hair ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_HAIR, Tr(L"头发飘动", L"Hair Sway"));
+        AppendMenuW(animMenu, MF_STRING | (s.anim.tail ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_TAIL, Tr(L"尾巴摆动", L"Tail Wag"));
+        AppendMenuW(animMenu, MF_STRING | (s.anim.blink ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_BLINK, Tr(L"自动眨眼", L"Auto Blink"));
+        AppendMenuW(animMenu, MF_STRING | (s.anim.fin ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_FIN, Tr(L"鱼鳍扇动", L"Fin Flap"));
+        AppendMenuW(animMenu, MF_STRING | (s.anim.steam ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_STEAM, Tr(L"海洋气泡", L"Sea Bubbles"));
         AppendMenuW(animMenu, MF_STRING | (s.anim.roam ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_ROAM,
-                    L"全屏溜达");
+                    Tr(L"全屏溜达", L"Roam Full Screen"));
         AppendMenuW(animMenu, MF_STRING | (s.anim.prank ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_PRANK,
-                    L"没人陪会捣蛋（溜达到图标前踢飞）");
-        AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)animMenu, L"动画（蓝发鲸鱼女仆）");
+                    Tr(L"没人陪会捣蛋（溜达到图标前踢飞）", L"Mischief When Idle (kick icons)"));
+        AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)animMenu, Tr(L"动画（蓝发鲸鱼女仆）", L"Animation (Blue Whale Maid)"));
     }
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     // 「设置办公桌 Logo… / 清除办公桌 Logo」已按用户要求取消（不再出现在右键菜单）
-    AppendMenuW(m, MF_STRING, CMD_ABOUT, L"关于桌面宠物");
-    AppendMenuW(m, MF_STRING, CMD_EXIT, L"退出");
+    AppendMenuW(m, MF_STRING, CMD_ABOUT, Tr(L"关于桌面宠物", L"About Desktop Pet"));
+    AppendMenuW(m, MF_STRING, CMD_EXIT, Tr(L"退出", L"Exit"));
     POINT pt = {};
     GetCursorPos(&pt);
     HWND prev = GetForegroundWindow();
