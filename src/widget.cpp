@@ -21,6 +21,7 @@
 #include "widget.h"
 #include "lunar.h"
 #include "deskzorder.h"
+#include "nav.h"
 
 using namespace Gdiplus;
 using std::min;
@@ -223,8 +224,8 @@ const wchar_t* kCalcKeys[20] = {
     L"0", L".", L"%", L"+",
 };
 
-// 支持「小/中/大/展开」四级视图的小组件（截图保持原样）
-inline bool HasLevels(int id) { return id == kWeather || id == kCalendar || id == kCalculator || id == kNote || id == kCountdown; }
+// 支持「小/中/大/展开」四级视图的小组件（截图保持原样；网址导航的「展开」= 弹出网址导航面板）
+inline bool HasLevels(int id) { return id == kWeather || id == kCalendar || id == kCalculator || id == kNote || id == kCountdown || id == kNav; }
 
 // ---------------------------------------------------------------- 绘制基础
 void RoundPath(GraphicsPath& p, float x, float y, float w, float h, float r) {
@@ -3285,12 +3286,110 @@ void PaintCountdown(Graphics& g, St& s, int w, int h) {
     }
 }
 
+// ---------------------------------------------------------------- 网址导航（小 / 中 / 大；展开 = 弹出主程序的网址导航面板）
+struct NavTileDef { const wchar_t* glyph; const wchar_t* name; Color c1; Color c2; };
+
+void DrawNavAppIcon(Graphics& g, float x, float y, float sz, float rad) {
+    LinearGradientBrush b(PointF(x, y), PointF(x + sz, y + sz), Color(255, 98, 146, 255), Color(255, 42, 94, 232));
+    GraphicsPath p;
+    RoundPath(p, x, y, sz, sz, rad);
+    g.FillPath(&b, &p);
+    // 九宫格导航意象：3×3 白色小方块，中心一颗橙色圆点
+    const float cell = sz * 0.145f, gap = sz * 0.128f;
+    const float total = cell * 3.0f + gap * 2.0f;
+    const float ox = x + (sz - total) * 0.5f, oy = y + (sz - total) * 0.5f;
+    SolidBrush wb(Color(238, 255, 255, 255));
+    SolidBrush ob(Color(255, 255, 198, 86));
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            const float gx = ox + (float)c * (cell + gap), gy = oy + (float)r * (cell + gap);
+            if (r == 1 && c == 1) {
+                g.FillEllipse(&ob, gx - cell * 0.1f, gy - cell * 0.1f, cell * 1.2f, cell * 1.2f);
+            } else {
+                GraphicsPath cp;
+                RoundPath(cp, gx, gy, cell, cell, cell * 0.28f);
+                g.FillPath(&wb, &cp);
+            }
+        }
+    }
+}
+
+void PaintNavWidget(Graphics& g, St& s, int w, int h) {
+    const int lv = s.sizeLevel;
+    const Color ink(255, 20, 28, 46);
+    const Color sub(255, 84, 94, 114);
+    const Color acc(255, 64, 120, 246);
+    DrawCardBase(g, w, h, Color(255, 255, 255, 255), Color(255, 230, 240, 255), Color(255, 110, 166, 252), 16.0f);
+
+    static const NavTileDef sites[8] = {
+        { L"百", L"百度", Color(255, 78, 136, 255), Color(255, 44, 98, 236) },
+        { L"淘", L"淘宝", Color(255, 255, 154, 64), Color(255, 244, 104, 34) },
+        { L"京", L"京东", Color(255, 248, 90, 92), Color(255, 224, 50, 54) },
+        { L"哔", L"哔哩", Color(255, 255, 118, 172), Color(255, 236, 70, 134) },
+        { L"知", L"知乎", Color(255, 64, 152, 255), Color(255, 34, 110, 236) },
+        { L"微", L"微博", Color(255, 255, 150, 76), Color(255, 232, 92, 48) },
+        { L"抖", L"抖音", Color(255, 62, 66, 80), Color(255, 24, 26, 34) },
+        { L"邮", L"邮箱", Color(255, 54, 198, 178), Color(255, 22, 158, 142) },
+    };
+    auto drawTile = [&](int idx, float cx, float cy, float sz, float fs) {
+        const NavTileDef& t = sites[idx];
+        LinearGradientBrush b(PointF(cx - sz * 0.5f, cy - sz * 0.5f), PointF(cx + sz * 0.5f, cy + sz * 0.5f), t.c1, t.c2);
+        GraphicsPath p;
+        RoundPath(p, cx - sz * 0.5f, cy - sz * 0.5f, sz, sz, sz * 0.27f);
+        g.FillPath(&b, &p);
+        TextIn(g, t.glyph, RectF(cx - sz * 0.5f, cy - sz * 0.5f - 1.0f, sz, sz), fs, Color(255, 255, 255, 255), 1, 1, 1);
+    };
+
+    if (lv == 0) {
+        // 小：180×60 胶囊
+        DrawNavAppIcon(g, 11.0f, 12.0f, 36.0f, 10.0f);
+        TextIn(g, L"网址导航", RectF(56.0f, 6.0f, 116.0f, 24.0f), 15.5f, ink, 1, 0, 0);
+        TextIn(g, L"常用网址 一键直达", RectF(56.0f, 29.0f, 120.0f, 20.0f), 11.5f, sub, 0, 0, 0);
+        return;
+    }
+
+    if (lv == 1) {
+        // 中：180×180 方形，4×2 站点九宫格
+        DrawNavAppIcon(g, 14.0f, 12.0f, 26.0f, 8.0f);
+        TextIn(g, L"网址导航", RectF(48.0f, 12.0f, 110.0f, 26.0f), 16.0f, ink, 1, 0, 0);
+        TextIn(g, L"8 个站点", RectF((float)w - 74.0f, 16.0f, 62.0f, 18.0f), 10.5f, sub, 0, 2, 0);
+        const float cw = ((float)w - 16.0f) / 4.0f;
+        const float rowCy[2] = { 62.0f, 114.0f };
+        for (int i = 0; i < 8; ++i) {
+            const int r = i / 4, c = i % 4;
+            const float cx = 8.0f + cw * ((float)c + 0.5f);
+            drawTile(i, cx, rowCy[r], 30.0f, 13.0f);
+            TextIn(g, sites[i].name, RectF(cx - 24.0f, rowCy[r] + 17.0f, 48.0f, 16.0f), 10.5f, Color(255, 52, 60, 78), 0, 1, 0);
+        }
+        TextIn(g, L"双击打开完整导航", RectF(0.0f, 153.0f, (float)w, 18.0f), 10.5f, Color(255, 116, 126, 144), 0, 1, 1);
+        return;
+    }
+
+    // 大：420×180 横版，左侧信息卡 + 右侧 4×2 站点
+    FillRound(g, 10.0f, 10.0f, 140.0f, 160.0f, 14.0f, Color(135, 255, 255, 255));
+    StrokeRound(g, 10.5f, 10.5f, 139.0f, 159.0f, 14.0f, Color(60, 90, 110, 140));
+    DrawNavAppIcon(g, 24.0f, 22.0f, 42.0f, 12.0f);
+    TextIn(g, L"网址导航", RectF(24.0f, 72.0f, 116.0f, 30.0f), 20.0f, ink, 1, 0, 0);
+    TextIn(g, L"常用网址 一键直达", RectF(24.0f, 103.0f, 120.0f, 20.0f), 12.0f, sub, 0, 0, 0);
+    FillRound(g, 24.0f, 130.0f, 100.0f, 26.0f, 13.0f, Color(34, acc.GetR(), acc.GetG(), acc.GetB()));
+    TextIn(g, L"双击打开完整导航", RectF(24.0f, 130.0f, 100.0f, 25.0f), 10.5f, acc, 1, 1, 1);
+    const float gx0 = 166.0f, cellW = ((float)w - gx0 - 10.0f) / 4.0f;
+    const float rowCy[2] = { 52.0f, 116.0f };
+    for (int i = 0; i < 8; ++i) {
+        const int r = i / 4, c = i % 4;
+        const float cx = gx0 + cellW * ((float)c + 0.5f);
+        drawTile(i, cx, rowCy[r], 38.0f, 16.0f);
+        TextIn(g, sites[i].name, RectF(cx - 30.0f, rowCy[r] + 21.0f, 60.0f, 18.0f), 12.0f, Color(255, 48, 56, 76), 0, 1, 0);
+    }
+}
+
 void PaintWidget(Graphics& g, St& s, int lw, int lh) {
     if (s.id == kWeather) PaintWeather(g, s, lw, lh);
     else if (s.id == kCalendar) PaintCalendar(g, s, lw, lh);
     else if (s.id == kNote) PaintTodo(g, s, lw, lh);
     else if (s.id == kShot) PaintShot(g, s, lw, lh);
     else if (s.id == kCountdown) PaintCountdown(g, s, lw, lh);
+    else if (s.id == kNav) PaintNavWidget(g, s, lw, lh);
     else PaintCalc(g, s, lw, lh);
 }
 
@@ -3304,6 +3403,7 @@ int BaseH(int id) {
     if (id == kCalendar) return 316;
     if (id == kCalculator) return 432;
     if (id == kShot) return 184;
+    if (id == kNav) return 180;
     return 300;
 }
 
@@ -3568,6 +3668,11 @@ void LevelDims(int id, int lv, int& w, int& h) {
 void ApplyLevel(St& s, int lv) {
     if (!HasLevels(s.id)) return;
     lv = max(0, min(lv, 3));
+    if (s.id == kNav && lv == 3) {
+        // 网址导航小组件：展开 = 弹出主程序现有的网址导航面板，卡片本身保持当前尺寸
+        nav::Open();
+        return;
+    }
     if (lv == s.sizeLevel && s.w > 0) return;
     RECT wa = {};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
@@ -3734,6 +3839,7 @@ void DefaultPos(int id, int& x, int& y, int noteIdx = 0) {
     else if (id == kCalendar) { x = wa.right - 232; y = wa.bottom - 480; }
     else if (id == kNote)     { x = wa.right - 440; y = wa.bottom - 240; }
     else if (id == kCountdown){ x = wa.right - 232; y = wa.bottom - 680; }
+    else if (id == kNav)      { x = wa.right - 232; y = wa.bottom - 860; }
     else if (id == kShot)    { x = wa.right - 328; y = wa.bottom - 820; }
     else                      { x = wa.right - 520; y = wa.bottom - 460; }
 }
@@ -3793,6 +3899,7 @@ void SaveIni() {
     line("todo", g_w[kNote]);
     line("shot", g_w[kShot]);
     line("countdown", g_w[kCountdown]);
+    line("nav", g_w[kNav]);
     fclose(f);
     SaveTodoData(g_w[kNote]);
 }
@@ -3845,6 +3952,7 @@ void LoadIni() {
         else if (!strcmp(line, "calculator")) id = kCalculator;
         else if (!strcmp(line, "shot")) id = kShot;
         else if (!strcmp(line, "countdown")) id = kCountdown;
+        else if (!strcmp(line, "nav")) id = kNav;
         else if (!strcmp(line, "todo") || !strcmp(line, "note")) { id = kNote; nidx = 1; }
         else if (!strncmp(line, "note", 4) && line[4] >= '1' && line[4] <= '9') { continue; }   // 旧版多便签：已合并为单个待办
         if (id < 0) continue;
@@ -3859,6 +3967,7 @@ void LoadIni() {
             // 旧配置没有级别字段：按旧尺寸映射（旧小组件是 300 宽左右，默认归为「大」）
             int level = (got >= 6 && lv >= 0 && lv <= 3) ? lv : 2;
             if (got >= 6 && lv >= 0 && lv <= 3 && (lv == 3 || lv == 0 || lv == 1)) level = lv;
+            if (id == kNav && level == 3) level = 2;   // 网址导航没有内嵌展开卡片，展开即弹出导航面板
             s->sizeLevel = level;
             int nw = 0, nh = 0;
             LevelDims(id, level, nw, nh);
@@ -5468,6 +5577,7 @@ void OpenWidget(St& s) {
     else if (s.id == kNote) lstrcpyW(title, L"桌面小组件 · 待办");
     else if (s.id == kShot) lstrcpyW(title, L"桌面小组件 · 截图");
     else if (s.id == kCountdown) lstrcpyW(title, L"桌面小组件 · 倒计时");
+    else if (s.id == kNav) lstrcpyW(title, L"桌面小组件 · 网址导航");
     else lstrcpyW(title, L"桌面小组件 · 换算器");
 
     HWND h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, kClass, title, WS_POPUP | WS_CLIPCHILDREN,
@@ -5554,7 +5664,9 @@ void ShowWidgetMenu(St& s, POINT pt) {
     if (lv) {
         static const wchar_t* kLvName[4] = { L"小尺寸", L"中尺寸", L"大尺寸", L"展开面板" };
         for (int i = 0; i < 4; ++i) {
-            AppendMenuW(m, MF_STRING | (s.sizeLevel == i ? MF_CHECKED : 0), 11 + i, kLvName[i]);
+            const wchar_t* lbl = (s.id == kNav && i == 3) ? L"打开网址导航" : kLvName[i];
+            const bool checked = (s.sizeLevel == i);
+            AppendMenuW(m, MF_STRING | (checked ? MF_CHECKED : 0), 11 + i, lbl);
         }
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     }
