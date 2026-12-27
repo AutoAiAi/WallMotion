@@ -13,3 +13,6 @@ void PlaceDesktopLayerWindow(HWND h);
 // 把窗口抬到桌面层最上方：盖在其他桌面小组件/壁纸/导航之上，但仍低于普通应用窗口（不抢前台）。
 // 用于双击展开后的详情面板（展开后必须在所有桌面小组件上层）。
 void RaiseDesktopLayerWindow(HWND h);
+
+// 是否正在执行 RaiseDesktopLayerWindow 的置顶排序（小组件窗口的 WM_WINDOWPOSCHANGING 守卫据此放行）
+bool DesktopLayerRaiseActive();

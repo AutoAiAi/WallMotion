@@ -617,10 +617,10 @@ LRESULT CALLBACK BrowserWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (btn == 6) {
             ApplyMaximized(!g_maximized);
         } else if (btn == 7) {
-            // 关闭：关闭内嵌浏览视图并隐藏整个网址导航面板
+            // 关闭：只关闭内嵌网页视图并回到网址导航面板，面板保留在桌面（不随网页一起隐藏）
             HWND owner = g_owner;
+            if (owner) PostMessageW(owner, kMsgClosed, 0, 0);
             Close();
-            if (owner) PostMessageW(owner, kMsgClosed, 2, 0);
         }
         return 0;
     }

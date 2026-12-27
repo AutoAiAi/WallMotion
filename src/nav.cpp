@@ -2005,12 +2005,8 @@ LRESULT CALLBACK NavWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case navbrowser::kMsgClosed: {
-        // 内嵌浏览器已关闭：wp=2 点了关闭键（连同网址导航面板一起隐藏）；
-        // 否则（返回导航/最小化/初始化失败回退系统浏览器）恢复网格与搜索框
-        if (wp == 2) {
-            Close();
-            return 0;
-        }
+        // 内嵌浏览器已关闭（返回导航 / 最小化 / 点关闭键 / 初始化失败回退系统浏览器）：
+        // 一律恢复网格与搜索框，网址导航面板保留在桌面上；不再随网页关闭而隐藏面板
         if (g_hwnd && IsWindowVisible(g_hwnd)) {
             if (!g_pinned) {
                 g_noAutoHideUntil = GetTickCount64() + 600;

@@ -534,6 +534,10 @@ void PlaceDesktopLayerWindow(HWND h)
     SetWindowPos(h, a, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 }
 
+static bool g_desktopRaiseInProgress = false;   // RaiseDesktopLayerWindow 执行期间放行小组件的 z 序守卫
+
+bool DesktopLayerRaiseActive() { return g_desktopRaiseInProgress; }
+
 void RaiseDesktopLayerWindow(HWND h)
 {
     if (!h || !IsWindow(h) || !IsWindowVisible(h)) return;
@@ -561,7 +565,9 @@ void RaiseDesktopLayerWindow(HWND h)
             break;
         }
     }
+    g_desktopRaiseInProgress = true;
     SetWindowPos(h, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    g_desktopRaiseInProgress = false;
 }
 
 // 覆盖层模式：Win+D / 显示桌面后，系统会把 explorer 的桌面壳（Progman，连同原生图标层）提到最前面盖住我们。
