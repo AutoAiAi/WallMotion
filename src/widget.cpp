@@ -3321,7 +3321,17 @@ void PaintCountdown(Graphics& g, St& s, int w, int h) {
 }
 
 // ---------------------------------------------------------------- 网址导航（小 / 中 / 大；展开 = 弹出主程序的网址导航面板）
-struct NavTileDef { const wchar_t* glyph; const wchar_t* name; Color c1; Color c2; };
+struct NavTileDef { const wchar_t* glyph; const wchar_t* name; const wchar_t* url; Color c1; Color c2; };
+static const NavTileDef kNavSites[8] = {
+    { L"百", L"百度", L"https://www.baidu.com",    Color(255, 78, 136, 255), Color(255, 44, 98, 236) },
+    { L"淘", L"淘宝", L"https://www.taobao.com",   Color(255, 255, 154, 64), Color(255, 244, 104, 34) },
+    { L"京", L"京东", L"https://www.jd.com",       Color(255, 248, 90, 92),  Color(255, 224, 50, 54) },
+    { L"哔", L"哔哩", L"https://www.bilibili.com", Color(255, 255, 118, 172), Color(255, 236, 70, 134) },
+    { L"知", L"知乎", L"https://www.zhihu.com",    Color(255, 64, 152, 255), Color(255, 34, 110, 236) },
+    { L"微", L"微博", L"https://weibo.com",        Color(255, 255, 150, 76), Color(255, 232, 92, 48) },
+    { L"抖", L"抖音", L"https://www.douyin.com",   Color(255, 62, 66, 80),   Color(255, 24, 26, 34) },
+    { L"邮", L"邮箱", L"https://mail.qq.com",      Color(255, 54, 198, 178), Color(255, 22, 158, 142) },
+};
 
 void DrawNavAppIcon(Graphics& g, float x, float y, float sz, float rad) {
     LinearGradientBrush b(PointF(x, y), PointF(x + sz, y + sz), Color(255, 98, 146, 255), Color(255, 42, 94, 232));
@@ -3355,16 +3365,9 @@ void PaintNavWidget(Graphics& g, St& s, int w, int h) {
     const Color acc(255, 64, 120, 246);
     DrawCardBase(g, w, h, Color(255, 255, 255, 255), Color(255, 230, 240, 255), Color(255, 110, 166, 252), 16.0f);
 
-    static const NavTileDef sites[8] = {
-        { L"百", L"百度", Color(255, 78, 136, 255), Color(255, 44, 98, 236) },
-        { L"淘", L"淘宝", Color(255, 255, 154, 64), Color(255, 244, 104, 34) },
-        { L"京", L"京东", Color(255, 248, 90, 92), Color(255, 224, 50, 54) },
-        { L"哔", L"哔哩", Color(255, 255, 118, 172), Color(255, 236, 70, 134) },
-        { L"知", L"知乎", Color(255, 64, 152, 255), Color(255, 34, 110, 236) },
-        { L"微", L"微博", Color(255, 255, 150, 76), Color(255, 232, 92, 48) },
-        { L"抖", L"抖音", Color(255, 62, 66, 80), Color(255, 24, 26, 34) },
-        { L"邮", L"邮箱", Color(255, 54, 198, 178), Color(255, 22, 158, 142) },
-    };
+    const NavTileDef* sites = kNavSites;   // 中/大卡片上的站点可直接点击打开对应网址（见 HitKey / OnKey）
+    const int hotIdx = (s.hotKey >= 300 && s.hotKey < 308) ? s.hotKey - 300 : -1;
+    const int prsIdx = (s.pressKey >= 300 && s.pressKey < 308) ? s.pressKey - 300 : -1;
     auto drawTile = [&](int idx, float cx, float cy, float sz, float fs) {
         const NavTileDef& t = sites[idx];
         LinearGradientBrush b(PointF(cx - sz * 0.5f, cy - sz * 0.5f), PointF(cx + sz * 0.5f, cy + sz * 0.5f), t.c1, t.c2);
@@ -3392,10 +3395,18 @@ void PaintNavWidget(Graphics& g, St& s, int w, int h) {
         for (int i = 0; i < 8; ++i) {
             const int r = i / 4, c = i % 4;
             const float cx = 8.0f + cw * ((float)c + 0.5f);
-            drawTile(i, cx, rowCy[r], 30.0f, 13.0f);
-            TextIn(g, sites[i].name, RectF(cx - 24.0f, rowCy[r] + 17.0f, 48.0f, 16.0f), 10.5f, Color(255, 52, 60, 78), 0, 1, 0);
+            const bool hot = (i == hotIdx), prs = (i == prsIdx);
+            if (hot || prs) {
+                // 悬停/按下高亮底（提示站点可点击）
+                GraphicsPath hp;
+                RoundPath(hp, 8.0f + cw * (float)c + 2.0f, rowCy[r] - 20.0f, cw - 4.0f, 53.0f, 10.0f);
+                SolidBrush hb(prs ? Color(58, 64, 120, 246) : Color(28, 64, 120, 246));
+                g.FillPath(&hb, &hp);
+            }
+            drawTile(i, cx, rowCy[r], hot ? 32.5f : 30.0f, hot ? 14.0f : 13.0f);
+            TextIn(g, sites[i].name, RectF(cx - 24.0f, rowCy[r] + 17.0f, 48.0f, 16.0f), hot ? 11.0f : 10.5f, Color(255, 52, 60, 78), 0, 1, 0);
         }
-        TextIn(g, L"双击打开完整导航", RectF(0.0f, 153.0f, (float)w, 18.0f), 10.5f, Color(255, 116, 126, 144), 0, 1, 1);
+        TextIn(g, L"单击站点直达 · 双击打开导航", RectF(0.0f, 153.0f, (float)w, 18.0f), 10.0f, Color(255, 116, 126, 144), 0, 1, 1);
         return;
     }
 
@@ -3412,8 +3423,15 @@ void PaintNavWidget(Graphics& g, St& s, int w, int h) {
     for (int i = 0; i < 8; ++i) {
         const int r = i / 4, c = i % 4;
         const float cx = gx0 + cellW * ((float)c + 0.5f);
-        drawTile(i, cx, rowCy[r], 38.0f, 16.0f);
-        TextIn(g, sites[i].name, RectF(cx - 30.0f, rowCy[r] + 21.0f, 60.0f, 18.0f), 12.0f, Color(255, 48, 56, 76), 0, 1, 0);
+        const bool hot = (i == hotIdx), prs = (i == prsIdx);
+        if (hot || prs) {
+            GraphicsPath hp;
+            RoundPath(hp, gx0 + cellW * (float)c + 3.0f, rowCy[r] - 25.0f, cellW - 6.0f, 64.0f, 12.0f);
+            SolidBrush hb(prs ? Color(58, 64, 120, 246) : Color(28, 64, 120, 246));
+            g.FillPath(&hb, &hp);
+        }
+        drawTile(i, cx, rowCy[r], hot ? 41.0f : 38.0f, hot ? 17.2f : 16.0f);
+        TextIn(g, sites[i].name, RectF(cx - 30.0f, rowCy[r] + 21.0f, 60.0f, 18.0f), hot ? 12.6f : 12.0f, Color(255, 48, 56, 76), 0, 1, 0);
     }
 }
 
@@ -3610,6 +3628,26 @@ int HitKey(const St& s, int px, int py) {
             for (int i = 0; i < 5; ++i)
                 if (InRect(fx, fy, 156.0f, 42.0f + 26.0f * i, 252.0f, 26.0f)) return 100 + i;
         }
+        return -1;
+    }
+    if (s.id == kNav) {
+        // 中/大卡片：4×2 站点瓦片可点击直达对应网址
+        if (s.sizeLevel == 0) return -1;
+        if (s.sizeLevel == 1) {
+            const float cw = ((float)s.w - 16.0f) / 4.0f;
+            const float rowCy[2] = { 62.0f, 114.0f };
+            for (int r = 0; r < 2; ++r)
+                if (fy >= rowCy[r] - 20.0f && fy < rowCy[r] + 34.0f)
+                    for (int c = 0; c < 4; ++c)
+                        if (fx >= 8.0f + cw * (float)c && fx < 8.0f + cw * (float)(c + 1)) return 300 + r * 4 + c;
+            return -1;
+        }
+        const float gx0 = 166.0f, cellW = ((float)s.w - gx0 - 10.0f) / 4.0f;
+        const float rowCy[2] = { 52.0f, 116.0f };
+        for (int r = 0; r < 2; ++r)
+            if (fy >= rowCy[r] - 24.0f && fy < rowCy[r] + 42.0f)
+                for (int c = 0; c < 4; ++c)
+                    if (fx >= gx0 + cellW * (float)c && fx < gx0 + cellW * (float)(c + 1)) return 300 + r * 4 + c;
         return -1;
     }
     if (s.id == kCountdown) {
@@ -5348,6 +5386,13 @@ void OnKey(St& s, int key) {
         else if (key == 1) DoScreenshot(s, true);
         return;
     }
+    if (s.id == kNav) {
+        // 中/大卡片上的站点瓦片：单击直接用默认浏览器打开对应网址
+        if (key >= 300 && key < 308) {
+            ShellExecuteW(s.hwnd, L"open", kNavSites[key - 300].url, nullptr, nullptr, SW_SHOWNORMAL);
+        }
+        return;
+    }
     // ---------------- 展开面板
     if (s.sizeLevel == 3) {
         if (s.id == kWeather) {
@@ -5926,9 +5971,20 @@ bool OtherDesktopWidgetAbove(HWND h) {
     for (HWND w = GetWindow(h, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDNEXT)) {
         if (!IsWindowVisible(w)) continue;
         wchar_t cls[64] = {};
-        if (GetClassNameW(w, cls, 63) && !wcscmp(cls, L"WmDesktopWidget")) return true;
+        if (GetClassNameW(w, cls, 63) &&
+            (!wcscmp(cls, L"WmDesktopWidget") || !wcscmp(cls, L"WmDesktopNav"))) return true;
     }
     return false;
+}
+
+// 当前处于「展开」状态的其他小组件（展开面板必须始终压在其余桌面组件最上面）
+static HWND TopExpandedOther(HWND self) {
+    for (int i = 0; i < kWidgetCount; ++i) {
+        St& w = g_w[i];
+        if (w.hwnd == self || !w.hwnd || !IsWindowVisible(w.hwnd)) continue;
+        if (w.sizeLevel == 3) return w.hwnd;
+    }
+    return nullptr;
 }
 
 LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -5946,6 +6002,13 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         // 桌面小组件常驻桌面层：被点击/激活时也不浮到已打开的文件窗口上面，也不沉到 Win10 桌面壳下面
         WINDOWPOS* wpz = (WINDOWPOS*)lp;
         if (wpz && !(wpz->flags & SWP_NOZORDER)) {
+            if (DesktopLayerRaiseActive()) break;   // 正在执行「展开面板置顶」：放行本次 z 序调整
+            HWND exp = (s.sizeLevel == 3) ? nullptr : TopExpandedOther(h);
+            if (exp) {
+                // 已有组件处于展开状态：本窗口始终插在展开面板正下方，点击/激活也不会盖住展开面板
+                wpz->hwndInsertAfter = exp;
+                break;
+            }
             HWND a = DesktopLayerAnchor(h);
             if (a == h) wpz->flags |= SWP_NOZORDER;
             else wpz->hwndInsertAfter = a;
@@ -5961,11 +6024,17 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return HitKey(s, pt.x, pt.y) >= 0 ? HTCLIENT : HTCAPTION;
     }
     case WM_SETCURSOR:
-        if (LOWORD(lp) == HTCLIENT && !HasLevels(s.id)) {
+        if (LOWORD(lp) == HTCLIENT) {
             POINT pt = {};
             GetCursorPos(&pt);
             ScreenToClient(h, &pt);
-            if (InGrip(s, pt.x, pt.y)) {
+            if (HasLevels(s.id)) {
+                // 网址导航中/大卡片的站点瓦片：悬停显示手型光标
+                if (s.id == kNav && HitKey(s, pt.x, pt.y) >= 0) {
+                    SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                    return TRUE;
+                }
+            } else if (InGrip(s, pt.x, pt.y)) {
                 SetCursor(LoadCursorW(nullptr, IDC_SIZENWSE));
                 return TRUE;
             }
@@ -6120,8 +6189,13 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             s.dragMoved = false;
             if (GetCapture() == h) ReleaseCapture();
             if (!moved) {
-                // 单击不再切换尺寸：小/中/大由右键菜单选择，双击空白处直接展开
-                InvalidateRect(h, nullptr, FALSE);
+                if (s.sizeLevel == 0) {
+                    // 小尺寸卡片：单击直接打开（展开面板；网址导航则弹出导航面板）
+                    GotoLevel(s, 3);
+                } else {
+                    // 中/大尺寸：单击不切换，双击空白处展开，小/中/大由右键菜单选择
+                    InvalidateRect(h, nullptr, FALSE);
+                }
             } else {
                 SaveIni();
             }
