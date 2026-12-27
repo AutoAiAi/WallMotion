@@ -36,6 +36,10 @@ struct Pose {
     float mouth = 0.0f;      // 额外张嘴 0 ～ 1
     float arm = 0.0f;        // 双手上下（-1 ～ 1）
     float kick = 0.0f;       // 右腿踢出角度（度，0 = 站立，负值向右踢出）
+    float legL = 0.0f;       // 左腿摆动（度，绕胯部；正 = 向外摆，负 = 向内收）
+    float legR = 0.0f;       // 右腿摆动（度，绕胯部；负 = 向外摆，正 = 向内收；飞踢时忽略）
+    float legLiftL = 0.0f;   // 左脚抬起高度（逻辑像素，0 = 落地；抬起时腿被裙子遮短，像抬脚小碎步）
+    float legLiftR = 0.0f;   // 右脚抬起高度（逻辑像素）
     float angry = 0.0f;      // 生气鼓脸（>0.5 画 ＞＜ 眼 + 皱眉 + 嘟嘴）
     float tail = 0.0f;       // 尾巴摆动（-1 ～ 1）
     float hair = 0.0f;       // 头发飘动（-1 ～ 1）
@@ -1362,10 +1366,21 @@ inline void Draw(Graphics& g, const Pose& pose) {
         g.Restore(st);
     }
 
-    // ---- 3. 双腿白袜 + 玛丽珍鞋（裙下只露一小截）；踢腿时右腿绕胯部转出，画在裙子前面
-    DrawLeg(g, 155.0f, false);
+    // ---- 3. 双腿白袜 + 玛丽珍鞋（裙下只露一小截）；两腿绕胯部摆动 / 抬脚做腿部动画；踢腿时右腿绕胯部转出，画在裙子前面
+    auto drawLegAnimated = [&](float cx, bool right, float deg, float lift) {
+        GraphicsState st = g.Save();
+        if (std::fabs(deg) > 0.05f || std::fabs(lift) > 0.05f) {
+            // 绕胯部（裙摆遮挡处 y≈260）旋转摆动；抬脚用负向平移，袜口被裙摆遮住更多 = 抬腿小碎步
+            g.TranslateTransform(cx, 260.0f);
+            g.RotateTransform(deg);
+            g.TranslateTransform(-cx, -260.0f - lift);
+        }
+        DrawLeg(g, cx, right);
+        g.Restore(st);
+    };
+    drawLegAnimated(155.0f, false, p.legL, p.legLiftL);
     const bool kicking = std::fabs(p.kick) > 0.05f;
-    if (!kicking) DrawLeg(g, 192.5f, true);
+    if (!kicking) drawLegAnimated(192.5f, true, p.legR, p.legLiftR);
 
     // ---- 4. 身体（呼吸时腰腹轻微鼓起）
     {

@@ -638,6 +638,8 @@ static void DrawWhalePet(Graphics& g) {
     float squash = 0.0f;
     float spinScale = 1.0f;
     float kickDeg = 0.0f;        // 飞踢：右腿踢出角度（度）
+    float legActL = 0.0f, legActR = 0.0f;       // 表演动作里的腿部摆动（度）
+    float legActLiftL = 0.0f, legActLiftR = 0.0f; // 表演动作里的抬脚高度（像素）
     float happyOverride = -1.0f; // >=0 时强制开心（眯眼）表情
     float armOverride = 99.0f;   // <90 时覆盖手臂参数
     if (acting) {
@@ -655,6 +657,12 @@ static void DrawWhalePet(Graphics& g) {
             danceDeg = 11.0f * std::sin(jp * 4.0f * kPi) * (1.0f - 0.3f * jp) * amp;
             jumpY = -(9.0f + 10.0f * std::abs(std::sin(jp * 2.0f * kPi))) * (1.0f - jp * 0.15f) * jumpAmp;
             squash = -0.08f * arc * jumpAmp;
+            // 跳舞时双腿跟着节拍交替外摆 + 抬脚
+            const float ds = std::sin(jp * 4.0f * kPi) * (1.0f - 0.3f * jp);
+            legActL = 9.0f * ds * amp;
+            legActR = -9.0f * ds * amp;
+            legActLiftL = std::max(0.0f, ds) * 5.5f * amp;
+            legActLiftR = std::max(0.0f, -ds) * 5.5f * amp;
         } else if (kind == 2) {
             // 生气跺脚：原地连跺 + 鼓脸（闹别扭 / 等你哄时）
             const float stomp = std::fabs(std::sin(jp * 5.0f * kPi));
@@ -662,6 +670,12 @@ static void DrawWhalePet(Graphics& g) {
             danceDeg = 16.0f * std::sin(jp * 5.0f * kPi) * amp;
             squash = -0.05f * stomp * jumpAmp;
             armOverride = 0.85f + 0.2f * std::sin(jp * 5.0f * kPi) * amp;
+            // 跺脚：左右脚交替抬起再跺下
+            const float stp = std::sin(jp * 5.0f * kPi);
+            legActL = 7.0f * stp * amp;
+            legActR = -7.0f * stp * amp;
+            legActLiftL = std::max(0.0f, stp) * 5.5f * amp;
+            legActLiftR = std::max(0.0f, -stp) * 5.5f * amp;
         } else if (kind == 3) {
             // 旋风打乱：原地快速转两圈 + 双手甩动（把桌面图标搅乱）
             const float e = jp < 0.5f ? 2.0f * jp * jp : 1.0f - std::pow(-2.0f * jp + 2.0f, 2.0f) * 0.5f;
@@ -698,6 +712,12 @@ static void DrawWhalePet(Graphics& g) {
             squash = -0.06f * arc * jumpAmp;
             armOverride = 1.2f + 0.3f * std::sin(jp * 8.0f * kPi) * amp;
             happyOverride = 1.0f;
+            // 魔法复原：开心小跳步，双腿交替轻摆
+            const float ms = std::sin(jp * 4.0f * kPi) * (1.0f - 0.3f * jp);
+            legActL = 7.0f * ms * amp;
+            legActR = -7.0f * ms * amp;
+            legActLiftL = std::max(0.0f, ms) * 4.5f * amp;
+            legActLiftR = std::max(0.0f, -ms) * 4.5f * amp;
         } else if (kind == 6) {
             // 待机新动作：伸个懒腰（微蹲后拉长、双手举高）
             const float st2 = std::max(0.0f, std::sin(kPi * jp));
@@ -716,6 +736,36 @@ static void DrawWhalePet(Graphics& g) {
     const float walkBob = -3.2f * std::fabs(std::sin(walkPh)) * walkW * amp;
     const float walkTilt = 4.6f * walkW * walkFace;
     const float walkStep = std::sin(walkPh) * walkW;
+
+    // ---- 腿部动画：待机时双腿错相轻摆（重心左右轻移）＋ 走路时交替外摆抬脚的小碎步 ＋ 开心时小踢腿
+    float legLDeg = 0.0f, legRDeg = 0.0f, legLiftL = 0.0f, legLiftR = 0.0f;
+    if (!paused) {
+        const float idleSwing = std::sin(t * 1.35f);
+        legLDeg  = 2.0f * idleSwing * amp;
+        legRDeg  = -1.5f * idleSwing * amp;
+        legLiftL = std::max(0.0f,  idleSwing) * 1.1f * amp;
+        legLiftR = std::max(0.0f, -idleSwing) * 1.1f * amp;
+        // 走路：左右腿反相外摆 + 交替抬脚（幅度随 walkW 渐入渐出，停下自然收住）
+        const float swing = std::sin(walkPh) * walkW * amp;
+        legLDeg  += 12.5f * swing;
+        legRDeg  -= 12.5f * swing;
+        legLiftL += std::max(0.0f,  std::sin(walkPh)) * 6.2f * walkW * amp;
+        legLiftR += std::max(0.0f, -std::sin(walkPh)) * 6.2f * walkW * amp;
+        // 被摸头 / 喂食时开心地交替小踢腿
+        const float joyLeg = std::sin(t * 9.0f) * (petW + 0.8f * feedW);
+        legLDeg  += 5.0f * joyLeg * amp;
+        legRDeg  -= 5.0f * joyLeg * amp;
+        legLiftL += std::max(0.0f,  joyLeg) * 3.0f * amp;
+        legLiftR += std::max(0.0f, -joyLeg) * 3.0f * amp;
+    }
+    legLDeg += legActL;
+    legRDeg += legActR;
+    legLiftL += legActLiftL;
+    legLiftR += legActLiftR;
+    legLDeg  = ClampF(legLDeg, -26.0f, 26.0f);
+    legRDeg  = ClampF(legRDeg, -26.0f, 26.0f);
+    legLiftL = ClampF(legLiftL, 0.0f, 7.0f);
+    legLiftR = ClampF(legLiftR, 0.0f, 7.0f);
 
     // ---- 待机/互动姿态：呼吸、轻摆、打字弹跳、看视频摇晃、睡觉歪头
     float swayDeg = 2.8f * std::sin(t * 1.35f) + 1.1f * std::sin(t * 2.75f)
@@ -781,6 +831,10 @@ static void DrawWhalePet(Graphics& g) {
     // 捣蛋表情：闹别扭 / 捣蛋 / 等你哄时鼓脸生气；飞踢时尾巴甩得更凶
     p.angry = (s.prankStage >= 1 && s.prankStage <= 3 && !s.sleeping && !paused) ? 1.0f : 0.0f;
     p.kick = (acting && s.whaleJumpKind == 4) ? kickDeg : 0.0f;
+    p.legL = legLDeg;
+    p.legR = legRDeg;
+    p.legLiftL = legLiftL;
+    p.legLiftR = legLiftR;
     p.tail = std::sin(t * 2.2f + 0.6f) * amp + 0.5f * arc * (s.whaleJumpKind == 1 ? 1.0f : 0.3f);
     if (acting && s.whaleJumpKind == 4) p.tail = 1.4f * std::sin(t * 10.0f) * amp;
     if (s.prankStage >= 1 && s.prankStage <= 3 && !paused) {
