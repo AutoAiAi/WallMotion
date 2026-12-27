@@ -5968,23 +5968,14 @@ void PaintToWindow(HWND h, St& s) {
 }
 
 bool OtherDesktopWidgetAbove(HWND h) {
-    for (HWND w = GetWindow(h, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDNEXT)) {
+    // GW_HWNDPREV = 更靠前/更上层；只往上扫，不能把自身也算进去
+    for (HWND w = GetWindow(h, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV)) {
         if (!IsWindowVisible(w)) continue;
         wchar_t cls[64] = {};
         if (GetClassNameW(w, cls, 63) &&
             (!wcscmp(cls, L"WmDesktopWidget") || !wcscmp(cls, L"WmDesktopNav"))) return true;
     }
     return false;
-}
-
-// 当前处于「展开」状态的其他小组件（展开面板必须始终压在其余桌面组件最上面）
-static HWND TopExpandedOther(HWND self) {
-    for (int i = 0; i < kWidgetCount; ++i) {
-        St& w = g_w[i];
-        if (w.hwnd == self || !w.hwnd || !IsWindowVisible(w.hwnd)) continue;
-        if (w.sizeLevel == 3) return w.hwnd;
-    }
-    return nullptr;
 }
 
 LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -6003,12 +5994,6 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         WINDOWPOS* wpz = (WINDOWPOS*)lp;
         if (wpz && !(wpz->flags & SWP_NOZORDER)) {
             if (DesktopLayerRaiseActive()) break;   // 正在执行「展开面板置顶」：放行本次 z 序调整
-            HWND exp = (s.sizeLevel == 3) ? nullptr : TopExpandedOther(h);
-            if (exp) {
-                // 已有组件处于展开状态：本窗口始终插在展开面板正下方，点击/激活也不会盖住展开面板
-                wpz->hwndInsertAfter = exp;
-                break;
-            }
             HWND a = DesktopLayerAnchor(h);
             if (a == h) wpz->flags |= SWP_NOZORDER;
             else wpz->hwndInsertAfter = a;

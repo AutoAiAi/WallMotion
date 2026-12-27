@@ -500,10 +500,10 @@ HWND DesktopLayerAnchor(HWND h)
     HWND base = DesktopLayerBase();
     // 找不到桌面壳时保持原 z 序不动（绝不能返回 HWND_BOTTOM：会把窗口沉到桌面下面，点击后直接看不见）
     if (!base) return h;
-    // 已经位于桌面层带内（紧贴桌面壳之上，中间只隔着自己的桌面层兄弟窗口）→ 保持不动
-    for (HWND w = GetWindow(base, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDNEXT)) {
+    // 从桌面壳往上逐层扫描（GW_HWNDPREV = 更靠前/更上层）：中间只夹着自己的桌面层窗口 → 已在带内，保持不动
+    for (HWND w = GetWindow(base, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV)) {
         if (w == h) return h;
-        if (!IsWindowVisible(w)) continue;         // Win10 桌面层里常夹隐藏的壳窗口，忽略
+        if (!IsWindowVisible(w)) continue;
         if (!IsDesktopLayerOwnWindow(w)) {
             // 已经紧贴在该窗口正下方（仍高于桌面壳）→ 无需再 SetWindowPos，避免每次都重排导致闪一下
             if (GetWindow(w, GW_HWNDNEXT) == h) return h;
@@ -544,11 +544,11 @@ void RaiseDesktopLayerWindow(HWND h)
     if (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST) return;   // 置顶窗口不参与桌面层排序
     HWND base = DesktopLayerBase();
     if (!base) return;
-    // 从桌面壳往上走：跳过自己的桌面层窗口（其他小组件/导航/编辑宿主），
+    HWND after = HWND_TOP;
+    // 从桌面壳往上逐层扫描（GW_HWNDPREV = 更上层）：跳过自己的桌面层窗口（其他小组件/导航/编辑宿主），
     // 遇到的第一个可见外部窗口就是“桌面层天花板”，把 h 插到它正下方（桌面层最上层）。
     // 若一路到顶（或遇到置顶窗口）则用 HWND_TOP：仍在所有普通应用窗口之下，不会盖住别人的窗口。
-    HWND after = HWND_TOP;
-    for (HWND w = GetWindow(base, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDNEXT)) {
+    for (HWND w = GetWindow(base, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV)) {
         if (w == h) continue;
         if (!IsWindowVisible(w)) continue;
         if (IsDesktopLayerOwnWindow(w)) continue;
