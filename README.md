@@ -1,137 +1,176 @@
-# WallMotion · 3A动态桌面
+# WallMotion · 3A Dynamic Desktop
 
-> **Real-time live wallpapers + a cleaner desktop, in one ~1 MB executable.** Every frame is rendered live by your own GPU — no video loops, no bundled media.
->
-> 动态壁纸 + 桌面整理，两套桌面，一键切换。约 1.5 MB 的单文件 exe，全部画面由你自己的显卡实时渲染，桌面整理也内置其中，无需任何外部引擎。
+> **Real-time live wallpapers + a cleaner desktop, in one lightweight executable.** Every frame is rendered live by your own GPU — no video loops, no bundled media.
 
-- **Official Website / 官网**：https://autoaiai.com/wallmotion/
-- **Download / 下载**：https://autoaiai.com/wallmotion/3A-WallMotion.exe （Windows x64 · Portable · No account needed / 免安装 · 不绑账号）
-- **Issues & Feedback / 问题反馈**：https://github.com/AutoAiAi/WallMotion/issues
-- **License / 开源协议**：[GNU AGPLv3](./LICENSE)
+**WallMotion (3A Dynamic Desktop)** is a lightweight Windows desktop companion that combines GPU-rendered live wallpapers, a wallpaper library, a fenced desktop organizer, a macOS-style Dock and menu bar, desktop widgets, a desktop pet, phone-to-PC QR file transfer, a web navigator panel, and a playable **Fishing Master** wallpaper you can play directly on the desktop.
 
-## About / 关于
-
-**WallMotion (3A动态桌面)** is a lightweight Windows desktop companion that combines eight GPU-rendered dynamic wallpapers, a wallpaper library (Bing daily photos plus local images and videos), a fenced desktop organizer, a macOS-style Dock and menu bar, a built-in desktop pet, phone-to-PC QR file transfer, and a playable **Fishing Master** wallpaper you can play directly on the desktop.
-
-**WallMotion（3A动态桌面）** 是一款轻量的 Windows 桌面增强工具：八款 GPU 实时渲染的动态壁纸、壁纸库（必应每日壁纸与本地图片 / 视频）、图标栅栏桌面整理、macOS 风格 Dock 与菜单栏、桌面宠物、手机扫码文件互传，以及可直接在桌面上玩的「捕鱼达人」动态壁纸。
-
-- **Official Website / 官网**：https://autoaiai.com/wallmotion/
-- **Source & Releases / 源码与发布**：https://github.com/AutoAiAi/WallMotion
-- **Current Version / 当前版本**：v1.3.4
-
-## 八款动态壁纸，全是实时画的
-
-全部由全屏 HLSL 着色器逐帧渲染：不循环视频，不依赖外部素材。鼠标移进画面，它们还会回应你。
-
-| 壁纸 | 简介 |
-| --- | --- |
-| **捕鱼达人**（Windows 默认） | 海底鱼群、水草、气泡与焦散光斑，桌面直接玩的捕鱼游戏：左键点击发射渔网，网住鱼得金币与得分，连续捕获触发连击加成，金龙鱼 60 分、鲨鱼 100 分。 |
-| **星云磁场**（macOS 默认） | 墨紫到靛紫的深空、缓慢漂移的星云团与星尘；鼠标划过点亮一片紫粉光晕。 |
-| **极光雪原** | 四层极光帘幕、银河薄雾、雪山与冰湖倒影，安静地飘雪。 |
-| **樱色黄昏** | 落日、鸟居、水面碎金与垂落樱枝；花瓣会在鼠标附近打旋。 |
-| **赛博霓虹** | 雨夜霓虹楼群、飞车光轨，还有整座城市在湿街上的倒影。 |
-| **萤火森林** | 月夜针叶林、斜穿林间的光柱与成群萤火虫；鼠标像一盏吸引它们的小灯。 |
-| **星球日出** | 轨道破晓：漆黑行星剪影与一线亮边 → 太阳从弧线后探出成金色钻石环 → 日面脱离升起，点亮奶油金云顶与橙金云层、远侧亮边转冷蓝白，弧线外浮起暖色尘埃带；约 32 秒日出日落循环（纯自动播放，不随鼠标偏移）。 |
-| **狼啸月** | 深蓝夜空、满月与细碎星野，青蓝云雾光幕之上是嶙峋黑崖：狼沿山脊奔跑登顶，站定崖顶仰头对月狂啸，再溶入夜色循环重来；约 28 秒一循环（纯自动播放，不随鼠标偏移）。 |
-
-**不止八款——更多壁纸来源：**
-
-- **本机壁纸**：直接显示当前 Windows 桌面壁纸；系统里换了，2 秒内自动跟上。
-- **自动壁纸**：每 30 秒换一张联网精选美图（必应每日壁纸）；离线自动回退内置壁纸。
-- **图片壁纸**：选一张本地 PNG / JPG / BMP / GIF / TIFF，等比铺满，不拉伸不变形。
-- **视频壁纸**：本地 MP4 / MOV / WMV / AVI / MKV 静音循环，等比铺满，暂停即定格。
-
-### 壁纸选择器（壁纸库）
-
-从托盘菜单「壁纸选择」、顶部菜单栏「壁纸」或右下角托盘菜单打开，一个居中的毛玻璃大面板，四页标签：**动态壁纸 / 在线壁纸 / 本地壁纸 / 壁纸 LOGO**。
-
-- **默认静态封面**：八款动态壁纸每个都有一张静态封面图（首次打开时渲染一帧抓取），面板打开时不会自己动、也不会自己收起。
-- **预览动画**：鼠标移到动态壁纸卡片上会高亮并出现「▶ 预览」按钮；点它整屏切进该壁纸的实时预览，底部预览条可「‹ 返回列表」（或 Esc 返回）、点小图换一款继续预览、点屏幕任意位置把当前预览设为壁纸。
-- **在线壁纸库**：后台从必应每日壁纸历史抓取最多 15 张（缩略图缓存到 `online_cache\thumbs\`，列表缓存到 `online_cache\gallery_index.txt`，6 小时内不重复抓列表）；卡片右上角标「已下载 / 可下载」，点卡片时已缓存直接应用，未缓存则后台下载原图（约 30 秒超时提示下载失败）再应用；支持「‹ ›」按钮或滚轮翻页、「刷新在线列表」。
-- **本地壁纸页**：本机壁纸、图片壁纸、视频壁纸、选择本地图片…、选择本地视频…，一页直达；**自动壁纸**开关在面板标题栏右侧（紧挨「—」最小化按钮，任意标签页都可点，绿色 = 已开启），开启后每 30 秒换一张联网美图。
-- **壁纸 LOGO 页**：可设置**文字**和**图片**（支持透明底 PNG）作为 Logo，显示在壁纸上（壁纸之上、桌面图标与栅栏之下）；两者可单独或同时使用，同时设置时图片在左、文字在右并带柔和投影；九宫格可选显示位置（默认右下角），大小 50%～200% 可调；修改立即保存生效，留空则不显示，右侧带按当前屏幕比例缩小的效果预览。
-- **不会自动隐藏**：鼠标移开不关闭面板；左键点桌面空白处/面板外也不会关闭选择器（面板保持展开，也不误触下面的图标或开始框选）；右键点面板外会关闭面板并照常弹出桌面原生右键菜单；右上角「—」最小化成任务栏上方的一条常驻小浮条（点浮条展开、点浮条上的 × 关闭），最小化期间桌面点击 / 右键 / 滚轮 / 自动壁纸全部照常工作；「×」或 Esc 关闭整个选择器。
-
-## 两套桌面，一键切换
-
-在托盘菜单里点一下，整套桌面配置一次到位：图标怎么摆、任务栏留不留、默认壁纸是哪张，不用逐项开关。
-
-### Windows 桌面 · 图标栅栏
-
-- **分类收纳**：首次运行时自带常用 / 文件夹 / 快捷方式 / 程序 / 图片 / 文档 / 影音 / 其他等默认收纳盒，之后按你自己的格子来。
-- **新文件不擅自建格子**：整理好桌面后，桌面新出现的文件 / 文件夹不会再自动凭空新建格子（也不会把已删掉的默认分类建回来）；命中自动归类规则时只归进仍然存在的目标格子，找不到对应格子就散放在桌面，由你自己拖进格子或用右键「新建格子」。只有首次运行（还没有 `icons.ini`）时才创建默认分类。
-- **右键不误触**：右键只在图标本体或图标名称上才弹系统文件菜单；格子内部空白处右键弹格子菜单（新建格子 / 锁定 / 缩小 / 重命名 / 规则 / 整理…），桌面空白处右键弹系统桌面菜单。
-- **随手整理**：拖动图标换盒，拖到框外就留在桌面；整理框可移动、缩放、折叠、锁定、重命名。
-- **两种视图**：每个盒子单独选大图标网格或紧凑列表；右键图标就是 Windows 原生文件菜单。
-- **格网对齐**：真桌面模式下实测 explorer 的图标吸附格（间距 + 原点，如 76x98 @ (14,2)），框的位置/宽高、框内格子、桌面散放图标全部落在同一套格点上——列按整列吸附、行按整行吸附，框内左右留白对称，拖框/缩放时图标随整格跳动；工作区变化导致 explorer 重算间距（如 76x98 → 76x102）时自动重新对齐。
-- **自动排列图标**：桌面右键「查看 → 自动排列图标」勾上后真正生效——每个整理格子按本格/系统排序键（默认名称）自动排齐，桌面散放图标按列优先紧凑排齐并绕开整理框，之后一直保持自动排；取消勾选即交还手动摆放。真桌面模式下勾选同样会把框内与散放的真图标排齐并写回 explorer。
-- **桌面搜索框**：macOS Spotlight 风格的悬浮胶囊，默认在底部居中，可以拖到任意位置。
-- **自动归类规则**：右键任意整理框 →「添加自动归类规则…」，按扩展名、文件名关键词、最小大小、最近修改天数组合条件，把桌面上新出现的文件自动归进指定格子；只决定显示归属，磁盘上的文件一个字节都不动（规则存在 `icons.ini` 的 `@rule|` 行）；托盘菜单 / 桌面右键 / 格子右键的「管理自动归类规则…」可集中查看、新增、编辑、删除规则（双击条目也能编辑），并用「↑ 上移 / ↓ 下移」调整规则的优先匹配顺序，Esc 关闭窗口。
-- **文件夹门户**：右键整理框 →「映射文件夹到此格子…」（或桌面空白右键 / 托盘菜单「映射文件夹为桌面格子」），把任意本地文件夹映射成桌面上的实时栅栏：源目录新增 / 删除 / 改名 2 秒内同步显示，格子内双击子文件夹可向下浏览，右键「文件夹门户」可返回上一级、打开源文件夹或取消映射；源文件原地不动。
-- **更顺手的交互**：折叠的格子鼠标悬停自动展开、移开收回；右键菜单「隐藏桌面图标」可隐藏 / 显示全部图标与栅栏；支持把桌面文件拖到软件图标 / 软件窗口上打开、拖到文件夹图标或文件夹窗口里放入（与 Windows 原生桌面一致：同盘拖拽移动、跨盘自动复制，按住 Ctrl 拖拽复制、按住 Shift 拖拽强制移动）；在空白处按住拖拽只做框选（框住图标即选中），不会自动新建整理框，新建格子请用右键 / 托盘菜单；移动或缩放整理框时以 8px 吸附工作区边缘与其它框，方便对齐。
-- **速览（Peek）**：`Ctrl+Alt+Space` 把壁纸与栅栏临时提到所有窗口之上，看一眼或拖个文件；再按一次、Esc 或双击打开文件后自动收回。
-- **毛玻璃卡片**：整理框为真毛玻璃（实时提取壁纸画面做两遍可分离高斯模糊，叠加白色染色渐变与细亮边）+ 柔和投影；悬停标题 / 卷起展开时更实更亮，锁定状态保留琥珀色细边。
-
-### macOS 桌面 · Dock + 菜单栏
-
-- **无框图标**：64px 大图标贴右排列，拖动后自动吸附网格；拖到 Dock 面板上松手就加进去。
-- **毛玻璃 Dock**：指针扫过形成连续的钟形放大波；支持拖动排序、拖出移除，右侧实时显示正在运行的软件。
-- **Dock 内置入口**：启动台旁边的蓝色双向箭头按钮就是「文件互传」，点一下打开手机扫码页面。
-- **顶部菜单栏**：苹果菜单、访达、文件、编辑、显示、前往、窗口、帮助、壁纸，全是能点的原生菜单。
-- **通知区同步**：右上角排开托盘里的软件原色图标，左键前置窗口，右键弹出它自己的系统菜单。
-- **彻底隐藏任务栏**：不是自动隐藏，是把任务栏真正藏起来；同时保留 24px 顶部工作区，最大化窗口不遮标题栏。
-
-## 文件互传（手机扫码）
-
-- **一键打开**：托盘菜单最上方「文件互传（打开浏览器，手机扫码互传文件）…」，或 macOS Dock 上启动台旁边的蓝色双向箭头按钮；点一下会用默认浏览器打开展示二维码的电脑端页面。
-- **手机扫码**：手机和电脑连同一个 Wi-Fi，用手机相机或微信「扫一扫」扫描页面上的二维码，就打开同一套响应式页面（手机端自动隐藏二维码，突出上传按钮）。
-- **双向互传**：手机页面点「选择文件上传」→ 文件直接保存到电脑「下载\3A互传」文件夹；电脑页面点「选择文件发送」或把文件拖进发送区 → 手机页面点「下载」保存到手机。任意类型文件都可以，大文件流式传输、显示进度。
-- **电脑端页面**：二维码与局域网地址（可一键复制）、「手机 → 电脑」接收列表（图片点击可放大预览，可删除，可打开接收文件夹）、「电脑 → 手机」发送区列表。
-- **安全**：只在局域网内直连，不经过外网；每次启动随机生成 4 位口令，页面和所有接口都要求带口令。首次使用若 Windows 防火墙弹窗，请点「允许访问」。
-
-## 面板与搜索
-
-- **Launchpad 全屏面板**：按 F8（或托盘菜单 / Dock 启动台按钮）打开。一屏热门应用，直接打字就能搜本机全部软件，支持中文、英文与常用拼音别名（`weixin`、`wy`、`ps`）；回车启动第一个结果。
-- **本地搜索**：`Ctrl+Alt+F` 直接搜整台电脑。后台为桌面、文档、下载、图片、音乐、视频与开始菜单建立索引，输入即时过滤，回车或双击打开。
-- **分类胶囊**：全部 / 桌面 / 文档 / 应用程序 / 图片 / 音视频 / 压缩包 / 文件夹 / 其他，一键切换结果类型。
-- **右键更多**：打开所在位置、复制完整路径；深色圆角界面，Esc 随手关闭。
-
-## 截图与屏幕录像
-
-- **区域截图（`Ctrl+Alt+A`）**：框选后可画笔 / 矩形 / 箭头 / 文字标注、撤销；完成时弹出「另存为」对话框，**当场选择保存位置**（默认 `图片\Screenshots`，文件名 `Screenshot_日期_时间.png`），确认后保存 PNG 并同时复制到剪贴板；取消则只复制到剪贴板。下次截图默认从上次保存的文件夹开始（记入 `wallpaper.ini` 的 `shot_dir`）。不用记快捷键时，托盘菜单「小组件 → 截图」右侧也会直接显示当前生效的快捷键。
-- **屏幕录像（内置，无需单独下载）**：托盘菜单「小组件 → 屏幕录像」打开。界面参考常见录屏工具：**录制全屏（F6）**、**录制区域（F9）**、**暂停 / 继续（F7）**、**停止（F8）**，底部有**输出文件夹**按钮和**使用麦克风**、**使用抓取的声音**（系统声音）两个复选框，可同时把麦克风与系统声音录进同一个 MP4（H.264 + AAC，纯画面也可单独录）。输出默认 `视频\WallMotion录屏`（若设置过截图保存目录则沿用该目录）；录制中窗口自动隐藏，托盘图标右键或 `Ctrl+Shift+F9` 也能暂停 / 停止。
-## 全局热键
-
-| 按键 | 功能 |
-| --- | --- |
-| `F2` | 重命名选中的桌面图标（自绘桌面模式内联输入框，回车确定 / Esc 取消；真桌面模式由系统原生处理） |
-| `F8` | 打开 / 关闭 Launchpad |
-| `F3` / `F4` | 壁纸密度 减 / 加 |
-| `空格` | 暂停 / 继续动画 |
-| `Ctrl+Alt+A` | 区域截图，完成时另存为（被占用时自动回退 `Alt+A`） |
-| `Ctrl+Alt+F` | 本地搜索 |
-| `Ctrl+Alt+Space` | 速览桌面栅栏（再按 / Esc 收回） |
-| `F9` | 退出 |
-
-## 使用说明 / Usage Notes
-
-- 程序没有主窗口，入口在右上角白色小鱼图标（macOS 菜单栏）或右下角托盘图标（Windows 桌面）。
-- 托盘菜单 / 苹果菜单里的「关于 3A动态桌面」可检查更新、一键下载新版本并自动重启升级，也有官网与交流群入口。
-- **自动升级桌面提示**：启动约 4 秒后会在后台静默检查新版本（此后约每 6 小时一次，桌面被全屏窗口遮住时也照常检测）；发现新版本时在桌面右下角浮出更新提示卡片，点一下卡片即可自动下载并显示进度，下载完成后自动退出旧版、覆盖安装并重新打开新版；点卡片右上角「×」可忽略此版本（记入 `wallpaper.ini` 的 `[Update] SkipTag`，同一版本不再提示）。
-- 桌面右键「新建 → 文本文档」报「文件系统错误」时：程序启动会自动检查并补齐缺失的 `.txt\ShellNew` 注册表项（写入 `HKCU\Software\Classes\.txt\ShellNew\NullFile`）。
-- 软件更新：多线程分块下载 + 断点续传，下载中断后下次从断点继续。
-
-## 开源协议 / License
-
-本项目以 **GNU Affero General Public License v3.0（AGPL-3.0）** 开源发布，完整条款见根目录 [LICENSE](./LICENSE)，或访问 https://www.gnu.org/licenses/agpl-3.0.html 。
-
-- 你可以自由使用、修改和再分发本软件（包括商用），但**衍生作品必须以 AGPLv3 同样的协议开源**，并保留版权与许可声明。
-- 分发的可执行文件须**随附或提供对应的完整源码**（及其构建脚本）。
-- 若你修改后把它作为**网络服务**提供（AGPLv3 第 13 条，例如在线壁纸/云壁纸服务），也必须向使用者提供对应源码。
-- 本软件按「**原样**」提供，**不附带任何明示或暗示的担保**；作者不对因使用造成的任何损失负责。
-
-第三方组件遵循各自原有协议：`third_party/rust-desktop-icons`（MIT License，仅作参考存档）、`third_party/webview2`（Microsoft WebView2 SDK 授权条款）；它们不改变本项目整体以 AGPLv3 发布的性质。
+- **Official Website**: https://autoaiai.com/wallmotion/
+- **Download (Portable, no account required)**: https://autoaiai.com/wallmotion/3A-WallMotion.exe
+- **Source & Releases**: https://github.com/AutoAiAi/WallMotion
+- **Issues & Feedback**: https://github.com/AutoAiAi/WallMotion/issues
+- **License**: [GNU AGPLv3](./LICENSE)
+- **Current Version**: v1.3.4
+- **Language / 语言**: English (primary) · 简体中文（见文末中文说明）
 
 ---
 
-官网 / Website：https://autoaiai.com/wallmotion/ · GitHub：https://github.com/AutoAiAi/WallMotion
+## Features
+
+### 1. Live Wallpapers — all rendered in real time
+
+Every scene is drawn frame-by-frame by full-screen HLSL shaders: no video loops, no external assets. Move the mouse into the scene and it responds.
+
+| Wallpaper | Highlights |
+| --- | --- |
+| **Fishing Master** (Windows default) | Seabed fish schools, seaweed, bubbles and caustic light; playable right on the desktop — left-click to cast a net, catch fish for coins and score, chain catches for combo bonuses. Golden arowana 60 pts, shark 100 pts. |
+| **Nebula Field** (macOS default) | Ink-purple to indigo deep space with drifting nebulae and stardust; mouse movement lights up a violet-pink glow. |
+| **Aurora Snowfield** | Four layers of aurora curtains, Milky Way mist, snowy mountains and a frozen lake reflection under gentle snowfall. |
+| **Sakura Dusk** | Sunset, torii gate, golden water ripples and hanging cherry branches; petals swirl around the cursor. |
+| **Cyber Neon** | Neon skyline on a rainy night, light trails of flying cars, and the whole city reflected on wet streets. |
+| **Firefly Forest** | Moonlit conifer forest, slanted light shafts and swarms of fireflies attracted to the cursor. |
+| **Planet Sunrise** | Orbital dawn: dark planet silhouette with a bright rim → golden diamond-ring sunrise → sunlit cream and orange cloud tops, with a ~32-second day cycle (auto-play, independent of mouse). |
+| **Wolf Moon** | Deep blue night sky, full moon and scattered stars above blue mist and black cliffs; a wolf runs up the ridge, howls at the moon, and fades into the night — ~28-second loop (auto-play). |
+
+**More wallpaper sources**
+
+- **Local wallpaper**: mirrors the current Windows desktop wallpaper, updating within 2 seconds when the system changes.
+- **Auto wallpaper**: rotates an online curated photo (Bing daily wallpaper) every 30 seconds; falls back to built-in wallpapers offline.
+- **Image wallpaper**: any local PNG / JPG / BMP / GIF / TIFF, aspect-fill without stretching.
+- **Video wallpaper**: local MP4 / MOV / WMV / AVI / MKV muted loop, aspect-fill; pauses freeze the frame.
+
+**Wallpaper Picker (library)** — open from the tray menu「壁纸选择」, the top menu bar「壁纸」, or the tray menu. A centered frosted-glass panel with four tabs: **Live / Online / Local / Wallpaper LOGO**. Includes static covers, hover「▶ Preview」full-screen live preview, Bing daily online library with thumbnail caching and refresh, one-click local image/video selection, an Auto wallpaper toggle in the title bar, and a **Wallpaper LOGO** page for text and/or transparent PNG logos with nine-grid position and 50%–200% size. The picker never auto-hides; minimize it to a floating strip above the taskbar, or close with「×」/ Esc.
+
+### 2. Two Desktop Modes, One-Click Switch
+
+Switch the whole desktop setup from the tray menu — icon layout, taskbar behavior and default wallpaper all change together.
+
+**Windows Desktop · Icon Fences**
+
+- **Category boxes**: ships with default fences (Favorites / Folders / Shortcuts / Programs / Images / Documents / Media / Others); new desktop files will not create fences automatically, and only files matching auto-sort rules move into existing target fences.
+- **Accurate right-click**: right-click on an icon shows the Windows 11 native modern menu in place; right-click on empty fence space shows the fence menu (new fence / lock / collapse / rename / rules / tidy…); right-click on empty desktop shows the desktop menu.
+- **Drag & arrange**: drag icons between fences or back to the desktop; fences can be moved, resized, collapsed, locked and renamed; each fence supports large-icon grid or compact list view.
+- **Grid snapping**: aligns to the measured Explorer grid (spacing and origin) so fence positions, inner cells and loose desktop icons all share one grid; re-aligns automatically when the work area changes.
+- **Auto-arrange icons**: honors「View → Auto Arrange Icons」for both fenced and loose icons.
+- **Desktop search box**: a macOS Spotlight-style floating capsule, bottom-center by default and draggable anywhere.
+- **Auto-sort rules**: combine extension, filename keyword, minimum size and modified-days conditions to route new desktop files into a target fence, without touching files on disk. Manage rules from tray menu / desktop menu / fence menu, including priority up/down ordering.
+- **Folder portals**: map any local folder to a live fence — additions, deletions and renames sync within 2 seconds; double-click subfolders to browse down, or go back / open in Explorer / unbind from the context menu. Source files stay untouched.
+- **Interactions**: hover a collapsed fence to peek; hide/show all icons and fences; drag files onto app icons/windows to open, onto folder icons/windows to drop (same behavior as Windows desktop: move on same drive, copy across drives, Ctrl to copy, Shift to force move); drag on empty space only draws a selection box; fences snap to work-area edges with 8 px attraction while moving/resizing.
+- **Peek**: `Ctrl+Alt+Space` temporarily raises wallpapers and fences above all windows to glance at or drag files; press again, Esc, or double-click a file to dismiss.
+- **Frosted-glass cards**: real frosted glass (two-pass separable Gaussian blur sampled from the live wallpaper, with white tint gradient and fine bright border) plus soft shadow.
+
+**macOS Desktop · Dock + Menu Bar**
+
+- **Frameless icons**: 64 px large icons aligned to the right with grid snapping; drag onto the Dock to add.
+- **Frosted-glass Dock**: continuous bell-curve magnification wave under the pointer; drag to reorder or drag out to remove; running apps shown on the right.
+- **Built-in transfer entry**: the blue two-way arrow button next to Launchpad opens the phone QR file-transfer page.
+- **Top menu bar**: Apple, Finder, File, Edit, View, Go, Window, Help and Wallpaper — all working native menus.
+- **Notification sync**: original-color tray icons shown at top-right; left-click brings the window forward, right-click opens its system menu.
+- **True taskbar hiding**: hides the taskbar (not auto-hide) while keeping a 24 px top work area so maximized windows keep their title bar.
+
+### 3. Desktop Widgets (Small / Medium / Large / Expanded)
+
+Seven independent borderless desktop widgets, each with four size levels and a right-click menu:
+
+- **Weather**: city selectable in the right-click menu「切换城市」(auto-locate or presets / custom city); silent auto-refresh every 2 hours with no visual jumping.
+- **Calendar**: month grid with Chinese lunar calendar, 24 solar terms and festivals / public holidays.
+- **Converter**: calculator plus mortgage, income tax and unit conversion tools.
+- **To-Do**: editable task list with completed-item cleanup.
+- **Countdown**: multiple countdowns with color themes.
+- **Quick Links (Web Navigator widget)**: small / medium / large cards; double-click to expand (or single-click the small card) to open the full navigator panel. The medium and large cards show 8 clickable site tiles (hover highlight + hand cursor) — Chinese sites in Chinese UI (Baidu / Taobao / JD / Bilibili / Zhihu / Weibo / Douyin / QQ Mail), English sites in English UI (Google / YouTube / Gmail / Wikipedia / Reddit / X / Amazon / Netflix).
+- **Screenshot**: triggers region capture and shows the current hotkey.
+
+Expanded widget panels always stay on top of other widgets, the navigator and the wallpaper. Rounded corners use per-pixel anti-aliased alpha masking with no color fringe.
+
+### 4. Desktop Pet
+
+- **Skins**: Orange Cat and Blue-Haired Whale Maid. Right-click menu: feed / pet / nap or wake, sync my activity (typing / mouse / video), always on top, size (small / medium / large), animation controls (pause, idle auto-show, speed, amplitude, hair sway, tail wag, auto blink, fin flap, sea bubbles, full-screen roam, mischief when idle), about and exit.
+- The whale maid includes leg animation (idle sway, walking steps, dance / stomp / magic / head-pat linkage) and full-screen roaming.
+
+### 5. Web Navigator Panel
+
+A full-screen frosted-glass URL navigator with 10 categories × 8 curated sites, an embedded Edge WebView2 browser view, multi-engine search (engine selector at the left of the search box), custom shortcuts and categories, and right-click management (edit/new category, delete custom shortcut, pin to desktop, reset size, hide navigator).
+
+- **Bilingual**: when UI language is English the panel recommends English common sites (Home / AI / Design / Video / Dev / Shop / Music / Games / Social / Tools) and English search engines (Google / Bing / DuckDuckGo / Yahoo / YouTube); custom shortcuts and categories are preserved across language switches.
+- Closing an embedded web page returns to the navigator panel, which stays on the desktop.
+
+### 6. Phone-to-PC File Transfer (QR Code)
+
+Open from the top tray menu「文件互传」or the blue two-way arrow button in the macOS Dock. The default browser opens a PC page with a QR code and LAN address; scan it with a phone on the same Wi-Fi to upload files directly to `Downloads\3A互传` on the PC, or send files from PC to phone. LAN-only direct connection, random 4-digit pairing code each launch, streaming transfer with progress for large files.
+
+### 7. Launchpad & Local Search
+
+- **Launchpad**: press `F8` to open a full-screen panel of popular apps; type to search all installed software (Chinese, English and pinyin aliases such as `weixin`, `wy`, `ps`); Enter launches the first result.
+- **Local Search**: `Ctrl+Alt+F` searches the whole PC across Desktop, Documents, Downloads, Pictures, Music, Videos and Start Menu with instant filtering; category pills (All / Desktop / Documents / Apps / Pictures / Media / Archives / Folders / Others); context menu for open location and copy full path.
+
+### 8. Screenshot & Screen Recorder
+
+- **Region Screenshot (`Ctrl+Alt+A`)**: annotate with pen / rectangle / arrow / text and undo; on finish choose the save location (default `Pictures\Screenshots`, `Screenshot_date_time.png`), save as PNG and copy to clipboard (cancel copies to clipboard only). Remembers the last folder.
+- **Screen Recorder**: open from tray menu「小组件 → 屏幕录像」. Full screen (`F6`), region (`F9`), pause / resume (`F7`), stop (`F8`); output folder button; microphone and system audio checkboxes (H.264 + AAC MP4). Default output `Videos\WallMotion录屏`.
+
+### 9. Language (English / 简体中文)
+
+Switch UI language from the tray menu **Language / 语言** submenu (with flag icons and a check mark on the active language). The setting is saved to `wallpaper.ini` (`lang=`). All menus — tray, wallpaper, desktop tidy, desktop pet, widgets, folder fences, desktop context menus, macOS menu bar menus — and the Web Navigator panel / Quick Links widget switch between Chinese and English. In English mode the navigator recommends English common sites and search engines.
+
+---
+
+## Global Hotkeys
+
+| Key | Action |
+| --- | --- |
+| `F2` | Rename the selected desktop icon (inline edit in custom desktop mode; native in real-desktop mode) |
+| `F8` | Open / close Launchpad |
+| `F3` / `F4` | Wallpaper density decrease / increase |
+| `Space` | Pause / resume animation |
+| `Ctrl+Alt+A` | Region screenshot with Save As on finish (falls back to `Alt+A` if occupied) |
+| `Ctrl+Alt+F` | Local search |
+| `Ctrl+Alt+Space` | Peek desktop fences (press again / Esc to dismiss) |
+| `F9` | Exit |
+
+## Usage Notes
+
+- There is no main window: use the white fish icon in the top-right menu bar (macOS mode) or the tray icon at the bottom-right (Windows mode).
+- **About 3A Wallpaper** in the tray / Apple menu checks for updates, downloads the new version and restarts to upgrade automatically.
+- **Silent update check**: about 4 seconds after launch (then roughly every 6 hours, even when the desktop is covered by full-screen windows), a floating update card appears at the bottom-right when a new version exists; click it to download with progress and auto-restart into the new version; click「×」to skip that version (`[Update] SkipTag` in `wallpaper.ini`).
+- Updates use multi-threaded chunked download with resume support.
+- If right-click「New → Text Document」reports a file system error, the app automatically restores the missing `.txt\ShellNew` registry entry at launch (`HKCU\Software\Classes\.txt\ShellNew\NullFile`).
+
+## Build from Source
+
+Requires MSYS2 MinGW-w64 / UCRT64 g++ (C++17) on Windows:
+
+```powershell
+.\build.ps1
+```
+
+The release executable is written to `build\3A Wall Motion.exe`. Packaging scripts: `installer.iss` (Inno Setup), `package-portable.py`, `build-recorder.ps1`.
+
+## License
+
+Released under **GNU Affero General Public License v3.0 (AGPL-3.0)**. See [LICENSE](./LICENSE) or https://www.gnu.org/licenses/agpl-3.0.html.
+
+- You may use, modify and redistribute this software (including commercial use), but **derivative works must be open-sourced under AGPLv3** and retain copyright and license notices.
+- Distributed executables must **include or offer the complete corresponding source code** (and build scripts).
+- If you modify it and offer it as a **network service** (AGPLv3 Section 13), you must also provide the source to users.
+- This software is provided **“AS IS”** without any express or implied warranty.
+
+Third-party components keep their own licenses: `third_party/rust-desktop-icons` (MIT, reference archive) and `third_party/webview2` (Microsoft WebView2 SDK terms). The project as a whole remains AGPLv3.
+
+---
+
+## 中文说明（辅助）
+
+**WallMotion（3A动态桌面）** 是一款轻量的 Windows 桌面增强工具，约 1.5 MB 单文件 exe。核心功能：
+
+- **动态壁纸**：八款 GPU 实时渲染壁纸（捕鱼达人 / 星云磁场 / 极光雪原 / 樱色黄昏 / 赛博霓虹 / 萤火森林 / 星球日出 / 狼啸月），另支持本机壁纸、自动壁纸（必应美图每 30 秒切换）、图片壁纸、视频壁纸，以及带预览、在线壁纸库和壁纸 LOGO 的壁纸选择器。
+- **两套桌面**：Windows 桌面（图标栅栏、自动归类规则、文件夹门户、桌面搜索框、毛玻璃卡片、自动排列、速览）与 macOS 桌面（Dock、顶部菜单栏、隐藏任务栏），托盘菜单一键切换。
+- **桌面小组件**：天气、日历（农历 / 节气 / 假日）、换算器、待办、倒计时、网址导航、截图，均为小 / 中 / 大 / 展开四级视图；展开面板始终位于最上层。
+- **桌面宠物**：小橘猫、蓝发鲸鱼女仆（含腿部动画、待机表演与动画调节菜单）。
+- **网址导航面板**：10 个分类 × 8 个推荐站点、内嵌网页视图、多引擎搜索、自定义快捷方式，中英文界面自动切换推荐站点（中文常用站 ↔ 英文常用站）。
+- **文件互传**：手机扫码局域网直连，双向传输文件。
+- **Launchpad 与本地搜索**、**区域截图与屏幕录像**。
+- **中英文切换**：托盘菜单「语言 / Language」（带国旗图标与选中勾），切换后全部菜单与导航内容同步切换，设置写入 `wallpaper.ini`。
+- **全局热键**：`F2` 重命名、`F8` Launchpad、`F3/F4` 壁纸密度、`空格` 暂停动画、`Ctrl+Alt+A` 截图、`Ctrl+Alt+F` 本地搜索、`Ctrl+Alt+Space` 速览、`F9` 退出。
+
+---
+
+Website: https://autoaiai.com/wallmotion/ · GitHub: https://github.com/AutoAiAi/WallMotion
