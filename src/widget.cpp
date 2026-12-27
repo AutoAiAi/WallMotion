@@ -34,6 +34,7 @@ const wchar_t* kClass = L"WmDesktopWidget";
 const wchar_t* kEditHostClass = L"WmNoteEditHost";
 const UINT kMsgWeatherDone = WM_APP + 58;
 const UINT_PTR kTimerWeather = 1;
+const DWORD kWeatherRefreshMs = 2u * 60u * 60u * 1000u;   // 天气后台自动刷新间隔：每 2 小时一次
 const UINT_PTR kTimerClock = 2;
 const UINT_PTR kTimerSpin = 3;
 const UINT_PTR kTimerSave = 4;
@@ -789,10 +790,15 @@ DWORD WINAPI WeatherThread(LPVOID lp) {
 
 void FetchWeather(St& s) {
     if (s.wFetching || !s.hwnd) return;
+    const bool hadData = s.wHave || s.wd.ok;
     s.wFetching = true;
     s.wLastTry = GetTickCount();
-    s.wErr.clear();
-    SetTimer(s.hwnd, kTimerSpin, 32, nullptr);
+    // 已有天气数据时的后台刷新保持完全静默：不切占位文案、不启动旋转动画、不重绘，
+    // 等新数据回来且确实有变化才更新画面，避免每次刷新卡片闪一下/跳一下。
+    if (!hadData) {
+        s.wErr.clear();
+        SetTimer(s.hwnd, kTimerSpin, 32, nullptr);
+    }
     FetchArg* a = new FetchArg();
     a->hwnd = s.hwnd;
     a->manual = s.wManual;
@@ -809,7 +815,7 @@ void FetchWeather(St& s) {
         s.wErr = L"网络线程创建失败";
         KillTimer(s.hwnd, kTimerSpin);
     }
-    InvalidateRect(s.hwnd, nullptr, FALSE);
+    if (!hadData) InvalidateRect(s.hwnd, nullptr, FALSE);
 }
 
 void DrawRefreshGlyph(Graphics& g, float cx, float cy, float r, float startDeg, const Color& c) {
@@ -1035,6 +1041,31 @@ std::wstring WeatherRangeStr(const WeatherData& wd, const wchar_t* sep = L" ~ ")
     return r;
 }
 
+int BeaufortKmh(double kmh);
+
+// 两次抓取的「可见展示内容」是否完全一致（用于静默刷新：无变化就不重绘卡片）
+bool WeatherSameDisplay(const WeatherData& a, const WeatherData& b) {
+    if (a.city != b.city || TempNum(a.temp) != TempNum(b.temp) || a.hum != b.hum ||
+        a.code != b.code || a.isDay != b.isDay || a.windDir != b.windDir || a.pressure != b.pressure ||
+        (int)(a.wind + 0.5) != (int)(b.wind + 0.5) || BeaufortKmh(a.wind) != BeaufortKmh(b.wind) ||
+        a.hasRange != b.hasRange || TempNum(a.tmax) != TempNum(b.tmax) || TempNum(a.tmin) != TempNum(b.tmin))
+        return false;
+    if (a.hours.size() != b.hours.size() || a.days.size() != b.days.size()) return false;
+    for (size_t i = 0; i < a.hours.size(); ++i) {
+        const HourW& x = a.hours[i];
+        const HourW& y = b.hours[i];
+        if (x.hour != y.hour || x.code != y.code || TempNum(x.temp) != TempNum(y.temp)) return false;
+    }
+    for (size_t i = 0; i < a.days.size(); ++i) {
+        const DayW& x = a.days[i];
+        const DayW& y = b.days[i];
+        if (x.month != y.month || x.day != y.day || x.wd != y.wd || x.code != y.code ||
+            TempNum(x.tmax) != TempNum(y.tmax) || TempNum(x.tmin) != TempNum(y.tmin))
+            return false;
+    }
+    return true;
+}
+
 std::wstring WindDirName(int deg) {
     static const wchar_t* kN[8] = {L"北风", L"东北风", L"东风", L"东南风", L"南风", L"西南风", L"西风", L"西北风"};
     const int d = ((deg % 360) + 360) % 360;
@@ -1186,8 +1217,11 @@ void PaintWeather(Graphics& g, St& s, int w, int h) {
     if (lv == 0) {
         // 小：180×60 胶囊
         const std::wstring ts = TempNum(wd.temp);
-        const float total = DrawTempWithDeg(g, ts, 13.0f, 6.0f, 32.0f, ink, Color(255, 96, 108, 128));
-        const float x0 = max(66.0f, 13.0f + total + 8.0f);
+        DrawTempWithDeg(g, ts, 13.0f, 6.0f, 32.0f, ink, Color(255, 96, 108, 128));
+        // 温度槽按「-88°」预留固定宽度：刷新后温度从一位变两位（如 9°→10°、-9°→-10°）时，
+        // 右侧的城市 / 天气文字和图标位置保持不动，卡片不再左右跳动。
+        const float tempSlot = MeasureW(g, L"-88", 32.0f, 0) + 32.0f * 0.46f * 0.55f;
+        const float x0 = max(66.0f, 13.0f + tempSlot + 8.0f);
         TextIn(g, city, RectF(x0, 7.0f, 84.0f, 22.0f), 15.0f, ink, 1, 0, 0);
         const float cw = MeasureW(g, city, 15.0f, 1);
         DrawWeatherGlyph(g, min((float)w - 14.0f, x0 + min(cw, 78.0f) + 12.0f), 18.5f, 18.0f, wd.code, !wd.isDay);
@@ -3909,6 +3943,8 @@ void SaveIniAndCountdown() {
     SaveIni();
 }
 
+bool g_navInIni = false;   // 配置文件里是否已有 nav 行（没有则视为新版首次运行，默认展示网址导航）
+
 void LoadIni() {
     FILE* f = _wfopen(g_ini.c_str(), L"r");
     if (!f) return;
@@ -3952,7 +3988,7 @@ void LoadIni() {
         else if (!strcmp(line, "calculator")) id = kCalculator;
         else if (!strcmp(line, "shot")) id = kShot;
         else if (!strcmp(line, "countdown")) id = kCountdown;
-        else if (!strcmp(line, "nav")) id = kNav;
+        else if (!strcmp(line, "nav")) { id = kNav; g_navInIni = true; }
         else if (!strcmp(line, "todo") || !strcmp(line, "note")) { id = kNote; nidx = 1; }
         else if (!strncmp(line, "note", 4) && line[4] >= '1' && line[4] <= '9') { continue; }   // 旧版多便签：已合并为单个待办
         if (id < 0) continue;
@@ -6224,7 +6260,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 }
             }
         } else if (s.id == kWeather && wp == kTimerWeather) {
-            if (GetTickCount() - s.wLastTry >= 10u * 60u * 1000u) FetchWeather(s);
+            if (GetTickCount() - s.wLastTry >= kWeatherRefreshMs) FetchWeather(s);
         } else if (s.id == kWeather && wp == kTimerSpin) {
             if (s.wFetching) InvalidateRect(h, nullptr, FALSE);
             else KillTimer(h, kTimerSpin);
@@ -6298,6 +6334,11 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             KillTimer(h, kTimerSpin);
             const bool hadData = s.wHave || s.wd.ok;
             if (wd && wd->ok) {
+                // 后台静默刷新：可见内容没变就直接丢弃结果，不重绘整张卡片（不闪、不跳）
+                if (hadData && WeatherSameDisplay(s.wd, *wd)) {
+                    delete wd;
+                    return 0;
+                }
                 s.wHave = true;
                 s.wd = *wd;
                 s.wErr.clear();
@@ -6305,6 +6346,8 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 // 已经有上一次的数据：这次刷新失败（断网/城市查询失败）就保留旧数据继续显示，
                 // 不把整张卡片切成“获取失败”占位版式再跳回来
                 s.wHave = true;
+                delete wd;
+                return 0;
             } else if (wd && !wd->err.empty()) {
                 s.wHave = false;
                 s.wd = *wd;
@@ -6385,6 +6428,7 @@ void Init(HINSTANCE inst, const std::wstring& cfgDir) {
         DefaultPos(i, g_w[i].x, g_w[i].y);
     }
     LoadIni();
+    if (!g_navInIni) g_w[kNav].open = true;   // 新增的网址导航小组件：首次出现时默认显示在桌面
     LoadCountdown(g_w[kCountdown]);
     for (int i = 0; i < kWidgetCount; ++i) {
         if (g_w[i].open) {
