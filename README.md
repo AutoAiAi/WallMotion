@@ -9,7 +9,7 @@
 - **Source & Releases**: https://github.com/AutoAiAi/WallMotion
 - **Issues & Feedback**: https://github.com/AutoAiAi/WallMotion/issues
 - **License**: [GNU AGPLv3](./LICENSE)
-- **Current Version**: v1.3.6
+- **Current Version**: v1.3.7
 - **Language / 语言**: English (primary) · 简体中文（见文末中文说明）
 
 ---
@@ -42,7 +42,7 @@ Every scene is drawn frame-by-frame by full-screen HLSL shaders: no video loops,
 
 ### 2. Two Desktop Modes, One-Click Switch
 
-Switch the whole desktop setup from the tray menu — icon layout, taskbar behavior and default wallpaper all change together.
+Switch the whole desktop setup from the tray menu — icon layout, taskbar behavior and default wallpaper all change together. Windows and macOS keep **fully separate desktop profiles** (icons, fences, search box and widgets), so changes on one desktop never affect the other.
 
 **Windows Desktop · Icon Fences**
 
@@ -60,12 +60,12 @@ Switch the whole desktop setup from the tray menu — icon layout, taskbar behav
 
 **macOS Desktop · Dock + Menu Bar**
 
-- **Frameless icons**: 64 px large icons aligned to the right with grid snapping; drag onto the Dock to add.
+- **Frameless icons**: 64 px large icons aligned to the right on a roomy 112×116 grid; drag onto the Dock to add.
 - **Frosted-glass Dock**: continuous bell-curve magnification wave under the pointer; drag to reorder or drag out to remove; running apps shown on the right.
 - **Built-in transfer entry**: the blue two-way arrow button next to Launchpad opens the phone QR file-transfer page.
 - **Top menu bar**: Apple, Finder, File, Edit, View, Go, Window, Help and Wallpaper — all working native menus.
 - **Notification sync**: original-color icons mirror live Windows notification-area icons at top-right (including icons stored in the hidden-icons ⌃ overflow); clicking invokes the app's own tray callback, so it behaves exactly like clicking the system tray icon — no white/fake-dead windows.
-- **True taskbar hiding**: hides the taskbar (not auto-hide) while keeping a 24 px top work area so maximized windows keep their title bar.
+- **True taskbar hiding**: hides the taskbar (not auto-hide) while keeping a 24 px top work area so maximized windows keep their title bar; the Dock is raised clear of the bottom edge and stays clickable.
 
 ### 3. Desktop Widgets (Small / Medium / Large / Expanded)
 
