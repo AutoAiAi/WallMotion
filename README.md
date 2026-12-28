@@ -93,9 +93,9 @@ A full-screen frosted-glass URL navigator with 10 categories × 8 curated sites,
 - **Bilingual**: when UI language is English the panel recommends English common sites (Home / AI / Design / Video / Dev / Shop / Music / Games / Social / Tools) and English search engines (Google / Bing / DuckDuckGo / Yahoo / YouTube); custom shortcuts and categories are preserved across language switches.
 - Closing an embedded web page returns to the navigator panel, which stays on the desktop.
 
-### 6. Phone-to-PC File Transfer (QR Code)
+### 6. Phone ⇄ PC File Transfer (QR Code)
 
-Open from the top tray menu「文件互传」or the blue two-way arrow button in the macOS Dock. The default browser opens a PC page with a QR code and LAN address; scan it with a phone on the same Wi-Fi to upload files directly to `Downloads\3A互传` on the PC, or send files from PC to phone. LAN-only direct connection, random 4-digit pairing code each launch, streaming transfer with progress for large files.
+Open from the top tray menu「文件互传」or the blue two-way arrow button in the macOS Dock. The default browser opens a PC page with a QR code and LAN address; scan it with a phone on the same Wi-Fi. Phone → PC and PC → phone transfers share one **Transfer** list with direction filters (`全部` / `手机 → 电脑` / `电脑 → 手机`), a single file picker, and one drop zone: phone uploads are saved directly to `Downloads\3A互传` on the PC, while files added on the PC can be downloaded on the phone. LAN-only direct connection, random 4-digit pairing code each launch, streaming transfer with progress for large files.
 
 ### 7. Launchpad & Local Search
 

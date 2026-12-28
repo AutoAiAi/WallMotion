@@ -948,7 +948,7 @@ h1{font-size:22px;margin:0;letter-spacing:.2px}
 .grid{display:grid;grid-template-columns:340px minmax(0,1fr);gap:20px;align-items:start}
 .card{background:var(--card);border:1px solid var(--line);border-radius:22px;box-shadow:var(--shadow);padding:22px}
 h2{font-size:16px;margin:0}
-.desc{margin:5px 0 0;color:var(--ink2);font-size:12.5px;line-height:1.5;word-break:break-all;overflow-wrap:anywhere}
+.desc{margin:5px 0 0;color:var(--ink2);font-size:12.5px;line-height:1.55;overflow-wrap:anywhere}
 .qr-card{display:flex;flex-direction:column;align-items:center;text-align:center;gap:14px;
   background:linear-gradient(180deg,#ffffff 0%,#f8faff 100%);position:sticky;top:24px}
 .qr-wrap{padding:14px;border-radius:20px;background:#fff;border:1px solid var(--line);
@@ -964,10 +964,10 @@ h2{font-size:16px;margin:0}
 .col{display:flex;flex-direction:column;gap:20px;min-width:0}
 .card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .card-head>div{min-width:0}
-.actions{display:flex;gap:8px;flex-wrap:wrap}
+.actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .btn{appearance:none;border:1px solid transparent;border-radius:11px;padding:9px 14px;font-size:13px;font-weight:600;
   cursor:pointer;font-family:inherit;transition:transform .06s ease, background .15s ease, box-shadow .15s ease;
-  display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
 .btn:active{transform:scale(.97)}
 .btn.primary{background:linear-gradient(135deg,var(--brand),var(--brand2));color:#fff;box-shadow:0 6px 16px rgba(59,108,246,.28)}
 .btn.primary:hover{box-shadow:0 8px 20px rgba(59,108,246,.36)}
@@ -976,6 +976,16 @@ h2{font-size:16px;margin:0}
 .dropzone{margin-top:14px;border:1.5px dashed #cdd8ec;border-radius:14px;padding:14px;text-align:center;
   color:var(--ink3);font-size:12.5px;background:#fafcff;transition:all .15s ease}
 .dropzone.over{border-color:var(--brand);background:#eef4ff;color:var(--brand)}
+.dirbar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:16px;flex-wrap:wrap}
+.tabs{display:inline-flex;align-items:center;gap:4px;background:#f1f5fb;border:1px solid var(--line);padding:4px;border-radius:12px;max-width:100%}
+.tab{appearance:none;border:0;background:transparent;color:var(--ink2);font:inherit;font-size:12.5px;font-weight:600;
+  padding:7px 11px;border-radius:9px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;
+  transition:background .12s ease,color .12s ease,box-shadow .12s ease}
+.tab:hover{color:var(--ink)}
+.tab.on{background:#fff;color:var(--brand);box-shadow:0 1px 4px rgba(15,23,42,.12)}
+.tab em{font-style:normal;font-size:11px;background:#e2e8f5;color:var(--ink2);border-radius:99px;padding:1px 7px;min-width:20px;text-align:center}
+.tab.on em{background:#e7efff;color:var(--brand)}
+.savehint{font-size:11.5px;color:var(--ink3);word-break:break-all;overflow-wrap:anywhere}
 .files{list-style:none;margin:14px 0 0;padding:0;display:flex;flex-direction:column;gap:8px}
 .file{display:flex;align-items:center;gap:12px;padding:10px 12px;border:1px solid var(--line);border-radius:14px;
   background:#fff;transition:border-color .12s ease, background .12s ease}
@@ -991,13 +1001,17 @@ h2{font-size:16px;margin:0}
 .name{font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .name.link{cursor:zoom-in}
 .name.link:hover{color:var(--brand);text-decoration:underline}
-.sub2{font-size:11.5px;color:var(--ink3);margin-top:2px}
+.sub2{font-size:11.5px;color:var(--ink3);margin-top:3px;display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden}
+.subtxt{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dir{flex:none;display:inline-flex;align-items:center;padding:2px 7px;border-radius:99px;font-size:10.5px;font-weight:700;letter-spacing:.1px}
+.dir.recv{background:#e9f9ef;color:#15803d}
+.dir.send{background:#eef0ff;color:#5646d8}
 .ops{display:flex;gap:6px;flex:none}
 .icbtn{appearance:none;border:1px solid var(--line);background:#f8fafc;color:var(--ink2);border-radius:9px;
   padding:6px 10px;font-size:12px;font-weight:600;cursor:pointer;text-decoration:none;font-family:inherit;white-space:nowrap}
 .icbtn:hover{background:#eef3ff;border-color:#cfdcff;color:var(--brand)}
 .icbtn.danger:hover{background:#fff1f2;border-color:#fecdd3;color:var(--danger)}
-.empty{padding:26px 10px;text-align:center;color:var(--ink3);font-size:13px;border:1px dashed var(--line);border-radius:14px}
+.empty{padding:26px 10px;text-align:center;color:var(--ink3);font-size:13px;border:1px dashed var(--line);border-radius:14px;line-height:1.6}
 .xfer{display:flex;flex-direction:column;gap:8px;margin-top:12px}
 .xrow{border:1px solid #dbe6ff;background:#f5f9ff;border-radius:12px;padding:9px 12px}
 .xrow .xt{display:flex;justify-content:space-between;gap:10px;font-size:12.5px;color:var(--ink2);margin-bottom:6px}
@@ -1025,17 +1039,28 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
   h1{font-size:19px}
   .pill{padding:6px 11px;font-size:12px}
   .grid{grid-template-columns:1fr;gap:14px}
+  .col{width:100%;min-width:0}
   .qr-card{display:none}
   .pill{display:none}
   .top{flex-wrap:nowrap}
   .brand{flex:1 1 auto}
   .card-head>div{flex:1 1 100%}
+  .card-head .actions{width:100%}
+  .card-head .actions .btn{flex:1 1 auto}
   .pc-only{display:none !important}
-  .card{padding:16px;border-radius:18px}
+  .card{width:100%;min-width:0;padding:16px;border-radius:18px}
   .btn{padding:10px 14px;font-size:14px}
   .dropzone{display:none}
   .name{font-size:14px}
-  .icbtn{padding:8px 12px;font-size:13px}
+  .icbtn{padding:8px 11px;font-size:13px}
+  .dirbar{align-items:stretch;gap:8px;width:100%;min-width:0}
+  .tabs{width:100%;max-width:100%;justify-content:flex-start;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+  .tabs::-webkit-scrollbar{display:none}
+  .tab{flex:1 0 auto;justify-content:center;padding:8px 6px;font-size:11.5px;gap:4px}
+  .tab em{padding:1px 5px;min-width:17px;font-size:10px}
+  .savehint{width:100%;max-width:100%}
+  .file{width:100%;min-width:0;gap:10px;padding:9px 10px}
+  .fic{width:34px;height:34px;border-radius:10px;font-size:11px}
   footer{margin-top:18px}
 }
 </style>
@@ -1046,63 +1071,55 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
     <div class="brand">
       <div class="logo">&#8644;</div>
       <div>
-        <h1>3A 文件互传</h1>
+        <h1 data-zh="3A 文件互传" data-en="3A File Transfer">3A 文件互传</h1>
         <p class="sub" id="subtitle">同一 Wi-Fi 下，手机与电脑直接互传</p>
       </div>
     </div>
-    <span class="pill"><span class="dot"></span>互传已开启</span>
+    <span class="pill"><span class="dot"></span><span data-zh="互传已开启" data-en="Transfer is on">互传已开启</span></span>
   </header>
 
   <main class="grid">
     <section class="card qr-card">
-      <h2>手机扫码互传</h2>
+      <h2 data-zh="手机扫码互传" data-en="Scan with your phone">手机扫码互传</h2>
       <div class="qr-wrap"><img id="qrImg" alt="手机扫码二维码"></div>
       <div class="addr" id="addr">__PHONEURL__</div>
-      <button class="btn ghost" id="copyBtn" type="button">复制地址</button>
+      <button class="btn ghost" id="copyBtn" type="button" data-zh="复制地址" data-en="Copy Address">复制地址</button>
       <ol class="steps">
-        <li><i>1</i><span>手机和电脑连接同一个 Wi-Fi</span></li>
-        <li><i>2</i><span>用手机相机或微信「扫一扫」扫描二维码</span></li>
-        <li><i>3</i><span>在手机页面选文件传到电脑，或下载电脑上的文件</span></li>
+        <li><i>1</i><span data-zh="手机和电脑连接同一个 Wi-Fi" data-en="Connect your phone and PC to the same Wi-Fi">手机和电脑连接同一个 Wi-Fi</span></li>
+        <li><i>2</i><span data-zh="用手机相机或微信「扫一扫」扫描二维码" data-en="Scan the QR code with your phone camera or WeChat">用手机相机或微信「扫一扫」扫描二维码</span></li>
+        <li><i>3</i><span data-zh="在手机页面选文件发给电脑，电脑发来的文件也在「传输」里直接下载" data-en="Choose files on your phone to send to the PC, and download PC files from the same Transfer list">在手机页面选文件发给电脑，电脑发来的文件也在「传输」里直接下载</span></li>
       </ol>
-      <p class="hint">打不开？请确认手机与电脑在同一局域网；首次使用时若 Windows 防火墙弹窗，请点「允许访问」。</p>
+      <p class="hint" data-zh="打不开？请确认手机与电脑在同一局域网；首次使用时若 Windows 防火墙弹窗，请点「允许访问」。" data-en="Cannot open it? Make sure both devices are on the same network. If Windows Firewall asks on first use, click Allow access.">打不开？请确认手机与电脑在同一局域网；首次使用时若 Windows 防火墙弹窗，请点「允许访问」。</p>
     </section>
 
     <div class="col">
-      <section class="card">
+      <section class="card transfer-card">
         <div class="card-head">
           <div>
-            <h2>手机 &#8594; 电脑</h2>
-            <p class="desc" id="recvDesc">手机上传的文件会保存在电脑「下载\3A互传」文件夹</p>
+            <h2 data-zh="传输" data-en="Transfer">传输</h2>
+            <p class="desc" id="transferDesc">手机上传和电脑发送的文件都在这里：手机上传保存在电脑，添加的文件可让手机下载。</p>
           </div>
           <div class="actions">
-            <button class="btn primary" id="uploadRecvBtn" type="button">&#65291; 选择文件上传</button>
-            <button class="btn ghost pc-only" id="openRecvBtn" type="button">打开文件夹</button>
+            <button class="btn primary" id="pickBtn" type="button">&#65291; 添加文件发给手机</button>
+            <button class="btn ghost pc-only" id="openRecvBtn" type="button">打开接收文件夹</button>
           </div>
         </div>
-        <div class="dropzone pc-only" id="recvDrop">把文件拖到这里，直接上传到电脑接收区</div>
-        <div class="xfer" id="recvXfer"></div>
-        <ul class="files" id="recvList"></ul>
-      </section>
-
-      <section class="card">
-        <div class="card-head">
-          <div>
-            <h2>电脑 &#8594; 手机</h2>
-            <p class="desc" id="sendDesc">点「选择文件」把电脑上的文件放进发送区，再用手机下载</p>
+        <div class="dropzone pc-only" id="dropZone">把文件拖到这里，添加给手机下载</div>
+        <div class="dirbar">
+          <div class="tabs" role="tablist" aria-label="传输方向">
+            <button class="tab on" data-filter="all" type="button" role="tab"><span data-zh="全部" data-en="All">全部</span><em id="cntAll">0</em></button>
+            <button class="tab" data-filter="recv" type="button" role="tab"><span data-zh="手机 → 电脑" data-en="Phone → PC">手机 → 电脑</span><em id="cntRecv">0</em></button>
+            <button class="tab" data-filter="send" type="button" role="tab"><span data-zh="电脑 → 手机" data-en="PC → Phone">电脑 → 手机</span><em id="cntSend">0</em></button>
           </div>
-          <div class="actions">
-            <button class="btn primary" id="uploadSendBtn" type="button">&#65291; 选择文件发送</button>
-            <button class="btn ghost pc-only" id="openSendBtn" type="button">打开文件夹</button>
-          </div>
+          <span class="savehint" id="saveHint"></span>
         </div>
-        <div class="dropzone pc-only" id="sendDrop">把要发给手机的文件拖到这里</div>
-        <div class="xfer" id="sendXfer"></div>
-        <ul class="files" id="sendList"></ul>
+        <div class="xfer" id="xfer"></div>
+        <ul class="files" id="files"></ul>
       </section>
     </div>
   </main>
 
-  <footer>3A 动态桌面 · 文件互传 · 只在局域网内可用，传输不经过外网</footer>
+  <footer data-zh="3A 动态桌面 · 文件互传 · 只在局域网内可用，传输不经过外网" data-en="3A Dynamic Desktop · File Transfer · Works on your local network only, never over the internet">3A 动态桌面 · 文件互传 · 只在局域网内可用，传输不经过外网</footer>
 </div>
 
 <div class="lightbox" id="lightbox">
@@ -1110,45 +1127,38 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
   <button id="lightboxClose" type="button" aria-label="关闭">&#215;</button>
 </div>
 <div class="toast" id="toast"></div>
-<input type="file" id="fileRecv" multiple hidden>
-<input type="file" id="fileSend" multiple hidden>
+<input type="file" id="filePick" multiple hidden>
 
 <script>
 (function(){
   'use strict';
 
-  function localizeStatic(){
-    if (!EN) return;
-    document.documentElement.lang = 'en';
-    document.title = '3A File Transfer';
-    var q = function(sel){ return document.querySelector(sel); };
-    var set = function(sel, txt){ var e = q(sel); if (e) e.textContent = txt; };
-    set('h1', '3A File Transfer');
-    var pill = q('.pill'); if (pill) pill.innerHTML = '<span class="dot"></span>Transfer is on';
-    var hs = document.querySelectorAll('h2');
-    var h2en = ['Scan with your phone', 'Phone \u2192 PC', 'PC \u2192 Phone'];
-    for (var i = 0; i < hs.length && i < h2en.length; i++) hs[i].textContent = h2en[i];
-    var steps = document.querySelectorAll('.steps li span');
-    var sp = ['Connect your phone and PC to the same Wi-Fi', 'Scan the QR code with your phone camera', 'Pick files on your phone to send, or download files from your PC'];
-    for (var j = 0; j < steps.length && j < sp.length; j++) steps[j].textContent = sp[j];
-    set('.hint', 'Can\u2019t open it? Make sure both devices are on the same network. If Windows Firewall pops up on first use, click \u201cAllow access\u201d.');
-    set('#copyBtn', 'Copy Address');
-    set('#uploadRecvBtn', '\uff0b Choose Files to Upload');
-    set('#openRecvBtn', 'Open Folder');
-    set('#recvDrop', 'Drag files here to upload them to your PC');
-    set('#uploadSendBtn', '\uff0b Choose Files to Send');
-    set('#openSendBtn', 'Open Folder');
-    set('#sendDrop', 'Drag files here to send them to your phone');
-    set('footer', '3A Dynamic Desktop \u00b7 File Transfer \u00b7 Works on your local network only, never over the internet');
-    var lc = q('#lightboxClose'); if (lc) lc.setAttribute('aria-label', 'Close');
-  }
   var TOKEN = "__TOKEN__";
   var PHONE_URL = "__PHONEURL__";
   var EN = "__LANGEN__" === "1";
   function L(zh, en){ return EN ? en : zh; }
-  localizeStatic();
-  var isMobile = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS|OpenHarmony/i.test(navigator.userAgent) || window.innerWidth < 860;
   function $(id){ return document.getElementById(id); }
+
+  function localizeStatic(){
+    var els = document.querySelectorAll('[data-zh]');
+    for (var i = 0; i < els.length; i++){
+      var e = els[i];
+      e.textContent = EN ? e.getAttribute('data-en') : e.getAttribute('data-zh');
+    }
+    document.documentElement.lang = EN ? 'en' : 'zh-CN';
+    document.title = EN ? '3A File Transfer' : '3A 文件互传';
+    var lc = $('lightboxClose');
+    if (lc) lc.setAttribute('aria-label', EN ? 'Close' : '关闭');
+  }
+  localizeStatic();
+
+  var isPhoneUA = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS|OpenHarmony/i.test(navigator.userAgent);
+  var isTouch = (navigator.maxTouchPoints || 0) > 0;
+  var isPhone = isPhoneUA || (isTouch && window.innerWidth < 1024);
+  var isMobile = isPhone || window.innerWidth < 860;
+  var SEND_SIDE = isPhone ? 'recv' : 'send';
+  var filter = 'all';
+
   function api(p){
     return p + (p.indexOf('?') >= 0 ? '&' : '?') + 't=' + encodeURIComponent(TOKEN);
   }
@@ -1192,25 +1202,70 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
     return { cls: 'other', label: L('档', 'FILE') };
   }
   function isImg(name){ return IMG.test(extOf(name)); }
+  function sideLabel(side){
+    return side === 'recv' ? L('手机 → 电脑', 'Phone → PC') : L('电脑 → 手机', 'PC → Phone');
+  }
 
   var state = { send: [], recv: [], sendDir: '', recvDir: '' };
   var lastSig = '';
 
-  function renderList(side){
-    var ul = $(side + 'List');
-    var items = state[side] || [];
+  function updateChrome(){
+    $('subtitle').textContent = isPhone
+      ? L('选择文件发给电脑，或下载电脑发来的文件', 'Choose files to send to your PC, or download files from your PC')
+      : L('同一 Wi-Fi 下，手机与电脑直接互传', 'Phone and PC transfer files directly on the same Wi-Fi');
+    $('transferDesc').textContent = isPhone
+      ? L('选择文件直接发给电脑；电脑发来的文件也在下面，点「下载」即可保存到手机。', 'Pick files to send straight to your PC; files from your PC also appear below — tap Download to save.')
+      : L('手机上传和电脑发送的文件都汇总在这里：手机上传保存在电脑，添加的文件可让手机下载。', 'Phone uploads and PC sends are in one list: incoming files are saved on your PC, and added files can be downloaded on your phone.');
+    $('pickBtn').textContent = isPhone
+      ? L('＋ 选择文件发给电脑', '+ Choose Files for PC')
+      : L('＋ 添加文件发给手机', '+ Add Files for Phone');
+    $('dropZone').textContent = L('把文件拖到这里，添加给手机下载', 'Drag files here to add them for your phone to download');
+    $('openRecvBtn').textContent = L('打开接收文件夹', 'Open Received Folder');
+  }
+
+  function combinedItems(){
+    var all = [];
+    (state.recv || []).forEach(function(it){
+      var c = {};
+      for (var k in it) if (Object.prototype.hasOwnProperty.call(it, k)) c[k] = it[k];
+      c._side = 'recv';
+      all.push(c);
+    });
+    (state.send || []).forEach(function(it){
+      var c = {};
+      for (var k in it) if (Object.prototype.hasOwnProperty.call(it, k)) c[k] = it[k];
+      c._side = 'send';
+      all.push(c);
+    });
+    all.sort(function(a, b){ return (b.mtime || 0) - (a.mtime || 0); });
+    return all;
+  }
+
+  function renderList(items){
+    var ul = $('files');
     ul.textContent = '';
     if (!items.length){
       var li0 = document.createElement('li');
       li0.className = 'empty';
-      li0.textContent = side === 'recv'
-        ? L(isMobile ? '还没有收到文件，点上方「选择文件上传」试试' : '还没有收到文件，用手机扫码后上传，文件会出现在这里', isMobile ? 'No files yet. Tap “Choose Files to Upload” above.' : 'No files yet. Scan the QR code with your phone to upload.')
-        : L(isMobile ? '电脑还没有发来文件' : '发送区还是空的，点「选择文件发送」添加要发给手机的文件', isMobile ? 'No files from the PC yet.' : 'Nothing here yet. Click “Choose Files to Send” to add files for your phone.');
+      if (filter === 'all'){
+        li0.textContent = isPhone
+          ? L('还没有文件，点上方「选择文件发给电脑」开始传输', 'No files yet. Tap “Choose Files for PC” above to start.')
+          : L('还没有文件，点上方「添加文件发给手机」，或用手机扫码上传', 'No files yet. Add files for your phone above, or scan the QR code with your phone.');
+      } else if (filter === 'recv'){
+        li0.textContent = isPhone
+          ? L('还没有文件，选择文件发给电脑试试', 'No files yet. Choose some files to send to your PC.')
+          : L('还没有手机发来的文件', 'No files from your phone yet.');
+      } else {
+        li0.textContent = isPhone
+          ? L('电脑还没有发来文件', 'No files from your PC yet.')
+          : L('还没有发给手机的文件', 'No files for your phone yet.');
+      }
       ul.appendChild(li0);
       return;
     }
     for (var i = 0; i < items.length; i++){
       var it = items[i];
+      var side = it._side;
       var li = document.createElement('li');
       li.className = 'file';
       var b = badgeOf(it.name);
@@ -1225,7 +1280,14 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
       nm.title = it.name;
       var sub = document.createElement('div');
       sub.className = 'sub2';
-      sub.textContent = fmtSize(it.size) + (it.mtime ? ' · ' + fmtTime(it.mtime) : '');
+      var chip = document.createElement('span');
+      chip.className = 'dir ' + side;
+      chip.textContent = sideLabel(side);
+      sub.appendChild(chip);
+      var st = document.createElement('span');
+      st.className = 'subtxt';
+      st.textContent = fmtSize(it.size) + (it.mtime ? ' · ' + fmtTime(it.mtime) : '');
+      sub.appendChild(st);
       meta.appendChild(nm);
       meta.appendChild(sub);
       var ops = document.createElement('div');
@@ -1256,8 +1318,13 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
   }
 
   function render(){
-    renderList('recv');
-    renderList('send');
+    var all = combinedItems();
+    var rc = (state.recv || []).length, sc = (state.send || []).length;
+    $('cntAll').textContent = String(rc + sc);
+    $('cntRecv').textContent = String(rc);
+    $('cntSend').textContent = String(sc);
+    var items = filter === 'all' ? all : all.filter(function(it){ return it._side === filter; });
+    renderList(items);
   }
 
   function loadList(){
@@ -1270,10 +1337,9 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
       state.sendDir = j.sendDir || '';
       state.recvDir = j.recvDir || '';
       if (state.recvDir){
-        $('recvDesc').textContent = L(isMobile ? '上传的文件保存在电脑：' : '手机上传的文件保存在电脑：', isMobile ? 'Uploaded files are saved on your PC: ' : 'Phone uploads are saved on your PC: ') + state.recvDir;
-      }
-      if (state.sendDir){
-        $('sendDesc').textContent = L(isMobile ? '电脑发来的文件（点「下载」保存到手机）：' : '发送区目录：', isMobile ? 'Files from your PC (tap “Download” to save): ' : 'Send folder: ') + state.sendDir;
+        $('saveHint').textContent = isPhone
+          ? L('电脑接收目录：', 'Saved on PC: ') + state.recvDir
+          : L('接收目录：', 'Received folder: ') + state.recvDir;
       }
       var sig = JSON.stringify([state.send, state.recv]);
       if (sig !== lastSig){
@@ -1289,8 +1355,8 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
   }
 
   /* ---- 上传（XHR 以便显示进度） ---- */
-  function xferRow(side, name){
-    var box = $(side + 'Xfer');
+  function xferRow(name){
+    var box = $('xfer');
     var row = document.createElement('div');
     row.className = 'xrow';
     var xt = document.createElement('div');
@@ -1326,7 +1392,7 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
   }
 
   function uploadOne(side, file){
-    var row = xferRow(side, file.name);
+    var row = xferRow(file.name);
     var xhr = new XMLHttpRequest();
     xhr.open('PUT', api('/api/upload?side=' + side + '&name=' + encodeURIComponent(file.name)));
     xhr.upload.onprogress = function(e){
@@ -1337,7 +1403,9 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
       try { r = JSON.parse(xhr.responseText || '{}'); } catch (e) {}
       if (xhr.status === 200 && r.ok){
         row.finish(true);
-        toast(side === 'recv' ? (L('已收到：', 'Received: ') + (r.name || file.name)) : (L('已添加到发送区：', 'Added to Send: ') + (r.name || file.name)));
+        toast(side === 'recv'
+          ? (L('已发送到电脑：', 'Sent to PC: ') + (r.name || file.name))
+          : (L('已添加给手机：', 'Added for your phone: ') + (r.name || file.name)));
       } else {
         row.finish(false, r.error || (L('失败 ', 'Failed ') + xhr.status));
         toast(L('上传失败：', 'Upload failed: ') + file.name);
@@ -1400,11 +1468,20 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
     });
   }
 
+  function fallbackCopy(text){
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed'; ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch (e) {}
+    document.body.removeChild(ta);
+  }
+
   /* ---- 初始化 ---- */
-  if (isMobile){
-    document.body.classList.add('mobile');
-    $('subtitle').textContent = L('选文件上传到电脑，或下载电脑发来的文件', 'Choose files to send to your PC, or download files from your PC');
-  } else {
+  updateChrome();
+  if (isMobile) document.body.classList.add('mobile');
+  if (!isMobile){
     $('qrImg').src = api('/qr.svg');
     $('addr').textContent = PHONE_URL;
     $('copyBtn').addEventListener('click', function(){
@@ -1416,35 +1493,36 @@ footer{text-align:center;color:var(--ink3);font-size:11.5px;margin-top:26px}
       }
     });
   }
-  function fallbackCopy(text){
-    var ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed'; ta.style.left = '-9999px';
-    document.body.appendChild(ta);
-    ta.select();
-    try { document.execCommand('copy'); } catch (e) {}
-    document.body.removeChild(ta);
+
+  var tabEls = document.querySelectorAll('.tab');
+  for (var ti = 0; ti < tabEls.length; ti++){
+    (function(tab){
+      tab.addEventListener('click', function(){
+        filter = tab.getAttribute('data-filter') || 'all';
+        for (var j = 0; j < tabEls.length; j++)
+          tabEls[j].classList.toggle('on', tabEls[j] === tab);
+        render();
+      });
+    })(tabEls[ti]);
   }
 
-  $('uploadRecvBtn').addEventListener('click', function(){ $('fileRecv').click(); });
-  $('uploadSendBtn').addEventListener('click', function(){ $('fileSend').click(); });
-  $('fileRecv').addEventListener('change', function(){ uploadFiles('recv', this.files); this.value = ''; });
-  $('fileSend').addEventListener('change', function(){ uploadFiles('send', this.files); this.value = ''; });
+  $('pickBtn').addEventListener('click', function(){ $('filePick').click(); });
+  $('filePick').addEventListener('change', function(){
+    uploadFiles(SEND_SIDE, this.files);
+    this.value = '';
+  });
   $('openRecvBtn').addEventListener('click', function(){ openFolder('recv'); });
-  $('openSendBtn').addEventListener('click', function(){ openFolder('send'); });
   $('lightbox').addEventListener('click', function(e){ if (e.target === $('lightbox') || e.target === $('lightboxClose')) closePreview(); });
   document.addEventListener('keydown', function(e){ if (e.key === 'Escape') closePreview(); });
 
-  bindDrop($('recvDrop'), 'recv');
-  bindDrop($('sendDrop'), 'send');
+  bindDrop($('dropZone'), SEND_SIDE);
 
   refresh(true);
   setInterval(function(){ loadList(); }, 1500);
 })();
 </script>
 </body>
-</html>
-)HTML";
+</html>)HTML";
 
 static void SendPage(SOCKET cs)
 {
