@@ -883,6 +883,11 @@ bool g_taskRecycle = false;
 const UINT WM_VAULT_UPDATE = WM_APP + 41;
 
 static void EnsureFonts() {
+    static ULONG_PTR gdipTok = 0;
+    if (!gdipTok) {
+        Gdiplus::GdiplusStartupInput si;
+        Gdiplus::GdiplusStartup(&gdipTok, &si, nullptr);
+    }
     if (g_fTitle) return;
     auto mk = [](int px, int weight) {
         return CreateFontW(-px, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
