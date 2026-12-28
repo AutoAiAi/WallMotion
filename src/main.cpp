@@ -58,6 +58,7 @@
 #include "scene_styles.h"
 #include "walllogo.h"
 #include "components.h"
+#include "vault.h"
 namespace wpgal { static const wchar_t* DynName(const wchar_t* zh); }
 #include "scene_video.h"
 #include "scene_image.h"
@@ -737,6 +738,7 @@ IDM_WIDGET_TRANSLATE = 1065, IDM_WIDGET_CHECKLIST = 1066,
     IDM_TIDY_PANEL = 1080, IDM_PET_PANEL = 1081, IDM_WIDGETS_PANEL = 1082, IDM_PAUSE_PANEL = 1083, IDM_TOOLS_PANEL = 1084,
     IDM_TOOL_NEWNOTE = 1095, IDM_TOOL_SHOT, IDM_TOOL_RECORDER,
     IDM_TOOL_UNINSTALL, IDM_TOOL_DRIVER, IDM_TOOL_SHUTDOWN,
+    IDM_TOOL_VAULT = 1103,
     IDM_PET_SKIN_CAT = 1101, IDM_PET_SKIN_WHALE
 };
 
@@ -1035,7 +1037,7 @@ static void ShowHelpBox()
             L"  - Desktop Pet: cute pet that reacts to typing, mouse movement and videos.\n"
             L"  - Widgets: Weather, Calendar, Converter, To-Do, Countdown and Quick Links.\n"
             L"  - Quick Links: click a site to open it, double-click for the full navigator.\n"
-            L"  - PC Tools: sticky notes, screenshot, screen recording, uninstaller, driver installer, scheduled shutdown.\n\n"
+            L"  - PC Tools: sticky notes, screenshot, screen recording, uninstaller, driver installer, scheduled shutdown, password vault.\n\n"
             L"Hotkeys: F1 skin  F2 rename  F8 Launchpad  F3 Search  F4 density  Ctrl+Alt+F Search  Ctrl+Alt+A Screenshot  Ctrl+Alt+Q Record  Space Pause  F9 Exit";
         ShowHelpWindowAsync(en, L"3A Dynamic Desktop · User Guide");
         return;
@@ -2489,6 +2491,7 @@ static const ToolMenuRowDef kToolRows[] = {
     { IDM_TOOL_UNINSTALL, L"软件卸载", L"Uninstall Apps", 9 },
     { IDM_TOOL_DRIVER,    L"驱动安装", L"Driver Installer", 10 },
     { IDM_TOOL_SHUTDOWN,  L"定时关机 / 重启", L"Schedule Shutdown / Restart", 11 },
+    { IDM_TOOL_VAULT,     L"密码箱", L"Password Vault", 31 },
 };
 // 「桌面宠物」二级分类行：只列皮肤（小橘猫 / 鲸鱼娘）。
 // 「启动/运行中（点击前置）」「退出桌面宠物」两行不再显示（用户要求）；启停改在桌面宠物面板 / 托盘功能开关里。
@@ -2783,6 +2786,7 @@ static int RowIconId(UINT id)
     case IDM_TOOL_UNINSTALL: return 9;   // 软件卸载：垃圾桶
     case IDM_TOOL_DRIVER:    return 10;  // 驱动安装：芯片
     case IDM_TOOL_SHUTDOWN:  return 11;  // 定时关机：电源
+    case IDM_TOOL_VAULT:     return 31;  // 密码箱：挂锁
     case IDM_LANG_MENU:      return 28;  // 语言：地球 + 文字
     default: return 0;
     }
@@ -3093,6 +3097,18 @@ static void DrawRowIcon(HDC dc, int kind, const RECT& r, COLORREF col)
             for (int c = 0; c < 4; ++c)
                 g.FillEllipse(&wd, cx - 8.2f + c * 1.9f, cy - 5.4f + r * 1.9f, 1.1f, 1.1f);
         g.ResetClip();
+    } else if (kind == 31) {
+        // 密码箱：挂锁（锁梁 + 锁体 + 锁孔）
+        Gdiplus::Pen shackle(Gdiplus::Color(255, 58, 92, 176), 2.4f);
+        shackle.SetStartCap(Gdiplus::LineCapRound);
+        shackle.SetEndCap(Gdiplus::LineCapRound);
+        g.DrawArc(&shackle, cx - 5.2f, cy - 9.0f, 10.4f, 12.0f, 180.0f, 180.0f);
+        g.DrawLine(&shackle, cx - 5.2f, cy - 3.0f, cx - 5.2f, cy - 1.4f);
+        g.DrawLine(&shackle, cx + 5.2f, cy - 3.0f, cx + 5.2f, cy - 1.4f);
+        mdraw::FillRound(g, cx - 8.0f, cy - 1.6f, 16.0f, 11.2f, 3.0f, Gdiplus::Color(255, 58, 92, 176));
+        Gdiplus::SolidBrush kb(Gdiplus::Color(255, 246, 248, 255));
+        g.FillEllipse(&kb, cx - 1.9f, cy + 1.4f, 3.8f, 3.8f);
+        g.FillRectangle(&kb, cx - 0.8f, cy + 3.8f, 1.6f, 3.2f);
     }
 }
 static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
@@ -6909,6 +6925,7 @@ static ToolPageDef ToolPageAt(int i) {
         { L"卸", L"软件卸载", L"扫描已安装软件，一键卸载并自动清理残留垃圾与系统工具" },
         { L"驱", L"驱动安装", L"检测缺失或异常驱动，在线更新或本地安装" },
         { L"时", L"定时关机", L"延时、指定时刻或每日循环定时关机 / 重启，随时可取消" },
+        { L"密", L"密码箱", L"为文件或文件夹加密并生成 .wmlock 密码箱，输入密码即可还原" },
     };
     static const ToolPageDef en[] = {
         { L"N", L"New Sticky Note", L"Create a sticky note on the desktop for quick ideas" },
@@ -6917,11 +6934,12 @@ static ToolPageDef ToolPageAt(int i) {
         { L"U", L"Uninstall Software", L"Scan installed apps, uninstall, auto-clean leftovers and open system tools" },
         { L"D", L"Driver Installer", L"Detect missing or problematic drivers; update online or install locally" },
         { L"D", L"Scheduled Shutdown", L"Delayed, scheduled or daily shutdown / restart, cancellable anytime" },
+        { L"V", L"Password Vault", L"Encrypt files or folders into a .wmlock vault and restore them with your password" },
     };
-    i = std::max(0, std::min(5, i));
+    i = std::max(0, std::min(6, i));
     return UiIsEN() ? en[i] : zh[i];
 };
-static const int kToolPageCount = 6;
+static const int kToolPageCount = 7;
 static const float kToolNavW = 176.0f, kToolNavItemH = 64.0f, kToolNavGap = 9.0f, kToolNavTop = 28.0f;
 
 static void ToolNavRect(const GLayout& L, int idx, float& x, float& y, float& w, float& h)
@@ -8721,6 +8739,9 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
             break;
         case IDM_TOOL_SHUTDOWN:
             if (!components::LaunchToolProcess(L"shutdown")) components::OpenShutdownScheduler(g.trayHost);
+            break;
+        case IDM_TOOL_VAULT:
+            if (!components::LaunchToolProcess(L"vault")) vault::Open(g.trayHost);
             break;
         case IDM_RECORDER:
             // 屏幕录像（可选组件）：已下载直接启动；首次使用弹确认后下载进度窗，下载完自动打开
@@ -13290,6 +13311,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
                 cl.find(L"--monitor-install") != std::wstring::npos) tool = L"uninstaller";
             else if (cl.find(L"--tool-driver") != std::wstring::npos) tool = L"driver";
             else if (cl.find(L"--tool-shutdown") != std::wstring::npos) tool = L"shutdown";
+            else if (cl.find(L"--tool-vault") != std::wstring::npos) tool = L"vault";
             if (!tool.empty()) {
                 SetProcessDPIAware();
                 return components::RunStandaloneTool(tool);

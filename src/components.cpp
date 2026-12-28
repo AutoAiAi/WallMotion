@@ -1,5 +1,6 @@
 // components.cpp —— 内置小组件工具：屏幕录像 / 软件卸载 / 驱动安装
 #include "components.h"
+#include "vault.h"
 #include <commctrl.h>
 #include <windowsx.h>
 #include <commdlg.h>
@@ -7898,14 +7899,25 @@ void HideEmbeddedTools() {
         if (h && IsWindow(h) && IsWindowVisible(h) && (GetWindowLongPtrW(h, GWL_STYLE) & WS_POPUP))
             ShowWindow(h, SW_HIDE);
     }
+    vault::HideEmbedded();
     g_embShown = nullptr;
 }
 
 void ShowEmbeddedTool(HWND owner, int tool, const RECT& screenRect) {
-    if (tool < 0 || tool > 2) { HideEmbeddedTools(); return; }
+    if (tool < 0 || tool > 3) { HideEmbeddedTools(); return; }
     const int w = (int)(screenRect.right - screenRect.left);
     const int h = (int)(screenRect.bottom - screenRect.top);
     if (w < 120 || h < 100) { HideEmbeddedTools(); return; }
+    if (tool == 3) {
+        for (HWND hw : { g_uHwnd, g_dHwnd, g_sHwnd }) {
+            if (hw && IsWindow(hw) && IsWindowVisible(hw) && (GetWindowLongPtrW(hw, GWL_STYLE) & WS_POPUP))
+                ShowWindow(hw, SW_HIDE);
+        }
+        vault::ShowEmbedded(owner, screenRect);
+        g_embShown = nullptr;
+        return;
+    }
+    vault::HideEmbedded();
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_LISTVIEW_CLASSES };
     InitCommonControlsEx(&icc);
     auto makeEmb = [&](const wchar_t* cls, WNDPROC proc, const wchar_t* title) -> HWND {
@@ -7962,6 +7974,7 @@ std::wstring UCommandLineArgValue(const wchar_t* flag) {
 }
 
 int RunStandaloneTool(const std::wstring& tool) {
+    if (tool == L"vault") return vault::RunStandalone();
     g_standaloneTool = true;
     EnsureUiFonts();
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_LISTVIEW_CLASSES };
