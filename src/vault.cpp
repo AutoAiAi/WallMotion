@@ -689,7 +689,8 @@ static bool SafeRelative(const std::wstring& relIn, std::wstring& relOut) {
     return !relOut.empty();
 }
 
-static OpResult DoDecrypt(const std::wstring& container, const std::wstring& password, std::atomic<bool>& cancel, Reporter& rep) {
+static OpResult DoDecrypt(const std::wstring& container, const std::wstring& password, std::atomic<bool>& cancel, Reporter& rep,
+                          const std::wstring& outDirOverride = L"") {
     OpResult res;
     CryptoAlg alg;
     if (!alg.Init()) { res.message = L"解密组件初始化失败（BCrypt 不可用）"; return res; }
@@ -735,7 +736,7 @@ static OpResult DoDecrypt(const std::wstring& container, const std::wstring& pas
     if (base.empty() || base == L"." || base == L".." || base.find_first_of(L"<>:\"/\\|?*") != std::wstring::npos) {
         base = hdr.type == 2 ? L"解密文件夹" : L"解密文件";
     }
-    const std::wstring outDir = ParentDir(container);
+    const std::wstring outDir = outDirOverride.empty() ? ParentDir(container) : outDirOverride;
     DecReader dec;
     if (!dec.Init(hf, cipherOffset, cipherLen, &alg, keys, hdr.iv)) {
         res.message = L"密码错误，或密码箱文件已损坏。"; return res;
@@ -842,46 +843,324 @@ static OpResult DoDecrypt(const std::wstring& container, const std::wstring& pas
 bool g_embeddedMode = false;
 int g_rgnW = 0, g_rgnH = 0;
 
-// ================================================================ 窗口界面
+// ================================================================ 界面：独立加密空间
 const wchar_t* kVClass = L"WallVaultToolWnd";
+const wchar_t* kCanaryName = L"_vault_check.wmlock";
 HWND g_hwnd = nullptr;
 HWND g_editPwd = nullptr, g_editConfirm = nullptr;
 HFONT g_fTitle = nullptr, g_fSub = nullptr, g_fLabel = nullptr, g_fHint = nullptr, g_fBtn = nullptr, g_fEdit = nullptr;
 HBRUSH g_editBrush = nullptr;
 
+struct SpaceItem {
+    std::wstring file;      // 容器完整路径
+    std::wstring name;      // 原始名称
+    bool isDir = false;
+    uint64_t size = 0;
+    uint64_t mtime = 0;
+};
+std::vector<SpaceItem> g_items;
+std::vector<std::wstring> g_pending;   // 未解锁时拖入的文件，解锁后自动存入
+
 struct LayoutRects {
     int W = 0, H = 0;
-    RECT header = {}, card1 = {}, card2 = {}, card3 = {};
-    RECT logo = {}, field1 = {}, field2 = {}, chkShow = {}, chkRecycle = {}, btn[3] = {}, btnCancel = {}, progress = {};
+    RECT logo = {}, header = {};
+    RECT cardDrop = {}, cardEnter = {}, cardList = {}, cardStatus = {};
+    RECT field1 = {}, field2 = {}, chkShow = {}, btnEnter = {};
+    RECT btnAddFile = {}, btnAddFolder = {}, btnLock = {};
+    RECT btnRestore = {}, btnDelete = {};
+    RECT listRows = {};
 };
 static LayoutRects g_L;
+using namespace Gdiplus;
 
+bool g_stateInit = false;
+bool g_inited = false;      // 空间是否已创建（存在校验文件）
+bool g_unlocked = false;
 bool g_showPwd = false;
-bool g_recycle = true;
-int g_hover = -1;       // 0/1/2 三个主按钮，3 显示密码，4 移入回收站，5 取消
-int g_press = -1;
+int g_hover = -1, g_press = -1, g_focusEdit = 0, g_scroll = 0, g_selected = -1;
 bool g_tracking = false;
-int g_focusEdit = 0;    // 1 密码，2 确认密码
+std::wstring g_pwd;         // 仅解锁期间保存在内存
+std::wstring g_spaceDir;
+std::wstring g_statusMsg;
+bool g_statusOk = true, g_statusErr = false;
 
-std::atomic<bool> g_busy{ false };
+bool g_busy = false;
 std::atomic<bool> g_cancel{ false };
 std::thread g_worker;
 std::mutex g_mx;
+int g_progress = 0;
 std::wstring g_taskStatus;
-int g_progress = 0;     // 0..1000，-1 不确定
-bool g_taskDone = false;
-bool g_taskOk = false;
-bool g_taskCanceled = false;
+bool g_taskDone = false, g_taskOk = false, g_taskCanceled = false;
 std::wstring g_taskMsg;
-std::wstring g_lastMsg;
-bool g_lastOk = false;
-bool g_lastWasCancel = false;
-int g_taskType = 0;     // 0 加密文件，1 加密文件夹，2 解密
-std::wstring g_taskPath, g_taskPwd;
-bool g_taskRecycle = false;
+int g_taskKind = 0;         // 1 存入，2 还原
+std::wstring g_workerPwd, g_workerFile;
+std::vector<std::wstring> g_importQueue;
 
-const UINT WM_VAULT_UPDATE = WM_APP + 41;
+enum HitId {
+    H_NONE = -1, H_ENTER = 0, H_LOCK, H_RESTORE, H_DELETE, H_ADD_FILE, H_ADD_FOLDER,
+    H_SHOW, H_CANCEL, H_DROP, H_ROW_BASE = 100
+};
 
+// ---------------- 基础工具
+static std::wstring DocsDir() {
+    wchar_t buf[MAX_PATH] = {};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_PERSONAL, nullptr, SHGFP_TYPE_CURRENT, buf)) && buf[0])
+        return buf;
+    wchar_t up[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"USERPROFILE", up, MAX_PATH))
+        return JoinPath(up, L"Documents");
+    return L".";
+}
+static std::wstring DesktopDir() {
+    wchar_t buf[MAX_PATH] = {};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, SHGFP_TYPE_CURRENT, buf)) && buf[0])
+        return buf;
+    return JoinPath(DocsDir(), L"Desktop");
+}
+static std::wstring SpaceDir() {
+    std::wstring d = JoinPath(JoinPath(DocsDir(), L"3A动态桌面"), L"密码箱空间");
+    EnsureDirs(d);
+    return d;
+}
+static bool IsCanaryFile(const std::wstring& file) {
+    return LowerW(BaseName(file)) == LowerW(kCanaryName);
+}
+static std::wstring FormatSize(uint64_t n) {
+    wchar_t b[64] = {};
+    if (n < 1024) swprintf(b, 64, L"%llu B", (unsigned long long)n);
+    else if (n < 1024ull * 1024) swprintf(b, 64, L"%.1f KB", (double)n / 1024.0);
+    else if (n < 1024ull * 1024 * 1024) swprintf(b, 64, L"%.1f MB", (double)n / (1024.0 * 1024.0));
+    else swprintf(b, 64, L"%.2f GB", (double)n / (1024.0 * 1024.0 * 1024.0));
+    return b;
+}
+static std::wstring FormatTime(uint64_t t) {
+    if (t == 0) return L"";
+    FILETIME ft; ft.dwLowDateTime = (DWORD)(t & 0xFFFFFFFFull); ft.dwHighDateTime = (DWORD)(t >> 32);
+    SYSTEMTIME utc, loc;
+    if (!FileTimeToSystemTime(&ft, &utc) || !SystemTimeToTzSpecificLocalTime(nullptr, &utc, &loc)) return L"";
+    wchar_t b[64] = {};
+    swprintf(b, 64, L"%04u-%02u-%02u %02u:%02u", loc.wYear, loc.wMonth, loc.wDay, loc.wHour, loc.wMinute);
+    return b;
+}
+static bool ReadItemInfo(const std::wstring& file, SpaceItem& it) {
+    HANDLE h = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    VaultHeader hdr = {};
+    bool ok = ReadExact(h, &hdr, sizeof(hdr)) && memcmp(hdr.magic, kVaultMagic, 8) == 0 &&
+              hdr.version == kVaultVersion && (hdr.type == 1 || hdr.type == 2) &&
+              hdr.nameLen > 0 && hdr.nameLen <= 2048;
+    std::string nu;
+    if (ok) {
+        nu.resize(hdr.nameLen);
+        ok = ReadExact(h, &nu[0], hdr.nameLen);
+    }
+    CloseHandle(h);
+    if (!ok) return false;
+    it.file = file;
+    it.name = Utf8ToWide(nu);
+    if (it.name.empty()) it.name = BaseName(file);
+    it.isDir = (hdr.type == 2);
+    it.size = hdr.origSize;
+    WIN32_FILE_ATTRIBUTE_DATA ad = {};
+    if (GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &ad))
+        it.mtime = ((uint64_t)ad.ftLastWriteTime.dwHighDateTime << 32) | ad.ftLastWriteTime.dwLowDateTime;
+    return true;
+}
+static void RefreshItems() {
+    g_items.clear();
+    if (g_spaceDir.empty()) return;
+    WIN32_FIND_DATAW fd = {};
+    HANDLE h = FindFirstFileW(JoinPath(g_spaceDir, L"*.wmlock").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            std::wstring full = JoinPath(g_spaceDir, fd.cFileName);
+            if (IsCanaryFile(full)) continue;
+            SpaceItem it;
+            if (ReadItemInfo(full, it)) g_items.push_back(it);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    std::sort(g_items.begin(), g_items.end(), [](const SpaceItem& a, const SpaceItem& b) {
+        return LowerW(a.name) < LowerW(b.name);
+    });
+    if (g_selected >= (int)g_items.size()) g_selected = (int)g_items.size() - 1;
+    if (g_selected < -1) g_selected = -1;
+    g_scroll = std::max(0, std::min(g_scroll, std::max(0, (int)g_items.size() - 1)));
+}
+
+// ---------------- 空间校验与初始化
+static bool VerifyVaultPassword(const std::wstring& container, const std::wstring& pwd, std::wstring& err) {
+    CryptoAlg alg;
+    if (!alg.Init()) { err = L"加密组件初始化失败（BCrypt 不可用）"; return false; }
+    HANDLE hf = CreateFileW(container.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) { err = L"无法打开密码箱空间校验文件。"; return false; }
+    struct Closer { HANDLE h; ~Closer() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); } } closer{ hf };
+    LARGE_INTEGER fsz = {}; GetFileSizeEx(hf, &fsz);
+    const uint64_t fileSize = (uint64_t)fsz.QuadPart;
+    VaultHeader hdr = {};
+    if (fileSize < sizeof(VaultHeader) + 32 || !ReadExact(hf, &hdr, sizeof(hdr)) ||
+        memcmp(hdr.magic, kVaultMagic, 8) != 0 || hdr.version != kVaultVersion ||
+        hdr.nameLen == 0 || hdr.nameLen > 2048 || hdr.iterations < 1000 || hdr.iterations > 2000000) {
+        err = L"密码箱空间校验文件已损坏。"; return false;
+    }
+    std::string nu(hdr.nameLen, '\0');
+    if (fileSize < sizeof(VaultHeader) + hdr.nameLen + 32 || !ReadExact(hf, &nu[0], hdr.nameLen)) {
+        err = L"密码箱空间校验文件不完整。"; return false;
+    }
+    const uint64_t cipherOffset = sizeof(VaultHeader) + hdr.nameLen;
+    const uint64_t cipherLen = fileSize - cipherOffset - 32;
+    if (cipherLen < 16 || (cipherLen % 16) != 0) { err = L"密码箱空间校验文件长度异常。"; return false; }
+    uint8_t keys[64] = {};
+    if (!DeriveKeys(alg.hmac, pwd, hdr.salt, hdr.iterations, keys)) { err = L"派生密钥失败。"; return false; }
+    std::vector<uint8_t> hdrBytes(sizeof(VaultHeader) + hdr.nameLen);
+    memcpy(hdrBytes.data(), &hdr, sizeof(VaultHeader));
+    memcpy(hdrBytes.data() + sizeof(VaultHeader), nu.data(), hdr.nameLen);
+    if (!VerifyHmacStream(hf, cipherOffset, cipherLen, &alg, keys + 32, hdrBytes.data(), hdrBytes.size(), nullptr)) {
+        err = L"密码错误，请重新输入后进入。"; return false;
+    }
+    return true;
+}
+static bool InitVaultSpace(const std::wstring& pwd, std::wstring& err) {
+    if (!EnsureDirs(g_spaceDir)) { err = L"无法创建密码箱空间目录：权限不足或磁盘不可写。"; return false; }
+    const std::wstring canary = JoinPath(g_spaceDir, kCanaryName);
+    if (PathExistsW(canary)) return true;
+    wchar_t tmpDir[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, tmpDir);
+    const std::wstring tmpFile = JoinPath(tmpDir, L"wm_vault_check_" + std::to_wstring(GetCurrentProcessId()) + L".tmp");
+    RemoveFileQuiet(tmpFile);
+    HANDLE h = CreateFileW(tmpFile.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+    if (h == INVALID_HANDLE_VALUE) { err = L"无法创建校验临时文件。"; return false; }
+    const char* mark = "WallMotion Vault Space Check v1";
+    bool wok = WriteAll(h, mark, strlen(mark));
+    CloseHandle(h);
+    if (!wok) { RemoveFileQuiet(tmpFile); err = L"写入校验临时文件失败。"; return false; }
+    std::atomic<bool> cancel{ false };
+    Reporter rep;
+    rep.fn = [](int, const std::wstring&) {};
+    OpResult r = DoEncrypt(tmpFile, false, canary, pwd, false, cancel, rep);
+    RemoveFileQuiet(tmpFile);
+    if (!r.ok) { err = L"创建密码箱空间失败：" + r.message; return false; }
+    return true;
+}
+
+// ---------------- 文件放进空间
+static std::wstring UniqueContainerPath(const std::wstring& base) {
+    std::wstring cand = JoinPath(g_spaceDir, base + L".wmlock");
+    if (!PathExistsW(cand)) return cand;
+    for (int i = 1; i < 10000; ++i) {
+        cand = JoinPath(g_spaceDir, base + L" (" + std::to_wstring(i) + L").wmlock");
+        if (!PathExistsW(cand)) return cand;
+    }
+    return cand;
+}
+static bool IsInsideDir(const std::wstring& path, const std::wstring& dir) {
+    std::wstring p = LowerW(path), d = LowerW(dir);
+    if (d.empty()) return false;
+    if (d.back() != L'\\') d += L'\\';
+    return p.rfind(d, 0) == 0 || p == LowerW(dir);
+}
+static void PushProgress(int pm, const std::wstring& s) {
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        g_progress = std::max(0, std::min(1000, pm));
+        g_taskStatus = s;
+    }
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+static void WorkerImport() {
+    bool allOk = true, canceled = false;
+    std::wstring msg;
+    const size_t n = g_importQueue.size();
+    for (size_t i = 0; i < n && allOk; ++i) {
+        if (g_cancel) { canceled = true; break; }
+        const std::wstring src = g_importQueue[i];
+        if (!PathExistsW(src)) { allOk = false; msg = L"源文件不存在或无法访问：\n" + src; break; }
+        if (IsInsideDir(src, g_spaceDir)) { allOk = false; msg = L"不能把密码箱空间自身放入密码箱。"; break; }
+        const bool isDir = IsDirW(src);
+        const std::wstring base = BaseName(src);
+        const std::wstring out = UniqueContainerPath(base);
+        Reporter rep;
+        rep.fn = [i, n](int pm, const std::wstring& s) {
+            PushProgress((int)((i * 1000 + (size_t)pm) / std::max<size_t>(1, n)), s);
+        };
+        OpResult r = DoEncrypt(src, isDir, out, g_workerPwd, true, g_cancel, rep);
+        if (r.canceled) { canceled = true; msg = L"已取消存入操作。"; break; }
+        if (!r.ok) { allOk = false; msg = r.message; break; }
+        if (i + 1 == n) {
+            msg = n == 1 ? (isDir ? L"文件夹已加密存入密码箱：" : L"文件已加密存入密码箱：") + base
+                         : L"已将 " + std::to_wstring(n) + L" 项加密存入密码箱。";
+            if (isDir && n == 1) msg = L"文件夹已加密存入密码箱：" + base;
+        }
+    }
+    if (allOk && !canceled && msg.empty()) {
+        msg = n == 1 ? L"已加密存入密码箱。" : L"已将 " + std::to_wstring(n) + L" 项加密存入密码箱。";
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        g_taskDone = true; g_taskOk = allOk && !canceled; g_taskCanceled = canceled;
+        g_taskMsg = msg; g_taskStatus = canceled ? L"已取消" : (allOk ? L"存入完成" : L"存入失败");
+        g_progress = (allOk && !canceled) ? 1000 : 0;
+    }
+    if (g_hwnd) PostMessageW(g_hwnd, WM_APP + 41, 0, 0);
+}
+static void WorkerRestore() {
+    std::wstring desk = DesktopDir();
+    EnsureDirs(desk);
+    Reporter rep;
+    rep.fn = [](int pm, const std::wstring& s) { PushProgress(pm, s); };
+    OpResult r = DoDecrypt(g_workerFile, g_workerPwd, g_cancel, rep, desk);
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        g_taskDone = true; g_taskOk = r.ok; g_taskCanceled = r.canceled;
+        g_taskMsg = r.canceled ? L"已取消还原，未生成文件。" : r.message;
+        g_taskStatus = r.canceled ? L"已取消" : (r.ok ? L"还原完成" : L"还原失败");
+        g_progress = r.ok ? 1000 : 0;
+    }
+    if (g_hwnd) PostMessageW(g_hwnd, WM_APP + 41, 0, 0);
+}
+static void SetStatus(const std::wstring& msg, bool ok, bool err = false) {
+    g_statusMsg = msg; g_statusOk = ok; g_statusErr = err;
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+static bool StartImport(const std::vector<std::wstring>& paths) {
+    if (g_busy || !g_unlocked || g_pwd.empty()) return false;
+    std::vector<std::wstring> q;
+    for (const auto& p : paths) {
+        if (p.empty() || !PathExistsW(p)) continue;
+        if (IsInsideDir(p, g_spaceDir)) continue;
+        q.push_back(p);
+    }
+    if (q.empty()) { SetStatus(L"没有可存入的有效文件或文件夹。", false, true); return false; }
+    if (g_worker.joinable()) g_worker.join();
+    g_busy = true; g_cancel = false; g_taskKind = 1; g_workerPwd = g_pwd; g_importQueue = q;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        g_taskDone = false; g_taskOk = false; g_taskCanceled = false;
+        g_taskMsg.clear(); g_taskStatus = L"正在准备存入密码箱..."; g_progress = 0;
+    }
+    SetStatus(L"正在加密存入密码箱...", true);
+    g_worker = std::thread(WorkerImport);
+    return true;
+}
+static void StartRestore() {
+    if (g_busy || !g_unlocked) return;
+    if (g_selected < 0 || g_selected >= (int)g_items.size()) { SetStatus(L"请先点击选择要还原的文件或文件夹。", false, true); return; }
+    SpaceItem it = g_items[g_selected];
+    if (g_worker.joinable()) g_worker.join();
+    g_busy = true; g_cancel = false; g_taskKind = 2; g_workerPwd = g_pwd; g_workerFile = it.file;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        g_taskDone = false; g_taskOk = false; g_taskCanceled = false;
+        g_taskMsg.clear(); g_taskStatus = L"正在解密还原到桌面..."; g_progress = 0;
+    }
+    SetStatus(L"正在还原到桌面：" + it.name, true);
+    g_worker = std::thread(WorkerRestore);
+}
+
+// ---------------- 字体 / 布局 / 绘制
 static void EnsureFonts() {
     static ULONG_PTR gdipTok = 0;
     if (!gdipTok) {
@@ -897,482 +1176,587 @@ static void EnsureFonts() {
     g_fSub = mk(13, FW_NORMAL);
     g_fLabel = mk(14, FW_SEMIBOLD);
     g_fHint = mk(12, FW_NORMAL);
-    g_fBtn = mk(15, FW_SEMIBOLD);
+    g_fBtn = mk(14, FW_SEMIBOLD);
     g_fEdit = mk(15, FW_NORMAL);
     g_editBrush = CreateSolidBrush(RGB(255, 255, 255));
 }
-
 static void BuildLayout(int W, int H) {
     g_L = {};
     g_L.W = W; g_L.H = H;
     const int M = (W < 560) ? 14 : 20;
     const int cw = std::max(320, W - 2 * M);
-    int y = 16;
-    g_L.header = { M, y, M + cw, y + 48 };
-    g_L.logo = { M, y + 2, M + 44, y + 46 };
-    y += 48 + 10;
-    g_L.card1 = { M, y, M + cw, y + 148 };
-    y += 148 + 12;
-    g_L.card2 = { M, y, M + cw, y + 126 };
-    y += 126 + 12;
-    g_L.card3 = { M, y, M + cw, std::max(y + 74, H - 14) };
-
-    // 卡片1：密码 / 确认密码 / 显示密码
-    const int fx = g_L.card1.left + 96;
-    const int fw = std::max(150, (int)(g_L.card1.right - fx - 24 - 122));
-    g_L.field1 = { fx, g_L.card1.top + 18, fx + fw, g_L.card1.top + 58 };
-    g_L.field2 = { fx, g_L.card1.top + 72, fx + fw, g_L.card1.top + 112 };
-    g_L.chkShow = { g_L.card1.right - 120, g_L.card1.top + 30, g_L.card1.right - 22, g_L.card1.top + 52 };
-
-    // 卡片2：三个操作按钮 + 移入回收站选项
-    const int px = 18, gap = 10;
-    const int bw = (int)((g_L.card2.right - g_L.card2.left - 2 * px - 2 * gap) / 3);
-    const int by = g_L.card2.top + 20, bh = 42;
-    for (int i = 0; i < 3; ++i) {
-        int x = g_L.card2.left + px + i * (bw + gap);
-        g_L.btn[i] = { x, by, x + bw, by + bh };
+    g_L.header = { M, 14, M + cw, 62 };
+    g_L.logo = { M, 16, M + 44, 60 };
+    if (!g_unlocked) {
+        // 上部：拖放暂存区
+        g_L.cardDrop = { M, 68, M + cw, 236 };
+        g_L.btnAddFile = { M + 22, 198, M + 150, 226 };
+        g_L.btnAddFolder = { M + 160, 198, M + 310, 226 };
+        // 下部：密码进入区
+        const int top = 246;
+        g_L.cardEnter = { M, top, M + cw, H - 14 };
+        const int fx = g_L.cardEnter.left + 96;
+        if (!g_inited) {
+            g_L.field1 = { fx, top + 26, g_L.cardEnter.right - 140, top + 64 };
+            g_L.field2 = { fx, top + 80, g_L.cardEnter.right - 140, top + 118 };
+            g_L.chkShow = { g_L.cardEnter.right - 130, top + 74, g_L.cardEnter.right - 22, top + 98 };
+            const int bx = (g_L.cardEnter.left + g_L.cardEnter.right) / 2;
+            g_L.btnEnter = { bx - 130, top + 152, bx + 130, top + 196 };
+        } else {
+            g_L.field1 = { fx, top + 44, g_L.cardEnter.right - 140, top + 82 };
+            g_L.field2 = {};
+            g_L.chkShow = { g_L.cardEnter.right - 130, top + 54, g_L.cardEnter.right - 22, top + 76 };
+            const int bx = (g_L.cardEnter.left + g_L.cardEnter.right) / 2;
+            g_L.btnEnter = { bx - 130, top + 112, bx + 130, top + 156 };
+        }
+    } else {
+        g_L.cardDrop = { M, 68, M + cw, 134 };
+        const int right = M + cw;
+        g_L.btnLock = { right - 104, 96, right - 20, 126 };
+        g_L.btnAddFolder = { right - 240, 96, right - 114, 126 };
+        g_L.btnAddFile = { right - 356, 96, right - 250, 126 };
+        const int listTop = 144;
+        const int statusTop = H - 14 - 88;
+        g_L.cardList = { M, listTop, M + cw, (int)std::max(listTop + 110, statusTop - 10) };
+        g_L.cardStatus = { M, (int)std::max<LONG>(g_L.cardList.bottom + 10, statusTop), M + cw, H - 14 };
+        g_L.listRows = { g_L.cardList.left + 14, g_L.cardList.top + 70, g_L.cardList.right - 14, g_L.cardList.bottom - 10 };
+        g_L.btnRestore = { right - 330, g_L.cardStatus.top + 14, right - 176, g_L.cardStatus.top + 50 };
+        g_L.btnDelete = { right - 166, g_L.cardStatus.top + 14, right - 18, g_L.cardStatus.top + 50 };
     }
-    g_L.chkRecycle = { g_L.card2.left + 22, g_L.card2.top + 76, g_L.card2.left + 22 + 420, g_L.card2.top + 100 };
-
-    // 卡片3：取消按钮、进度条
-    g_L.btnCancel = { g_L.card3.right - 94, g_L.card3.top + 16, g_L.card3.right - 20, g_L.card3.top + 46 };
-    g_L.progress = { g_L.card3.left + 22, g_L.card3.top + 60, g_L.card3.right - 22, g_L.card3.top + 70 };
 }
-
 static void UpdateEditRects() {
+    if (!g_hwnd) return;
     RECT rc = {}; GetClientRect(g_hwnd, &rc);
-    BuildLayout(rc.right - rc.left, rc.bottom - rc.top);
-    auto place = [](HWND e, const RECT& f) {
+    BuildLayout(rc.right, rc.bottom);
+    auto place = [](HWND e, const RECT& f, bool show) {
         if (!e) return;
+        ShowWindow(e, show ? SW_SHOW : SW_HIDE);
+        if (!show) return;
         MoveWindow(e, f.left + 12, f.top + 8, std::max(40, (int)(f.right - f.left - 24)), 24, TRUE);
     };
-    place(g_editPwd, g_L.field1);
-    place(g_editConfirm, g_L.field2);
+    const bool lockedUi = !g_unlocked;
+    const wchar_t* oldCue1 = lockedUi ? (g_inited ? L"输入密码进入密码箱" : L"设置密码（至少 4 位）") : nullptr;
+    if (lockedUi && oldCue1) SendMessageW(g_editPwd, EM_SETCUEBANNER, TRUE, (LPARAM)oldCue1);
+    place(g_editPwd, g_L.field1, lockedUi);
+    place(g_editConfirm, g_L.field2, lockedUi && !g_inited);
+    const WPARAM ch = g_showPwd ? 0 : (WPARAM)L'●';
+    SendMessageW(g_editPwd, EM_SETPASSWORDCHAR, ch, 0);
+    SendMessageW(g_editConfirm, EM_SETPASSWORDCHAR, ch, 0);
 }
-
 static std::wstring GetEditText(HWND e) {
+    if (!e) return L"";
     int n = GetWindowTextLengthW(e);
     if (n <= 0) return L"";
-    std::wstring s((size_t)n, L'\0');
+    std::wstring s((size_t)n + 1, L'\0');
     GetWindowTextW(e, &s[0], n + 1);
+    s.resize((size_t)n);
     return s;
 }
-
-// 圆角 / 文本小工具
-static void FillRoundRect(Gdiplus::Graphics& g, float x, float y, float w, float h, float r, const Gdiplus::Color& c) {
+static void FillRound(Graphics& g, float x, float y, float w, float h, float r, const Color& c) {
     if (r < 0.5f) r = 0.5f;
-    Gdiplus::GraphicsPath p;
-    const float d = r * 2.0f;
+    GraphicsPath p; const float d = r * 2.0f;
+    if (w < d) { w = d; } if (h < d) { h = d; }
     p.AddArc(x, y, d, d, 180, 90);
     p.AddArc(x + w - d, y, d, d, 270, 90);
     p.AddArc(x + w - d, y + h - d, d, d, 0, 90);
     p.AddArc(x, y + h - d, d, d, 90, 90);
     p.CloseFigure();
-    Gdiplus::SolidBrush b(c);
-    g.FillPath(&b, &p);
+    SolidBrush b(c); g.FillPath(&b, &p);
 }
-static void StrokeRoundRect(Gdiplus::Graphics& g, float x, float y, float w, float h, float r, const Gdiplus::Color& c, float sw) {
+static void StrokeRound(Graphics& g, float x, float y, float w, float h, float r, const Color& c, float sw) {
     if (r < 0.5f) r = 0.5f;
-    Gdiplus::GraphicsPath p;
-    const float d = r * 2.0f;
+    GraphicsPath p; const float d = r * 2.0f;
+    if (w < d) w = d; if (h < d) h = d;
     p.AddArc(x, y, d, d, 180, 90);
     p.AddArc(x + w - d, y, d, d, 270, 90);
     p.AddArc(x + w - d, y + h - d, d, d, 0, 90);
     p.AddArc(x, y + h - d, d, d, 90, 90);
     p.CloseFigure();
-    Gdiplus::Pen pen(c, sw);
-    g.DrawPath(&pen, &p);
+    Pen pen(c, sw); g.DrawPath(&pen, &p);
 }
-struct TextOpt { HFONT font; COLORREF color; UINT flags; };
-static void DrawTextIn(Gdiplus::Graphics& g, const std::wstring& s, const RECT& r, const TextOpt& o) {
-    HDC hdc = g.GetHDC();
-    SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, o.color);
-    HGDIOBJ old = SelectObject(hdc, o.font);
+static void DrawTextC(Graphics& g, const std::wstring& s, RECT r, HFONT f, COLORREF col, UINT flags) {
+    HDC dc = g.GetHDC();
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, col);
+    HGDIOBJ old = SelectObject(dc, f);
     RECT rr = r;
-    DrawTextW(hdc, s.c_str(), (int)s.size(), &rr, o.flags);
-    SelectObject(hdc, old);
-    g.ReleaseHDC(hdc);
+    DrawTextW(dc, s.c_str(), (int)s.size(), &rr, flags | DT_NOPREFIX);
+    SelectObject(dc, old);
+    g.ReleaseHDC(dc);
 }
-static bool InRectPt(const RECT& r, int x, int y) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; }
-static int HitTestUI(int x, int y) {
-    if (g_busy) {
-        return InRectPt(g_L.btnCancel, x, y) ? 5 : -1;
+static void PaintBtn(Graphics& g, const RECT& r, const std::wstring& label, int style,
+                     bool hot, bool down, HFONT font = nullptr) {
+    // style 0 主蓝, 1 次要浅色, 2 绿色, 3 红色文字, 4 蓝色文字(锁定)
+    const float x = (float)r.left, y = (float)r.top, w = (float)(r.right - r.left), h = (float)(r.bottom - r.top);
+    const float off = down ? 1.0f : 0.0f;
+    Color fill, border, txt;
+    if (style == 0) {
+        fill = hot ? Color(255, 37, 99, 235) : Color(255, 59, 130, 246);
+        border = Color(255, 29, 78, 216); txt = Color(255, 255, 255, 255);
+    } else if (style == 2) {
+        fill = hot ? Color(255, 5, 150, 105) : Color(255, 16, 185, 129);
+        border = Color(255, 4, 120, 87); txt = Color(255, 255, 255, 255);
+    } else if (style == 3) {
+        fill = hot ? Color(255, 254, 226, 226) : Color(255, 255, 255, 255);
+        border = hot ? Color(255, 239, 68, 68) : Color(255, 226, 232, 240); txt = Color(255, 185, 28, 28);
+    } else if (style == 4) {
+        fill = hot ? Color(255, 219, 234, 254) : Color(255, 255, 255, 255);
+        border = hot ? Color(255, 96, 165, 250) : Color(255, 203, 213, 225); txt = Color(255, 37, 99, 235);
+    } else {
+        fill = hot ? Color(255, 241, 245, 249) : Color(255, 255, 255, 255);
+        border = Color(255, 203, 213, 225); txt = Color(255, 51, 65, 85);
     }
-    for (int i = 0; i < 3; ++i) if (InRectPt(g_L.btn[i], x, y)) return i;
-    if (InRectPt(g_L.chkShow, x, y)) return 3;
-    if (InRectPt(g_L.chkRecycle, x, y)) return 4;
-    return -1;
+    FillRound(g, x, y + off, w, h, 9.0f, fill);
+    StrokeRound(g, x + 0.8f, y + 0.8f + off, w - 1.6f, h - 1.6f, 9.0f, border, 1.2f);
+    DrawTextC(g, label, { r.left, r.top + (int)off, r.right, r.bottom + (int)off }, font ? font : g_fBtn, RGB(txt.GetR(), txt.GetG(), txt.GetB()),
+              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
+static bool InRectPt(const RECT& r, int x, int y) {
+    return x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+}
+static int HitTestUI(int x, int y) {
+    if (!g_unlocked) {
+        if (InRectPt(g_L.field1, x, y) || InRectPt(g_L.field2, x, y)) return H_NONE;
+        if (InRectPt(g_L.chkShow, x, y)) return H_SHOW;
+        if (InRectPt(g_L.btnEnter, x, y)) return H_ENTER;
+        if (InRectPt(g_L.btnAddFile, x, y)) return H_ADD_FILE;
+        if (InRectPt(g_L.btnAddFolder, x, y)) return H_ADD_FOLDER;
+        if (InRectPt(g_L.cardDrop, x, y)) return H_DROP;
+        return H_NONE;
+    }
+    if (InRectPt(g_L.btnLock, x, y)) return H_LOCK;
+    if (InRectPt(g_L.btnAddFile, x, y)) return H_ADD_FILE;
+    if (InRectPt(g_L.btnAddFolder, x, y)) return H_ADD_FOLDER;
+    if (g_busy) {
+        RECT cr = { g_L.btnRestore.left + 80, g_L.cardStatus.top + 14, g_L.btnDelete.right, g_L.cardStatus.top + 50 };
+        if (InRectPt(cr, x, y)) return H_CANCEL;
+        return H_NONE;
+    }
+    if (InRectPt(g_L.btnRestore, x, y)) return H_RESTORE;
+    if (InRectPt(g_L.btnDelete, x, y)) return H_DELETE;
+    if (InRectPt(g_L.listRows, x, y)) {
+        const int rowH = 36;
+        const int idx = g_scroll + (y - g_L.listRows.top) / rowH;
+        if (idx >= 0 && idx < (int)g_items.size()) return H_ROW_BASE + idx;
+    }
+    return H_NONE;
+}
+static int VisibleRowCount() {
+    const int h = (int)(g_L.listRows.bottom - g_L.listRows.top);
+    return std::max(1, h / 36);
+}
+static void EnterAction();
+static void LockVault();
+static void PickAndAdd(bool folder, bool toPending);
 
 static void PaintVault(HWND hwnd, HDC hdcTarget = nullptr) {
     RECT rc = {}; GetClientRect(hwnd, &rc);
-    const int W = rc.right - rc.left, H = rc.bottom - rc.top;
+    const int W = rc.right, H = rc.bottom;
     if (W <= 0 || H <= 0) return;
     BuildLayout(W, H);
     HDC hdcScreen = hdcTarget ? hdcTarget : GetDC(hwnd);
-    HDC hdcMem = CreateCompatibleDC(hdcScreen);
+    HDC mem = CreateCompatibleDC(hdcScreen);
     HBITMAP bmp = CreateCompatibleBitmap(hdcScreen, W, H);
-    HGDIOBJ oldBmp = SelectObject(hdcMem, bmp);
+    HGDIOBJ oldBmp = SelectObject(mem, bmp);
     {
-        Gdiplus::Graphics g(hdcMem);
-        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-        g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
-        // 背景
-        Gdiplus::LinearGradientBrush bg(Gdiplus::Point(0, 0), Gdiplus::Point(0, H), Gdiplus::Color(255, 246, 248, 252), Gdiplus::Color(255, 239, 243, 250));
+        Graphics g(mem);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
+        LinearGradientBrush bg(Point(0, 0), Point(0, H), Color(255, 246, 248, 252), Color(255, 239, 243, 250));
         g.FillRectangle(&bg, 0, 0, W, H);
 
-        // 头部 logo：蓝色圆角方块 + 白色锁
+        // 头部 logo
         {
             const float x = (float)g_L.logo.left, y = (float)g_L.logo.top, s = 44.0f;
-            FillRoundRect(g, x, y, s, s, 12.0f, Gdiplus::Color(0, 0, 0, 0));
-            Gdiplus::SolidBrush lb(Gdiplus::Color(255, 47, 107, 255));
-            Gdiplus::GraphicsPath lp;
-            lp.AddArc(x, y, 24.0f, 24.0f, 180.0f, 90.0f);
-            lp.AddArc(x + s - 24.0f, y, 24.0f, 24.0f, 270.0f, 90.0f);
-            lp.AddArc(x + s - 24.0f, y + s - 24.0f, 24.0f, 24.0f, 0.0f, 90.0f);
-            lp.AddArc(x, y + s - 24.0f, 24.0f, 24.0f, 90.0f, 90.0f);
-            lp.CloseFigure();
-            g.FillPath(&lb, &lp);
-            Gdiplus::Pen sh(Gdiplus::Color(255, 255, 255, 255), 2.8f);
-            g.DrawArc(&sh, x + 13.0f, y + 9.0f, 18.0f, 18.0f, 180.0f, 180.0f);
-            Gdiplus::SolidBrush wb(Gdiplus::Color(255, 255, 255, 255));
-            FillRoundRect(g, x + 10.0f, y + 20.0f, 24.0f, 17.0f, 4.0f, Gdiplus::Color(255, 255, 255, 255));
-            Gdiplus::SolidBrush hole(Gdiplus::Color(255, 37, 99, 235));
-            g.FillEllipse(&hole, x + 19.2f, y + 25.0f, 5.6f, 5.6f);
-            g.FillRectangle(&hole, x + 21.0f, y + 28.5f, 2.0f, 5.0f);
-
-            DrawTextIn(g, L"密码箱", { g_L.header.left + 56, g_L.header.top - 1, g_L.header.right, g_L.header.top + 29 },
-                       { g_fTitle, RGB(15, 23, 42), DT_LEFT | DT_VCENTER | DT_SINGLELINE });
-            DrawTextIn(g, L"给文件或文件夹加密，生成 .wmlock 密码箱文件；只有输入正确密码才能还原", 
-                       { g_L.header.left + 56, g_L.header.top + 27, g_L.header.right, g_L.header.top + 49 },
-                       { g_fSub, RGB(100, 116, 139), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS });
+            FillRound(g, x, y, s, s, 12.0f, Color(255, 47, 107, 255));
+            Pen sh(Color(255, 255, 255, 255), 2.8f);
+            sh.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+            g.DrawArc(&sh, x + 13.0f, y + 8.0f, 18.0f, 19.0f, 180.0f, 180.0f);
+            g.DrawLine(&sh, x + 13.0f, y + 17.5f, x + 13.0f, y + 20.0f);
+            g.DrawLine(&sh, x + 31.0f, y + 17.5f, x + 31.0f, y + 20.0f);
+            SolidBrush wb(Color(255, 255, 255, 255));
+            FillRound(g, x + 9.0f, y + 19.0f, 26.0f, 17.0f, 4.0f, Color(255, 255, 255, 255));
+            SolidBrush kb(Color(255, 47, 107, 255));
+            g.FillEllipse(&kb, x + 19.0f, y + 24.0f, 6.0f, 6.0f);
+            g.FillRectangle(&kb, x + 21.0f, y + 29.0f, 2.0f, 5.0f);
         }
+        const COLORREF COLORDRAW = RGB(15, 23, 42);
+        DrawTextC(g, L"密码箱", { g_L.logo.right + 12, 14, g_L.header.right, 42 }, g_fTitle, COLORDRAW,
+                  DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        const std::wstring sub = g_unlocked
+            ? L"独立加密空间 · 文件以 AES-256 加密存储，输入密码才能进入"
+            : (g_inited ? L"独立的加密空间 · 把文件拖入暂存，输入密码进入后自动加密存入"
+                        : L"首次使用：设置一个密码创建独立加密空间；也可先把文件拖入暂存");
+        DrawTextC(g, sub, { g_L.logo.right + 12, 40, g_L.header.right, 62 }, g_fSub, RGB(100, 116, 139),
+                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-        auto card = [&](const RECT& r) {
-            FillRoundRect(g, (float)r.left, (float)r.top, (float)(r.right - r.left), (float)(r.bottom - r.top), 16.0f,
-                          Gdiplus::Color(255, 255, 255, 255));
-            StrokeRoundRect(g, (float)r.left + 0.5f, (float)r.top + 0.5f, (float)(r.right - r.left) - 1.0f,
-                            (float)(r.bottom - r.top) - 1.0f, 16.0f, Gdiplus::Color(255, 224, 231, 241), 1.0f);
-        };
-        card(g_L.card1); card(g_L.card2); card(g_L.card3);
-
-        // 卡片1：标签 + 输入框底 + 提示
-        DrawTextIn(g, L"密码", { g_L.card1.left + 22, g_L.field1.top, g_L.card1.left + 92, g_L.field1.bottom },
-                   { g_fLabel, RGB(30, 41, 59), DT_LEFT | DT_VCENTER | DT_SINGLELINE });
-        DrawTextIn(g, L"确认密码", { g_L.card1.left + 22, g_L.field2.top, g_L.card1.left + 92, g_L.field2.bottom },
-                   { g_fLabel, RGB(30, 41, 59), DT_LEFT | DT_VCENTER | DT_SINGLELINE });
-        auto fieldBg = [&](const RECT& f, bool focused) {
-            FillRoundRect(g, (float)f.left, (float)f.top, (float)(f.right - f.left), (float)(f.bottom - f.top), 9.0f,
-                          Gdiplus::Color(255, 255, 255, 255));
-            StrokeRoundRect(g, (float)f.left + (focused ? 1.0f : 0.75f), (float)f.top + (focused ? 1.0f : 0.75f),
-                            (float)(f.right - f.left) - (focused ? 2.0f : 1.5f), (float)(f.bottom - f.top) - (focused ? 2.0f : 1.5f),
-                            9.0f, focused ? Gdiplus::Color(255, 47, 107, 255) : Gdiplus::Color(255, 203, 213, 225), focused ? 1.8f : 1.2f);
-        };
-        // 焦点可能在子编辑框上；用 GetFocus 判断
-        HWND fo = GetFocus();
-        fieldBg(g_L.field1, fo == g_editPwd || g_focusEdit == 1);
-        fieldBg(g_L.field2, fo == g_editConfirm || g_focusEdit == 2);
-        // 显示密码复选框
-        auto checkbox = [&](const RECT& hit, const std::wstring& label, bool checked, bool hot) {
-            const int bx = hit.left, by = (hit.top + hit.bottom) / 2 - 9;
-            FillRoundRect(g, (float)bx, (float)by, 18.0f, 18.0f, 5.0f,
-                          checked ? Gdiplus::Color(255, 47, 107, 255) : Gdiplus::Color(255, hot ? 241 : 255, hot ? 245 : 255, 255));
-            if (!checked)
-                StrokeRoundRect(g, bx + 0.75f, by + 0.75f, 16.5f, 16.5f, 4.5f, Gdiplus::Color(255, 148, 163, 184), 1.4f);
-            if (checked) {
-                Gdiplus::Pen ck(Gdiplus::Color(255, 255, 255, 255), 2.2f);
-                ck.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
-                Gdiplus::PointF pts[3] = { { (float)bx + 4.0f, (float)by + 9.0f }, { (float)bx + 8.0f, (float)by + 13.0f }, { (float)bx + 14.5f, (float)by + 5.5f } };
-                g.DrawLines(&ck, pts, 3);
+        if (!g_unlocked) {
+            // -------- 锁定界面：拖放区
+            FillRound(g, (float)g_L.cardDrop.left, (float)g_L.cardDrop.top,
+                      (float)(g_L.cardDrop.right - g_L.cardDrop.left), (float)(g_L.cardDrop.bottom - g_L.cardDrop.top),
+                      16.0f, Color(255, 255, 255, 255));
+            StrokeRound(g, g_L.cardDrop.left + 0.8f, g_L.cardDrop.top + 0.8f,
+                        (float)(g_L.cardDrop.right - g_L.cardDrop.left) - 1.6f,
+                        (float)(g_L.cardDrop.bottom - g_L.cardDrop.top) - 1.6f, 16.0f, Color(255, 226, 232, 240), 1.2f);
+            // 虚线投放框
+            {
+                const float dx = (float)g_L.cardDrop.left + 18, dy = (float)g_L.cardDrop.top + 24;
+                const float dw = 96.0f, dh = 72.0f;
+                FillRound(g, dx, dy, dw, dh, 12.0f, Color(255, 239, 246, 255));
+                StrokeRound(g, dx + 0.8f, dy + 0.8f, dw - 1.6f, dh - 1.6f, 12.0f, Color(255, 191, 219, 254), 1.4f);
+                Pen ap(Color(255, 59, 130, 246), 2.6f);
+                ap.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+                g.DrawLine(&ap, dx + 48.0f, dy + 20.0f, dx + 48.0f, dy + 44.0f);
+                g.DrawLine(&ap, dx + 48.0f, dy + 44.0f, dx + 39.0f, dy + 35.0f);
+                g.DrawLine(&ap, dx + 48.0f, dy + 44.0f, dx + 57.0f, dy + 35.0f);
+                g.DrawLine(&ap, dx + 34.0f, dy + 52.0f, dx + 62.0f, dy + 52.0f);
             }
-            DrawTextIn(g, label, { bx + 26, hit.top, hit.right, hit.bottom },
-                       { g_fLabel, hot ? RGB(30, 64, 175) : RGB(51, 65, 85), DT_LEFT | DT_VCENTER | DT_SINGLELINE });
-        };
-        checkbox(g_L.chkShow, L"显示密码", g_showPwd, g_hover == 3);
-        DrawTextIn(g, L"加密时需两次输入相同的密码（至少 4 位）；解密时只需填写上面的密码", 
-                   { g_L.card1.left + 24, g_L.card1.top + 120, g_L.card1.right - 24, g_L.card1.bottom - 6 },
-                   { g_fHint, RGB(100, 116, 139), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS });
-
-        // 卡片2：三个按钮
-        static const wchar_t* btnText[3] = { L"加密文件", L"加密文件夹", L"解密文件" };
-        for (int i = 0; i < 3; ++i) {
-            const RECT& r = g_L.btn[i];
-            const bool hov = (g_hover == i && !g_busy), down = (g_press == i && !g_busy);
-            Gdiplus::Color c;
-            if (g_busy) c = Gdiplus::Color(255, 203, 213, 225);
-            else if (i < 2) c = down ? Gdiplus::Color(255, 29, 78, 216) : (hov ? Gdiplus::Color(255, 66, 126, 255) : Gdiplus::Color(255, 47, 107, 255));
-            else c = down ? Gdiplus::Color(255, 4, 120, 87) : (hov ? Gdiplus::Color(255, 20, 168, 124) : Gdiplus::Color(255, 13, 148, 106));
-            FillRoundRect(g, (float)r.left, (float)r.top, (float)(r.right - r.left), (float)(r.bottom - r.top), 10.0f, c);
-            if (hov && !down) {
-                StrokeRoundRect(g, (float)r.left + 1.0f, (float)r.top + 1.0f, (float)(r.right - r.left) - 2.0f,
-                                (float)(r.bottom - r.top) - 2.0f, 10.0f, Gdiplus::Color(255, 255, 255, 70), 1.0f);
-            }
-            DrawTextIn(g, btnText[i], r, { g_fBtn, RGB(255, 255, 255), DT_CENTER | DT_VCENTER | DT_SINGLELINE });
-        }
-        checkbox(g_L.chkRecycle, L"加密成功后把原文件移入回收站（可还原）", g_recycle, g_hover == 4 && !g_busy);
-        DrawTextIn(g, L"也可以把文件或文件夹直接拖进窗口；拖入 .wmlock 文件会按解密处理", 
-                   { g_L.card2.left + 22, g_L.card2.top + 100, g_L.card2.right - 22, g_L.card2.bottom - 4 },
-                   { g_fHint, RGB(100, 116, 139), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS });
-
-        // 卡片3：状态 / 进度
-        if (g_busy) {
-            std::wstring status;
-            int pm = 0;
-            { std::lock_guard<std::mutex> lk(g_mx); status = g_taskStatus; pm = g_progress; }
-            int pct = std::max(0, std::min(100, pm / 10));
-            DrawTextIn(g, status.empty() ? L"正在处理..." : status, 
-                       { g_L.card3.left + 22, g_L.card3.top + 14, g_L.btnCancel.left - 12, g_L.card3.top + 46 },
-                       { g_fLabel, RGB(30, 41, 59), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS });
-            // 百分比与取消按钮
-            DrawTextIn(g, std::to_wstring(pct) + L"%", 
-                       { g_L.btnCancel.left - 70, g_L.card3.top + 14, g_L.btnCancel.left - 12, g_L.card3.top + 46 },
-                       { g_fHint, RGB(71, 85, 105), DT_RIGHT | DT_VCENTER | DT_SINGLELINE });
-            const bool chot = (g_hover == 5), cdown = (g_press == 5);
-            FillRoundRect(g, (float)g_L.btnCancel.left, (float)g_L.btnCancel.top, (float)(g_L.btnCancel.right - g_L.btnCancel.left),
-                          (float)(g_L.btnCancel.bottom - g_L.btnCancel.top), 8.0f,
-                          chot ? Gdiplus::Color(255, 254, 226, 226) : Gdiplus::Color(255, 248, 250, 252));
-            StrokeRoundRect(g, g_L.btnCancel.left + 0.75f, g_L.btnCancel.top + 0.75f,
-                            (float)(g_L.btnCancel.right - g_L.btnCancel.left) - 1.5f, (float)(g_L.btnCancel.bottom - g_L.btnCancel.top) - 1.5f,
-                            8.0f, chot ? Gdiplus::Color(255, 239, 68, 68) : Gdiplus::Color(255, 203, 213, 225), 1.2f);
-            DrawTextIn(g, L"取消", g_L.btnCancel, { g_fHint, chot ? RGB(185, 28, 28) : RGB(71, 85, 105), DT_CENTER | DT_VCENTER | DT_SINGLELINE });
-            // 进度条
-            RECT pb = g_L.progress;
-            const float barH = 10.0f;
-            FillRoundRect(g, (float)pb.left, (float)pb.top, (float)(pb.right - pb.left), barH, 5.0f, Gdiplus::Color(255, 226, 232, 240));
-            const float fullW = (float)(pb.right - pb.left);
-            const float fillW = std::max(0.0f, fullW * (float)pct / 100.0f);
-            if (fillW > 1.0f) {
-                Gdiplus::LinearGradientBrush gb(Gdiplus::Point(pb.left, pb.top), Gdiplus::Point(pb.right, pb.top),
-                                                Gdiplus::Color(255, 59, 130, 246), Gdiplus::Color(255, 16, 185, 129));
-                Gdiplus::GraphicsPath gp;
-                const float r = 5.0f, d = r * 2;
-                gp.AddArc((float)pb.left, (float)pb.top, d, d, 180, 90);
-                gp.AddArc((float)pb.left + std::max(d, fillW) - d, (float)pb.top, d, d, 270, 90);
-                gp.AddArc((float)pb.left + std::max(d, fillW) - d, (float)pb.top + barH - d, d, d, 0, 90);
-                gp.AddArc((float)pb.left, (float)pb.top + barH - d, d, d, 90, 90);
-                gp.CloseFigure();
-                g.FillPath(&gb, &gp);
-            }
-            DrawTextIn(g, L"处理期间请不要关闭窗口；大文件需要一些时间，可随时取消", 
-                       { g_L.card3.left + 22, g_L.progress.bottom + 8, g_L.card3.right - 22, g_L.card3.bottom - 4 },
-                       { g_fHint, RGB(148, 163, 184), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS });
-        } else {
-            // 状态图标：成功绿勾 / 失败红感叹 / 待机蓝盾
-            const float cy = (float)g_L.card3.top + 28.0f;
-            const float ix = (float)g_L.card3.left + 34.0f;
-            if (!g_lastMsg.empty()) {
-                const Gdiplus::Color cc = g_lastWasCancel ? Gdiplus::Color(255, 100, 116, 139)
-                                           : (g_lastOk ? Gdiplus::Color(255, 13, 148, 106) : Gdiplus::Color(255, 220, 38, 38));
-                Gdiplus::SolidBrush ib(cc);
-                g.FillEllipse(&ib, ix - 11.0f, cy - 11.0f, 22.0f, 22.0f);
-                Gdiplus::Pen p(Gdiplus::Color(255, 255, 255, 255), 2.4f);
-                p.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
-                if (!g_lastWasCancel && g_lastOk) {
-                    Gdiplus::PointF pts[3] = { { ix - 5.0f, cy + 0.0f }, { ix - 1.5f, cy + 3.8f }, { ix + 5.5f, cy - 3.6f } };
-                    g.DrawLines(&p, pts, 3);
-                } else {
-                    g.DrawLine(&p, ix, cy - 5.0f, ix, cy + 1.5f);
-                    Gdiplus::SolidBrush db(Gdiplus::Color(255, 255, 255, 255));
-                    g.FillEllipse(&db, ix - 1.5f, cy + 4.0f, 3.0f, 3.0f);
-                }
-                DrawTextIn(g, g_lastMsg, { g_L.card3.left + 56, g_L.card3.top + 10, g_L.card3.right - 20, g_L.card3.bottom - 8 },
-                           { g_fLabel, g_lastOk ? RGB(15, 118, 110) : RGB(185, 28, 28), DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS });
+            const int tx = g_L.cardDrop.left + 130;
+            DrawTextC(g, L"把文件或文件夹拖到这里", { tx, g_L.cardDrop.top + 28, g_L.cardDrop.right - 18, g_L.cardDrop.top + 58 },
+                      g_fLabel, COLORDRAW, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            std::wstring d2;
+            if (!g_pending.empty()) {
+                d2 = L"已暂存 " + std::to_wstring(g_pending.size()) + L" 项，输入密码进入后自动加密存入；可继续拖入";
             } else {
-                Gdiplus::SolidBrush ib(Gdiplus::Color(255, 219, 234, 254));
-                g.FillEllipse(&ib, ix - 12.0f, cy - 12.0f, 24.0f, 24.0f);
-                Gdiplus::Pen p(Gdiplus::Color(255, 37, 99, 235), 2.0f);
-                Gdiplus::PointF pts[3] = { { ix - 5.5f, cy + 1.0f }, { ix - 1.8f, cy + 4.6f }, { ix + 5.5f, cy - 3.6f } };
-                p.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
-                g.DrawLines(&p, pts, 3);
-                DrawTextIn(g, L"等待操作：点击上方「加密文件 / 加密文件夹」或「解密文件」", 
-                           { g_L.card3.left + 56, g_L.card3.top + 10, g_L.card3.right - 20, g_L.card3.top + 46 },
-                           { g_fLabel, RGB(51, 65, 85), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS });
-                DrawTextIn(g, L"加密算法：AES-256-CBC + HMAC-SHA256 完整性校验；密钥通过 PBKDF2（20 万次）从密码派生，密码不会保存到任何文件。", 
-                           { g_L.card3.left + 56, g_L.card3.top + 48, g_L.card3.right - 20, g_L.card3.bottom - 6 },
-                           { g_fHint, RGB(148, 163, 184), DT_LEFT | DT_TOP | DT_WORDBREAK });
+                d2 = L"无需先解锁：拖入的物品会先暂存，进入密码箱时自动加密放进空间并移走原文件（回收站可还原）";
+            }
+            DrawTextC(g, d2, { tx, g_L.cardDrop.top + 58, g_L.cardDrop.right - 18, g_L.cardDrop.top + 104 },
+                      g_fHint, g_pending.empty() ? RGB(100, 116, 139) : RGB(37, 99, 235),
+                      DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS);
+            const bool h1 = (g_hover == H_ADD_FILE), h2 = (g_hover == H_ADD_FOLDER);
+            PaintBtn(g, g_L.btnAddFile, L"＋ 选择文件", 1, h1, g_press == H_ADD_FILE, g_fHint);
+            PaintBtn(g, g_L.btnAddFolder, L"＋ 选择文件夹", 1, h2, g_press == H_ADD_FOLDER, g_fHint);
+
+            // -------- 锁定界面：密码进入区
+            FillRound(g, (float)g_L.cardEnter.left, (float)g_L.cardEnter.top,
+                      (float)(g_L.cardEnter.right - g_L.cardEnter.left), (float)(g_L.cardEnter.bottom - g_L.cardEnter.top),
+                      16.0f, Color(255, 255, 255, 255));
+            StrokeRound(g, g_L.cardEnter.left + 0.8f, g_L.cardEnter.top + 0.8f,
+                        (float)(g_L.cardEnter.right - g_L.cardEnter.left) - 1.6f,
+                        (float)(g_L.cardEnter.bottom - g_L.cardEnter.top) - 1.6f, 16.0f, Color(255, 226, 232, 240), 1.2f);
+            auto drawField = [&](const RECT& f, const std::wstring& label, bool focused) {
+                DrawTextC(g, label, { g_L.cardEnter.left + 20, f.top, f.left - 8, f.bottom }, g_fLabel,
+                          RGB(30, 41, 59), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                FillRound(g, (float)f.left, (float)f.top, (float)(f.right - f.left), (float)(f.bottom - f.top), 10.0f,
+                          Color(255, 255, 255, 255));
+                StrokeRound(g, f.left + 0.9f, f.top + 0.9f, (float)(f.right - f.left) - 1.8f,
+                            (float)(f.bottom - f.top) - 1.8f, 10.0f,
+                            focused ? Color(255, 59, 130, 246) : Color(255, 203, 213, 225), focused ? 1.8f : 1.2f);
+            };
+            if (!g_inited) {
+                drawField(g_L.field1, L"设置密码", g_focusEdit == 1);
+                drawField(g_L.field2, L"确认密码", g_focusEdit == 2);
+            } else {
+                drawField(g_L.field1, L"密码", g_focusEdit == 1);
+            }
+            // 显示密码复选框
+            {
+                const bool on = g_showPwd, hot = (g_hover == H_SHOW);
+                const float bx = (float)g_L.chkShow.left, by = (float)g_L.chkShow.top + 3.0f;
+                FillRound(g, bx, by, 16.0f, 16.0f, 4.0f, on ? Color(255, 59, 130, 246) : Color(255, 255, 255, 255));
+                StrokeRound(g, bx + 0.8f, by + 0.8f, 14.4f, 14.4f, 4.0f,
+                            on ? Color(255, 59, 130, 246) : (hot ? Color(255, 96, 165, 250) : Color(255, 148, 163, 184)), 1.4f);
+                if (on) {
+                    Pen ck(Color(255, 255, 255, 255), 2.0f);
+                    ck.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+                    PointF pts[3] = { { bx + 4.0f, by + 8.2f }, { bx + 7.0f, by + 11.4f }, { bx + 12.4f, by + 5.4f } };
+                    g.DrawLines(&ck, pts, 3);
+                }
+                DrawTextC(g, L"显示密码", { g_L.chkShow.left + 22, g_L.chkShow.top, g_L.chkShow.right, g_L.chkShow.bottom },
+                          g_fLabel, RGB(51, 65, 85), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            }
+            const int infoTop = (!g_inited ? g_L.field2.bottom : g_L.field1.bottom) + 6;
+            DrawTextC(g, (!g_inited ? L"密码至少 4 位；密码不会保存到任何文件，忘记后无法恢复"
+                                    : L"密码不会保存到任何文件；密码错误无法进入空间"),
+                      { g_L.cardEnter.left + 22, infoTop, g_L.cardEnter.right - 22, infoTop + 24 }, g_fHint,
+                      RGB(148, 163, 184), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            const bool hotEnter = (g_hover == H_ENTER);
+            PaintBtn(g, g_L.btnEnter, g_inited ? L"进入密码箱" : L"创建密码箱并进入", 0, hotEnter, g_press == H_ENTER);
+            if (!g_statusMsg.empty()) {
+                DrawTextC(g, g_statusMsg, { g_L.cardEnter.left + 40, g_L.btnEnter.bottom + 14, g_L.cardEnter.right - 40, g_L.cardEnter.bottom - 10 },
+                          g_fLabel, g_statusErr ? RGB(185, 28, 28) : RGB(37, 99, 235), DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS);
+            } else if (!g_pending.empty()) {
+                DrawTextC(g, L"输入密码进入后，将自动把暂存的 " + std::to_wstring(g_pending.size()) + L" 项加密存入密码箱",
+                          { g_L.cardEnter.left + 40, g_L.btnEnter.bottom + 14, g_L.cardEnter.right - 40, g_L.cardEnter.bottom - 10 },
+                          g_fLabel, RGB(37, 99, 235), DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS);
+            } else {
+                DrawTextC(g, L"空间位置：" + g_spaceDir, { g_L.cardEnter.left + 22, g_L.cardEnter.bottom - 34, g_L.cardEnter.right - 22, g_L.cardEnter.bottom - 10 },
+                          g_fHint, RGB(148, 163, 184), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            }
+        } else {
+            // -------- 已解锁：顶部拖放 + 操作栏
+            FillRound(g, (float)g_L.cardDrop.left, (float)g_L.cardDrop.top,
+                      (float)(g_L.cardDrop.right - g_L.cardDrop.left), (float)(g_L.cardDrop.bottom - g_L.cardDrop.top),
+                      16.0f, Color(255, 255, 255, 255));
+            StrokeRound(g, g_L.cardDrop.left + 0.8f, g_L.cardDrop.top + 0.8f,
+                        (float)(g_L.cardDrop.right - g_L.cardDrop.left) - 1.6f,
+                        (float)(g_L.cardDrop.bottom - g_L.cardDrop.top) - 1.6f, 16.0f, Color(255, 226, 232, 240), 1.2f);
+            {
+                const float dx = (float)g_L.cardDrop.left + 20, dy = (float)g_L.cardDrop.top + 18;
+                FillRound(g, dx, dy, 44.0f, 44.0f, 12.0f, Color(255, 236, 253, 245));
+                Pen ch(Color(255, 13, 148, 136), 2.2f);
+                ch.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+                g.DrawArc(&ch, dx + 13.0f, dy + 8.0f, 18.0f, 18.0f, 180.0f, 160.0f);
+                g.DrawLine(&ch, dx + 13.0f, dy + 17.0f, dx + 13.0f, dy + 21.0f);
+                g.DrawLine(&ch, dx + 31.0f, dy + 17.0f, dx + 31.0f, dy + 21.0f);
+                FillRound(g, dx + 10.0f, dy + 21.0f, 24.0f, 16.0f, 4.0f, Color(255, 13, 148, 136));
+            }
+            const int tx = g_L.cardDrop.left + 78;
+            const int btnLeft = g_L.btnAddFile.left;
+            DrawTextC(g, L"已进入密码箱空间", { tx, g_L.cardDrop.top + 18, btnLeft - 8, g_L.cardDrop.top + 42 },
+                      g_fLabel, COLORDRAW, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            DrawTextC(g, L"拖入文件即可加密存入，原文件移入回收站", 
+                      { tx, g_L.cardDrop.top + 42, btnLeft - 8, g_L.cardDrop.top + 66 },
+                      g_fHint, RGB(100, 116, 139), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            PaintBtn(g, g_L.btnAddFile, L"＋ 添加文件", 1, g_hover == H_ADD_FILE, g_press == H_ADD_FILE, g_fHint);
+            PaintBtn(g, g_L.btnAddFolder, L"＋ 添加文件夹", 1, g_hover == H_ADD_FOLDER, g_press == H_ADD_FOLDER, g_fHint);
+            PaintBtn(g, g_L.btnLock, L"锁定", 4, g_hover == H_LOCK, g_press == H_LOCK, g_fHint);
+
+            // -------- 列表卡片
+            FillRound(g, (float)g_L.cardList.left, (float)g_L.cardList.top,
+                      (float)(g_L.cardList.right - g_L.cardList.left), (float)(g_L.cardList.bottom - g_L.cardList.top),
+                      16.0f, Color(255, 255, 255, 255));
+            StrokeRound(g, g_L.cardList.left + 0.8f, g_L.cardList.top + 0.8f,
+                        (float)(g_L.cardList.right - g_L.cardList.left) - 1.6f,
+                        (float)(g_L.cardList.bottom - g_L.cardList.top) - 1.6f, 16.0f, Color(255, 226, 232, 240), 1.2f);
+            DrawTextC(g, L"密码箱内容（" + std::to_wstring(g_items.size()) + L" 项）",
+                      { g_L.cardList.left + 20, g_L.cardList.top + 12, g_L.cardList.right - 20, g_L.cardList.top + 40 },
+                      g_fLabel, COLORDRAW, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            // 表头
+            const int hdrY = g_L.cardList.top + 44;
+            DrawTextC(g, L"名称", { g_L.listRows.left + 8, hdrY, g_L.listRows.left + 340, hdrY + 22 }, g_fHint, RGB(148, 163, 184), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextC(g, L"大小 / 类型", { g_L.listRows.left + 350, hdrY, g_L.listRows.left + 490, hdrY + 22 }, g_fHint, RGB(148, 163, 184), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextC(g, L"存入时间", { g_L.listRows.left + 500, hdrY, g_L.listRows.right - 8, hdrY + 22 }, g_fHint, RGB(148, 163, 184), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            { SolidBrush lb(Color(255, 241, 245, 249)); g.FillRectangle(&lb, g_L.listRows.left + 6, hdrY + 22, g_L.listRows.right - g_L.listRows.left - 12, 1); }
+
+            const int rowH = 36;
+            const int vis = VisibleRowCount();
+            const int maxScroll = std::max(0, (int)g_items.size() - vis);
+            if (g_scroll > maxScroll) g_scroll = maxScroll;
+            if (g_items.empty()) {
+                DrawTextC(g, L"密码箱还是空的\r\n把文件或文件夹拖入窗口，就会自动加密存入这里",
+                          { g_L.listRows.left, g_L.listRows.top, g_L.listRows.right, g_L.listRows.bottom },
+                          g_fLabel, RGB(148, 163, 184), DT_CENTER | DT_VCENTER | DT_WORDBREAK);
+            } else {
+                const int y0 = g_L.listRows.top;
+                const int bottomLimit = g_L.listRows.bottom;
+                for (int r = 0; r < vis; ++r) {
+                    const int idx = g_scroll + r;
+                    if (idx >= (int)g_items.size()) break;
+                    const int ry = y0 + r * rowH;
+                    const RECT rowRc = { g_L.listRows.left, ry, g_L.listRows.right, ry + rowH };
+                    const bool sel = (idx == g_selected);
+                    const bool rowHover = (g_hover == H_ROW_BASE + idx);
+                    if (sel) FillRound(g, (float)rowRc.left, (float)ry, (float)(rowRc.right - rowRc.left), 30.0f, 8.0f, Color(255, 239, 246, 255));
+                    else if (rowHover) FillRound(g, (float)rowRc.left, (float)ry, (float)(rowRc.right - rowRc.left), 30.0f, 8.0f, Color(255, 248, 250, 252));
+                    const SpaceItem& it = g_items[idx];
+                    // 小图标
+                    {
+                        const float ix = (float)g_L.listRows.left + 10.0f, iy = (float)ry + 7.0f;
+                        const Color ic = it.isDir ? Color(255, 245, 158, 11) : Color(255, 59, 130, 246);
+                        FillRound(g, ix, iy, 20.0f, 20.0f, 5.0f, Color(255, 241, 245, 249));
+                        if (it.isDir) FillRound(g, ix + 4.0f, iy + 5.0f, 12.0f, 9.0f, 2.0f, ic);
+                        else { FillRound(g, ix + 5.0f, iy + 3.5f, 10.0f, 13.0f, 2.0f, ic); }
+                    }
+                    DrawTextC(g, it.name, { rowRc.left + 38, ry, rowRc.left + 338, ry + 30 },
+                              g_fLabel, sel ? RGB(30, 64, 175) : RGB(15, 23, 42), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    const std::wstring meta = it.isDir ? L"文件夹" : FormatSize(it.size);
+                    DrawTextC(g, meta, { rowRc.left + 350, ry, rowRc.left + 488, ry + 30 },
+                              g_fHint, RGB(100, 116, 139), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    DrawTextC(g, FormatTime(it.mtime), { rowRc.left + 500, ry, rowRc.right - 8, ry + 30 },
+                              g_fHint, RGB(100, 116, 139), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    if (ry + rowH > bottomLimit) break;
+                }
+                if ((int)g_items.size() > vis) {
+                    // 简易滚动条
+                    const float sx = (float)g_L.listRows.right - 4.0f;
+                    const float trackH = (float)(g_L.listRows.bottom - g_L.listRows.top);
+                    const float thumbH = std::max(24.0f, trackH * (float)vis / (float)g_items.size());
+                    const float thumbY = (float)g_L.listRows.top + (trackH - thumbH) * ((float)g_scroll / (float)std::max(1, (int)g_items.size() - vis));
+                    FillRound(g, sx, (float)g_L.listRows.top, 4.0f, trackH, 2.0f, Color(255, 241, 245, 249));
+                    FillRound(g, sx, thumbY, 4.0f, thumbH, 2.0f, Color(255, 203, 213, 225));
+                }
+            }
+
+            // -------- 底部状态 / 操作卡片
+            FillRound(g, (float)g_L.cardStatus.left, (float)g_L.cardStatus.top,
+                      (float)(g_L.cardStatus.right - g_L.cardStatus.left), (float)(g_L.cardStatus.bottom - g_L.cardStatus.top),
+                      16.0f, Color(255, 255, 255, 255));
+            StrokeRound(g, g_L.cardStatus.left + 0.8f, g_L.cardStatus.top + 0.8f,
+                        (float)(g_L.cardStatus.right - g_L.cardStatus.left) - 1.6f,
+                        (float)(g_L.cardStatus.bottom - g_L.cardStatus.top) - 1.6f, 16.0f, Color(255, 226, 232, 240), 1.2f);
+            {
+                const std::wstring msg = g_busy ? g_taskStatus : (g_statusMsg.empty()
+                    ? (g_items.empty() ? L"空间是空的：拖入文件或文件夹开始存入" : L"已解锁，共 " + std::to_wstring(g_items.size()) + L" 项；双击条目可还原到桌面")
+                    : g_statusMsg);
+                int prog = 0;
+                { std::lock_guard<std::mutex> lk(g_mx); prog = g_progress; }
+                const bool err = !g_busy && g_statusErr;
+                const bool ok = g_busy ? true : (g_statusMsg.empty() ? true : g_statusOk);
+                const float cy = (float)g_L.cardStatus.top + 34.0f;
+                const float ix = (float)g_L.cardStatus.left + 30.0f;
+                SolidBrush ib(err ? Color(255, 220, 38, 38) : (ok ? Color(255, 13, 148, 106) : Color(255, 148, 163, 184)));
+                g.FillEllipse(&ib, ix - 10.0f, cy - 10.0f, 20.0f, 20.0f);
+                Pen p(Color(255, 255, 255, 255), 2.2f);
+                p.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+                if (err) {
+                    g.DrawLine(&p, ix, cy - 4.5f, ix, cy + 1.5f);
+                    { SolidBrush wb(Color(255, 255, 255, 255)); g.FillEllipse(&wb, ix - 1.4f, cy + 4.0f, 2.8f, 2.8f); }
+                } else {
+                    PointF pts[3] = { { ix - 4.6f, cy + 0.2f }, { ix - 1.2f, cy + 3.6f }, { ix + 5.2f, cy - 3.6f } };
+                    g.DrawLines(&p, pts, 3);
+                }
+                RECT tr = { g_L.cardStatus.left + 48, g_L.cardStatus.top + 12, g_L.btnRestore.left - 10, g_L.cardStatus.bottom - 8 };
+                DrawTextC(g, msg, tr, g_fLabel, err ? RGB(185, 28, 28) : RGB(51, 65, 85), DT_LEFT | DT_VCENTER | DT_WORDBREAK | DT_END_ELLIPSIS);
+                if (g_busy) {
+                    const RECT pb = { g_L.cardStatus.left + 22, g_L.cardStatus.bottom - 24, g_L.cardStatus.right - 22, g_L.cardStatus.bottom - 14 };
+                    FillRound(g, (float)pb.left, (float)pb.top, (float)(pb.right - pb.left), 8.0f, 4.0f, Color(255, 226, 232, 240));
+                    const float fw = (float)(pb.right - pb.left) * std::max(0, std::min(1000, prog)) / 1000.0f;
+                    if (fw > 2.0f)
+                        FillRound(g, (float)pb.left, (float)pb.top, std::max(fw, 8.0f), 8.0f, 4.0f, Color(255, 59, 130, 246));
+                    PaintBtn(g, { g_L.btnRestore.left + 80, g_L.cardStatus.top + 14, g_L.btnDelete.right, g_L.cardStatus.top + 50 },
+                             g_cancel ? L"正在取消..." : L"取消", 1, g_hover == H_CANCEL, g_press == H_CANCEL, g_fHint);
+                } else {
+                    PaintBtn(g, g_L.btnRestore, L"还原到桌面", 2, g_hover == H_RESTORE, g_press == H_RESTORE, g_fBtn);
+                    PaintBtn(g, g_L.btnDelete, L"删除所选", 3, g_hover == H_DELETE, g_press == H_DELETE, g_fBtn);
+                }
             }
         }
     }
-    BitBlt(hdcScreen, 0, 0, W, H, hdcMem, 0, 0, SRCCOPY);
-    SelectObject(hdcMem, oldBmp);
+    BitBlt(hdcScreen, 0, 0, W, H, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, oldBmp);
     DeleteObject(bmp);
-    DeleteDC(hdcMem);
+    DeleteDC(mem);
     if (!hdcTarget) ReleaseDC(hwnd, hdcScreen);
 }
 
-static void SetInlineResult(const std::wstring& msg, bool ok, bool canceled = false) {
-    g_lastMsg = msg; g_lastOk = ok; g_lastWasCancel = canceled;
-    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
-}
-
-static void CancelTask() {
-    if (!g_busy) return;
-    g_cancel = true;
-    { std::lock_guard<std::mutex> lk(g_mx); g_taskStatus = L"正在取消..."; }
-    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
-}
-
-static void WorkerProc() {
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    OpResult res;
-    Reporter rep;
-    rep.fn = [](int pm, const std::wstring& s) {
-        { std::lock_guard<std::mutex> lk(g_mx); g_progress = pm; g_taskStatus = s; }
-        if (g_hwnd) PostMessageW(g_hwnd, WM_VAULT_UPDATE, 0, 0);
-    };
-    try {
-        if (g_taskType == 0) {
-            const std::wstring out = g_taskPath + kVaultExt;
-            res = DoEncrypt(g_taskPath, false, out, g_taskPwd, g_taskRecycle, g_cancel, rep);
-        } else if (g_taskType == 1) {
-            const std::wstring out = g_taskPath + kVaultExt;
-            res = DoEncrypt(g_taskPath, true, out, g_taskPwd, g_taskRecycle, g_cancel, rep);
-        } else {
-            res = DoDecrypt(g_taskPath, g_taskPwd, g_cancel, rep);
-        }
-    } catch (...) {
-        res.ok = false; res.canceled = false; res.message = L"操作过程中发生异常，已中止。";
+// ---------------- 交互逻辑
+static bool PickFiles(std::vector<std::wstring>& out, bool folder) {
+    out.clear();
+    if (folder) {
+        BROWSEINFOW bi = {};
+        bi.hwndOwner = g_hwnd;
+        bi.lpszTitle = L"选择要存入密码箱的文件夹";
+        bi.ulFlags = BIF_NEWDIALOGSTYLE | BIF_RETURNONLYFSDIRS;
+        PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
+        if (!pidl) return false;
+        wchar_t buf[MAX_PATH] = {};
+        const bool ok = SHGetPathFromIDListW(pidl, buf) != FALSE;
+        CoTaskMemFree(pidl);
+        if (!ok) return false;
+        out.push_back(buf);
+        return true;
     }
-    if (g_cancel) { res.ok = false; res.canceled = true; if (res.message.empty()) res.message = L"已取消操作，未生成文件。"; }
-    {
-        std::lock_guard<std::mutex> lk(g_mx);
-        g_taskDone = true; g_taskOk = res.ok; g_taskCanceled = res.canceled; g_taskMsg = res.message;
-        g_taskStatus = res.canceled ? L"已取消" : (res.ok ? L"完成" : L"失败");
-        g_progress = res.ok ? 1000 : 0;
-    }
-    if (g_hwnd) PostMessageW(g_hwnd, WM_VAULT_UPDATE, 0, 0);
-    CoUninitialize();
-}
-
-static bool StartTask(int type, const std::wstring& path) {
-    if (g_busy) return false;
-    const std::wstring pwd = GetEditText(g_editPwd);
-    const std::wstring cfm = GetEditText(g_editConfirm);
-    if (type == 2) {
-        if (pwd.empty()) { SetInlineResult(L"请先输入密码，再选择要解密的 .wmlock 文件。", false); SetFocus(g_editPwd); return false; }
-    } else {
-        if (pwd.size() < 4) { SetInlineResult(L"密码太短：请至少输入 4 位密码。", false); SetFocus(g_editPwd); return false; }
-        if (pwd != cfm) { SetInlineResult(L"两次输入的密码不一致，请重新确认密码。", false); SetFocus(g_editConfirm); return false; }
-    }
-    if (!PathExistsW(path)) { SetInlineResult(L"目标不存在或无法访问：\n" + path, false); return false; }
-    if (type != 2 && EndsWithI(path, kVaultExt)) { SetInlineResult(L"这个文件已经是密码箱文件（.wmlock），请用「解密文件」还原。", false); return false; }
-    const std::wstring out = path + kVaultExt;
-    if (type != 2 && PathExistsW(out)) {
-        std::wstring q = L"目标位置已存在：\n" + out + L"\n\n是否覆盖它？";
-        if (MessageBoxW(g_hwnd, q.c_str(), L"密码箱", MB_YESNO | MB_ICONQUESTION) != IDYES) return false;
-    }
-    if (g_worker.joinable()) g_worker.join();
-    g_busy = true; g_cancel = false;
-    g_taskType = type; g_taskPath = path; g_taskPwd = pwd; g_taskRecycle = g_recycle;
-    {
-        std::lock_guard<std::mutex> lk(g_mx);
-        g_taskDone = false; g_taskOk = false; g_taskCanceled = false; g_taskMsg.clear();
-        g_taskStatus = L"正在准备..."; g_progress = 0;
-    }
-    g_lastMsg.clear(); g_lastOk = false; g_lastWasCancel = false;
-    EnableWindow(g_editPwd, FALSE); EnableWindow(g_editConfirm, FALSE);
-    if (g_hwnd) SetFocus(g_hwnd);
-    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
-    g_worker = std::thread(WorkerProc);
-    return true;
-}
-
-// 文件 / 文件夹选择对话框
-static bool PickFile(HWND owner, bool vaultFilter, std::wstring& out) {
-    wchar_t buf[MAX_PATH * 2] = {};
+    std::vector<wchar_t> buf(32768, 0);
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = owner;
-    ofn.lpstrFilter = vaultFilter ? L"密码箱文件 (*.wmlock)\0*.wmlock\0所有文件 (*.*)\0*.*\0\0"
-                                  : L"所有文件 (*.*)\0*.*\0\0";
+    ofn.hwndOwner = g_hwnd;
+    ofn.lpstrFilter = L"所有文件 (*.*)\0*.*\0\0";
     ofn.nFilterIndex = 1;
-    ofn.lpstrFile = buf;
-    ofn.nMaxFile = MAX_PATH * 2;
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
-    ofn.lpstrTitle = vaultFilter ? L"选择要解密的密码箱文件" : L"选择要加密的文件";
+    ofn.lpstrFile = buf.data();
+    ofn.nMaxFile = (DWORD)buf.size();
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY | OFN_ALLOWMULTISELECT | OFN_EXPLORER;
+    ofn.lpstrTitle = L"选择要存入密码箱的文件";
     if (!GetOpenFileNameW(&ofn)) return false;
-    out = buf;
-    return true;
-}
-static int CALLBACK BrowseCB(HWND hwnd, UINT msg, LPARAM, LPARAM) {
-    if (msg == BFFM_INITIALIZED) SetWindowTextW(hwnd, L"选择要加密的文件夹");
-    return 0;
-}
-static bool PickFolder(HWND owner, std::wstring& out) {
-    BROWSEINFOW bi = {};
-    bi.hwndOwner = owner;
-    bi.lpfn = BrowseCB;
-    bi.lpszTitle = L"选择要加密的文件夹";
-    bi.ulFlags = BIF_NEWDIALOGSTYLE | BIF_RETURNONLYFSDIRS;
-    PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
-    if (!pidl) return false;
-    wchar_t buf[MAX_PATH * 2] = {};
-    const bool ok = SHGetPathFromIDListW(pidl, buf) != FALSE;
-    CoTaskMemFree(pidl);
-    if (!ok) return false;
-    out = buf;
-    return true;
-}
-
-static void DoAction(int id) {
-    if (g_busy) {
-        if (id == 5) CancelTask();
-        return;
-    }
-    if (id == 3) {
-        g_showPwd = !g_showPwd;
-        const WPARAM ch = g_showPwd ? 0 : (WPARAM)L'●';
-        SendMessageW(g_editPwd, EM_SETPASSWORDCHAR, ch, 0);
-        SendMessageW(g_editConfirm, EM_SETPASSWORDCHAR, ch, 0);
-        InvalidateRect(g_editPwd, nullptr, TRUE);
-        InvalidateRect(g_editConfirm, nullptr, TRUE);
-        InvalidateRect(g_hwnd, nullptr, FALSE);
-        return;
-    }
-    if (id == 4) { g_recycle = !g_recycle; InvalidateRect(g_hwnd, nullptr, FALSE); return; }
-    if (id == 0 || id == 1) {
-        const std::wstring pwd = GetEditText(g_editPwd), cfm = GetEditText(g_editConfirm);
-        if (pwd.size() < 4) { SetInlineResult(L"密码太短：请至少输入 4 位密码。", false); SetFocus(g_editPwd); return; }
-        if (pwd != cfm) { SetInlineResult(L"两次输入的密码不一致，请重新确认密码。", false); SetFocus(g_editConfirm); return; }
-        if (id == 0) {
-            std::wstring path;
-            if (PickFile(g_hwnd, false, path)) StartTask(0, path);
-        } else {
-            std::wstring path;
-            if (PickFolder(g_hwnd, path)) StartTask(1, path);
+    const wchar_t* p = buf.data();
+    const wchar_t* first = p;
+    p += wcslen(p) + 1;
+    if (*p == 0) {
+        out.push_back(first);
+    } else {
+        const std::wstring dir = first;
+        while (*p) {
+            out.push_back(JoinPath(dir, p));
+            p += wcslen(p) + 1;
         }
-        return;
     }
-    if (id == 2) {
-        if (GetEditText(g_editPwd).empty()) { SetInlineResult(L"请先输入密码，再选择要解密的 .wmlock 文件。", false); SetFocus(g_editPwd); return; }
-        std::wstring path;
-        if (PickFile(g_hwnd, true, path)) StartTask(2, path);
-        return;
+    return !out.empty();
+}
+static void PickAndAdd(bool folder, bool toPending) {
+    if (g_busy) return;
+    std::vector<std::wstring> paths;
+    if (!PickFiles(paths, folder)) return;
+    if (toPending) {
+        for (auto& p : paths) g_pending.push_back(p);
+        SetStatus(L"", true);
+        if (g_editPwd) SetFocus(g_editPwd);
+        InvalidateRect(g_hwnd, nullptr, TRUE);
+    } else {
+        StartImport(paths);
     }
 }
-
-static void HandleDrop(HDROP drop) {
-    wchar_t path[MAX_PATH * 2] = {};
-    const UINT n = DragQueryFileW(drop, 0, path, MAX_PATH * 2);
-    DragFinish(drop);
-    if (n == 0) return;
-    const std::wstring p = path;
-    if (g_busy) { SetInlineResult(L"当前正在处理，请等待完成或先取消。", false); return; }
-    if (EndsWithI(p, kVaultExt)) {
-        if (GetEditText(g_editPwd).empty()) { SetInlineResult(L"请先输入密码，再把 .wmlock 文件拖进来解密。", false); SetFocus(g_editPwd); return; }
-        StartTask(2, p);
-    } else if (IsDirW(p)) {
-        const std::wstring pwd = GetEditText(g_editPwd), cfm = GetEditText(g_editConfirm);
-        if (pwd.size() < 4) { SetInlineResult(L"请先输入密码和确认密码（至少 4 位），再把文件夹拖进来加密。", false); SetFocus(g_editPwd); return; }
-        if (pwd != cfm) { SetInlineResult(L"两次输入的密码不一致，请重新确认密码。", false); SetFocus(g_editConfirm); return; }
-        StartTask(1, p);
-    } else if (PathExistsW(p)) {
-        const std::wstring pwd = GetEditText(g_editPwd), cfm = GetEditText(g_editConfirm);
-        if (pwd.size() < 4) { SetInlineResult(L"请先输入密码和确认密码（至少 4 位），再把文件拖进来加密。", false); SetFocus(g_editPwd); return; }
-        if (pwd != cfm) { SetInlineResult(L"两次输入的密码不一致，请重新确认密码。", false); SetFocus(g_editConfirm); return; }
-        StartTask(0, p);
+static void LockVault() {
+    if (!g_unlocked) return;
+    if (g_busy) { g_cancel = true; if (g_worker.joinable()) g_worker.join(); g_busy = false; }
+    { std::lock_guard<std::mutex> lk(g_mx); g_taskDone = false; g_taskKind = 0; g_taskOk = false; g_taskCanceled = false; g_taskMsg.clear(); }
+    g_unlocked = false;
+    g_pwd.clear();
+    SetWindowTextW(g_editPwd, L"");
+    SetWindowTextW(g_editConfirm, L"");
+    g_statusMsg.clear(); g_statusErr = false; g_selected = -1; g_scroll = 0;
+    UpdateEditRects();
+    if (g_editPwd) SetFocus(g_editPwd);
+    InvalidateRect(g_hwnd, nullptr, TRUE);
+}
+static void EnterAction() {
+    if (g_unlocked || g_busy) return;
+    const std::wstring pwd = GetEditText(g_editPwd);
+    std::wstring err;
+    if (!g_inited) {
+        const std::wstring cfm = GetEditText(g_editConfirm);
+        if (pwd.size() < 4) { SetStatus(L"密码至少需要 4 位，请重新输入。", false, true); SetFocus(g_editPwd); return; }
+        if (pwd != cfm) { SetStatus(L"两次输入的密码不一致，请重新输入。", false, true); SetFocus(g_editConfirm); return; }
+        if (!InitVaultSpace(pwd, err)) { SetStatus(err, false, true); return; }
+        g_inited = true;
+    } else {
+        if (pwd.empty()) { SetStatus(L"请输入密码后再进入密码箱。", false, true); SetFocus(g_editPwd); return; }
+        if (!VerifyVaultPassword(JoinPath(g_spaceDir, kCanaryName), pwd, err)) {
+            SetStatus(err, false, true);
+            SetWindowTextW(g_editPwd, L"");
+            SetFocus(g_editPwd);
+            return;
+        }
     }
+    g_pwd = pwd;
+    g_unlocked = true;
+    g_showPwd = false;
+    SetWindowTextW(g_editPwd, L"");
+    SetWindowTextW(g_editConfirm, L"");
+    g_selected = -1; g_scroll = 0;
+    RefreshItems();
+    UpdateEditRects();
+    g_statusMsg.clear(); g_statusErr = false;
+    std::vector<std::wstring> pend;
+    pend.swap(g_pending);
+    if (!pend.empty()) {
+        SetStatus(L"已进入密码箱，正在把暂存的 " + std::to_wstring(pend.size()) + L" 项加密存入...", true);
+        StartImport(pend);
+    } else {
+        SetStatus(L"", true);
+    }
+    InvalidateRect(g_hwnd, nullptr, TRUE);
+}
+static void DeleteSelected() {
+    if (g_busy || g_selected < 0 || g_selected >= (int)g_items.size()) return;
+    const SpaceItem it = g_items[g_selected];
+    const std::wstring q = L"确定从密码箱删除「" + it.name + L"」吗？\n\n加密文件会移入回收站，之后无法再从密码箱还原（除非从回收站恢复加密文件）。";
+    if (MessageBoxW(g_hwnd, q.c_str(), L"密码箱 · 删除", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) return;
+    if (RecyclePath(it.file) || RemoveFileQuiet(it.file)) {
+        RefreshItems();
+        SetStatus(L"已从密码箱删除：" + it.name, true);
+    } else {
+        SetStatus(L"删除失败：文件可能被占用或权限不足。", false, true);
+    }
+    InvalidateRect(g_hwnd, nullptr, TRUE);
+}
+
+static LRESULT CALLBACK EditSub(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
+    if (msg == WM_KEYDOWN && wp == VK_RETURN) {
+        PostMessageW(GetParent(h), WM_APP + 42, 0, 0);
+        return 0;
+    }
+    if (msg == WM_CHAR && wp == L'\r') return 0;
+    return DefSubclassProc(h, msg, wp, lp);
 }
 
 static LRESULT CALLBACK VaultProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1380,22 +1764,19 @@ static LRESULT CALLBACK VaultProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CREATE: {
         g_hwnd = hwnd;
         EnsureFonts();
-        g_editPwd = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL | WS_TABSTOP,
+        g_editPwd = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_PASSWORD | ES_AUTOHSCROLL | WS_TABSTOP,
                                     0, 0, 100, 24, hwnd, (HMENU)(INT_PTR)1001, GetModuleHandleW(nullptr), nullptr);
-        g_editConfirm = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL | WS_TABSTOP,
+        g_editConfirm = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_PASSWORD | ES_AUTOHSCROLL | WS_TABSTOP,
                                         0, 0, 100, 24, hwnd, (HMENU)(INT_PTR)1002, GetModuleHandleW(nullptr), nullptr);
         SendMessageW(g_editPwd, WM_SETFONT, (WPARAM)g_fEdit, TRUE);
         SendMessageW(g_editConfirm, WM_SETFONT, (WPARAM)g_fEdit, TRUE);
-        SendMessageW(g_editPwd, EM_SETPASSWORDCHAR, (WPARAM)L'●', 0);
-        SendMessageW(g_editConfirm, EM_SETPASSWORDCHAR, (WPARAM)L'●', 0);
-        SendMessageW(g_editPwd, EM_SETCUEBANNER, TRUE, (LPARAM)L"输入密码（至少 4 位）");
-        SendMessageW(g_editConfirm, EM_SETCUEBANNER, TRUE, (LPARAM)L"再次输入密码确认");
-        // 限制长度
         SendMessageW(g_editPwd, EM_SETLIMITTEXT, 256, 0);
         SendMessageW(g_editConfirm, EM_SETLIMITTEXT, 256, 0);
+        SetWindowSubclass(g_editPwd, EditSub, 1, 0);
+        SetWindowSubclass(g_editConfirm, EditSub, 2, 0);
         DragAcceptFiles(hwnd, TRUE);
+        g_unlocked = false;
         UpdateEditRects();
-        g_focusEdit = 0;
         return 0;
     }
     case WM_SIZE:
@@ -1409,6 +1790,9 @@ static LRESULT CALLBACK VaultProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         EndPaint(hwnd, &ps);
         return 0;
     }
+    case WM_PRINTCLIENT:
+        PaintVault(hwnd, (HDC)wp);
+        return 0;
     case WM_ERASEBKGND: return 1;
     case WM_CTLCOLOREDIT: {
         HDC dc = (HDC)wp;
@@ -1419,10 +1803,16 @@ static LRESULT CALLBACK VaultProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_COMMAND: {
         const int id = LOWORD(wp), code = HIWORD(wp);
         if ((id == 1001 || id == 1002) && (code == EN_SETFOCUS || code == EN_KILLFOCUS)) {
-            g_focusEdit = (code == EN_SETFOCUS) ? (id == 1001 ? 1 : 2) : (g_focusEdit == (id == 1001 ? 1 : 2) ? 0 : g_focusEdit);
+            const int which = (id == 1001) ? 1 : 2;
+            g_focusEdit = (code == EN_SETFOCUS) ? which : (g_focusEdit == which ? 0 : g_focusEdit);
             InvalidateRect(hwnd, nullptr, FALSE);
         }
         return 0;
+    }
+    case WM_SETTEXT: {
+        LRESULT r = DefWindowProcW(hwnd, msg, wp, lp);
+        UpdateEditRects();
+        return r;
     }
     case WM_MOUSEMOVE: {
         if (!g_tracking) {
@@ -1435,13 +1825,30 @@ static LRESULT CALLBACK VaultProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_MOUSELEAVE:
-        g_tracking = false; g_hover = -1; InvalidateRect(hwnd, nullptr, FALSE); return 0;
+        g_tracking = false; g_hover = H_NONE; InvalidateRect(hwnd, nullptr, FALSE); return 0;
     case WM_SETCURSOR:
-        if (LOWORD(lp) == HTCLIENT && g_hover >= 0) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
+        if (LOWORD(lp) == HTCLIENT && g_hover != H_NONE) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
         break;
+    case WM_MOUSEWHEEL: {
+        if (g_unlocked && !g_items.empty()) {
+            const int vis = VisibleRowCount();
+            const int maxScroll = std::max(0, (int)g_items.size() - vis);
+            const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+            const int step = delta > 0 ? -1 : 1;
+            g_scroll = std::max(0, std::min(maxScroll, g_scroll + step));
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+    }
     case WM_LBUTTONDOWN: {
         const int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
         const int h = HitTestUI(x, y);
+        if (h >= H_ROW_BASE) {
+            g_selected = h - H_ROW_BASE;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            SetFocus(hwnd);
+            return 0;
+        }
         if (h >= 0) { g_press = h; SetCapture(hwnd); InvalidateRect(hwnd, nullptr, FALSE); }
         return 0;
     }
@@ -1452,48 +1859,84 @@ static LRESULT CALLBACK VaultProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_press = -1;
             if (GetCapture() == hwnd) ReleaseCapture();
             InvalidateRect(hwnd, nullptr, FALSE);
-            if (h == pressed) DoAction(h);
+            if (h == pressed) {
+                if (pressed == H_ENTER) EnterAction();
+                else if (pressed == H_SHOW) { g_showPwd = !g_showPwd; UpdateEditRects(); InvalidateRect(hwnd, nullptr, FALSE); }
+                else if (pressed == H_ADD_FILE) PickAndAdd(false, !g_unlocked);
+                else if (pressed == H_ADD_FOLDER) PickAndAdd(true, !g_unlocked);
+                else if (pressed == H_DROP) PickAndAdd(false, !g_unlocked);
+                else if (pressed == H_LOCK) LockVault();
+                else if (pressed == H_RESTORE) StartRestore();
+                else if (pressed == H_DELETE) DeleteSelected();
+                else if (pressed == H_CANCEL) { g_cancel = true; InvalidateRect(hwnd, nullptr, FALSE); }
+            }
+        }
+        return 0;
+    }
+    case WM_LBUTTONDBLCLK: {
+        if (g_unlocked && !g_busy) {
+            const int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
+            const int h = HitTestUI(x, y);
+            if (h >= H_ROW_BASE) { g_selected = h - H_ROW_BASE; StartRestore(); }
         }
         return 0;
     }
     case WM_CAPTURECHANGED:
         if (g_press >= 0) { g_press = -1; InvalidateRect(hwnd, nullptr, FALSE); }
         return 0;
-    case WM_DROPFILES:
-        HandleDrop((HDROP)wp);
+    case WM_DROPFILES: {
+        HDROP drop = (HDROP)wp;
+        const UINT n = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+        std::vector<std::wstring> paths;
+        for (UINT i = 0; i < n; ++i) {
+            wchar_t buf[32768] = {};
+            if (DragQueryFileW(drop, i, buf, 32768) > 0) paths.push_back(buf);
+        }
+        DragFinish(drop);
+        if (g_busy) { SetStatus(L"当前正在处理，请等待完成后再拖入。", false, true); return 0; }
+        if (!g_unlocked) {
+            for (auto& p : paths) g_pending.push_back(p);
+            SetStatus(L"", true);
+            if (g_editPwd) SetFocus(g_editPwd);
+            InvalidateRect(hwnd, nullptr, TRUE);
+        } else if (!paths.empty()) {
+            StartImport(paths);
+        }
         return 0;
-    case WM_KEYDOWN:
-        if (wp == VK_ESCAPE && g_busy) { CancelTask(); return 0; }
-        break;
-    case WM_VAULT_UPDATE: {
+    }
+    case WM_APP + 42:
+        EnterAction();
+        return 0;
+    case WM_APP + 41: {
         bool done = false, ok = false, canceled = false;
         std::wstring msg;
         { std::lock_guard<std::mutex> lk(g_mx); done = g_taskDone; ok = g_taskOk; canceled = g_taskCanceled; msg = g_taskMsg; }
         if (done) {
             if (g_worker.joinable()) g_worker.join();
             g_busy = false;
-            EnableWindow(g_editPwd, TRUE); EnableWindow(g_editConfirm, TRUE);
-            g_lastMsg = msg; g_lastOk = ok; g_lastWasCancel = canceled;
-            InvalidateRect(hwnd, nullptr, FALSE);
-            if (canceled) {
-                // 取消不弹窗，界面状态卡提示即可
-            } else if (ok) {
-                MessageBoxW(hwnd, msg.c_str(), L"密码箱 · 完成", MB_OK | MB_ICONINFORMATION);
-            } else {
-                MessageBoxW(hwnd, msg.c_str(), L"密码箱 · 失败", MB_OK | MB_ICONWARNING);
+            const int kind = g_taskKind;
+            g_taskKind = 0;
+            if (kind == 1) {
+                RefreshItems();
+                if (!canceled) SetStatus(ok ? (msg.empty() ? L"已加密存入密码箱。" : msg) : (msg.empty() ? L"存入失败。" : msg), ok, !ok);
+            } else if (kind == 2) {
+                if (!canceled) SetStatus(ok ? (msg.empty() ? L"已还原到桌面。" : msg) : (msg.empty() ? L"还原失败。" : msg), ok, !ok);
+                else SetStatus(L"已取消还原，未生成文件。", false, false);
             }
-            if (IsWindowVisible(hwnd)) SetFocus(g_editPwd);
-        } else {
-            InvalidateRect(hwnd, nullptr, FALSE);
+            if (g_unlocked && g_editPwd) SetFocus(hwnd);
+            InvalidateRect(hwnd, nullptr, TRUE);
         }
         return 0;
     }
+    case WM_KEYDOWN:
+        if (wp == VK_ESCAPE && g_busy) { g_cancel = true; InvalidateRect(hwnd, nullptr, FALSE); }
+        return 0;
     case WM_DESTROY: {
         g_cancel = true;
         if (g_worker.joinable()) g_worker.join();
         DragAcceptFiles(hwnd, FALSE);
         g_hwnd = nullptr; g_editPwd = nullptr; g_editConfirm = nullptr;
-        g_busy = false;
+        g_busy = false; g_unlocked = false; g_pwd.clear();
         if (!g_embeddedMode) PostQuitMessage(0);
         return 0;
     }
@@ -1505,7 +1948,7 @@ static void EnsureClass() {
     WNDCLASSEXW wc = {};
     if (GetClassInfoExW(GetModuleHandleW(nullptr), kVClass, &wc)) return;
     wc.cbSize = sizeof(wc);
-    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
     wc.lpfnWndProc = VaultProc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
@@ -1514,7 +1957,13 @@ static void EnsureClass() {
     wc.lpszClassName = kVClass;
     RegisterClassExW(&wc);
 }
-
+static void InitState() {
+    if (g_stateInit) return;
+    g_stateInit = true;
+    g_spaceDir = SpaceDir();
+    g_inited = PathExistsW(JoinPath(g_spaceDir, kCanaryName));
+    RefreshItems();
+}
 static void RestoreToStandalone() {
     if (!g_hwnd || !IsWindow(g_hwnd)) return;
     g_embeddedMode = false;
@@ -1536,6 +1985,7 @@ static void RestoreToStandalone() {
 void Open(HWND owner) {
     EnsureClass();
     EnsureFonts();
+    InitState();
     if (g_hwnd && IsWindow(g_hwnd)) {
         if (GetWindowLongPtrW(g_hwnd, GWL_STYLE) & WS_POPUP) RestoreToStandalone();
         ShowWindow(g_hwnd, SW_SHOW);
@@ -1553,21 +2003,23 @@ void Open(HWND owner) {
         const int y = wa.top + std::max(0, (int)(wa.bottom - wa.top - 620) / 2);
         SetWindowPos(hw, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         SetForegroundWindow(hw);
-        SetFocus(g_editPwd);
+        if (!g_unlocked && g_editPwd) SetFocus(g_editPwd);
     }
 }
 
 void ShowEmbedded(HWND owner, const RECT& screenRect) {
     EnsureClass();
     EnsureFonts();
-    const int w = std::max(240, (int)(screenRect.right - screenRect.left));
-    const int h = std::max(160, (int)(screenRect.bottom - screenRect.top));
+    InitState();
+    const int w = std::max(320, (int)(screenRect.right - screenRect.left));
+    const int h = std::max(200, (int)(screenRect.bottom - screenRect.top));
     if (!g_hwnd || !IsWindow(g_hwnd)) {
         g_embeddedMode = true;
         g_rgnW = g_rgnH = 0;
         HWND hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_ACCEPTFILES, kVClass, L"密码箱",
                                   WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
-                                  screenRect.left, screenRect.top, w, h, owner, nullptr, GetModuleHandleW(nullptr), nullptr);
+                                  screenRect.left, screenRect.top, w, h, owner, nullptr,
+                                  GetModuleHandleW(nullptr), nullptr);
         if (!hw) return;
     } else {
         const LONG_PTR st = GetWindowLongPtrW(g_hwnd, GWL_STYLE);
@@ -1594,8 +2046,10 @@ void ShowEmbedded(HWND owner, const RECT& screenRect) {
 }
 
 void HideEmbedded() {
-    if (g_hwnd && IsWindow(g_hwnd) && IsWindowVisible(g_hwnd) && (GetWindowLongPtrW(g_hwnd, GWL_STYLE) & WS_POPUP))
+    if (g_hwnd && IsWindow(g_hwnd) && IsWindowVisible(g_hwnd) && (GetWindowLongPtrW(g_hwnd, GWL_STYLE) & WS_POPUP)) {
         ShowWindow(g_hwnd, SW_HIDE);
+        if (g_unlocked) LockVault();
+    }
 }
 
 int RunStandalone() {
@@ -1609,3 +2063,4 @@ int RunStandalone() {
 }
 
 } // namespace vault
+
