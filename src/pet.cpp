@@ -1999,33 +1999,39 @@ static void TickWhaleRoamToIcon(float dt)
         RoamStopWalk(dt);
         s.roamWait -= dt;
         if (s.roamWait > 0.0f) return;
-        std::vector<int> fresh;                 // 只挑还没被踢过、且在屏幕可见范围内的图标
+        // 先把每个候选的评分算好（含随机抖动），再按分数排序。
+        // 注意：不能在 std::sort 的比较器里调用 rand()/做有副作用的计算——
+        // 比较结果必须满足严格弱序，否则排序会越界写坏堆（0xC0000374 闪退）。
+        const float charCx = s.roamX + 170.0f * g_petScale;
+        const float charCy = s.roamY + 155.0f * g_petScale;
+        const float sxMin0 = (float)wa.left - 96.0f, sxMax0 = (float)wa.right - g_outW + 96.0f;
+        const float maxStanceX = std::max(sxMin0, sxMax0);
+        struct RoamCand { float score; int idx; };
+        std::vector<RoamCand> cand;
+        cand.reserve(targets.size());
         for (const auto& t : targets) {
             if (t.kicked || t.index < 0) continue;
             if (t.cx < wa.left - 8.0f || t.cx > wa.right + 8.0f || t.cy < wa.top - 8.0f || t.cy > wa.bottom + 8.0f) continue;
-            fresh.push_back(t.index);
+            const float dist = std::sqrt((t.cx - charCx) * (t.cx - charCx) + (t.cy - charCy) * (t.cy - charCy));
+            const float effSx = ClampF(t.cx - 242.0f * g_petScale, sxMin0, maxStanceX);
+            const bool rightKick = t.cx >= effSx + 242.0f * g_petScale - 20.0f;   // 脚尖在她右侧、够得着
+            const float score = (rightKick ? 0.0f : 100000.0f) + dist + (float)(rand() % 90);
+            cand.push_back({ score, t.index });
         }
-        if (fresh.empty()) {                    // 没有可踢的图标：气鼓鼓结束这一轮
+        if (cand.empty()) {                     // 没有可踢的图标：气鼓鼓结束这一轮
             s.prankStage = 3;
             s.prankTimer = 9.0f;
             ShowBubbleNow(s.prankCount > 0 ? L"拿小鱼干来哄我！" : L"没图标可踢…哼");
             return;
         }
         // 优化选目标：优先「站到左侧、右腿正好够得着」的图标，再优先离她近的（少走路、不横穿整个桌面），在最近的 5 个里随机挑
-        const float charCx = s.roamX + 170.0f * g_petScale;
-        const float charCy = s.roamY + 155.0f * g_petScale;
-        const float sxMin0 = (float)wa.left - 96.0f, sxMax0 = (float)wa.right - g_outW + 96.0f;
-        const float maxStanceX = std::max(sxMin0, sxMax0);
-        auto rankOf = [&](int idx) -> float {
-            pet::PrankIconInfo ti; findInfo(idx, ti);
-            const float dist = std::sqrt((ti.cx - charCx) * (ti.cx - charCx) + (ti.cy - charCy) * (ti.cy - charCy));
-            const float effSx = ClampF(ti.cx - 242.0f * g_petScale, sxMin0, maxStanceX);
-            const bool rightKick = ti.cx >= effSx + 242.0f * g_petScale - 20.0f;   // 脚尖在她右侧、够得着
-            return (rightKick ? 0.0f : 100000.0f) + dist + (float)(rand() % 90);
-        };
-        std::sort(fresh.begin(), fresh.end(), [&](int a, int b) { return rankOf(a) < rankOf(b); });
-        const int pickN = std::min((int)fresh.size(), 5);
-        s.roamTargetIdx = fresh[(size_t)(rand() % pickN)];
+        std::sort(cand.begin(), cand.end(), [](const RoamCand& a, const RoamCand& b) {
+            if (a.score < b.score) return true;
+            if (b.score < a.score) return false;
+            return a.idx < b.idx;               // 同分按下标定序，保证严格弱序
+        });
+        const int pickN = std::min((int)cand.size(), 5);
+        s.roamTargetIdx = cand[(size_t)(rand() % pickN)].idx;
         findInfo(s.roamTargetIdx, info);
         s.roamMode = 2;
         // 站到图标左侧，右腿踢出去脚尖刚好够到图标中心

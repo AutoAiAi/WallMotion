@@ -9162,6 +9162,41 @@ static LONG WINAPI CrashRestoreDesktopIconsFilter(EXCEPTION_POINTERS* ep)
         sprintf_s(b, sizeof(b), "FATAL crash: code=0x%08lX at %p module=%s+0x%llX",
                   (unsigned long)code, addr, modA, off);
         LogA(b);
+        // 扫描当前线程栈，把落在本程序 exe 里的返回地址记下来（配合带符号 exe / nm 定位崩溃调用链）。
+        // 崩溃常发生在 ntdll 堆校验里（堆被踩坏后延迟触发），只看 fault 地址无法知道是哪段代码踩的。
+        if (ep && ep->ContextRecord) {
+            const CONTEXT* ctx = ep->ContextRecord;
+            HMODULE self = GetModuleHandleW(nullptr);
+            const BYTE* base = (const BYTE*)self;
+            const BYTE* end = base;
+            if (base) {
+                const IMAGE_DOS_HEADER* dos = (const IMAGE_DOS_HEADER*)base;
+                if (dos->e_magic == IMAGE_DOS_SIGNATURE) {
+                    const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
+                    if (nt->Signature == IMAGE_NT_SIGNATURE) end = base + nt->OptionalHeader.SizeOfImage;
+                }
+            }
+            char line[1200] = "";
+            size_t used = 0;
+            int found = 0;
+            if (base && end > base) {
+                used += (size_t)sprintf(line + used, "FATAL rip=rel+0x%llX",
+                                        (unsigned long long)((ULONG_PTR)ctx->Rip - (ULONG_PTR)base));
+                const ULONG_PTR* sp = (const ULONG_PTR*)ctx->Rsp;
+                const ULONG_PTR stackBase = (ULONG_PTR)__readgsqword(0x08);   // TEB.StackBase (x64)
+                for (int i = 0; i < 24576 && found < 24; ++i) {
+                    const ULONG_PTR* slot = sp + i;
+                    if ((ULONG_PTR)slot >= stackBase) break;
+                    const ULONG_PTR v = *slot;
+                    if (v >= (ULONG_PTR)base && v < (ULONG_PTR)end) {
+                        if (used + 24 >= sizeof(line)) break;
+                        used += (size_t)sprintf(line + used, " 0x%llX", (unsigned long long)(v - (ULONG_PTR)base));
+                        ++found;
+                    }
+                }
+            }
+            LogA(line);
+        }
     }
     RestoreRealDesktopIconList();
     return EXCEPTION_CONTINUE_SEARCH;
