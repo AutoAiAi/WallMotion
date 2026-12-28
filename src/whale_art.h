@@ -1,4 +1,4 @@
-// whale_art.h —— 蓝发鲸鱼女仆：纯 GDI+ 矢量绘制（不依赖任何位图资源）
+// whale_art.h —— 鲸鱼娘：纯 GDI+ 矢量绘制（不依赖任何位图资源）
 // 逻辑画布 340x310，脚底中心 (170, 297)。所有部件按图层顺序用路径 + 渐变绘制，
 // 姿态参数 Pose 由 pet.cpp 按实时状态与动画配置填充，因此每一个部件都能被动画驱动。
 //
@@ -1331,7 +1331,7 @@ inline void DrawFins(Graphics& g, float finWig) {
 
 }  // namespace detail
 
-// ---- 对外入口：在 340x310 逻辑画布上绘制完整的蓝发鲸鱼女仆
+// ---- 对外入口：在 340x310 逻辑画布上绘制完整的鲸鱼娘
 inline void Draw(Graphics& g, const Pose& pose) {
     using namespace detail;
     const Pose& p = pose;

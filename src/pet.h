@@ -1,11 +1,11 @@
 #pragma once
-// 内置桌面宠物（电脑桌前的小橘猫 / 蓝发鲸鱼女仆，和用户打字 / 鼠标 / 看视频同步）
+// 内置桌面宠物（电脑桌前的小橘猫 / 鲸鱼娘，和用户打字 / 鼠标 / 看视频同步）
 // 由主程序 3A Wall Motion.exe 进程内启动，不再依赖单独的 DesktopPet.exe。
 #include <vector>
 
 namespace pet {
 
-// 蓝发鲸鱼女仆的动画参数（保存在 pet.ini 的 anim_* 键，宠物进程实时生效）
+// 鲸鱼娘的动画参数（保存在 pet.ini 的 anim_* 键，宠物进程实时生效）
 struct AnimCfg {
     float speed = 1.0f;       // 动画速度 0.3 ～ 2.5
     float amp = 1.0f;         // 动作幅度 0.3 ～ 2.0
@@ -16,8 +16,8 @@ struct AnimCfg {
     bool blink = true;        // 自动眨眼
     bool fin = true;          // 鱼鳍扇动
     bool steam = true;        // 咖啡热气 / 海洋气泡
-    bool prank = true;        // 蓝发鲸鱼女仆：没人陪她玩时会去飞踢桌面图标（只踢她走到面前的那一个）
-    bool roam = true;         // 蓝发鲸鱼女仆：平时在屏幕里全屏溜达
+    bool prank = true;        // 鲸鱼娘：没人陪她玩时会去飞踢桌面图标（只踢她走到面前的那一个）
+    bool roam = true;         // 鲸鱼娘：平时在屏幕里全屏溜达
 };
 
 // 启动桌面宠物（已在运行则前置窗口）；成功启动或已运行返回 true。
@@ -36,15 +36,15 @@ void Show();
 bool Enabled();
 void SetEnabled(bool on);
 
-// 宠物形象：0 = 小橘猫（默认），1 = 蓝发鲸鱼女仆（纯代码矢量绘制）。
+// 宠物形象：0 = 小橘猫（默认），1 = 鲸鱼娘（纯代码矢量绘制）。
 int Skin();
 void SetSkin(int skin);
 
-// 蓝发鲸鱼女仆动画参数：读取 / 保存（写入 pet.ini 并通知宠物进程立刻生效）。
+// 鲸鱼娘动画参数：读取 / 保存（写入 pet.ini 并通知宠物进程立刻生效）。
 AnimCfg Anim();
 void SetAnim(const AnimCfg& cfg);
 
-// ---- 蓝发鲸鱼女仆「溜达 & 踢图标」：平时全屏溜达；没人陪她玩时她会走到某个图标面前飞踢它，
+// ---- 鲸鱼娘「溜达 & 踢图标」：平时全屏溜达；没人陪她玩时她会走到某个图标面前飞踢它，
 // 只有被踢的那一个图标会腾空旋转飞出去。喂小鱼干或摸摸头后，被踢飞的图标全部摆回原位。
 // 主循环定期把可踢的图标位置喂给宠物线程（SetIconTargets），每帧轮询 PrankPoll 取走动作。
 struct PrankIconInfo {

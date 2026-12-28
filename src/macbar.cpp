@@ -14,6 +14,7 @@
 #include <vector>
 #include <mutex>
 #include <algorithm>
+#include <map>
 
 #ifndef SEE_MASK_FLAG_NOERROR
 #define SEE_MASK_FLAG_NOERROR 0x00004000   // 出错也不弹系统对话框（MinGW 头文件里没有）
@@ -1099,9 +1100,18 @@ bool GetTrayIcon(const std::wstring& key, const std::wstring& exe, std::vector<u
     return !px.empty();
 }
 
-// 3 秒扫描一次运行中的软件（图标按 exe 缓存，只有新程序出现时才重新提取，避免每 3 秒卡一下）
-// 取哪些程序：① 有可见窗口的；② 只在托盘里的（窗口隐藏，但窗口类是 Tray/NotificationArea 这类）；
-// ③ 隐藏的主窗口（Qt/Chromium/Tauri 程序关到托盘后仍留着主窗口）。
+// 通知区里「真正活着、能点」的托盘图标：注册表 NotifyIconSettings 里的记录逐个用
+// Shell_NotifyIconGetRect 验证，拿得到矩形才算（Muelle 同款）。被 Windows 关掉托盘图标的
+// 程序（如 Acrobat / 火绒）这里返回失败，不再放进菜单栏——否则点它们只能硬拉窗口，出现白屏/假死。
+struct LiveTrayIcon {
+    std::wstring key;      // exe 小写路径（去 \\?\，斜杠统一）
+    std::wstring exe;      // 真实 exe 路径（取图标用）
+    HWND owner = nullptr;  // 托盘图标的宿主窗口
+    RECT rect = {};
+};
+static void CollectLiveTrayIcons(std::vector<LiveTrayIcon>& out);
+
+// 3 秒扫描一次：只收「真实托盘图标」（Shell_NotifyIconGetRect 成功），图标按 exe 缓存。
 static void EnsureTrayAppsBody()
 {
     const DWORD now = GetTickCount();
@@ -1109,90 +1119,23 @@ static void EnsureTrayAppsBody()
     g_trayScan = now ? now : 1;
     LoadTrayOrder();
 
-    struct Cand { HWND h; int prio; };
-    struct ScanCtx { std::vector<Cand>* out; int total; int vis; };
-    std::vector<Cand> cands;
-    ScanCtx ctx = { &cands, 0, 0 };
-    EnumWindows([](HWND h, LPARAM lp) -> BOOL {
-        ScanCtx* cx = (ScanCtx*)lp;
-        ++cx->total;
-        const bool vis = IsWindowVisible(h) != FALSE;
-        if (vis) ++cx->vis;
-        wchar_t cls[128] = {};
-        GetClassNameW(h, cls, 128);
-        if (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") ||
-            !wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"DynamicWallpaperMacBar"))
-            return TRUE;
-
-        wchar_t title[256] = {};
-        GetWindowTextW(h, title, 256);
-        HWND owner = GetWindow(h, GW_OWNER);
-        if (owner && IsWindowVisible(owner)) return TRUE;
-        if (GetWindowLongPtrW(h, GWL_STYLE) & WS_CHILD) return TRUE;
-
-        std::wstring low(cls);
-        for (wchar_t& c : low) c = (wchar_t)towlower(c);
-        // 系统通知区自己的窗口（蓝牙/打印机等 BluetoothNotificationAreaIconWindow）
-        // 不是「某个软件的主窗口」，点它只会打开系统文件夹，直接排除。
-        if (low.find(L"notificationarea") != std::wstring::npos) return TRUE;
-        const bool trayCls = low.find(L"tray") != std::wstring::npos ||
-                             low.find(L"notifyicon") != std::wstring::npos;
-        const bool mainCls = low.find(L"qwindowicon") != std::wstring::npos ||
-                             low.find(L"chrome_widgetwin") != std::wstring::npos ||
-                             low.find(L"tauri window") != std::wstring::npos;
-
-        int prio = -1;
-        const bool iconic = IsIconic(h) != FALSE;
-        if (vis && title[0] && !iconic)                       prio = 0;   // 正常在屏幕上的软件
-        else if (trayCls)                                     prio = 1;   // 只蹲在托盘里的
-        else if (title[0] && (mainCls || (vis && iconic)))    prio = 2;   // 最小化 / 关到托盘的主程序
-
-        if (prio < 0) return TRUE;
-        if (!vis && (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) && !trayCls) return TRUE;
-        cx->out->push_back({ h, prio });
-        return TRUE;
-    }, (LPARAM)&ctx);
-
-    std::stable_sort(cands.begin(), cands.end(),
-                     [](const Cand& a, const Cand& b) { return a.prio < b.prio; });
-
-    const DWORD self = GetCurrentProcessId();
-    std::wstring selfExe;
-    {
-        wchar_t buf[MAX_PATH] = {};
-        GetModuleFileNameW(nullptr, buf, MAX_PATH);
-        selfExe = buf;
-        for (wchar_t& ch : selfExe) ch = (wchar_t)towlower(ch);
-    }
-
-    struct Found { std::wstring key, exe; HWND hwnd; int prio; };
+    struct Found { std::wstring key, exe; HWND hwnd; };
     std::vector<Found> found;
     g_trayDebug.clear();
-    int nself = 0, nnoexe = 0, ndup = 0, nnoicon = 0;
-    int nhost = 0, nsystitle = 0;
+    int nnoicon = 0;
     {
-        wchar_t b[128] = {};
-        swprintf(b, 128, L"[win=%d vis=%d cand=%d]", ctx.total, ctx.vis, (int)cands.size());
-        g_trayDebug += b;
-    }
-    for (const Cand& cd : cands) {
-        DWORD pid = 0;
-        GetWindowThreadProcessId(cd.h, &pid);
-        if (pid == self) { ++nself; continue; }
-        const std::wstring exe = ExeOfWindow(cd.h);
-        if (exe.empty()) { ++nnoexe; g_trayDebug += L"[noexe]"; continue; }
-        std::wstring key = CanonicalTrayKey(exe);
-        wchar_t ttl[256] = {};
-        GetWindowTextW(cd.h, ttl, 256);
-        const bool trayTitleOk = (ttl[0] == 0) || !IsSystemUiTitle(ttl);   // 无标题的托盘窗口是正常情况
-        if (key == selfExe) { ++nself; continue; }
-        if (IsSystemHostExe(key)) { ++nhost; g_trayDebug += L"[host:" + key + L"]"; continue; }
-        if (!trayTitleOk) { ++nsystitle; g_trayDebug += L"[systitle:" + key + L"]"; continue; }
-        bool dup = false;
-        for (const Found& f : found) if (f.key == key) { dup = true; break; }
-        if (dup) { ++ndup; continue; }
-        found.push_back({ key, exe, cd.h, cd.prio });
-        g_trayDebug += L"[ok:" + exe + L"]";
+        std::vector<LiveTrayIcon> live;
+        CollectLiveTrayIcons(live);
+        for (const LiveTrayIcon& lt : live) {
+            bool dup = false;
+            for (const Found& f : found) if (f.key == lt.key) { dup = true; break; }
+            if (dup) continue;
+            found.push_back({ lt.key, lt.exe, lt.owner });
+            g_trayDebug += L"[live:" + lt.exe + L"]";
+        }
+        wchar_t b[80] = {};
+        swprintf(b, 80, L"[live=%d]", (int)found.size());
+        g_trayDebug = std::wstring(b) + g_trayDebug;
     }
 
     // 自动排列（无空隙）：只保留本轮扫描到的运行中程序。
@@ -1251,9 +1194,8 @@ static void EnsureTrayAppsBody()
     if (dirty) SaveTrayOrder();
     g_trayCount = (int)next.size();
     {
-        wchar_t b[160] = {};
-        swprintf(b, 160, L" [self=%d noexe=%d dup=%d noicon=%d host=%d systitle=%d]",
-                 nself, nnoexe, ndup, nnoicon, nhost, nsystitle);
+        wchar_t b[64] = {};
+        swprintf(b, 64, L" noicon=%d", nnoicon);
         g_trayDebug += b;
     }
 }
@@ -1592,13 +1534,316 @@ static void ClickScreenPoint(POINT p)
     SetCursorPos(old.x, old.y);
 }
 
-// 在某个 UIA 根（任务栏 / 隐藏图标浮层）底下按名字找托盘按钮，找到就点一下。
+// ---- 真托盘图标定位（Muelle 同款：注册表 NotifyIconSettings -> Shell_NotifyIconGetRect） ----
+// Windows 11 的 UIA 托盘按钮很多没有 Name（探针里除了 3A/EPSON/NVIDIA 外全是空名），
+// 只按名字匹配会失败，然后退回 ShowWindow 把 Qt/Tauri 程序唤成白板或假死。
+// 注册表 HKCU\Control Panel\NotifyIconSettings 记着每个托盘图标的 ExecutablePath + UID/GUID，
+// Shell_NotifyIconGetRect 能拿到它在屏幕上的真实矩形；再用这个矩形去匹配 UIA 按钮，
+// 哪怕按钮 Name 为空也能准确点到程序自己的托盘图标。
+static std::wstring TrayNormPath(std::wstring s)
+{
+    while (!s.empty() && (s.front() == L' ' || s.front() == L'"')) s.erase(s.begin());
+    while (!s.empty() && (s.back() == L' ' || s.back() == L'"')) s.pop_back();
+    if (s.rfind(L"\\\\?\\", 0) == 0) s.erase(0, 4);
+    else if (s.rfind(L"\\??\\", 0) == 0) s.erase(0, 4);
+    for (wchar_t& c : s) {
+        if (c == L'/') c = L'\\';
+        c = (wchar_t)towlower(c);
+    }
+    return s;
+}
+
+static bool TrayRegText(HKEY k, const wchar_t* name, std::wstring& out)
+{
+    wchar_t buf[2048] = {};
+    DWORD sz = sizeof(buf), typ = 0;
+    if (RegQueryValueExW(k, name, nullptr, &typ, (LPBYTE)buf, &sz) != ERROR_SUCCESS) return false;
+    if (typ != REG_SZ && typ != REG_EXPAND_SZ) return false;
+    out = buf;
+    return true;
+}
+
+static bool TrayRegDword(HKEY k, const wchar_t* name, DWORD& out)
+{
+    DWORD v = 0, sz = sizeof(v), typ = 0;
+    if (RegQueryValueExW(k, name, nullptr, &typ, (LPBYTE)&v, &sz) != ERROR_SUCCESS) return false;
+    if (typ != REG_DWORD) return false;
+    out = v;
+    return true;
+}
+
+// 注册表里有些路径写成 {已知文件夹GUID}\Tencent\Weixin\Weixin.exe，先展开成真实路径
+static std::wstring TrayExpandExecutable(const std::wstring& raw)
+{
+    if (raw.empty() || raw[0] != L'{') return raw;
+    size_t end = raw.find(L'}');
+    if (end == std::wstring::npos) return raw;
+    std::wstring g = raw.substr(0, end + 1);
+    GUID guid = {};
+    if (FAILED(CLSIDFromString(g.c_str(), &guid))) return raw;
+    PWSTR p = nullptr;
+    if (FAILED(SHGetKnownFolderPath(guid, 0, nullptr, &p)) || !p) return raw;
+    std::wstring out = p;
+    CoTaskMemFree(p);
+    std::wstring rest = raw.substr(end + 1);
+    while (!rest.empty() && (rest.front() == L'\\' || rest.front() == L'/')) rest.erase(rest.begin());
+    if (!rest.empty()) out += L"\\" + rest;
+    return out;
+}
+
+static bool TrayExePathsEqual(const std::wstring& rawReg, const std::wstring& exeLow)
+{
+    return TrayNormPath(TrayExpandExecutable(rawReg)) == exeLow;
+}
+
+static bool TrayRegBasenameEqual(const std::wstring& rawReg, const std::wstring& exeLow)
+{
+    std::wstring p = TrayNormPath(TrayExpandExecutable(rawReg));
+    size_t a = p.find_last_of(L'\\');
+    std::wstring bn = (a == std::wstring::npos) ? p : p.substr(a + 1);
+    size_t b = exeLow.find_last_of(L'\\');
+    std::wstring want = (b == std::wstring::npos) ? exeLow : exeLow.substr(b + 1);
+    return bn.size() >= 4 && bn == want;
+}
+
+// 主程序窗口的 exe 和托盘图标的 exe 常常不是同一个（vmware.exe vs vmware-tray.exe、
+// acrobat.exe vs acrotray.exe、hipsmain.exe vs hipstray.exe），同目录且名字相近/带 tray 的也认。
+static bool TrayRegRelated(const std::wstring& rawReg, const std::wstring& exeLow)
+{
+    std::wstring p = TrayNormPath(TrayExpandExecutable(rawReg));
+    size_t a = p.find_last_of(L'\\'), b = exeLow.find_last_of(L'\\');
+    if (a == std::wstring::npos || b == std::wstring::npos) return false;
+    if (p.substr(0, a) != exeLow.substr(0, b)) return false;
+    std::wstring rn = p.substr(a + 1), wn = exeLow.substr(b + 1);
+    size_t rd = rn.find_last_of(L'.'), wd = wn.find_last_of(L'.');
+    std::wstring rs = rd == std::wstring::npos ? rn : rn.substr(0, rd);
+    std::wstring ws = wd == std::wstring::npos ? wn : wn.substr(0, wd);
+    if (rs.size() < 4 || ws.size() < 4) return false;
+    if (rs.rfind(ws, 0) == 0 || ws.rfind(rs, 0) == 0) return true;
+    if (rs.substr(0, 4) == ws.substr(0, 4)) return true;
+    return rs.find(L"tray") != std::wstring::npos || rs.find(L"helper") != std::wstring::npos ||
+           ws.find(L"tray") != std::wstring::npos || ws.find(L"helper") != std::wstring::npos;
+}
+
+static bool FindTrayIconRectByExe(const std::wstring& exePath, RECT& out)
+{
+    const std::wstring exeLow = TrayNormPath(exePath);
+    if (exeLow.empty()) return false;
+    HKEY root = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\NotifyIconSettings",
+                      0, KEY_READ, &root) != ERROR_SUCCESS || !root) return false;
+
+    struct Match { DWORD uid; bool hasUid; std::wstring guid; std::wstring exe; };
+    std::vector<Match> exact, byName, related;
+    for (DWORD i = 0; i < 1024; ++i) {
+        wchar_t name[256] = {};
+        DWORD len = 256;
+        if (RegEnumKeyExW(root, i, name, &len, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+        HKEY k = nullptr;
+        if (RegOpenKeyExW(root, name, 0, KEY_READ, &k) != ERROR_SUCCESS || !k) continue;
+        std::wstring regExe, guid;
+        DWORD uid = 0;
+        if (TrayRegText(k, L"ExecutablePath", regExe) && !regExe.empty()) {
+            Match m = { 0, false, L"", regExe };
+            m.hasUid = TrayRegDword(k, L"UID", m.uid);
+            if (TrayRegText(k, L"IconGuid", guid)) m.guid = guid;
+            if (TrayExePathsEqual(regExe, exeLow)) exact.push_back(m);
+            else if (TrayRegBasenameEqual(regExe, exeLow)) byName.push_back(m);
+            else if (TrayRegRelated(regExe, exeLow)) related.push_back(m);
+        }
+        RegCloseKey(k);
+    }
+    RegCloseKey(root);
+
+    std::vector<Match> cand = !exact.empty() ? exact : (!byName.empty() ? byName : related);
+    if (cand.empty()) return false;
+
+    // 先试 GUID 图标（不依赖窗口句柄）
+    for (const auto& m : cand) {
+        if (m.guid.empty()) continue;
+        std::wstring g = m.guid;
+        if (g.front() != L'{') g = L"{" + g;
+        if (g.back() != L'}') g += L"}";
+        GUID guid = {};
+        if (FAILED(CLSIDFromString(g.c_str(), &guid))) continue;
+        NOTIFYICONIDENTIFIER ni = {};
+        ni.cbSize = sizeof(ni);
+        ni.guidItem = guid;
+        RECT r = {};
+        if (SUCCEEDED(Shell_NotifyIconGetRect(&ni, &r)) && r.right > r.left && r.bottom > r.top) {
+            out = r;
+            return true;
+        }
+    }
+
+    // 再试 hWnd + uID：枚举顶层窗口 + message-only 窗口里属于该记录 exe 的句柄
+    // （注意用记录自己的 ExecutablePath：主程序 exe 和托盘助手 exe 可能是两个文件）
+    for (const auto& m : cand) {
+        if (m.guid.empty() && !m.hasUid) continue;
+        const std::wstring recExe = TrayNormPath(TrayExpandExecutable(m.exe));
+        if (recExe.empty()) continue;
+        std::vector<HWND> wins;
+        struct Ctx { const std::wstring* exe; std::vector<HWND>* out; } c = { &recExe, &wins };
+        EnumWindows([](HWND h, LPARAM lp) -> BOOL {
+            Ctx* c = (Ctx*)lp;
+            if (TrayNormPath(ExeOfWindow(h)) == *c->exe) c->out->push_back(h);
+            return c->out->size() < 512;
+        }, (LPARAM)&c);
+        HWND prev = nullptr;
+        for (int i = 0; i < 4096 && wins.size() < 1024; ++i) {
+            HWND mw = FindWindowExW(HWND_MESSAGE, prev, nullptr, nullptr);
+            if (!mw) break;
+            prev = mw;
+            if (TrayNormPath(ExeOfWindow(mw)) == recExe) wins.push_back(mw);
+        }
+        for (HWND w : wins) {
+            NOTIFYICONIDENTIFIER ni = {};
+            ni.cbSize = sizeof(ni);
+            ni.hWnd = w;
+            ni.uID = m.uid;
+            RECT r = {};
+            if (SUCCEEDED(Shell_NotifyIconGetRect(&ni, &r)) && r.right > r.left && r.bottom > r.top) {
+                out = r;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// 一次性收集当前所有窗口（顶层 + message-only）按 exe 小写路径分组，
+// 后面逐条注册表记录只需分组查表，不必对每个记录重复 EnumWindows。
+struct TrayWinScan {
+    std::map<std::wstring, std::vector<HWND>> byExe;
+    std::map<DWORD, std::wstring> pidExe;
+    void add(HWND h) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid);
+        if (!pid) return;
+        auto it = pidExe.find(pid);
+        std::wstring e;
+        if (it != pidExe.end()) e = it->second;
+        else {
+            e = TrayNormPath(ExeOfWindow(h));
+            pidExe[pid] = e;
+        }
+        if (!e.empty()) byExe[e].push_back(h);
+    }
+};
+static BOOL CALLBACK TrayWinScanProc(HWND h, LPARAM lp)
+{
+    ((TrayWinScan*)lp)->add(h);
+    return TRUE;
+}
+
+// 菜单栏要显示的托盘图标 = 注册表里有记录 且 Shell_NotifyIconGetRect 现在能给出矩形的
+// （包括被 Windows 收进 ⌃ 溢出浮层的图标——它们的矩形是 ⌃ 按钮，点击时走溢出浮层流程）。
+// 没有真实托盘图标的程序（托盘图标被关掉/已退出）不显示，保证菜单栏里每个图标点下去
+// 都是程序自己的托盘回调，不会再出现硬拉窗口导致的白屏/假死。
+static void CollectLiveTrayIcons(std::vector<LiveTrayIcon>& out)
+{
+    out.clear();
+    HKEY root = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\NotifyIconSettings",
+                      0, KEY_READ, &root) != ERROR_SUCCESS || !root) return;
+
+    TrayWinScan scan;
+    EnumWindows(TrayWinScanProc, (LPARAM)&scan);
+    HWND prev = nullptr;
+    for (int i = 0; i < 4096; ++i) {
+        HWND mw = FindWindowExW(HWND_MESSAGE, prev, nullptr, nullptr);
+        if (!mw) break;
+        prev = mw;
+        scan.add(mw);
+    }
+
+    std::wstring selfExeLow;
+    {
+        wchar_t buf[MAX_PATH] = {};
+        GetModuleFileNameW(nullptr, buf, MAX_PATH);
+        selfExeLow = TrayNormPath(buf);
+    }
+
+    for (DWORD i = 0; i < 1024; ++i) {
+        wchar_t name[256] = {};
+        DWORD len = 256;
+        if (RegEnumKeyExW(root, i, name, &len, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+        HKEY k = nullptr;
+        if (RegOpenKeyExW(root, name, 0, KEY_READ, &k) != ERROR_SUCCESS || !k) continue;
+        std::wstring regExe, guid;
+        DWORD uid = 0;
+        const bool hasExe = TrayRegText(k, L"ExecutablePath", regExe) && !regExe.empty();
+        const bool hasUid = TrayRegDword(k, L"UID", uid);
+        TrayRegText(k, L"IconGuid", guid);
+        RegCloseKey(k);
+        if (!hasExe) continue;
+
+        const std::wstring exe = TrayExpandExecutable(regExe);
+        const std::wstring exeLow = TrayNormPath(exe);
+        if (exeLow.empty() || exeLow == selfExeLow || IsSystemHostExe(exeLow)) continue;
+        bool dup = false;
+        for (const LiveTrayIcon& li : out) if (li.key == exeLow) { dup = true; break; }
+        if (dup) continue;
+
+        RECT r = {};
+        HWND owner = nullptr;
+        bool live = false;
+
+        // GUID 图标：不依赖窗口句柄
+        if (!guid.empty()) {
+            std::wstring g = guid;
+            if (g.front() != L'{') g = L"{" + g;
+            if (g.back() != L'}') g += L"}";
+            GUID gd = {};
+            if (SUCCEEDED(CLSIDFromString(g.c_str(), &gd))) {
+                NOTIFYICONIDENTIFIER ni = {};
+                ni.cbSize = sizeof(ni);
+                ni.guidItem = gd;
+                if (SUCCEEDED(Shell_NotifyIconGetRect(&ni, &r)) && r.right > r.left && r.bottom > r.top)
+                    live = true;
+            }
+        }
+        // hWnd + uID：在该 exe 名下所有窗口里找能响应的那一个
+        if (!live && hasUid) {
+            auto it = scan.byExe.find(exeLow);
+            if (it != scan.byExe.end()) {
+                for (HWND w : it->second) {
+                    if (!IsWindow(w)) continue;
+                    NOTIFYICONIDENTIFIER ni = {};
+                    ni.cbSize = sizeof(ni);
+                    ni.hWnd = w;
+                    ni.uID = uid;
+                    RECT tr = {};
+                    if (SUCCEEDED(Shell_NotifyIconGetRect(&ni, &tr)) && tr.right > tr.left && tr.bottom > tr.top) {
+                        r = tr;
+                        owner = w;
+                        live = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (live) out.push_back({ exeLow, exe, owner, r });
+    }
+    RegCloseKey(root);
+}
+
+static bool RectContainsRect(const RECT& outer, const RECT& inner, int slop = 4)
+{
+    return outer.left - slop <= inner.left && outer.top - slop <= inner.top &&
+           outer.right + slop >= inner.right && outer.bottom + slop >= inner.bottom;
+}
+
+// 在某个 UIA 根（任务栏 / 隐藏图标浮层）底下找托盘按钮，找到就点一下。
+// wantRect != nullptr 时优先按 Shell_NotifyIconGetRect 拿到的真实图标矩形匹配（Name 为空也有效），
+// 否则退回按名字匹配。
 // silent=true 时任务栏是被压在桌面下面的（用户看不见），只能用 UIA 的 Invoke，
 // 不能动鼠标——否则那一下会点在盖住它的壁纸上。
 static bool ClickTrayButtonInRoot(IUIAutomation* uia, HWND root,
-                                  const std::vector<std::wstring>& keys, bool silent = false)
+                                  const std::vector<std::wstring>& keys, bool silent = false,
+                                  const RECT* wantRect = nullptr)
 {
-    if (!uia || !root || keys.empty()) return false;
+    if (!uia || !root || (keys.empty() && !wantRect)) return false;
     bool done = false;
     IUIAutomationElement* bar = nullptr;
     if (FAILED(uia->ElementFromHandle(root, &bar)) || !bar) return false;
@@ -1616,6 +1861,53 @@ static bool ClickTrayButtonInRoot(IUIAutomation* uia, HWND root,
             for (int i = 0; i < n && !done; ++i) {
                 IUIAutomationElement* el = nullptr;
                 if (FAILED(arr->GetElement(i, &el)) || !el) continue;
+                // 只对可用、且 AutomationId 真的是 NotifyItemIcon 的按钮操作（Muelle 同款）。
+// 关键：任务栏里 SystemTrayIcon 是「显示隐藏图标」的 ⌃ 按钮/系统状态图标，不是程序托盘图标；
+// 隐藏到溢出区的程序，Shell_NotifyIconGetRect 返回的矩形恰好是 ⌃ 按钮的位置——
+// 如果按矩形去匹配 SystemTrayIcon 就会把 ⌃ 点开（前台变成 Overflow 浮层），看着就是「点了没用」。
+BOOL enabled = FALSE;
+                if (FAILED(el->get_CurrentIsEnabled(&enabled)) || !enabled) { el->Release(); continue; }
+                BSTR aid = nullptr;
+                bool isNotify = false;
+                if (SUCCEEDED(el->get_CurrentAutomationId(&aid)) && aid) {
+                    isNotify = (_wcsicmp(aid, L"NotifyItemIcon") == 0);
+                    SysFreeString(aid);
+                }
+                if (!isNotify) { el->Release(); continue; }
+                RECT brc = {};
+                bool hasBrc = SUCCEEDED(el->get_CurrentBoundingRectangle(&brc)) &&
+                              brc.right > brc.left && brc.bottom > brc.top;
+                auto trigger = [&](const char* how, const char* tag) {
+                    if (done) return;
+                    // 首选 UIA Invoke：不抢鼠标、任务栏被压在桌面下面时也能用，由 Shell 调程序自己的托盘回调。
+                    // 调之前把前台权限让给托盘程序（Muelle #206/#122）：否则只蹲托盘的软件会缩在后面、
+                    // Electron 弹出菜单后立刻被前台风锁关掉，用户看到的就是“点了没反应/不好用”。
+                    AllowSetForegroundWindow(ASFW_ANY);
+                    IUIAutomationInvokePattern* ip = nullptr;
+                    if (SUCCEEDED(el->GetCurrentPatternAs(UIA_InvokePatternId,
+                            IID_IUIAutomationInvokePattern, (void**)&ip)) && ip) {
+                        done = SUCCEEDED(ip->Invoke());
+                        ip->Release();
+                    }
+                    // 个别旧程序没实现 UIA Invoke：任务栏可见时再退回「像用户一样真点一下」
+                    if (!done && !silent && hasBrc && brc.right - brc.left >= 4 && brc.bottom - brc.top >= 4) {
+                        POINT pt = { (brc.left + brc.right) / 2, (brc.top + brc.bottom) / 2 };
+                        ClickScreenPoint(pt);
+                        done = true;
+                    }
+                    char b[320] = {};
+                    sprintf(b, "tray: uia match %s (%s) -> %s", tag, how, done ? "clicked" : "failed");
+                    LogLine(b);
+                };
+
+                // 1) 真实图标矩形匹配（注册表 + Shell_NotifyIconGetRect）：Win11 托盘按钮 Name 经常为空，
+                //    但矩形是 Explorer 给它的真实通知区位置，能精确对上，不会再匹配失败退回 ShowWindow。
+                if (wantRect && hasBrc && RectContainsRect(brc, *wantRect)) {
+                    trigger("rect", "NotifyItemIcon");
+                    el->Release();
+                    continue;
+                }
+                // 2) 退回名字匹配
                 BSTR nm = nullptr;
                 if (SUCCEEDED(el->get_CurrentName(&nm)) && nm) {
                     std::wstring name = nm;
@@ -1623,28 +1915,9 @@ static bool ClickTrayButtonInRoot(IUIAutomation* uia, HWND root,
                     for (wchar_t& c : name) c = (wchar_t)towlower(c);
                     for (const auto& k : keys) {
                         if (k.size() < 2 || name.find(k) == std::wstring::npos) continue;
-                        // 首选：按图标在屏幕上的矩形真点一下（和用户自己点完全一样，
-                        // 不依赖程序有没有实现 UIA 的 Invoke）
-                        RECT rc = {};
-                        if (!silent && SUCCEEDED(el->get_CurrentBoundingRectangle(&rc)) &&
-                            rc.right - rc.left >= 4 && rc.bottom - rc.top >= 4) {
-                            POINT pt = { (rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2 };
-                            ClickScreenPoint(pt);
-                            done = true;
-                        }
-                        if (!done) {
-                            IUIAutomationInvokePattern* ip = nullptr;
-                            if (SUCCEEDED(el->GetCurrentPatternAs(UIA_InvokePatternId,
-                                    IID_IUIAutomationInvokePattern, (void**)&ip)) && ip) {
-                                done = SUCCEEDED(ip->Invoke());
-                                ip->Release();
-                            }
-                        }
-                        char b[300] = {};
                         char k8[200] = {};
                         WideCharToMultiByte(CP_UTF8, 0, k.c_str(), -1, k8, sizeof(k8), nullptr, nullptr);
-                        sprintf(b, "tray: uia match \"%s\" -> %s", k8, done ? "clicked" : "failed");
-                        LogLine(b);
+                        trigger("name", k8);
                         break;
                     }
                 }
@@ -1656,6 +1929,95 @@ static bool ClickTrayButtonInRoot(IUIAutomation* uia, HWND root,
     }
     bar->Release();
     return done;
+}
+
+static HWND FindOverflowWindow();
+
+// 图标在「隐藏的图标」溢出区时，Shell_NotifyIconGetRect 返回的是任务栏上 ⌃ 按钮的矩形。
+// 用这个矩形在 UIA 树里找到对应的 SystemTrayIcon 按钮并 Invoke，打开溢出浮层；
+// 随后在浮层里重新取 Shell_NotifyIconGetRect，就能得到图标在浮层里的真实矩形并点到它。
+static bool OpenOverflowForRect(IUIAutomation* uia, HWND root, const RECT& wantRect)
+{
+    if (!uia || !root) return false;
+    IUIAutomationElement* bar = nullptr;
+    if (FAILED(uia->ElementFromHandle(root, &bar)) || !bar) return false;
+    bool done = false;
+    VARIANT v;
+    VariantInit(&v);
+    v.vt = VT_I4;
+    v.lVal = UIA_ButtonControlTypeId;
+    IUIAutomationCondition* cond = nullptr;
+    if (SUCCEEDED(uia->CreatePropertyCondition(UIA_ControlTypePropertyId, v, &cond)) && cond) {
+        IUIAutomationElementArray* arr = nullptr;
+        if (SUCCEEDED(bar->FindAll(TreeScope_Descendants, cond, &arr)) && arr) {
+            int n = 0;
+            arr->get_Length(&n);
+            for (int i = 0; i < n && !done; ++i) {
+                IUIAutomationElement* el = nullptr;
+                if (FAILED(arr->GetElement(i, &el)) || !el) continue;
+                BOOL en = FALSE;
+                if (FAILED(el->get_CurrentIsEnabled(&en)) || !en) { el->Release(); continue; }
+                BSTR aid = nullptr;
+                bool isSys = false;
+                if (SUCCEEDED(el->get_CurrentAutomationId(&aid)) && aid) {
+                    isSys = (_wcsicmp(aid, L"SystemTrayIcon") == 0);
+                    SysFreeString(aid);
+                }
+                RECT brc = {};
+                if (isSys && SUCCEEDED(el->get_CurrentBoundingRectangle(&brc)) &&
+                    brc.right > brc.left && brc.bottom > brc.top &&
+                    RectContainsRect(brc, wantRect)) {
+                    AllowSetForegroundWindow(ASFW_ANY);
+                    IUIAutomationInvokePattern* ip = nullptr;
+                    if (SUCCEEDED(el->GetCurrentPatternAs(UIA_InvokePatternId,
+                            IID_IUIAutomationInvokePattern, (void**)&ip)) && ip) {
+                        done = SUCCEEDED(ip->Invoke());
+                        ip->Release();
+                    }
+                    if (done) LogLine("tray: overflow chevron clicked (icon is in hidden-icons flyout)");
+                }
+                el->Release();
+            }
+            arr->Release();
+        }
+        cond->Release();
+    }
+    bar->Release();
+    return done;
+}
+
+static void CloseOverflowFlyout()
+{
+    for (int k = 0; k < 2 && FindOverflowWindow(); ++k) {
+        INPUT in[2] = {};
+        in[0].type = INPUT_KEYBOARD;
+        in[0].ki.wVk = VK_ESCAPE;
+        in[1].type = INPUT_KEYBOARD;
+        in[1].ki.wVk = VK_ESCAPE;
+        in[1].ki.dwFlags = KEYEVENTF_KEYUP;
+        SendInput(2, in, sizeof(INPUT));
+        Sleep(180);
+    }
+}
+
+// Windows 11 的通知区是 XAML 实现的：Shell_TrayWnd 本身的 UIA 树可能只有旧的空节点，
+// 真正带 NotifyItemIcon 按钮的是它下面的 DesktopWindowContentBridge / InputSite 子窗口
+// （Muelle 的处理方式：逐个试这些桥窗口，谁底下能找到托盘按钮就用谁）。
+static void CollectTrayRoots(HWND tb, std::vector<HWND>& roots)
+{
+    if (!tb) return;
+    struct Ctx { HWND tb; std::vector<HWND>* out; } c = { tb, &roots };
+    EnumChildWindows(tb, [](HWND w, LPARAM lp) -> BOOL {
+        Ctx* c = (Ctx*)lp;
+        wchar_t cls[128] = {};
+        GetClassNameW(w, cls, 128);
+        if (wcsstr(cls, L"Windows.UI.Composition.DesktopWindowContentBridge") ||
+            wcsstr(cls, L"Windows.UI.Input.InputSite.WindowClass")) {
+            c->out->push_back(w);
+        }
+        return c->out->size() < 8;
+    }, (LPARAM)&c);
+    roots.push_back(tb);   // 桥窗口都没命中时退回整条任务栏（老系统/Explorer 树完整）
 }
 
 // 「隐藏的图标」浮层（Win11 是 TopLevelWindowForOverflowXamlIsland）
@@ -1747,12 +2109,9 @@ static void CloseHiddenIconsFlyout(IUIAutomation* uia, HWND tb)
     if (FindOverflowWindow()) { OpenHiddenIconsFlyout(uia, tb); Sleep(150); }
 }
 
-// 在屏幕坐标处真点一下左键（点完把光标放回原处）——这就是用户在任务栏托盘里
-// 「像在 Windows 任务栏托盘上点一下那个图标」——通过 UI Automation 找到通知区里这个程序的
-// 图标按钮，对它做一次 Invoke，走的是程序自己处理托盘点击的那段代码。
-// 为什么非这样不可：网易UU远程（Qt）被外部 ShowWindow 唤出来只是一块白板
-// （窗口框有了、内容没画），只有它自己的托盘点击才会 showNormal + 重建渲染面。
-// 微信同理——这也是「唤起后还是已登录界面」的原因（ShellExecute 重启会冒登录窗）。
+// 通过 UI Automation 找通知区里这个程序的图标按钮并触发它（走程序自己的托盘回调）。
+// 为什么非这样不可：网易UU远程（Qt）被外部 ShowWindow 唤出来只是一块白板，
+// 微信被重启会冒登录窗——只有它自己的托盘点击才是真正「原样叫出来」。
 static bool InvokeTrayIconOfApp(const std::wstring& exePath, bool silent = false)
 {
     if (exePath.empty()) return false;
@@ -1762,8 +2121,18 @@ static bool InvokeTrayIconOfApp(const std::wstring& exePath, bool silent = false
     const std::wstring stem = BaseNameNoExtLow(exePath);
     if (stem.size() >= 4) keys.push_back(stem);
     CollectTrayNameKeys(exeLow, keys);
-    if (keys.empty()) return false;
     for (auto& k : keys) for (wchar_t& c : k) c = (wchar_t)towlower(c);
+
+    // 先按注册表 + Shell_NotifyIconGetRect 拿到真实图标矩形：UIA 按钮 Name 为空也能精确匹配
+    RECT wantRect = {};
+    const bool haveRect = FindTrayIconRectByExe(exePath, wantRect);
+    if (haveRect) {
+        char b[220] = {};
+        sprintf(b, "tray: registry icon rect=(%ld,%ld,%ld,%ld)", wantRect.left, wantRect.top,
+                wantRect.right, wantRect.bottom);
+        LogLine(b);
+    }
+    if (keys.empty() && !haveRect) return false;
 
     HWND tb = FindTaskbar();
     if (!tb) return false;
@@ -1778,16 +2147,42 @@ static bool InvokeTrayIconOfApp(const std::wstring& exePath, bool silent = false
     if (FAILED(hr) || !uia) return false;
 
     HWND tb2 = FindTaskbar();
-    bool done = tb2 && ClickTrayButtonInRoot(uia, tb2, keys, silent);
+    bool done = false;
+    if (tb2) {
+        std::vector<HWND> roots;
+        CollectTrayRoots(tb2, roots);
+        for (HWND r : roots) {
+            if (ClickTrayButtonInRoot(uia, r, keys, silent, haveRect ? &wantRect : nullptr)) { done = true; break; }
+        }
+    }
 
-    // 任务栏上那一排只放「显示的通知图标」。装在「隐藏的图标」浮层里的（Epson、Acrobat、
-    // 火绒这类默认收进 ⌃ 里的程序）在任务栏树里根本找不到，得先把浮层点开再找。
-    // 静默模式下浮层弹出来是真会露脸的，所以这一步只在任务栏真的可见时做。
-    if (!done && tb2 && !silent) {
-        if (OpenHiddenIconsFlyout(uia, tb2)) {
-            HWND ov = FindOverflowWindow();
-            if (ov) done = ClickTrayButtonInRoot(uia, ov, keys);
-            CloseHiddenIconsFlyout(uia, tb2);
+    // 任务栏主行只显示「已固定显示的通知图标」；被 Windows 收进 ⌃ 溢出浮层的图标，
+// Shell_NotifyIconGetRect 返回的是 ⌃ 按钮矩形。此时先点开 ⌃ 浮层，等浮层建出
+// NotifyItemIcon 按钮后重新取矩形（此时才是图标在浮层里的真实位置），再 Invoke 目标图标。
+// 这一步在 macOS 隐藏任务栏模式下也能用：任务栏主行是离屏的，但 ⌃ 浮层是可见窗口，
+// UIA 能正常点击；点完立刻 Esc 关掉浮层，用户不会看到任务栏，只会看到目标程序自己弹出来。
+if (!done && tb2) {
+        bool openedByUs = false;
+        if (!FindOverflowWindow() && haveRect) {
+            std::vector<HWND> roots;
+            CollectTrayRoots(tb2, roots);
+            for (HWND r : roots) {
+                if (OpenOverflowForRect(uia, r, wantRect)) { openedByUs = true; break; }
+            }
+            for (int i = 0; openedByUs && i < 14 && !FindOverflowWindow(); ++i) Sleep(40);
+        }
+        HWND ov = FindOverflowWindow();
+        if (ov) {
+            // 浮层打开后重新问一次真实图标矩形（隐藏图标在浮层里的位置此时才有效）
+            RECT ovRect = {};
+            const bool haveOvRect = FindTrayIconRectByExe(exePath, ovRect);
+            std::vector<HWND> roots;
+            CollectTrayRoots(ov, roots);
+            for (HWND r : roots) {
+                if (ClickTrayButtonInRoot(uia, r, keys, /*silent=*/true,
+                                          haveOvRect ? &ovRect : (haveRect ? &wantRect : nullptr))) { done = true; break; }
+            }
+            if (openedByUs) CloseOverflowFlyout();
             LogLine(done ? "tray: clicked icon inside hidden-icons flyout"
                          : "tray: icon not in hidden-icons flyout either");
         }
@@ -1840,16 +2235,25 @@ static bool InvokeTrayIconViaTaskbar(const std::wstring& exeLow)
     RefreshTaskbarCache();
     HWND tray = FindTaskbar();
     if (g_wnd) KillTimer(g_wnd, 4);                 // 别让看门狗中途又把它藏回去
-    ApplyTaskbar(false);
-    for (HWND tb = FindTaskbar(); tb && !IsWindowVisible(tb); tb = FindTaskbar()) Sleep(50);
-    if (tray && IsWindow(tray))
-        SetWindowPos(tray, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    Sleep(60);                                      // 等 XAML 把图标按钮建出来
+    // 注意：这里不能走 ApplyTaskbar(false)——那会恢复 ABM_SETSTATE 并让任务栏滑回屏幕。
+    // 任务栏此时仍是 ABS_AUTOHIDE 状态，SW_SHOWNA 只把窗口标记为可见、建出 UIA 树，
+    // Explorer 的自动隐藏位置让它继续停在屏幕下沿之外（实测图标 rect y=1102，屏幕高 1080），
+    // 屏幕上不会闪任务栏；也绝不能把它 SetWindowPos 成 HWND_BOTTOM（会触发任务栏置顶守护逻辑）。
+    if (tray) {
+        ShowWindow(tray, SW_SHOWNA);
+        ShowWindowAsync(tray, SW_SHOWNA);
+    }
+    for (HWND tb = FindTaskbar(); tb && !IsWindowVisible(tb); tb = FindTaskbar()) Sleep(30);
+    Sleep(110);                                     // 等 XAML 把图标按钮建出来
 
-    const bool ok = InvokeTrayIconOfApp(exeLow, false);
+    // 矩形匹配：上面刚把任务栏显示出来，图标坐标就是当前真实坐标。
+// silent=true——此刻任务栏是压在壁纸底下（HWND_BOTTOM）看不见的，不能发真实鼠标点击，
+// 只对按钮做 UIA Invoke（程序自己的托盘回调）。隐藏图标浮层交给后面的 Reveal 兜底。
+    const bool ok = InvokeTrayIconOfApp(exeLow, /*silent=*/true);
 
+    // 重新藏回去，并恢复 macOS 桌面的自动隐藏状态
     ApplyTaskbar(true);
-    if (g_wnd) SetTimer(g_wnd, 4, 120, nullptr);
+    if (g_wnd) SetTimer(g_wnd, 4, 150, nullptr);
     LogLine(ok ? "tray: real tray icon clicked" : "tray: real tray icon not found");
     return ok;
 }
@@ -1923,28 +2327,49 @@ void ForceForeground(HWND h)
         //   · Windows 桌面：任务栏本来就可见，UIA 直接就是完整的，点图标即可；
         //   · macOS 桌面：任务栏被自动收起，先临时把光标贴底边让它滑出来，UIA 点完再把光标放回去。
         bool viaTray = false;
-        if (!exeLow.empty() && !IsSystemHostExe(exeLow)) {
-            viaTray = g_taskbarHidden ? InvokeTrayIconRevealTaskbar(exeLow)
-                                      : InvokeTrayIconOfApp(exeLow, /*silent=*/false);
-        }
-        if (viaTray) {
-            for (int i = 0; i < 24; ++i) {
+        auto waitShownByTray = [&](const char* okTag) -> bool {
+            for (int i = 0; i < 28; ++i) {
                 Sleep(80);
                 HWND w = BestWindowByExe(exeLow);
                 if (w && IsWindowVisible(w) && !IsIconic(w) && PlausibleAppWindow(w)) {
                     if (WindowParkedOffscreen(w)) EnsureWindowOnScreen(w);
                     BringToFront(w);
-                    Sleep(150);
+                    Sleep(180);
                     LogLine(WindowLooksBlank(w) ? "tray: woken via its own tray icon (still blank)"
-                                                : "tray: woken via its own tray icon (ok)");
-                    return;
+                                                : (std::string("tray: woken via its own tray icon (") + okTag + ")").c_str());
+                    return true;
                 }
             }
-            LogLine("tray: own tray icon clicked but window did not appear");
+            return false;
+        };
+        if (!exeLow.empty() && !IsSystemHostExe(exeLow)) {
+            // 第一选择：走程序自己的托盘图标（真实通知区按钮，UIA Invoke）。
+            // macOS 桌面下任务栏被隐藏，UIA 树为空——先把任务栏以「不可见方式」短暂显示出来
+            // （HWND_BOTTOM 压在壁纸下，不闪屏）建出 UIA 树，按注册表真实图标矩形找到按钮再 Invoke。
+            viaTray = g_taskbarHidden ? InvokeTrayIconViaTaskbar(exeLow)
+                                      : InvokeTrayIconOfApp(exeLow, /*silent=*/false);
+        }
+        if (viaTray) {
+            if (waitShownByTray("ok")) return;
+            // 托盘回调已经成功送达：程序可能只是弹了自己的菜单/状态面板（macOS 状态项的语义），
+            // 或窗口显示得较慢。绝不能再自己 ShowWindow/ShellExecute——那正是白板、假死的来源。
+            LogLine("tray: own tray icon clicked (no main window; handled by app)");
+            return;
         }
 
-        // 第二选择：自把窗口显示回来（任务栏全程不动，屏幕上不会闪出任务栏）。
-        // 只给找不到托盘图标的程序兜底用。
+        // 第二选择（仅 macOS 隐藏任务栏）：上面静默 UIA 没点到（图标在 ⌃ 隐藏图标浮层里）时，
+        // 临时把光标贴到屏幕底边/点开浮层，让 Explorer 建出按钮再 Invoke。
+        if (!viaTray && g_taskbarHidden && !exeLow.empty() && !IsSystemHostExe(exeLow)) {
+            if (InvokeTrayIconRevealTaskbar(exeLow)) {
+                if (waitShownByTray("revealed")) return;
+                LogLine("tray: own tray icon clicked via reveal (no main window; handled by app)");
+                return;
+            }
+        }
+
+        // 第三选择：自把窗口显示回来（任务栏全程不动）。
+        // 只给注册表里找不到托盘图标的老程序兜底；对 Qt/Tauri 可能只得到旧画面/白板，
+        // 所以必须排在真实托盘回调之后。
         if (!IsTrayMessageWindow(h)) {
             ShowWindowAsync(h, SW_SHOWNORMAL);
             PostMessageW(h, WM_SYSCOMMAND, SC_RESTORE, 0);
@@ -1969,22 +2394,8 @@ void ForceForeground(HWND h)
             LogLine("tray: direct restore failed -> tray icon");
         }
 
-        // 自己显示不回来（少数程序只认自己托盘图标那条回调）才开始动任务栏：
-        // 必须把任务栏真露出来，Windows 才会给它建图标按钮。这一步会闪一下，
-        // 所以它排在最后，绝大多数程序都走不到这里。
-        if (!exeLow.empty() && !IsSystemHostExe(exeLow) && InvokeTrayIconViaTaskbar(exeLow)) {
-            for (int i = 0; i < 16; ++i) {
-                Sleep(120);
-                HWND w = BestWindowByExe(exeLow);
-                if (!w || !IsWindowVisible(w) || IsIconic(w)) continue;
-                if (WindowParkedOffscreen(w)) EnsureWindowOnScreen(w);
-                if (WindowLooksBlank(w)) break;
-                BringToFront(w);
-                LogLine("tray: window shown by the app itself (healthy)");
-                return;
-            }
-            LogLine("tray: app did not show a usable window, fallback");
-        }
+        // 真实托盘图标这条路前面已经试过（静默 UIA + 光标露出/隐藏图标浮层），
+        // 这里不再把任务栏整条顶到最前重试（会闪任务栏，也解决不了空名按钮）。
         // 窗口死活显示不出来：只有程序当前没在跑，才按「双击桌面图标」那样把它启动起来。
         // 已经在跑却找不到可用窗口时，重启只会换来一个登录界面/第二个实例，不如什么都不做。
         const std::wstring exe = ExeOfWindow(h);
@@ -2183,6 +2594,22 @@ static int MinimizeAllWindowsOfExe(const std::wstring& exeLow)
 
 void ActivateAppWindow(HWND h, const std::wstring& keyIn)
 {
+    // 菜单栏现在只列「真实托盘图标」（EnsureTrayAppsBody 用 Shell_NotifyIconGetRect 验证过活着），
+    // 所以点击只做一件事：走程序自己的托盘回调，和用户在 Windows 任务栏里点它完全一致。
+    // 不再用外部 ShowWindow / ShellExecute 拉主窗口——那正是白屏、假死的来源（Muelle 同款做法）。
+    if (!keyIn.empty()) {
+        std::wstring exeLow = keyIn;
+        for (wchar_t& c : exeLow) c = (wchar_t)towlower(c);
+        AllowSetForegroundWindow(ASFW_ANY);
+        LogLine(g_taskbarHidden ? "tray: invoke real tray icon (mac bar)"
+                                : "tray: invoke real tray icon (mac bar, taskbar shown)");
+        const bool via = g_taskbarHidden ? InvokeTrayIconViaTaskbar(exeLow)
+                                         : InvokeTrayIconOfApp(exeLow, false);
+        char b[160];
+        sprintf(b, "tray: real tray callback %s", via ? "ok" : "failed");
+        LogLine(b);
+        return;
+    }
     // 上一次「我们刚把它叫到前面」的窗口：用来实现「再点一下收起来」
     static HWND g_lastActive = nullptr;
     static DWORD g_lastActiveTick = 0;
@@ -2256,6 +2683,28 @@ void ActivateAppWindow(HWND h, const std::wstring& keyIn)
     }
     if (helper && work == exe) { LogLine("tray: helper without main exe, ignored"); return; }
     exe = work;
+
+    // 找不到可操作主窗口（纯托盘程序/窗口句柄被重建）：也先点它自己的真托盘图标，
+    // 让程序自己把窗口叫出来；直接 ShellExecute 重启对单实例软件经常换来登录窗或无窗口（假死）。
+    {
+        const bool via = g_taskbarHidden ? InvokeTrayIconViaTaskbar(exe)
+                                         : InvokeTrayIconOfApp(exe, false);
+        if (via) {
+            for (int i = 0; i < 36; ++i) {
+                Sleep(90);
+                HWND w = BestWindowByExe(exe);
+                if (w && IsWindowVisible(w) && !IsIconic(w) && PlausibleAppWindow(w)) {
+                    BringToFront(w);
+                    LogLine("tray: pure-tray app woken via its own tray icon");
+                    return;
+                }
+            }
+            // 托盘回调成功了但没出现主窗口：可能只是弹了程序自己的小面板/菜单。
+            // 不再 ShellExecute 重启（会出登录窗/第二实例/白板假死）。
+            LogLine("tray: pure-tray tray icon clicked (no main window; handled by app)");
+            return;
+        }
+    }
 
     SHELLEXECUTEINFOW sei = { sizeof(sei) };
     sei.fMask  = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI | SEE_MASK_FLAG_NOERROR;
@@ -2772,8 +3221,17 @@ void PaintBar(HWND hwnd)
             for (const char* q = sig; *q; ++q) h = h * 131 + *q;
             if (h != lastSig) {
                 lastSig = h;
-                char b[520];
-                sprintf(b, "tray layout left=%d hits=%d [%s]", left, g_hitCount, sig);
+                char b[1200];
+                sprintf(b, "tray layout left=%d hits=%d [%s] slots=", left, g_hitCount, sig);
+                for (int i = 0; i < kTrayMax; ++i) {
+                    if (g_traySlots[i].key.empty()) continue;
+                    std::wstring ex = g_traySlots[i].exe;
+                    size_t sl = ex.find_last_of(L"\\/");
+                    std::wstring bn = sl == std::wstring::npos ? ex : ex.substr(sl + 1);
+                    char u[260] = {};
+                    WideCharToMultiByte(CP_UTF8, 0, bn.c_str(), -1, u, sizeof(u), nullptr, nullptr);
+                    if (strlen(b) + strlen(u) + 2 < sizeof(b)) { strcat(b, u); strcat(b, ","); }
+                }
                 LogLine(b);
             }
         }

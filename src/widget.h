@@ -27,6 +27,11 @@ bool IsEnabled(int id);
 void SetEnabled(int id, bool on);
 inline void Toggle(int id) { SetEnabled(id, !IsEnabled(id)); }
 
+// 小组件尺寸级别：0 = 小，1 = 中，2 = 大（展开面板在面板里按「大」显示）。
+// 主程序「小组件面板」用它们直接切换尺寸，不用再右键桌面上的小组件。
+int GetLevel(int id);
+void SetLevel(int id, int level);   // 立即套用当前尺寸并保存；小组件关闭时只记住尺寸，下次开启生效
+
 // 弹出面板里的「小组件样式」预览：取当前实时数据用于绘制缩略卡片
 struct Preview {
     bool weatherOk = false;
@@ -45,6 +50,8 @@ void AddNote();
 
 // 桌面层 z 序守护：把打开着的小组件保持/拉回「桌面壳之上、普通应用窗口之下」
 void EnsureLayer();
+// 全屏面板（Launchpad / 壁纸选择器）打开时临时隐藏所有小组件，关闭后原样恢复（避免小组件盖住全屏面板）
+void SetPanelHidden(bool hidden);
 
 // 主程序切换界面语言（中文 / English）后调用：刷新网址导航小组件的站点推荐与文案
 void OnLanguageChanged();

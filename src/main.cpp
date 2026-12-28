@@ -33,6 +33,7 @@
 #include <wininet.h>
 #include <windowsx.h>
 #include <commctrl.h>
+#include <richedit.h>
 #include <objidl.h>
 #include <gdiplus.h>
 #include <algorithm>
@@ -841,6 +842,174 @@ static void ShowMessageAsync(const std::wstring& text, const std::wstring& title
     PostAsyncMsgJob(new AsyncMsgJob{ text, title, iconFlag, std::wstring() });
 }
 
+// ---- 使用说明独立窗口：可拖动 / 缩放 / 最大化，只读富文本 + 常显竖向滚动条（下拉条），
+// 不再用超长 MessageBox（内容超出屏幕且无法滚动）。Esc 或右上角 × 关闭。
+struct HelpWinJob { std::wstring text, title; };
+static const UINT kHelpEditId = 100;
+
+static LRESULT CALLBACK HelpEditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    WNDPROC prev = (WNDPROC)GetWindowLongPtrW(h, GWLP_USERDATA);
+    if (msg == WM_KEYDOWN && wp == VK_ESCAPE) {
+        HWND p = GetParent(h);
+        if (p) PostMessageW(p, WM_CLOSE, 0, 0);
+        return 0;
+    }
+    if (prev) return CallWindowProcW(prev, h, msg, wp, lp);
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+static LRESULT CALLBACK HelpWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_SIZE: {
+        HWND e = GetDlgItem(h, kHelpEditId);
+        if (e) MoveWindow(e, 0, 0, LOWORD(lp), HIWORD(lp), TRUE);
+        return 0;
+    }
+    case WM_SETFOCUS: {
+        HWND e = GetDlgItem(h, kHelpEditId);
+        if (e) SetFocus(e);
+        return 0;
+    }
+    case WM_ERASEBKGND: {
+        RECT rc = {};
+        GetClientRect(h, &rc);
+        HBRUSH b = CreateSolidBrush(RGB(22, 26, 34));
+        FillRect((HDC)wp, &rc, b);
+        DeleteObject(b);
+        return 1;
+    }
+    case WM_CTLCOLORSTATIC: {   // 标准 EDIT 兜底时也保持深色底浅色字
+        static HBRUSH sb = CreateSolidBrush(RGB(22, 26, 34));
+        SetTextColor((HDC)wp, RGB(232, 236, 244));
+        SetBkColor((HDC)wp, RGB(22, 26, 34));
+        return (LRESULT)sb;
+    }
+    case WM_CLOSE:
+        DestroyWindow(h);
+        return 0;
+    case WM_DESTROY:
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+static DWORD WINAPI HelpWinThread(LPVOID param)
+{
+    HelpWinJob* job = (HelpWinJob*)param;
+    if (!job) return 0;
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+    HMODULE rich = LoadLibraryW(L"Msftedit.dll");
+    HINSTANCE inst = GetModuleHandleW(nullptr);
+    static const wchar_t* kCls = L"WallMotionHelpWindow";
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = HelpWndProc;
+    wc.hInstance = inst;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+    wc.lpszClassName = kCls;
+    RegisterClassExW(&wc);   // 已注册过时返回失败也无妨
+
+    const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+    int w = 880, h = 740;
+    if (w > sw - 80) w = sw - 80;
+    if (h > sh - 100) h = sh - 100;
+    if (w < 480) w = 480;
+    if (h < 360) h = 360;
+    RECT rc = { 0, 0, w, h };
+    AdjustWindowRectEx(&rc, WS_OVERLAPPEDWINDOW, FALSE, 0);
+    const int W = rc.right - rc.left, H = rc.bottom - rc.top;
+    const int x = (sw - W) / 2, y = (sh - H) / 2;
+    HWND hwnd = CreateWindowExW(0, kCls, job->title.c_str(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                                x, y, W, H, nullptr, nullptr, inst, nullptr);
+    if (!hwnd) {
+        delete job;
+        if (rich) FreeLibrary(rich);
+        CoUninitialize();
+        return 0;
+    }
+
+    // 深色标题栏（Win11 / 新版 Win10 支持则生效，不支持自动忽略）
+    {
+        HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+        if (dwm) {
+            typedef HRESULT (WINAPI *DwmSetAttrFn)(HWND, DWORD, LPCVOID, DWORD);
+            DwmSetAttrFn fn = (DwmSetAttrFn)GetProcAddress(dwm, "DwmSetWindowAttribute");
+            BOOL dark = TRUE;
+            if (fn) fn(hwnd, 20, &dark, sizeof(dark));
+            FreeLibrary(dwm);
+        }
+    }
+
+    // 统一 \r\n 换行，首尾留空行形成内边距
+    std::wstring body = L"\r\n";
+    for (wchar_t c : job->text) {
+        if (c == L'\r') continue;
+        if (c == L'\n') body += L"\r\n";
+        else body += c;
+    }
+    body += L"\r\n";
+
+    const wchar_t* editCls = rich ? MSFTEDIT_CLASS : L"EDIT";
+    const DWORD edStyle = WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY |
+                          ES_AUTOVSCROLL | ES_NOHIDESEL;
+    HWND edit = CreateWindowExW(0, editCls, body.c_str(), edStyle, 0, 0, w, h,
+                                hwnd, (HMENU)(INT_PTR)kHelpEditId, inst, nullptr);
+    if (!edit && rich) {
+        editCls = L"EDIT";
+        edit = CreateWindowExW(0, editCls, body.c_str(), edStyle, 0, 0, w, h,
+                               hwnd, (HMENU)(INT_PTR)kHelpEditId, inst, nullptr);
+    }
+    if (edit) {
+        if (rich && editCls == MSFTEDIT_CLASS) {
+            CHARFORMAT2W cf = {};
+            cf.cbSize = sizeof(cf);
+            cf.dwMask = CFM_FACE | CFM_SIZE | CFM_COLOR;
+            wcscpy_s(cf.szFaceName, L"Microsoft YaHei UI");
+            cf.yHeight = 270;   // 13.5pt
+            cf.crTextColor = RGB(232, 236, 244);
+            SendMessageW(edit, EM_SETCHARFORMAT, SCF_ALL, (LPARAM)&cf);
+            SendMessageW(edit, EM_SETBKGNDCOLOR, 0, (COLORREF)RGB(22, 26, 34));
+            SendMessageW(edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(16, 16));
+        } else {
+            HFONT f = CreateFontW(-19, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
+                                  CLEARTYPE_QUALITY, 0, L"Microsoft YaHei UI");
+            SendMessageW(edit, WM_SETFONT, (WPARAM)f, TRUE);
+        }
+        SetWindowLongPtrW(edit, GWLP_USERDATA, (LONG_PTR)GetWindowLongPtrW(edit, GWLP_WNDPROC));
+        SetWindowLongPtrW(edit, GWLP_WNDPROC, (LONG_PTR)HelpEditProc);
+        SendMessageW(edit, EM_SETSEL, 0, 0);
+        SendMessageW(edit, EM_SCROLLCARET, 0, 0);
+    }
+
+    ShowWindow(hwnd, SW_SHOW);
+    UpdateWindow(hwnd);
+    if (edit) SetFocus(edit);
+    delete job;
+
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    if (rich) FreeLibrary(rich);
+    CoUninitialize();
+    return 0;
+}
+
+static void ShowHelpWindowAsync(const std::wstring& text, const std::wstring& title)
+{
+    HelpWinJob* job = new HelpWinJob{ text, title };
+    HANDLE th = CreateThread(nullptr, 0, HelpWinThread, job, 0, nullptr);
+    if (th) CloseHandle(th);
+    else delete job;
+}
+
 static void ShowHelpBox()
 {
     if (UiIsEN()) {
@@ -865,8 +1034,8 @@ static void ShowHelpBox()
             L"  - Widgets: Weather, Calendar, Converter, To-Do, Countdown and Quick Links.\n"
             L"  - Quick Links: click a site to open it, double-click for the full navigator.\n"
             L"  - PC Tools: sticky notes, screenshot, screen recording, uninstaller, driver installer, scheduled shutdown.\n\n"
-            L"Hotkeys: F1 skin  F2 rename  F8 Launchpad  F3/F4 density  Ctrl+Alt+F Search  Ctrl+Alt+A Screenshot  Ctrl+Alt+Q Record  Space Pause  F9 Exit";
-        ShowMessageAsync(en, L"3A Dynamic Desktop · User Guide", MB_ICONINFORMATION);
+            L"Hotkeys: F1 skin  F2 rename  F8 Launchpad  F3 Search  F4 density  Ctrl+Alt+F Search  Ctrl+Alt+A Screenshot  Ctrl+Alt+Q Record  Space Pause  F9 Exit";
+        ShowHelpWindowAsync(en, L"3A Dynamic Desktop · User Guide");
         return;
     }
     const std::wstring msg =
@@ -896,7 +1065,7 @@ static void ShowHelpBox()
         L"桌面搜索框 / 本地搜索\n"
         L"  · 桌面搜索框点一下即可打开本地搜索；也可以直接在桌面上打字，自动打开搜索并输入\n"
         L"  · 拖搜索框的右边缘 / 下边缘 / 右下角可调整大小（尺寸自动记住）\n"
-        L"  · 托盘菜单「桌面整理 ▸」可开关「桌面搜索框」、复位位置，或用「搜索框放大 / 缩小」微调\n"
+        L"  · 托盘菜单「桌面整理 ▸」可开关「桌面搜索框」或复位位置；按 F3（或 Ctrl+Alt+F）随时打开本地搜索\n"
         L"  · 搜索窗支持分类胶囊筛选，结果右键可打开所在位置 / 复制完整路径\n\n"
         L"文件互传（手机扫码）\n"
         L"  · 托盘菜单「文件互传…」：打开电脑端页面并显示二维码\n"
@@ -926,8 +1095,8 @@ static void ShowHelpBox()
         L"左上或右下托盘图标右键：点 Windows 桌面 / macOS 桌面 一键切换整套界面\n"
         L"  · Windows 桌面：原有桌面 + 文件整理框 + 捕鱼达人壁纸\n"
         L"  · macOS 桌面：图标靠右 + Dock + 顶部菜单栏 + 星云磁场壁纸\n"
-        L"热键：F1 形态  F2 重命名选中图标  F8 Launchpad  F3 减密  F4 加密  Ctrl+Alt+F 本地搜索  Ctrl+Alt+A 截图  Ctrl+Alt+Q 屏幕录像  Ctrl+Alt+Space 速览桌面栅栏  空格 暂停  F9 退出";
-    ShowMessageAsync(msg, L"3A动态桌面 · 使用说明", MB_ICONINFORMATION);
+        L"热键：F1 形态  F2 重命名选中图标  F8 Launchpad  F3 本地搜索  F4 加密  Ctrl+Alt+F 本地搜索  Ctrl+Alt+A 截图  Ctrl+Alt+Q 屏幕录像  Ctrl+Alt+Space 速览桌面栅栏  空格 暂停  F9 退出";
+    ShowHelpWindowAsync(msg, L"3A动态桌面 · 使用说明");
 }
 
 // ---------------------------------------------------------------- 关于（软件更新 / 官网 / 交流群）
@@ -938,7 +1107,7 @@ static void ShowHelpBox()
 //     完成后「立即更新」→ 新 exe 的 --apply-update 等旧进程退出、覆盖、重启
 //   · 官网：https://autoaiai.com/wallmotion/
 //   · 交流群：GitHub Issues（问题反馈与功能建议）
-static const wchar_t* kAppVersion  = L"1.3.5";
+static const wchar_t* kAppVersion  = L"1.3.6";
 static const wchar_t* kWmSiteUrl   = L"https://autoaiai.com/wallmotion/";
 static const wchar_t* kWmGroupUrl  = L"https://github.com/AutoAiAi/WallMotion/issues";
 // 更新源：GitHub Releases 为主（latest/download 自动指向最新版本），官网作为备用镜像
@@ -1999,7 +2168,7 @@ static void UpdateToastTick()
     if (!s_start) s_start = now;
     if ((DWORD)(now - s_start) < 4000u) return;      // 启动约 4 秒后再后台检测，避免拖慢首屏
     // 提示卡片显示期间周期重新置顶：桌面宠物等别的置顶窗口（WS_EX_TOPMOST）一后置顶就会压住
-    // 卡片右侧的「立即更新」按钮（实测鲸鱼女仆正好挡在按钮上），点了没反应。这里把卡片重新
+    // 卡片右侧的「立即更新」按钮（实测鲸鱼娘正好挡在按钮上），点了没反应。这里把卡片重新
     // SetWindowPos(HWND_TOPMOST) 抬回置顶带最上面。
     static DWORD s_lastTop = 0;
     if (s_ut.hwnd && s_ut.phase != 0 && IsWindowVisible(s_ut.hwnd) && (DWORD)(now - s_lastTop) >= 250) {
@@ -2314,11 +2483,11 @@ static const ToolMenuRowDef kToolRows[] = {
     { IDM_TOOL_DRIVER,    L"驱动安装", L"Driver Installer", 10 },
     { IDM_TOOL_SHUTDOWN,  L"定时关机 / 重启", L"Schedule Shutdown / Restart", 11 },
 };
-// 「桌面宠物」二级分类行：只列皮肤（小橘猫 / 蓝发鲸鱼女仆）。
+// 「桌面宠物」二级分类行：只列皮肤（小橘猫 / 鲸鱼娘）。
 // 「启动/运行中（点击前置）」「退出桌面宠物」两行不再显示（用户要求）；启停改在桌面宠物面板 / 托盘功能开关里。
 static const ToolMenuRowDef kPetRows[] = {
     { IDM_PET_SKIN_CAT,   L"小橘猫", L"Orange Cat", 26 },
-    { IDM_PET_SKIN_WHALE, L"蓝发鲸鱼女仆", L"Blue Whale Maid", 27 },
+    { IDM_PET_SKIN_WHALE, L"鲸鱼娘", L"Whale Girl", 27 },
 };
 // 「桌面整理」二级分类行：与「电脑工具」同一套自绘样式（同字号 + 前置矢量图标），不再弹桌面面板
 static const ToolMenuRowDef kTidyRows[] = {
@@ -2335,8 +2504,6 @@ static const ToolMenuRowDef kTidyRows[] = {
     { IDM_SEARCH,           L"本地搜索", L"Local Search", 19 },
     { IDM_SEARCHBOX,        L"桌面搜索框", L"Desktop Search Box", 20 },
     { IDM_SEARCHBOX_RESET,  L"搜索框位置复位", L"Reset Search Box Position", 21 },
-    { IDM_SEARCHBOX_BIGGER, L"搜索框放大", L"Enlarge Search Box", 22 },
-    { IDM_SEARCHBOX_SMALLER, L"搜索框缩小", L"Shrink Search Box", 23 },
 };
 static const ToolMenuRowDef kLangRows[] = {
     { IDM_LANG_ZH, L"简体中文", L"简体中文", 29 },
@@ -2873,7 +3040,7 @@ static void DrawRowIcon(HDC dc, int kind, const RECT& r, COLORREF col)
         g.FillEllipse(&br, cx + 1.4f, cy - 0.6f, 2.0f, 2.4f);
         g.DrawLine(&pen, cx - 1.4f, cy + 3.0f, cx + 1.4f, cy + 3.0f);
     } else if (kind == 27) {
-        // 蓝发鲸鱼女仆：鲸鱼身体 + 尾鳍 + 头顶水花
+        // 鲸鱼娘：鲸鱼身体 + 尾鳍 + 头顶水花
         g.DrawEllipse(&pen, cx - 8.2f, cy - 2.8f, 12.4f, 9.0f);
         Gdiplus::PointF tail[3] = { { cx + 3.8f, cy + 1.4f }, { cx + 8.4f, cy - 2.6f }, { cx + 8.4f, cy + 5.0f } };
         g.DrawLines(&pen, tail, 3);
@@ -3060,6 +3227,11 @@ static void DrawToolMenuRow(const DRAWITEMSTRUCT* di, const ToolMenuRowDef& tr)
         SetTextColor(dc, sel ? RGB(52, 60, 76) : RGB(120, 126, 138));
         RECT hr = { r.left + 40, r.top, r.right - 14, r.bottom };
         DrawTextW(dc, L"Ctrl+Alt+Q", -1, &hr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    } else if (tr.id == IDM_SEARCH) {
+        SelectObject(dc, g_modeFont);
+        SetTextColor(dc, sel ? RGB(52, 60, 76) : RGB(120, 126, 138));
+        RECT hr = { r.left + 40, r.top, r.right - 14, r.bottom };
+        DrawTextW(dc, L"F3", -1, &hr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     }
 }
 
@@ -5875,7 +6047,7 @@ static const wchar_t* PageHintText(int page)
 {
     switch (page) {
     case 1: return Tr(L"点击卡片执行操作 · 开关即时生效 · Esc 或右上角 × 关闭", L"Click a card to run it · Switches apply instantly · Esc or × to close");
-    case 2: return Tr(L"切换宠物形象 / 启停宠物 / 调节蓝发鲸鱼女仆动画 · Esc 或右上角 × 关闭", L"Switch pet skin / start or stop pet / tune blue-haired whale maid animation · Esc or × to close");
+    case 2: return Tr(L"切换宠物形象 / 启停宠物 / 调节鲸鱼娘动画 · Esc 或右上角 × 关闭", L"Switch pet skin / start or stop pet / tune Whale Girl animation · Esc or × to close");
     case 3: return Tr(L"点击卡片开关小组件 · 修改立即保存 · Esc 或右上角 × 关闭", L"Click cards to toggle widgets · Changes save instantly · Esc or × to close");
     case 4: return Tr(L"点击卡片切换动画状态 · Esc 或右上角 × 关闭", L"Click a card to toggle animation · Esc or × to close");
     case 5: return Tr(L"左侧选择工具，右侧直接操作 · Esc 或右上角 × 关闭", L"Pick a tool on the left, operate on the right · Esc or × to close");
@@ -5890,7 +6062,7 @@ static const float kTidyBtnsOff = 428.0f, kTidyBtnH = 42.0f;
 static const float kPetStatusOff = 2.0f, kPetStatusH = 128.0f;
 static const float kPetActionsOff = 150.0f, kPetActionH = 108.0f;
 static const float kPetSkinOff = 302.0f, kPetSkinH = 118.0f;
-static const float kPetAnimOff = 432.0f, kPetAnimH = 124.0f;   // 蓝发鲸鱼女仆动画调节卡片
+static const float kPetAnimOff = 432.0f, kPetAnimH = 124.0f;   // 鲸鱼娘动画调节卡片
 enum PetAnimCtl {
     PAC_SPD_MINUS = 0, PAC_SPD_PLUS, PAC_AMP_MINUS, PAC_AMP_PLUS,
     PAC_RESET, PAC_PRE_SLOW, PAC_PRE_STD, PAC_PRE_FAST,
@@ -5899,7 +6071,8 @@ enum PetAnimCtl {
 };
 static void PetAnimRect(const GLayout& L, int ctl, float& x, float& y, float& w, float& h);
 static void PetAnimClick(const GLayout& L, float mx, float my);
-static const float kWidgetCardsOff = 26.0f, kWidgetCardH = 200.0f;
+static const float kWidgetCardsOff = 26.0f, kWidgetCardH = 206.0f;
+static const int kWidgetCols = 5;   // 小组件面板：一排 5 个卡片
 static const float kPauseCardsOff = 128.0f, kPauseCardH = 280.0f, kPauseCardW = 440.0f, kPauseGap = 28.0f;
 
 static void GridCellRect(const GLayout& L, float top, int cols, int idx, float h,
@@ -6170,7 +6343,7 @@ static void DrawPetPage(Renderer& r, const GLayout& L, float mx, float my)
     struct SkinDef { const wchar_t* glyph; const wchar_t* title; const wchar_t* desc; int tone; };
     static const SkinDef kSkins[] = {
         { Tr(L"猫", L"C"), Tr(L"小橘猫", L"Orange Cat"), Tr(L"橘猫与电脑桌 · 敲键盘 / 推鼠标 / 陪看视频", L"Orange cat at a desk · types / pushes mouse / watches videos"), 1 },
-        { Tr(L"鲸", L"W"), Tr(L"蓝发鲸鱼女仆", L"Blue-haired Whale Maid"), Tr(L"蓝发 Q 版女仆 · 全屏溜达 / 跳舞 / 无聊去踢图标", L"Blue-haired chibi maid · roams / dances / kicks icons"), 2 },
+        { Tr(L"鲸", L"W"), Tr(L"鲸鱼娘", L"Whale Girl"), Tr(L"蓝发 Q 版鲸鱼娘 · 全屏溜达 / 跳舞 / 无聊去踢图标", L"Blue-haired chibi whale girl · roams / dances / kicks icons"), 2 },
     };
     for (int i = 0; i < 2; ++i) {
         float x = 0, y = 0, w = 0;
@@ -6194,14 +6367,14 @@ static void DrawPetPage(Renderer& r, const GLayout& L, float mx, float my)
         }
     }
 
-    // ---- 动画调节（蓝发鲸鱼女仆的矢量动画：速度 / 幅度 / 暂停 / 自动表演 / 分部件开关）
+    // ---- 动画调节（鲸鱼娘的矢量动画：速度 / 幅度 / 暂停 / 自动表演 / 分部件开关）
     {
         const pet::AnimCfg ac = pet::Anim();
         const float ax = L.cx, ay = L.cy + kPetAnimOff, aw = L.cw, ah = kPetAnimH;
         DrawTileBg(r, ax, ay, aw, ah, false, curSkin == 1, true, 16.0f);
         TextAt(r, Tr(L"动画调节", L"Animation Settings"), 15, ax + 20.0f, ay + 9.0f, 0.94f, true);
-        TextAt(r, curSkin == 1 ? Tr(L"蓝发鲸鱼女仆（代码矢量绘制）· 改动实时生效，自动记住", L"Blue-haired Whale Maid (vector drawn) · Changes apply live and are saved")
-                               : Tr(L"蓝发鲸鱼女仆专属动画 · 切换到该形象后生效", L"Blue-haired Whale Maid animation · Applies when this skin is active"), 12, ax + 96.0f, ay + 12.0f, 0.56f);
+        TextAt(r, curSkin == 1 ? Tr(L"鲸鱼娘（代码矢量绘制）· 改动实时生效，自动记住", L"Whale Girl (vector drawn) · Changes apply live and are saved")
+                               : Tr(L"鲸鱼娘专属动画 · 切换到该形象后生效", L"Whale Girl animation · Applies when this skin is active"), 12, ax + 96.0f, ay + 12.0f, 0.56f);
 
         auto drawBtn = [&](int ctl, const wchar_t* text, int fs, bool active, bool enabled) {
             float bx = 0, by = 0, bw = 0, bh = 0;
@@ -6381,9 +6554,9 @@ static void PetClick(const GLayout& L, float mx, float my)
     for (int i = 0; i < 2; ++i) {
         GridCellRect(L, L.cy + kPetSkinOff, 2, i, kPetSkinH, x, y, w);
         if (InRect(mx, my, x, y, w, kPetSkinH)) {
-            if (pet::Skin() == i) { SetMsg(i == 1 ? Tr(L"当前已是蓝发鲸鱼女仆", L"Already using Blue-haired Whale Maid") : Tr(L"当前已是小橘猫", L"Already using Orange Cat")); return; }
+            if (pet::Skin() == i) { SetMsg(i == 1 ? Tr(L"当前已是鲸鱼娘", L"Already using Whale Girl") : Tr(L"当前已是小橘猫", L"Already using Orange Cat")); return; }
             pet::SetSkin(i);
-            SetMsg(i == 1 ? Tr(L"已切换为蓝发鲸鱼女仆", L"Switched to Blue-haired Whale Maid") : Tr(L"已切换为小橘猫", L"Switched to Orange Cat"));
+            SetMsg(i == 1 ? Tr(L"已切换为鲸鱼娘", L"Switched to Whale Girl") : Tr(L"已切换为小橘猫", L"Switched to Orange Cat"));
             return;
         }
     }
@@ -6560,6 +6733,15 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
     }
 }
 
+static void WidgetSizeBtnRect(float x, float y, float w, int lv, float& sx, float& sy, float& sw, float& sh)
+{
+    const float padX = 14.0f, gap = 4.0f;
+    sw = (w - padX * 2.0f - gap * 2.0f) / 3.0f;
+    sx = x + padX + (float)lv * (sw + gap);
+    sy = y + 172.0f;
+    sh = 24.0f;
+}
+
 static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
 {
     struct WDef { int id; const wchar_t* glyph; const wchar_t* title; };
@@ -6575,26 +6757,51 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
     TextAt(r, Tr(L"小组件开关", L"Widget Switches"), 13, L.cx, L.cy, 0.66f, true);
     for (int i = 0; i < kWCount; ++i) {
         float x = 0, y = 0, w = 0;
-        GridCellRect(L, L.cy + kWidgetCardsOff, kWCount, i, kWidgetCardH, x, y, w);
+        GridCellRect(L, L.cy + kWidgetCardsOff, kWidgetCols, i, kWidgetCardH, x, y, w);
         const bool on = widgets::IsEnabled(kW[i].id);
         const bool hot = InRect(mx, my, x, y, w, kWidgetCardH);
         DrawTileBg(r, x, y, w, kWidgetCardH, hot, on, true);
         // 上半部分：真实小组件样式缩略预览
-        DrawWidgetPreview(r, kW[i].id, x + 14.0f, y + 14.0f, w - 28.0f, 100.0f, on);
-        // 下半部分：名称 + 开关
-        DrawGlyphSquare(r, x + 16.0f, y + 124.0f, 28.0f, kW[i].glyph, true, i % 3);
-        TextAt(r, kW[i].title, 15, x + 52.0f, y + 129.0f, hot ? 1.0f : 0.92f, true);
-        DrawTogglePill(r, x + 16.0f, y + 161.0f, on, true);
-        TextAt(r, on ? Tr(L"已开启", L"On") : Tr(L"已关闭", L"Off"), 12, x + 80.0f, y + 166.0f,
+        DrawWidgetPreview(r, kW[i].id, x + 14.0f, y + 10.0f, w - 28.0f, 100.0f, on);
+        // 名称
+        DrawGlyphSquare(r, x + 14.0f, y + 114.0f, 24.0f, kW[i].glyph, on, i % 3);
+        TextAt(r, kW[i].title, 14, x + 44.0f, y + 117.0f, on ? (hot ? 1.0f : 0.92f) : 0.70f, true);
+        // 开关
+        DrawTogglePill(r, x + 14.0f, y + 142.0f, on, true);
+        TextAt(r, on ? Tr(L"已开启", L"On") : Tr(L"已关闭", L"Off"), 12, x + 76.0f, y + 148.0f,
                on ? 0.78f : 0.48f, true);
+        // 大 / 中 / 小 尺寸直接选择（不用再右键小组件）
+        const int curLv = widgets::GetLevel(kW[i].id);
+        const int selLv = (curLv < 0) ? 2 : curLv;
+        static const wchar_t* kLvZh[3] = { L"小", L"中", L"大" };
+        static const wchar_t* kLvEn[3] = { L"S", L"M", L"L" };
+        for (int lv = 0; lv < 3; ++lv) {
+            float sx = 0, sy = 0, sw = 0, sh = 0;
+            WidgetSizeBtnRect(x, y, w, lv, sx, sy, sw, sh);
+            const bool sel = (lv == selLv);
+            const bool shv = InRect(mx, my, sx, sy, sw, sh);
+            if (sel)
+                r.DrawRoundRect(sx, sy, sw, sh, 7.0f,
+                                0.28f, 0.56f, 0.98f, 0.92f, 0.18f, 0.42f, 0.90f, 0.92f,
+                                1.0f, 0.55f, 0.78f, 1.0f, 0.45f);
+            else
+                r.DrawRoundRect(sx, sy, sw, sh, 7.0f,
+                                1.0f, 1.0f, 1.0f, shv ? 0.14f : 0.07f,
+                                1.0f, 1.0f, 1.0f, shv ? 0.14f : 0.05f,
+                                1.0f, 1.0f, 1.0f, 1.0f, shv ? 0.26f : 0.10f);
+            TextCenterAt(r, Tr(kLvZh[lv], kLvEn[lv]), 11, sx + sw * 0.5f, sy + sh * 0.5f,
+                         sel ? 0.98f : (shv ? 0.88f : 0.58f), sel);
+        }
     }
 
     {
-        const float ty = L.cy + 262.0f;
-        DrawTileBg(r, L.cx, ty, L.cw, 46.0f, false, false, true);
-        TextAt(r, Tr(L"提示", L"Tip"), 13, L.cx + 18.0f, ty + 14.0f, 0.70f, true);
-        TextAt(r, Tr(L"关闭「小组件」开关会隐藏桌面上的全部小组件；重新开启会恢复上次的组件组合。", L"Turning off Widgets hides all desktop widgets; turning it back on restores your previous selection."), 13,
-               L.cx + 70.0f, ty + 14.0f, 0.58f);
+        const int rows = (kWCount + kWidgetCols - 1) / kWidgetCols;
+        const float ty = L.cy + kWidgetCardsOff + (float)rows * (kWidgetCardH + L.gap) + 4.0f;
+        DrawTileBg(r, L.cx, ty, L.cw, 42.0f, false, false, true);
+        TextAt(r, Tr(L"提示", L"Tip"), 13, L.cx + 18.0f, ty + 12.0f, 0.70f, true);
+        TextAt(r, Tr(L"卡片上可直接选择 小 / 中 / 大 尺寸；关闭「小组件」开关会隐藏桌面上的全部小组件。",
+                     L"Pick S / M / L right on a card; turning off Widgets hides all desktop widgets."), 13,
+               L.cx + 70.0f, ty + 12.0f, 0.58f);
     }
 }
 
@@ -6603,7 +6810,7 @@ static bool WidgetsHandAt(const GLayout& L, float mx, float my)
     const int kWCount = 6;   // 天气/日历/换算器/待办/倒计时/网址导航
     float x = 0, y = 0, w = 0;
     for (int i = 0; i < kWCount; ++i) {
-        GridCellRect(L, L.cy + kWidgetCardsOff, kWCount, i, kWidgetCardH, x, y, w);
+        GridCellRect(L, L.cy + kWidgetCardsOff, kWidgetCols, i, kWidgetCardH, x, y, w);
         if (InRect(mx, my, x, y, w, kWidgetCardH)) return true;
     }
     return false;
@@ -6616,11 +6823,23 @@ static void WidgetsClick(const GLayout& L, float mx, float my)
     static const int kW[] = { widgets::kWeather, widgets::kCalendar, widgets::kCalculator, widgets::kNote, widgets::kCountdown, widgets::kNav };
     static const wchar_t* kNames[] = { L"天气", L"日历", L"换算器", L"待办", L"倒计时", L"网址导航" };
     static const wchar_t* kNamesEn[] = { L"Weather", L"Calendar", L"Converter", L"To-Do", L"Countdown", L"Quick Links" };
+    static const wchar_t* kLvZh[3] = { L"小尺寸", L"中尺寸", L"大尺寸" };
+    static const wchar_t* kLvEn[3] = { L"Small", L"Medium", L"Large" };
     auto WidgetName = [](int i) { return Tr(kNames[i], kNamesEn[i]); };
     for (int i = 0; i < kWCount; ++i) {
-        GridCellRect(L, L.cy + kWidgetCardsOff, kWCount, i, kWidgetCardH, x, y, w);
+        GridCellRect(L, L.cy + kWidgetCardsOff, kWidgetCols, i, kWidgetCardH, x, y, w);
         if (!InRect(mx, my, x, y, w, kWidgetCardH)) continue;
         if (!g.cfg.featWidgets) return;
+        // 先判尺寸按钮：直接设置 小/中/大，不触发开关
+        for (int lv = 0; lv < 3; ++lv) {
+            float sx = 0, sy = 0, sw = 0, sh = 0;
+            WidgetSizeBtnRect(x, y, w, lv, sx, sy, sw, sh);
+            if (InRect(mx, my, sx, sy, sw, sh)) {
+                widgets::SetLevel(kW[i], lv);
+                SetMsg(std::wstring(WidgetName(i)) + Tr(L" 已切换为", L" switched to ") + Tr(kLvZh[lv], kLvEn[lv]));
+                return;
+            }
+        }
         widgets::Toggle(kW[i]);
         SetMsg(std::wstring(WidgetName(i)) + (widgets::IsEnabled(kW[i]) ? Tr(L"小组件已开启", L" widget turned on") : Tr(L"小组件已关闭", L" widget turned off")));
         return;
@@ -9289,7 +9508,6 @@ static void HandleHotkeys()
         if (g.icons.LaunchpadOpen()) g.icons.CloseLaunchpad();
         else                         g.icons.OpenLaunchpad();
     }
-    if (KeyPressed(VK_F3)) SetDensity(g.cfg.density - 0.15f);
     if (KeyPressed(VK_F4)) SetDensity(g.cfg.density + 0.15f);
     if (KeyPressed(VK_SPACE)) g.paused = !g.paused;
     if (g_peek && KeyPressed(VK_ESCAPE)) TogglePeek(false);
@@ -9514,6 +9732,10 @@ static LRESULT CALLBACK LaunchpadKeyProc(int code, WPARAM wp, LPARAM lp)
 
 static void SyncLaunchpadHook()
 {
+    // Launchpad 全屏面板打开期间隐藏所有桌面小组件，关闭后恢复：
+    // 小组件是独立的桌面层窗口，始终压在壁纸/Chrome 全屏面板之上，会把全屏面板挡住。
+    // 注意：小组件面板/壁纸面板（本程序普通弹窗）打开时不能隐藏——用户要一边看面板一边看桌面小组件。
+    widgets::SetPanelHidden(g.icons.LaunchpadOpen());
     const bool want = g.icons.LaunchpadOpen() || g.icons.SearchBoxOn();
     if (want && !g_lpHook)
         g_lpHook = SetWindowsHookExW(WH_KEYBOARD_LL, LaunchpadKeyProc, nullptr, 0);
@@ -10368,7 +10590,7 @@ static bool WaitLoop(double seconds)
     return false;
 }
 
-// 蓝发鲸鱼女仆捣蛋（真桌面模式）：把模型上的捣蛋偏移直接写进 explorer 真实图标位置
+// 鲸鱼娘捣蛋（真桌面模式）：把模型上的捣蛋偏移直接写进 explorer 真实图标位置
 static void ApplyPrankToRealDesktop()
 {
     HWND lv = FindDesktopListView();
@@ -10391,7 +10613,7 @@ static void ApplyPrankToRealDesktop()
     }
 }
 
-// 蓝发鲸鱼女仆·全屏溜达：把当前可被踢的图标（屏幕坐标）定期同步给宠物线程（约 150ms 一次）
+// 鲸鱼娘·全屏溜达：把当前可被踢的图标（屏幕坐标）定期同步给宠物线程（约 150ms 一次）
 static void SyncPrankIconTargets()
 {
     static DWORD last = 0;
@@ -10416,7 +10638,7 @@ static void SyncPrankIconTargets()
     pet::SetIconTargets(list);
 }
 
-// 蓝发鲸鱼女仆捣蛋：每帧取走宠物线程投递的动作（踢飞指定图标 / 复原），作用到桌面图标
+// 鲸鱼娘捣蛋：每帧取走宠物线程投递的动作（踢飞指定图标 / 复原），作用到桌面图标
 static void ApplyPetPrank()
 {
     const pet::PrankCommand cmd = pet::PrankPoll();
@@ -10540,7 +10762,7 @@ static void Frame(float dt, bool renderFrame)
             if (g.time > 5.0f && !g.icons.LaunchpadOpen() && g.fenceIdx < 0 && !g.mouseDown &&
                 !AnyMouseButtonHeld() &&
                 g.icons.NewAutoCount() == 0 && // 有刚出现的新文件还没摆进框：先别采样，否则会被误判成散放
-                !g.icons.PrankHasAny() && // 图标正被女仆弄乱：位置不是用户拖的，等复原后再采样
+                !g.icons.PrankHasAny() && // 图标正被鲸鱼娘弄乱：位置不是用户拖的，等复原后再采样
                 !ExplorerAutoArrangeRecovering()) // 系统自动排列被打开/还没摆回原样：这不是用户拖的，不采样
                 SyncFenceMembershipFromDesktop();
         }
@@ -11478,7 +11700,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         EnterOverlay();
         return 0;
     case WM_HOTKEY:
-        if (wp == 2) dwsearch::OpenWindow(g.inst, nullptr);
+        if (wp == 2 || wp == 6) dwsearch::OpenWindow(g.inst, nullptr);
         else if (wp == 3) TogglePeek(!g_peek);
         else if (wp == 4) { if (g.cfg.featWidgets) widgets::TriggerScreenshot(); }
         else if (wp == 5) {   // Ctrl+Alt+Q：打开屏幕录像（已开着就直接前置，不重复开一个窗口）
@@ -12880,6 +13102,7 @@ static void RecoverWindow()
     EnsureDesktopLayerWindows(); // 桌面重建后把小组件 / 网址导航重新贴回桌面层（保持原位置）
     SyncTrayIconWithMacBar();// explorer 重启后通知区图标要重新加回
     RegisterHotKey(g.hwnd, 2, MOD_CONTROL | MOD_ALT, 'F');   // 热键绑在窗口上，换窗口要重注册
+    RegisterHotKey(g.hwnd, 6, 0, VK_F3);                  // F3 本地搜索
     RegisterHotKey(g.hwnd, 3, MOD_CONTROL | MOD_ALT, VK_SPACE);   // Ctrl+Alt+Space 速览栅栏
     if (!RegisterHotKey(g.hwnd, 4, MOD_CONTROL | MOD_ALT, 'A')) {   // Ctrl+Alt+A 区域截图
         if (RegisterHotKey(g.hwnd, 4, MOD_ALT, 'A')) {
@@ -13162,10 +13385,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         char buf[128];
         sprintf(buf, "icons begin n=%d apps=%d", g.icons.Count(), g.icons.AppCount());
         LogA(buf);
-        // 图标格网对齐原桌面（explorer 的 LVM_GETITEMSPACING 实测间距，如 76×98）：
-        // 自绘桌面以前用 104×104 的格子，比原桌面疏一大截，现在两种模式共用同一套真实间距。
-        // 自绘模式只有第一次从旧格网迁移 / 系统间距变化时才整排一次（SetExplorerGrid 内部处理）。
-        if (g.icons.Style() == 0) ApplyExplorerGridMetrics();
+        // 真桌面分层模式必须对齐 explorer 的实际格网（LVM_GETITEMSPACING），否则真图标被吸偏；
+        // 自绘桌面（覆盖层）改用紧凑格网 76×90：之前沿用 explorer 的 104×104，整理框里图标间距太大太松散。
+        if (g.icons.Style() == 0) {
+            if (g.icons.NativeDesktop()) ApplyExplorerGridMetrics();
+            else g.icons.EnsureCompactGrid(76, 90);
+        }
         if (g.icons.NativeDesktop()) {
             // 再按实测格网重算框内/散放坐标
             g.icons.Relayout();
@@ -13197,6 +13422,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     LogA("macbar ok");
     if (macbar::Visible()) g.icons.Relayout();   // 菜单栏保留工作区后重排，避免顶部图标被压住
     RegisterHotKey(g.hwnd, 2, MOD_CONTROL | MOD_ALT, 'F');   // Ctrl+Alt+F 本地搜索
+    RegisterHotKey(g.hwnd, 6, 0, VK_F3);                  // F3 本地搜索
     RegisterHotKey(g.hwnd, 3, MOD_CONTROL | MOD_ALT, VK_SPACE);   // Ctrl+Alt+Space 速览栅栏
     if (!RegisterHotKey(g.hwnd, 4, MOD_CONTROL | MOD_ALT, 'A')) {   // Ctrl+Alt+A 区域截图
         if (RegisterHotKey(g.hwnd, 4, MOD_ALT, 'A')) {

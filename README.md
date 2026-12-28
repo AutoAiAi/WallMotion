@@ -9,7 +9,7 @@
 - **Source & Releases**: https://github.com/AutoAiAi/WallMotion
 - **Issues & Feedback**: https://github.com/AutoAiAi/WallMotion/issues
 - **License**: [GNU AGPLv3](./LICENSE)
-- **Current Version**: v1.3.5
+- **Current Version**: v1.3.6
 - **Language / 语言**: English (primary) · 简体中文（见文末中文说明）
 
 ---
@@ -49,7 +49,7 @@ Switch the whole desktop setup from the tray menu — icon layout, taskbar behav
 - **Category boxes**: ships with default fences (Favorites / Folders / Shortcuts / Programs / Images / Documents / Media / Others); new desktop files will not create fences automatically, and only files matching auto-sort rules move into existing target fences.
 - **Accurate right-click**: right-click on an icon shows the Windows 11 native modern menu in place; right-click on empty fence space shows the fence menu (new fence / lock / collapse / rename / rules / tidy…); right-click on empty desktop shows the desktop menu.
 - **Drag & arrange**: drag icons between fences or back to the desktop; fences can be moved, resized, collapsed, locked and renamed; each fence supports large-icon grid or compact list view.
-- **Grid snapping**: aligns to the measured Explorer grid (spacing and origin) so fence positions, inner cells and loose desktop icons all share one grid; re-aligns automatically when the work area changes.
+- **Grid snapping**: custom desktop uses a compact 76×90 icon grid (fences and loose icons), while the true desktop mirrors the measured Explorer grid; old locked fences are auto-fitted once on upgrade and positions re-align when the work area changes.
 - **Auto-arrange icons**: honors「View → Auto Arrange Icons」for both fenced and loose icons.
 - **Desktop search box**: a macOS Spotlight-style floating capsule, bottom-center by default and draggable anywhere.
 - **Auto-sort rules**: combine extension, filename keyword, minimum size and modified-days conditions to route new desktop files into a target fence, without touching files on disk. Manage rules from tray menu / desktop menu / fence menu, including priority up/down ordering.
@@ -64,12 +64,12 @@ Switch the whole desktop setup from the tray menu — icon layout, taskbar behav
 - **Frosted-glass Dock**: continuous bell-curve magnification wave under the pointer; drag to reorder or drag out to remove; running apps shown on the right.
 - **Built-in transfer entry**: the blue two-way arrow button next to Launchpad opens the phone QR file-transfer page.
 - **Top menu bar**: Apple, Finder, File, Edit, View, Go, Window, Help and Wallpaper — all working native menus.
-- **Notification sync**: original-color tray icons shown at top-right; left-click brings the window forward, right-click opens its system menu.
+- **Notification sync**: original-color icons mirror live Windows notification-area icons at top-right (including icons stored in the hidden-icons ⌃ overflow); clicking invokes the app's own tray callback, so it behaves exactly like clicking the system tray icon — no white/fake-dead windows.
 - **True taskbar hiding**: hides the taskbar (not auto-hide) while keeping a 24 px top work area so maximized windows keep their title bar.
 
 ### 3. Desktop Widgets (Small / Medium / Large / Expanded)
 
-Seven independent borderless desktop widgets, each with four size levels and a right-click menu:
+Seven independent borderless desktop widgets, each with four size levels and a right-click menu. The widget panel shows **5 cards per row**, and every card has a direct **Small / Medium / Large (S / M / L)** selector — no need to right-click the widget on the desktop; desktop widgets stay visible while the panel is open:
 
 - **Weather**: city selectable in the right-click menu「切换城市」(auto-locate or presets / custom city); silent auto-refresh every 2 hours with no visual jumping.
 - **Calendar**: month grid with Chinese lunar calendar, 24 solar terms and festivals / public holidays.
@@ -83,8 +83,8 @@ Expanded widget panels always stay on top of other widgets, the navigator and th
 
 ### 4. Desktop Pet
 
-- **Skins**: Orange Cat and Blue-Haired Whale Maid. Right-click menu: feed / pet / nap or wake, sync my activity (typing / mouse / video), always on top, size (small / medium / large), animation controls (pause, idle auto-show, speed, amplitude, hair sway, tail wag, auto blink, fin flap, sea bubbles, full-screen roam, mischief when idle), about and exit.
-- The whale maid includes leg animation (idle sway, walking steps, dance / stomp / magic / head-pat linkage) and full-screen roaming.
+- **Skins**: Orange Cat and Whale Girl. Right-click menu: feed / pet / nap or wake, sync my activity (typing / mouse / video), always on top, size (small / medium / large), animation controls (pause, idle auto-show, speed, amplitude, hair sway, tail wag, auto blink, fin flap, sea bubbles, full-screen roam, mischief when idle), about and exit.
+- The whale girl includes leg animation (idle sway, walking steps, dance / stomp / magic / head-pat linkage) and full-screen roaming.
 
 ### 5. Web Navigator Panel
 
@@ -119,7 +119,8 @@ Switch UI language from the tray menu **Language / 语言** submenu (with flag i
 | --- | --- |
 | `F2` | Rename the selected desktop icon (inline edit in custom desktop mode; native in real-desktop mode) |
 | `F8` | Open / close Launchpad |
-| `F3` / `F4` | Wallpaper density decrease / increase |
+| `F3` | Open local search |
+| `F4` | Increase wallpaper density |
 | `Space` | Pause / resume animation |
 | `Ctrl+Alt+A` | Region screenshot with Save As on finish (falls back to `Alt+A` if occupied) |
 | `Ctrl+Alt+F` | Local search |
@@ -164,12 +165,12 @@ Third-party components keep their own licenses: `third_party/rust-desktop-icons`
 - **动态壁纸**：八款 GPU 实时渲染壁纸（捕鱼达人 / 星云磁场 / 极光雪原 / 樱色黄昏 / 赛博霓虹 / 萤火森林 / 星球日出 / 狼啸月），另支持本机壁纸、自动壁纸（必应美图每 30 秒切换）、图片壁纸、视频壁纸，以及带预览、在线壁纸库和壁纸 LOGO 的壁纸选择器。
 - **两套桌面**：Windows 桌面（图标栅栏、自动归类规则、文件夹门户、桌面搜索框、毛玻璃卡片、自动排列、速览）与 macOS 桌面（Dock、顶部菜单栏、隐藏任务栏），托盘菜单一键切换。
 - **桌面小组件**：天气、日历（农历 / 节气 / 假日）、换算器、待办、倒计时、网址导航、截图，均为小 / 中 / 大 / 展开四级视图；展开面板始终位于最上层。
-- **桌面宠物**：小橘猫、蓝发鲸鱼女仆（含腿部动画、待机表演与动画调节菜单）。
+- **桌面宠物**：小橘猫、鲸鱼娘（含腿部动画、待机表演与动画调节菜单）。
 - **网址导航面板**：10 个分类 × 8 个推荐站点、内嵌网页视图、多引擎搜索、自定义快捷方式，中英文界面自动切换推荐站点（中文常用站 ↔ 英文常用站）。
 - **文件互传**：手机扫码局域网直连，双向传输文件。
 - **Launchpad 与本地搜索**、**区域截图与屏幕录像**。
 - **中英文切换**：托盘菜单「语言 / Language」（带国旗图标与选中勾），切换后全部菜单与导航内容同步切换，设置写入 `wallpaper.ini`。
-- **全局热键**：`F2` 重命名、`F8` Launchpad、`F3/F4` 壁纸密度、`空格` 暂停动画、`Ctrl+Alt+A` 截图、`Ctrl+Alt+F` 本地搜索、`Ctrl+Alt+Space` 速览、`F9` 退出。
+- **全局热键**：`F2` 重命名、`F8` Launchpad、`F3` 本地搜索、`F4` 壁纸密度、`空格` 暂停动画、`Ctrl+Alt+A` 截图、`Ctrl+Alt+F` 本地搜索、`Ctrl+Alt+Space` 速览、`F9` 退出。
 
 ---
 

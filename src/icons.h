@@ -2,6 +2,7 @@
 #pragma once
 #include <d3d11.h>
 #include <set>
+#include <map>
 #include <string>
 #include <vector>
 #include "textlayer.h"
@@ -58,7 +59,7 @@ struct DeskIcon {
     bool  portal = false;              // 文件夹门户里显示的项目（真实路径在源目录，不属于桌面）
     int   nameGroup = 1;               // 「按名称排序」分组：0 系统命名空间项 1 用户桌面 2 公共桌面（与 Windows 桌面一致）
     int   nameOrder = 0;               // 命名空间项的枚举顺序（Windows 桌面把它们固定排在文件前面）
-    // ---- 蓝发鲸鱼女仆捣蛋：只是视觉 / 真桌面位置的临时偏移，不写回模型坐标和 icons.ini，复原即清零
+    // ---- 鲸鱼娘捣蛋：只是视觉 / 真桌面位置的临时偏移，不写回模型坐标和 icons.ini，复原即清零
     float prankDX = 0.0f, prankDY = 0.0f, prankRot = 0.0f; // 目标偏移(px) / 落点旋转角(度)
     float prankX0 = 0.0f, prankY0 = 0.0f, prankR0 = 0.0f;  // 本段动画起点
     long long prankStart = 0;      // 动画起始 QPC tick
@@ -125,6 +126,9 @@ public:
     // explorer 手动摆放时会把坐标吸附到 ox + gw*k / oy + gh*r，框和图标必须都摆在这套格点上，
     // 否则每个图标都会被 explorer 再吸偏一次（框内左右留白不对称、甚至两列吸进同一格）。
     void SetExplorerGrid(int ox, int oy, int gw, int gh);
+    // 自绘桌面的紧凑格网（栅栏格子）：比 explorer 默认格距更密，图标在整理框里排得紧凑不松散。
+    // 格距版本升级时会把旧格子里按旧尺寸存下的锁定框重算尺寸，并整体重排一次。
+    void EnsureCompactGrid(int gw, int gh);
     bool ExplorerGridValid() const { return m_gridValid; }
     int  GridOriginX() const { return m_gridOX; }
     int  GridOriginY() const { return m_gridOY; }
@@ -140,9 +144,9 @@ public:
     bool  ItemInFence(int idx) const { return idx >= 0 && idx < (int)m_items.size() && m_items[idx].group >= 0; }
     float ItemX(int idx) const { return (idx >= 0 && idx < (int)m_items.size()) ? m_items[idx].x : 0.0f; }
     float ItemY(int idx) const { return (idx >= 0 && idx < (int)m_items.size()) ? m_items[idx].y : 0.0f; }
-    // ---- 蓝发鲸鱼女仆·捣蛋（打乱 / 踢歪 / 复原桌面图标）----
+    // ---- 鲸鱼娘·捣蛋（打乱 / 踢歪 / 复原桌面图标）----
     // 偏移只保存在内存里，模型坐标与 icons.ini 不变；复原后图标回到原位置（重启也不会留下乱局）
-    // 只有被女仆走到面前飞踢的那一个图标会腾空旋转飞出去，其余图标保持原位
+    // 只有被鲸鱼娘走到面前飞踢的那一个图标会腾空旋转飞出去，其余图标保持原位
     bool  PrankKickAt(int idx, float dirX, float dirY);  // 踢飞第 idx 个图标（dir：从她脚边指向图标的方向向量）；成功返回 true
     bool  PrankRestore();               // 把被踢飞的图标动画摆回原位置；成功返回 true
     void  PrankClear();                 // 立即清零所有捣蛋偏移（真桌面模式复原用）
@@ -306,7 +310,7 @@ public:
     void AutoArrangeAll();                          // 立刻按当前排序键把所有格子与散放图标排齐
     int  Style() const { return m_style; }          // 0 栅栏收纳（Windows）  1 macOS 桌面
     void SetStyle(int s);
-    void ArrangeMacAll();                           // macOS 布局：贴右侧成列
+    void ArrangeMacAll(bool useSaved = false);      // macOS 布局：贴右侧成列（useSaved 尽量沿用上次 macOS 位置）
 
     // ---- 底部 Dock 栏 / Launchpad 全屏面板
     void DrawDock(Renderer& r, int screenW, int screenH);
@@ -424,10 +428,10 @@ private:
     std::vector<DeskIcon>  m_apps;       // 本机已安装软件（开始菜单里的快捷方式）
     std::vector<IconFence> m_fences;
     int m_screenW = 1920, m_screenH = 1080;
-    int m_cellW = 104, m_cellH = 104;    // RDI 默认：48px 图标 + 两行标签 = 104×104 格子
+    int m_cellW = 76, m_cellH = 90;      // 紧凑格子：48px 图标 + 两行标签，横向/纵向都收紧（旧 104×104 太松散）
     int m_gridOX = 0, m_gridOY = 0;      // explorer 图标吸附格网原点（对格距的余数，实测本机 (14,2)）
     bool m_gridValid = false;            // 是否已从 explorer 实测到格网（未实测前按 0 原点、不吸附框）
-    int m_gridVer = 0;                   // 自绘桌面格网版本（0/1 = 旧 76×101；2 = RDI 104×104；3 = 对齐原桌面 explorer 格网）
+    int m_gridVer = 0;                   // 0/1 = 旧 76×101；2 = RDI 104×104；3 = explorer 格网；4 = 自绘紧凑格网 76×90
     int m_savedGridW = 0, m_savedGridH = 0;   // 上次存盘时的格网间距（@grid|3|w|h），用来发现 DPI/任务栏变化导致的间距改变
     int m_perRow = 4;
     // 对标腾讯桌面整理：框允许贴到屏幕最右/最上（留 4px 边），不再强制内缩 18/16
@@ -471,6 +475,11 @@ private:
     unsigned long long CalcDeskSig();
     bool  m_searchBox = true;     // 桌面右下角搜索框
     int   m_style = 0;            // 0 栅栏收纳  1 macOS 桌面
+    // 两套模式各自保存图标位置：Windows 栅栏/散放布局与 macOS 右侧成列互不覆盖
+    mutable std::map<std::wstring, std::pair<float, float>> m_winSavedPos;
+    mutable std::map<std::wstring, std::pair<float, float>> m_macSavedPos;
+    void CaptureWinPositions();
+    void RestoreWinPositions();
     ID3D11Device* m_dev = nullptr;   // 最近一次刷新时的 D3D 设备（改名重建标题贴图用）
     float m_topInset = 0.0f;      // 顶部预留（macOS 菜单栏高度）
 

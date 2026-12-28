@@ -208,6 +208,7 @@ void SyncNoteEdit(St& s);
 
 St g_w[kWidgetCount];
 std::vector<St*> g_notes;       // 多个便签，St 指针保持稳定
+bool g_panelHidden = false;     // 全屏面板（Launchpad/壁纸选择器）打开期间：小组件整体隐藏，看门狗不得再拉起
 int g_nextNoteSeq = 1;          // 下一个便签编号
 std::wstring g_ini;
 std::wstring g_cfgDir;
@@ -383,95 +384,73 @@ void Separator(Graphics& g, float x1, float x2, float y) {
 
 // ---------------------------------------------------------------- 天气图标（矢量）
 void DrawSun(Graphics& g, float cx, float cy, float r) {
-    DrawGlow(g, cx, cy, r * 2.2f, Color(100, 255, 196, 92));
-    Pen ray(Color(150, 255, 214, 124), max(1.6f, r * 0.12f));
+    // 柔和光晕 + 圆头短射线 + 径向渐变暖阳 + 高光，胖乎乎更可爱
+    DrawGlow(g, cx, cy, r * 2.45f, Color(125, 255, 204, 86));
+    Pen ray(Color(255, 255, 196, 64), max(2.2f, r * 0.16f));
     ray.SetStartCap(LineCapRound);
     ray.SetEndCap(LineCapRound);
     for (int i = 0; i < 8; ++i) {
-        float a = (float)i * kPi / 4.0f;
-        g.DrawLine(&ray, cx + cosf(a) * r * 1.30f, cy + sinf(a) * r * 1.30f,
-                   cx + cosf(a) * r * 1.66f, cy + sinf(a) * r * 1.66f);
+        const float a = (float)i * kPi / 4.0f + kPi / 8.0f * 0.0f;
+        const float r0 = r * (i % 2 == 0 ? 1.36f : 1.40f);
+        const float r1 = r * (i % 2 == 0 ? 1.78f : 1.64f);
+        g.DrawLine(&ray, cx + cosf(a) * r0, cy + sinf(a) * r0,
+                   cx + cosf(a) * r1, cy + sinf(a) * r1);
     }
-    LinearGradientBrush disc(PointF(cx, cy - r), PointF(cx, cy + r),
-                             Color(255, 255, 226, 130), Color(255, 255, 168, 68));
-    g.FillEllipse(&disc, cx - r, cy - r, r * 2.0f, r * 2.0f);
+    GraphicsPath disc;
+    disc.AddEllipse(cx - r, cy - r, r * 2.0f, r * 2.0f);
+    PathGradientBrush pb(&disc);
+    pb.SetCenterPoint(PointF(cx - r * 0.22f, cy - r * 0.24f));
+    pb.SetCenterColor(Color(255, 255, 240, 150));
+    Color surround(255, 255, 166, 52);
+    int cnt = 1;
+    pb.SetSurroundColors(&surround, &cnt);
+    g.FillPath(&pb, &disc);
+    SolidBrush hl(Color(135, 255, 255, 238));
+    g.FillEllipse(&hl, cx - r * 0.60f, cy - r * 0.62f, r * 0.62f, r * 0.44f);
+    SolidBrush hl2(Color(95, 255, 255, 255));
+    g.FillEllipse(&hl2, cx - r * 0.30f, cy - r * 0.70f, r * 0.22f, r * 0.20f);
 }
 
 void DrawCloud(Graphics& g, float cx, float cy, float w, float h, const Color& top, const Color& bot) {
-    // 白卡上的云朵：垫一层淡蓝柔光让白边显出来
-    DrawGlow(g, cx, cy, w * 0.82f, Color(82, 86, 126, 206));
-    LinearGradientBrush br(PointF(cx, cy - h * 0.55f), PointF(cx, cy + h * 0.55f), top, bot);
-    const float bh = h * 0.46f;
-    const float baseY = cy + h * 0.04f;
-    g.FillEllipse(&br, cx - w * 0.5f, baseY, bh, bh);
-    g.FillEllipse(&br, cx + w * 0.5f - bh, baseY, bh, bh);
-    g.FillRectangle(&br, cx - w * 0.5f + bh * 0.5f, baseY, w - bh, bh);
-    g.FillEllipse(&br, cx - w * 0.32f, cy - h * 0.16f, h * 0.55f, h * 0.55f);
-    g.FillEllipse(&br, cx - w * 0.08f, cy - h * 0.44f, h * 0.82f, h * 0.82f);
-    g.FillEllipse(&br, cx + w * 0.06f, cy - h * 0.14f, h * 0.60f, h * 0.60f);
+    // 一整条贝塞尔云朵轮廓：蓬松圆顶 + 平底，带柔光、描边、底部淡蓝阴影与顶部高光
+    DrawGlow(g, cx, cy + h * 0.02f, w * 0.88f, Color(88, 92, 138, 214));
+    GraphicsPath p;
+    p.AddBezier(cx - w * 0.46f, cy + h * 0.23f,
+                cx - w * 0.64f, cy + h * 0.20f, cx - w * 0.64f, cy - h * 0.16f,
+                cx - w * 0.38f, cy - h * 0.12f);
+    p.AddBezier(cx - w * 0.38f, cy - h * 0.12f,
+                cx - w * 0.40f, cy - h * 0.50f, cx - w * 0.04f, cy - h * 0.54f,
+                cx + w * 0.09f, cy - h * 0.30f);
+    p.AddBezier(cx + w * 0.09f, cy - h * 0.30f,
+                cx + w * 0.19f, cy - h * 0.60f, cx + w * 0.50f, cy - h * 0.48f,
+                cx + w * 0.43f, cy - h * 0.12f);
+    p.AddBezier(cx + w * 0.43f, cy - h * 0.12f,
+                cx + w * 0.64f, cy - h * 0.14f, cx + w * 0.64f, cy + h * 0.20f,
+                cx + w * 0.45f, cy + h * 0.23f);
+    p.CloseFigure();
+    {
+        LinearGradientBrush br(PointF(cx, cy - h * 0.52f), PointF(cx, cy + h * 0.26f), top, bot);
+        g.FillPath(&br, &p);
+    }
+    {
+        GraphicsState cs = g.Save();
+        g.SetClip(&p);
+        LinearGradientBrush shade(PointF(cx, cy - h * 0.06f), PointF(cx, cy + h * 0.28f),
+                                  Color(0, 120, 160, 230), Color(72, 96, 148, 224));
+        g.FillRectangle(&shade, cx - w * 0.7f, cy - h * 0.08f, w * 1.4f, h * 0.7f);
+        SolidBrush hl(Color(135, 255, 255, 255));
+        g.FillEllipse(&hl, cx - w * 0.28f, cy - h * 0.40f, w * 0.30f, h * 0.18f);
+        g.Restore(cs);
+    }
+    Pen edge(Color(92, 126, 170, 230), max(1.0f, h * 0.035f));
+    edge.SetLineJoin(LineJoinRound);
+    g.DrawPath(&edge, &p);
 }
 
+void DrawWeatherGlyph(Graphics& g, float cx, float cy, float sz, int code, bool night);
+
 void DrawWeatherIcon(Graphics& g, float cx, float cy, float sz, int code) {
-    const Color cTop(255, 255, 255, 255);
-    const Color cBot(255, 182, 204, 240);
-    if (code == 0) {
-        DrawSun(g, cx, cy, sz * 0.34f);
-        return;
-    }
-    const bool partly = (code == 1 || code == 2);
-    const bool overcast = (code == 3);
-    const bool fog = (code == 45 || code == 48);
-    const bool snow = (code == 71 || code == 73 || code == 75 || code == 77 || code == 85 || code == 86);
-    const bool thunder = (code >= 95);
-    const bool rain = ((code >= 51 && code <= 67) || (code >= 80 && code <= 82));
-
-    float ccy = cy - sz * 0.06f;
-    if (partly) {
-        DrawSun(g, cx + sz * 0.22f, cy - sz * 0.20f, sz * 0.21f);
-        ccy = cy + sz * 0.05f;
-        DrawCloud(g, cx - sz * 0.08f, ccy - sz * 0.06f, sz * 0.70f, sz * 0.50f, cTop, cBot);
-    } else if (overcast) {
-        DrawCloud(g, cx + sz * 0.12f, cy - sz * 0.12f, sz * 0.60f, sz * 0.43f,
-                  Color(248, 250, 255, 255), Color(172, 196, 236, 250));
-        DrawCloud(g, cx - sz * 0.06f, ccy + sz * 0.02f, sz * 0.78f, sz * 0.55f, cTop, cBot);
-    } else {
-        DrawCloud(g, cx, ccy, sz * 0.82f, sz * 0.56f, cTop, cBot);
-    }
-
-    if (rain) {
-        Pen rp(Color(235, 48, 128, 246), 2.2f);
-        rp.SetStartCap(LineCapRound);
-        rp.SetEndCap(LineCapRound);
-        for (int i = -1; i <= 1; ++i) {
-            float dx = cx + i * sz * 0.20f;
-            float dy = cy + sz * 0.26f;
-            g.DrawLine(&rp, dx + 2.0f, dy, dx - 2.0f, dy + sz * 0.15f);
-        }
-    }
-    if (snow) {
-        SolidBrush sb(Color(240, 96, 146, 238));
-        for (int i = -1; i <= 1; ++i) {
-            g.FillEllipse(&sb, cx + i * sz * 0.20f - 2.8f, cy + sz * 0.30f, 5.6f, 5.6f);
-        }
-    }
-    if (fog) {
-        Pen fp(Color(150, 86, 112, 174), 2.2f);
-        fp.SetStartCap(LineCapRound);
-        fp.SetEndCap(LineCapRound);
-        for (int i = 0; i < 4; ++i) {
-            float y = cy + sz * 0.30f + i * sz * 0.09f;
-            float ins = (i == 1) ? sz * 0.10f : 0.0f;
-            g.DrawLine(&fp, cx - sz * 0.32f + ins, y, cx + sz * 0.32f - ins, y);
-        }
-    }
-    if (thunder) {
-        PointF pts[6];
-        float px[6] = {0.10f, -0.08f, 0.02f, -0.05f, 0.14f, 0.03f};
-        float py[6] = {0.16f, 0.38f, 0.38f, 0.58f, 0.30f, 0.30f};
-        for (int i = 0; i < 6; ++i) pts[i] = PointF(cx + px[i] * sz, cy + py[i] * sz);
-        SolidBrush bolt(Color(255, 240, 160, 36));
-        g.FillPolygon(&bolt, pts, 6);
-    }
+    DrawWeatherGlyph(g, cx, cy, sz, code, false);
 }
 
 // ---------------------------------------------------------------- 天气
@@ -902,7 +881,7 @@ void PaintWeatherOld(Graphics& g, St& s, int w, int h) {
     }
 
     // 天气图标
-    DrawWeatherIcon(g, (float)w - 64.0f, 84.0f, 72.0f, s.wd.code);
+    DrawWeatherGlyph(g, (float)w - 64.0f, 84.0f, 72.0f, s.wd.code, !s.wd.isDay);
 
     // 底部信息条：湿度 / 风速
     {
@@ -960,9 +939,8 @@ void DrawMoonIcon(Graphics& g, float cx, float cy, float r) {
 }
 
 void DrawWeatherGlyph(Graphics& g, float cx, float cy, float sz, int code, bool night) {
-    const Color cTop(255, 226, 240, 255);
-    const Color cBot(255, 122, 174, 246);
-    const bool clear = (code == 0 || code == 1);
+    const Color cTop(255, 245, 251, 255);
+    const Color cBot(255, 150, 194, 250);
     const bool partly = (code == 2);
     const bool overcast = (code == 3);
     const bool fog = (code == 45 || code == 48);
@@ -974,57 +952,87 @@ void DrawWeatherGlyph(Graphics& g, float cx, float cy, float sz, int code, bool 
         else DrawSun(g, cx, cy, sz * 0.30f);
         return;
     }
-    if (code == 1) {
-        if (night) DrawMoonIcon(g, cx + sz * 0.16f, cy - sz * 0.14f, sz * 0.26f);
-        else DrawSun(g, cx + sz * 0.20f, cy - sz * 0.18f, sz * 0.20f);
-        DrawCloud(g, cx - sz * 0.10f, cy + sz * 0.08f, sz * 0.66f, sz * 0.46f, cTop, cBot);
-        return;
-    }
-    if (partly) {
-        if (night) DrawMoonIcon(g, cx + sz * 0.18f, cy - sz * 0.16f, sz * 0.24f);
-        else DrawSun(g, cx + sz * 0.20f, cy - sz * 0.18f, sz * 0.20f);
+    if (code == 1 || code == 2) {
+        if (night) DrawMoonIcon(g, cx + sz * 0.17f, cy - sz * 0.16f, sz * 0.26f);
+        else DrawSun(g, cx + sz * 0.21f, cy - sz * 0.19f, sz * 0.21f);
         DrawCloud(g, cx - sz * 0.10f, cy + sz * 0.08f, sz * 0.68f, sz * 0.48f, cTop, cBot);
         return;
     }
     float ccy = cy - sz * 0.04f;
     if (overcast) {
-        DrawCloud(g, cx + sz * 0.12f, cy - sz * 0.14f, sz * 0.56f, sz * 0.40f, Color(250, 252, 255, 255), Color(170, 196, 236, 250));
-        DrawCloud(g, cx - sz * 0.04f, ccy + sz * 0.04f, sz * 0.72f, sz * 0.50f, cTop, cBot);
+        DrawCloud(g, cx + sz * 0.12f, cy - sz * 0.15f, sz * 0.58f, sz * 0.42f,
+                  Color(252, 253, 255, 255), Color(178, 202, 240, 250));
+        DrawCloud(g, cx - sz * 0.04f, ccy + sz * 0.05f, sz * 0.74f, sz * 0.50f, cTop, cBot);
     } else {
-        DrawCloud(g, cx, ccy, sz * 0.74f, sz * 0.52f, cTop, cBot);
+        DrawCloud(g, cx, ccy, sz * 0.76f, sz * 0.52f, cTop, cBot);
     }
     if (rain) {
-        Pen rp(Color(235, 44, 118, 238), max(1.4f, sz * 0.06f));
-        rp.SetStartCap(LineCapRound);
-        rp.SetEndCap(LineCapRound);
+        // 蓝色小水滴（斜向圆头泪滴 + 高光）
+        const float rw = max(1.5f, sz * 0.050f), rh = max(2.8f, sz * 0.105f);
         for (int i = -1; i <= 1; ++i) {
-            const float dx = cx + i * sz * 0.18f;
-            const float dy = cy + sz * 0.24f;
-            g.DrawLine(&rp, dx + sz * 0.03f, dy, dx - sz * 0.03f, dy + sz * 0.13f);
+            const float dx = cx + i * sz * 0.19f;
+            const float dy = cy + sz * 0.30f + (i == 0 ? sz * 0.025f : 0.0f);
+            GraphicsState rs = g.Save();
+            g.TranslateTransform(dx, dy);
+            g.RotateTransform(16.0f);
+            GraphicsPath d;
+            d.AddBezier(PointF(0, -rh), PointF(rw * 1.25f, -rh * 0.15f), PointF(rw, rh * 0.72f), PointF(0, rh));
+            d.AddBezier(PointF(0, rh), PointF(-rw, rh * 0.72f), PointF(-rw * 1.25f, -rh * 0.15f), PointF(0, -rh));
+            d.CloseFigure();
+            LinearGradientBrush rb(PointF(0, -rh), PointF(0, rh), Color(255, 126, 202, 255), Color(255, 36, 118, 238));
+            g.FillPath(&rb, &d);
+            SolidBrush hl(Color(190, 255, 255, 255));
+            g.FillEllipse(&hl, -rw * 0.55f, -rh * 0.38f, rw * 0.62f, rh * 0.34f);
+            g.Restore(rs);
         }
     }
     if (snow) {
-        SolidBrush sb(Color(235, 96, 146, 238));
-        for (int i = -1; i <= 1; ++i)
-            g.FillEllipse(&sb, cx + i * sz * 0.18f - sz * 0.04f, cy + sz * 0.27f, sz * 0.08f, sz * 0.08f);
+        // 小雪花（三轴六瓣）
+        const float fr = max(2.4f, sz * 0.070f);
+        Pen sp(Color(245, 238, 248, 255), max(1.2f, sz * 0.040f));
+        sp.SetStartCap(LineCapRound);
+        sp.SetEndCap(LineCapRound);
+        Pen spEdge(Color(120, 100, 160, 235), max(1.0f, sz * 0.018f));
+        for (int i = -1; i <= 1; ++i) {
+            const float dx = cx + i * sz * 0.19f;
+            const float dy = cy + sz * 0.31f + (i == 0 ? sz * 0.03f : 0.0f);
+            for (int k = 0; k < 3; ++k) {
+                const float a = (float)k * kPi / 3.0f + 0.26f;
+                const float ex = cosf(a) * fr, ey = sinf(a) * fr;
+                g.DrawLine(&spEdge, dx - ex, dy - ey, dx + ex, dy + ey);
+                g.DrawLine(&sp, dx - ex, dy - ey, dx + ex, dy + ey);
+            }
+        }
     }
     if (fog) {
-        Pen fp(Color(160, 96, 118, 166), max(1.4f, sz * 0.06f));
+        Pen fp(Color(170, 96, 122, 176), max(1.6f, sz * 0.065f));
         fp.SetStartCap(LineCapRound);
         fp.SetEndCap(LineCapRound);
-        for (int i = 0; i < 4; ++i) {
-            const float y = cy + sz * 0.28f + i * sz * 0.08f;
+        for (int i = 0; i < 3; ++i) {
+            const float y = cy + sz * 0.30f + i * sz * 0.10f;
             const float ins = (i == 1) ? sz * 0.10f : 0.0f;
-            g.DrawLine(&fp, cx - sz * 0.30f + ins, y, cx + sz * 0.30f - ins, y);
+            g.DrawBezier(&fp, PointF(cx - sz * 0.32f + ins, y),
+                         PointF(cx - sz * 0.18f + ins, y - sz * 0.05f),
+                         PointF(cx - sz * 0.04f + ins, y + sz * 0.05f),
+                         PointF(cx + sz * 0.10f + ins, y));
+            g.DrawBezier(&fp, PointF(cx + sz * 0.10f + ins, y),
+                         PointF(cx + sz * 0.20f + ins, y - sz * 0.03f),
+                         PointF(cx + sz * 0.26f + ins, y + sz * 0.03f),
+                         PointF(cx + sz * 0.32f - ins, y));
         }
     }
     if (thunder) {
+        DrawGlow(g, cx + sz * 0.03f, cy + sz * 0.36f, sz * 0.34f, Color(80, 255, 198, 70));
         PointF pts[6];
-        const float px[6] = {0.08f, -0.06f, 0.02f, -0.04f, 0.10f, 0.02f};
-        const float py[6] = {0.12f, 0.30f, 0.30f, 0.46f, 0.24f, 0.24f};
+        const float px[6] = {0.11f, -0.10f, 0.02f, -0.06f, 0.15f, 0.03f};
+        const float py[6] = {0.12f, 0.34f, 0.34f, 0.58f, 0.30f, 0.30f};
         for (int i = 0; i < 6; ++i) pts[i] = PointF(cx + px[i] * sz, cy + py[i] * sz);
-        SolidBrush bolt(Color(255, 248, 168, 40));
+        LinearGradientBrush bolt(PointF(cx, cy + sz * 0.10f), PointF(cx, cy + sz * 0.60f),
+                                 Color(255, 255, 232, 104), Color(255, 255, 162, 26));
         g.FillPolygon(&bolt, pts, 6);
+        Pen bp(Color(235, 214, 132, 20), max(1.0f, sz * 0.028f));
+        bp.SetLineJoin(LineJoinRound);
+        g.DrawPolygon(&bp, pts, 6);
     }
 }
 
@@ -6365,6 +6373,12 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_TIMER:
         if (wp == kTimerWatch) {
+            if (g_panelHidden) {
+                // 全屏面板打开中：保持隐藏，别被看门狗重新显示/抬到面板上面
+                if (IsWindowVisible(h)) ShowWindow(h, SW_HIDE);
+                if (s.editHost && IsWindow(s.editHost) && IsWindowVisible(s.editHost)) ShowWindow(s.editHost, SW_HIDE);
+                break;
+            }
             // 看门狗：录屏里能看到小组件偶尔整块消失 ~130ms 再自己回来（被桌面壳/壁纸瞬盖或误隐藏）。
             // 这里 40ms 级自检一次：被隐藏就立即显示，被桌面壳 / 自家壁纸压住就立即重新插回桌面壳正上方。
             if (!IsWindowVisible(h)) {
@@ -6608,14 +6622,57 @@ void OnLanguageChanged() {
 }
 
 void EnsureLayer() {
+    if (g_panelHidden) return;   // 全屏面板打开中：别把小组件又推回面板上面
     // 桌面刷新 / Explorer 重建 / 点击激活后，把打开着的小组件拉回「桌面壳之上、普通窗口之下」
     for (int i = 0; i < kWidgetCount; ++i)
         if (g_w[i].open && g_w[i].hwnd && IsWindowVisible(g_w[i].hwnd)) PlaceDesktopLayerWindow(g_w[i].hwnd);
 }
 
+void SetPanelHidden(bool hidden) {
+    if (g_panelHidden == hidden) return;
+    g_panelHidden = hidden;
+    auto apply = [&](St& s) {
+        if (!s.open || !s.hwnd || !IsWindow(s.hwnd)) return;
+        if (hidden) {
+            if (s.editHost && IsWindow(s.editHost)) ShowWindow(s.editHost, SW_HIDE);
+            ShowWindow(s.hwnd, SW_HIDE);
+        } else {
+            ShowWindow(s.hwnd, SW_SHOWNA);
+            PlaceDesktopLayerWindow(s.hwnd);
+            if (s.id == kNote) SyncNoteEdit(s);
+            InvalidateRect(s.hwnd, nullptr, FALSE);
+        }
+    };
+    for (int i = 0; i < kWidgetCount; ++i) apply(g_w[i]);
+    for (St* n : g_notes) if (n) apply(*n);
+}
+
 bool IsEnabled(int id) {
     if (id < 0 || id >= kWidgetCount) return false;
     return g_w[id].open;
+}
+
+int GetLevel(int id) {
+    if (id < 0 || id >= kWidgetCount || !HasLevels(id)) return -1;
+    int lv = g_w[id].sizeLevel;
+    if (lv == 3) lv = 2;          // 展开面板：面板里按「大」高亮
+    return max(0, min(lv, 2));
+}
+
+void SetLevel(int id, int level) {
+    if (id < 0 || id >= kWidgetCount || !HasLevels(id)) return;
+    level = max(0, min(level, 2));
+    St& s = g_w[id];
+    if (s.open && s.hwnd) {
+        GotoLevel(s, level);      // 立即改尺寸/位置（展开中会先收回展开态）
+    } else {
+        s.sizeLevel = level;      // 关闭状态：记住选择，下次开启直接按这个尺寸打开
+        int nw = 0, nh = 0;
+        LevelDims(id, level, nw, nh);
+        s.w = nw;
+        s.h = nh;
+    }
+    SaveIni();
 }
 
 void SetEnabled(int id, bool on) {

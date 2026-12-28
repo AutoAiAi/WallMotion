@@ -952,7 +952,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
             SelectObject(dc, s_fontSmall);
             SetTextColor(dc, RGB(82, 96, 118));
             RECT rs = { 65, 38, W - 60, 58 };
-            DrawTextW(dc, L"桌面 · 文档 · 下载 · 图片 · 视频 · 应用程序", -1, &rs,
+            DrawTextW(dc, L"F3 快速唤出 · 桌面 · 文档 · 下载 · 图片 · 视频 · 应用程序", -1, &rs,
                       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             SelectObject(dc, of);
         }

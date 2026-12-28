@@ -36,7 +36,7 @@ struct IAudioMeterInformation : public IUnknown {
 #include <cwchar>
 #include <algorithm>
 #include "pet.h"
-#include "whale_art.h"     // 蓝发鲸鱼女仆：纯代码绘制的矢量角色（340x310 逻辑画布）
+#include "whale_art.h"     // 鲸鱼娘：纯代码绘制的矢量角色（340x310 逻辑画布）
 
 using namespace Gdiplus;
 using std::min;
@@ -142,10 +142,11 @@ enum PetCmd {
     CMD_ANIM_AMP0, CMD_ANIM_AMP1, CMD_ANIM_AMP2,
     CMD_ANIM_HAIR, CMD_ANIM_TAIL, CMD_ANIM_BLINK, CMD_ANIM_FIN, CMD_ANIM_STEAM,
     CMD_ANIM_PRANK,
-    CMD_ANIM_ROAM
+    CMD_ANIM_ROAM,
+    CMD_WHALE_SWIM
 };
 
-// 蓝发鲸鱼女仆的动画参数（pet.ini 的 anim_* 键；主程序面板与宠物右键菜单都可调整，实时生效）
+// 鲸鱼娘的动画参数（pet.ini 的 anim_* 键；主程序面板与宠物右键菜单都可调整，实时生效）
 struct WhaleAnimCfg {
     float speed = 1.0f;       // 动画速度 0.3 ～ 2.5
     float amp = 1.0f;         // 动作幅度 0.3 ～ 2.0
@@ -172,9 +173,9 @@ struct AppState {
     float sleepW = 0.0f;
     float mood = 80.0f;
     float moodTimer = 0.0f;
-    int skin = 0;                // 0 = 小橘猫（默认），1 = 蓝发鲸鱼女仆
+    int skin = 0;                // 0 = 小橘猫（默认），1 = 鲸鱼娘
 
-    // 鲸鱼女仆动作：跳跃/转圈表演 + 待机自动动作 + 拖动惯性
+    // 鲸鱼娘动作：跳跃/转圈表演 + 待机自动动作 + 拖动惯性
     float whaleJumpT = 9.0f;     // <1 表示正在表演（0..1），>=1 空闲
     int   whaleJumpKind = 0;     // 0 转圈跳 1 摇摆舞 2 生气跺脚 3 旋风打乱 4 飞踢 5 魔法复原 6 伸懒腰
     float whaleNextAct = 2.8f;   // 待机自动表演倒计时
@@ -182,7 +183,7 @@ struct AppState {
     WhaleAnimCfg anim;           // 矢量动画参数（可调）
     float whaleAnimT = 0.0f;     // 已乘速度的动画时间（暂停时冻结）
 
-    // 蓝发鲸鱼女仆：全屏溜达 + 没人陪时走到图标前飞踢
+    // 鲸鱼娘：全屏溜达 + 没人陪时走到图标前飞踢
 float playIdle = 0.0f;       // 距上次陪玩 / 奖励的秒数
     int   prankStage = 0;        // 0 乖巧 1 闹别扭 2 去踢图标 3 等你哄 4 复原中 5 摆好得意
     float prankTimer = 0.0f;     // 阶段计时 / 得意收尾计时
@@ -201,6 +202,16 @@ float playIdle = 0.0f;       // 距上次陪玩 / 奖励的秒数
     bool  roamKickSent = false;              // 本次飞踢是否已发出动作（对齐踢腿最高点）
     float roamKickDX = 1.0f, roamKickDY = 0.0f; // 踢飞方向（脚边 → 图标）
     bool  roamInited = false;
+    // 鲸鱼变身：变成小鲸鱼在桌面上游动一段时间后变回鲸鱼娘
+    bool  whaleForm = false;          // true = 当前是鲸鱼形态
+    float whaleFormT = 0.0f;          // 已游动时间
+    float whaleFormDur = 9.0f;        // 本次游动总时长（秒）
+    float whaleSwimX0 = 0.0f, whaleSwimX1 = 0.0f;   // 起点 / 终点窗口 x
+    float whaleSwimBaseY = 0.0f;      // 游动中线 y
+    float whaleSwimAmp = 22.0f;       // 上下起伏幅度
+    float whaleSwimPhase = 0.0f;      // 起伏相位
+    int   whaleSwimDir = 1;           // 1 向右，-1 向左
+    float whaleNextSwim = 16.0f;      // 下次自动变身倒计时
     bool  menuOpen = false;                  // 右键菜单开着时先别溜达
 
     // 拖动
@@ -258,10 +269,10 @@ static std::atomic<int>   g_audioPeak{ 0 };   // 0..10000
 static std::atomic<int>   g_watching{ 0 };
 static std::atomic<bool>  g_quit{ false };
 
-// 蓝发鲸鱼女仆溜达/踢图标：宠物线程 → 主循环的单槽动作队列（主循环每帧 PrankPoll 取走）
+// 鲸鱼娘溜达/踢图标：宠物线程 → 主循环的单槽动作队列（主循环每帧 PrankPoll 取走）
 static std::atomic<int>    g_prankAction{ 0 };        // pet::PrankAction，0 = 无
 static std::atomic<int>    g_prankKickIdx{ -1 };      // 要踢飞的图标下标
-static std::atomic<float>  g_prankKickDirX{ 1.0f };   // 踢飞方向（女仆脚边 → 图标）
+static std::atomic<float>  g_prankKickDirX{ 1.0f };   // 踢飞方向（鲸鱼娘脚边 → 图标）
 static std::atomic<float>  g_prankKickDirY{ 0.0f };
 static std::atomic<bool>   g_prankIconsDirty{ false }; // 发出过踢飞且尚未复原（宠物意外退出时主循环据此兜底复原）
 // 主循环定期刷新的「可踢图标」快照（宠物线程读取）
@@ -613,7 +624,7 @@ static void DrawScreen(Graphics& g, float x, float y, float w, float h) {
     g.Restore(st);
 }
 
-// ---------------------------------------------------------------- 蓝发鲸鱼女仆（纯代码矢量绘制，见 whale_art.h）
+// ---------------------------------------------------------------- 鲸鱼娘（纯代码矢量绘制，见 whale_art.h）
 // 不再加载任何位图立绘：角色由 GDI+ 路径/渐变逐层绘制，所有动作都由可调的动画参数驱动。
 static void DrawWhalePet(Graphics& g) {
     const float t = s.whaleAnimT;                 // 已乘速度、暂停时冻结的动画时间
@@ -941,6 +952,390 @@ static void DrawWhalePet(Graphics& g) {
     }
 }
 
+
+// ---------------------------------------------------------------- 鲸鱼变身形态（小鲸鱼在桌面上游动）
+static void DrawWhaleForm(Graphics& g) {
+    GraphicsState ws = g.Save();
+    const float t = s.whaleAnimT;
+    const float amp = ClampF(s.anim.amp, 0.6f, 1.4f);
+    const float bob = std::sin(t * 3.0f) * 4.5f * amp;
+    const bool faceRight = (s.whaleSwimDir > 0);
+
+    // 身后的小水泡尾迹（朝游动反方向散开，画布右侧 = 尾部方向）
+    for (int i = 0; i < 9; ++i) {
+        const float ph = std::fmod(t * 0.32f + i * 0.173f, 1.0f);
+        const float bx = 126.0f + ph * 32.0f + std::sin(t * 2.0f + i) * 6.0f;
+        const float by = -30.0f + i * 10.5f + ph * 22.0f + std::sin(t * 2.4f + i * 1.7f) * 7.0f;
+        const float bxc = faceRight ? (340.0f - bx) : bx;   // 尾迹始终在尾巴后方
+        const float br = (4.0f + (i % 3) * 2.1f) * (0.35f + 0.65f * std::sin(kPi * ph));
+        const int ba = (int)(105.0f * std::sin(kPi * ph));
+        if (ba <= 4) continue;
+        SolidBrush bb(Col(ba, 146, 186, 220));
+        FillEllipseC(g, &bb, bxc, by, br, br);
+        Pen bp(Col(ba > 150 ? 225 : ba + 70, 220, 234, 250), 1.3f);
+        DrawEllipseC(g, &bp, bxc, by, br, br);
+    }
+
+    g.TranslateTransform(170.0f, 155.0f + bob);
+    if (faceRight) g.ScaleTransform(-1.0f, 1.0f);   // 参考图朝左；向右游时水平翻转
+    g.RotateTransform(std::sin(t * 2.6f) * 3.0f * amp);
+    g.ScaleTransform(0.9f, 0.9f);                   // 参考图像素 → 340x310 逻辑画布
+    g.TranslateTransform(-158.0f, -186.0f);
+
+    // 取色对齐鲸鱼娘（whale_art.h）：板岩蓝发色作身体主色、深藏青尾鳍色作阴影，整体比参考图更深、更沉
+    const Color kBlue(255, 62, 96, 158);          // 身体主色：板岩海蓝 #3E609E（介于鲸鱼娘发色 #546696 与发尾 #7498BC 之间）
+    const Color kBlueDeep(255, 36, 54, 100);      // 底部阴影 / 深色：鲸鱼娘尾鳍深藏青 #243664
+    const Color kInk(255, 5, 6, 10);
+    const Color kBelly(255, 252, 253, 255);
+    const Color kAqua(255, 146, 186, 220);        // 肚皮条纹带 / 水花：偏灰的浅海蓝（同发尾色系）
+    const Color kCheek(255, 243, 186, 180);       // 腮红：同鲸鱼娘 kBlush
+
+    auto inkPen = [&](Pen& p, float w) {
+        p.SetColor(kInk);
+        p.SetWidth(w);
+        p.SetLineJoin(LineJoinRound);
+        p.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+    };
+    Pen pen(kInk, 6.0f);
+
+    // ---------- 远处的小背鳍（左下角，从肚皮后面探出一点）
+    {
+        GraphicsPath fin;
+        fin.AddBezier(PointF(66, 268), PointF(66.5f, 278), PointF(67.5f, 290), PointF(70, 297));
+        fin.AddBezier(PointF(70, 297), PointF(71.5f, 300), PointF(74, 300), PointF(77, 297));
+        fin.AddBezier(PointF(77, 297), PointF(81, 293), PointF(84, 288.5f), PointF(88, 282));
+        fin.AddBezier(PointF(88, 282), PointF(87, 273), PointF(78, 268), PointF(66, 268));
+        fin.CloseFigure();
+        SolidBrush ff(Col(255, 46, 66, 112));
+        g.FillPath(&ff, &fin);
+        inkPen(pen, 5.4f);
+        g.DrawPath(&pen, &fin);
+    }
+
+    // ---------- 尾鳍（在身体后面，随游动上下轻摆）
+    {
+        GraphicsState fs = g.Save();
+        g.TranslateTransform(247.0f, 185.0f);
+        g.RotateTransform(std::sin(t * 4.2f) * 7.0f * amp);
+        g.TranslateTransform(-247.0f, -185.0f);
+        GraphicsPath fluke;
+        fluke.AddBezier(PointF(245, 186), PointF(252, 176), PointF(261, 171.5f), PointF(271, 175));
+        fluke.AddBezier(PointF(271, 175), PointF(280, 179), PointF(286, 188), PointF(288, 198));
+        fluke.AddBezier(PointF(288, 198), PointF(288.5f, 204), PointF(286, 207), PointF(281, 205));
+        fluke.AddBezier(PointF(281, 205), PointF(272, 202), PointF(262, 200), PointF(254, 201));
+        fluke.AddBezier(PointF(254, 201), PointF(250, 202), PointF(247, 199), PointF(245, 194));
+        fluke.CloseFigure();
+        SolidBrush ff(kBlue);
+        g.FillPath(&ff, &fluke);
+        {
+            GraphicsState cs = g.Save();
+            g.SetClip(&fluke);
+            SolidBrush fsh(kBlueDeep);
+            GraphicsPath fsd;
+            fsd.AddBezier(PointF(243, 190), PointF(254, 191), PointF(266, 193), PointF(277, 197));
+            fsd.AddBezier(PointF(277, 197), PointF(282, 199), PointF(285, 202), PointF(284, 206));
+            fsd.AddLine(PointF(284, 206), PointF(240, 206));
+            fsd.CloseFigure();
+            g.FillPath(&fsh, &fsd);
+            g.Restore(cs);
+        }
+        inkPen(pen, 6.0f);
+        g.DrawPath(&pen, &fluke);
+        g.Restore(fs);
+    }
+
+    // ---------- 整只鲸鱼的外轮廓（圆滚滚的头 + 卷尾 + 胸鳍，一次填充）
+    GraphicsPath body;
+    // 头顶 → 右侧脸颊
+    body.AddBezier(PointF(113, 116), PointF(124, 115.5f), PointF(134, 117.5f), PointF(142, 120.5f));
+    body.AddBezier(PointF(142, 120.5f), PointF(152, 124), PointF(159, 127), PointF(165, 131));
+    body.AddBezier(PointF(165, 131), PointF(176, 138), PointF(186, 148), PointF(193, 158));
+    body.AddBezier(PointF(193, 158), PointF(199, 167), PointF(204, 177), PointF(207.5f, 186));
+    body.AddBezier(PointF(207.5f, 186), PointF(208.5f, 189), PointF(209, 191), PointF(209, 193));
+    // 翘起的卷尾
+    body.AddBezier(PointF(209, 193), PointF(212, 186), PointF(212.5f, 177), PointF(217, 170));
+    body.AddBezier(PointF(217, 170), PointF(221, 163.5f), PointF(227, 160.5f), PointF(232, 162.5f));
+    body.AddBezier(PointF(232, 162.5f), PointF(238, 165), PointF(242, 171), PointF(244.5f, 179));
+    body.AddBezier(PointF(244.5f, 179), PointF(245.5f, 183), PointF(246, 187), PointF(246.3f, 190));
+    // 尾柄外侧 → 底部
+    body.AddBezier(PointF(246.3f, 190), PointF(248.5f, 197), PointF(249.5f, 207), PointF(249, 218));
+    body.AddBezier(PointF(249, 218), PointF(249, 234), PointF(245, 247), PointF(238, 258));
+    body.AddBezier(PointF(238, 258), PointF(229, 270), PointF(214, 278), PointF(198, 283));
+    body.AddBezier(PointF(198, 283.5f), PointF(189, 286.8f), PointF(181, 290), PointF(174, 292.5f));
+    // 胸鳍右缘 → 鳍尖
+    body.AddBezier(PointF(174, 292.5f), PointF(173, 298), PointF(171, 305), PointF(167, 311));
+    // 鳍尖 → 胸鳍左缘 → 白肚皮底边
+    body.AddBezier(PointF(167, 311), PointF(163, 307), PointF(156, 301), PointF(150, 296));
+    body.AddBezier(PointF(150, 296), PointF(141, 297), PointF(131, 295.5f), PointF(121, 293.5f));
+    body.AddBezier(PointF(121, 293.5f), PointF(108, 291.5f), PointF(96, 288), PointF(85, 284.5f));
+    body.AddBezier(PointF(85, 284.5f), PointF(75, 281), PointF(66, 275), PointF(59, 268));
+    // 左侧轮廓 → 头顶
+    body.AddBezier(PointF(59, 268), PointF(49, 258), PointF(42, 246), PointF(37, 233));
+    body.AddBezier(PointF(37, 233), PointF(32, 220), PointF(29, 208), PointF(31, 196));
+    body.AddBezier(PointF(31, 196), PointF(30, 180), PointF(43, 152), PointF(66, 135));
+    body.AddBezier(PointF(66, 135), PointF(70, 130), PointF(76, 126), PointF(82, 124));
+    body.AddBezier(PointF(82, 124), PointF(90, 120.5f), PointF(101, 117), PointF(113, 116));
+    body.CloseFigure();
+
+    SolidBrush bodyBrush(kBlue);
+    g.FillPath(&bodyBrush, &body);
+
+    // ---------- 肚皮 / 底部阴影（都裁剪在身体轮廓内）
+    {
+        GraphicsState cs = g.Save();
+        g.SetClip(&body);
+
+        // 尾巴右下内侧的深蓝阴影
+        SolidBrush deep(kBlueDeep);
+        GraphicsPath sh;
+        sh.AddBezier(PointF(239, 200), PointF(245, 203), PointF(247, 214), PointF(246, 228));
+        sh.AddBezier(PointF(246, 228), PointF(245, 241), PointF(238, 252), PointF(227, 261));
+        sh.AddBezier(PointF(227, 261), PointF(213, 270), PointF(195, 274), PointF(179, 271));
+        sh.AddBezier(PointF(179, 271), PointF(178, 266), PointF(180, 262), PointF(185, 261));
+        sh.AddBezier(PointF(185, 261), PointF(200, 258), PointF(214, 254), PointF(225, 246));
+        sh.AddBezier(PointF(225, 246), PointF(235, 238), PointF(240, 225), PointF(238, 208));
+        sh.CloseFigure();
+        g.FillPath(&deep, &sh);
+
+        // 左侧白肚皮（下巴线以下、胸鳍左侧）
+        GraphicsPath bellyL;
+        bellyL.AddBezier(PointF(26, 200), PointF(36, 209), PointF(48, 217), PointF(60, 222));
+        bellyL.AddBezier(PointF(60, 222), PointF(72, 228.5f), PointF(88, 235), PointF(102, 236.5f));
+        bellyL.AddBezier(PointF(102, 236.5f), PointF(108, 236.5f), PointF(112, 234.5f), PointF(115, 235.3f));
+        bellyL.AddBezier(PointF(115, 235.3f), PointF(119, 236.5f), PointF(123, 241), PointF(127, 247.5f));
+        bellyL.AddBezier(PointF(127, 247.5f), PointF(131, 254.5f), PointF(134, 263), PointF(136, 272));
+        bellyL.AddBezier(PointF(136, 272), PointF(140, 284), PointF(146, 293), PointF(154, 301));
+        bellyL.AddLine(PointF(154, 301), PointF(175, 330));
+        bellyL.AddLine(PointF(175, 330), PointF(15, 330));
+        bellyL.AddLine(PointF(15, 330), PointF(20, 205));
+        bellyL.CloseFigure();
+        SolidBrush white(kBelly);
+        g.FillPath(&white, &bellyL);
+
+        // 左肚皮底部的浅蓝条纹带
+        {
+            GraphicsState bs = g.Save();
+            g.SetClip(&bellyL, CombineModeIntersect);
+            SolidBrush aqua(kAqua);
+            GraphicsPath band;
+            band.AddBezier(PointF(56, 257), PointF(66, 264), PointF(78, 268.5f), PointF(92, 272.5f));
+            band.AddBezier(PointF(92, 272.5f), PointF(104, 275), PointF(113, 275.5f), PointF(122, 277));
+            band.AddBezier(PointF(122, 277), PointF(130, 278.5f), PointF(138, 282), PointF(145, 289));
+            band.AddLine(PointF(145, 289), PointF(175, 330));
+            band.AddLine(PointF(175, 330), PointF(40, 330));
+            band.AddLine(PointF(40, 330), PointF(40, 260));
+            band.CloseFigure();
+            g.FillPath(&aqua, &band);
+            g.Restore(bs);
+        }
+
+        // 右侧（胸鳍与尾柄之间）的白肚皮 + 浅蓝条纹带
+        GraphicsPath bellyR;
+        bellyR.AddBezier(PointF(172, 263), PointF(176.5f, 267.5f), PointF(183, 270.3f), PointF(193, 271.6f));
+        bellyR.AddBezier(PointF(193, 271.6f), PointF(202, 272.8f), PointF(209, 273.8f), PointF(216, 273.6f));
+        bellyR.AddLine(PointF(216, 273.6f), PointF(226, 282));
+        bellyR.AddLine(PointF(226, 282), PointF(184, 312));
+        bellyR.AddLine(PointF(184, 312), PointF(166, 310));
+        bellyR.CloseFigure();
+        g.FillPath(&white, &bellyR);
+        {
+            GraphicsState bs = g.Save();
+            g.SetClip(&bellyR, CombineModeIntersect);
+            SolidBrush aqua(kAqua);
+            GraphicsPath bandR;
+            bandR.AddBezier(PointF(170, 273.5f), PointF(182, 278), PointF(198, 278), PointF(212, 274.5f));
+            bandR.AddLine(PointF(212, 274.5f), PointF(230, 290));
+            bandR.AddLine(PointF(230, 290), PointF(182, 312));
+            bandR.AddLine(PointF(182, 312), PointF(164, 300));
+            bandR.CloseFigure();
+            g.FillPath(&aqua, &bandR);
+            g.Restore(bs);
+        }
+
+        g.Restore(cs);
+    }
+
+    // ---------- 卷尾中央的白色圆孔 + 黑色粗圆环
+    {
+        SolidBrush ink(kInk);
+        FillEllipseC(g, &ink, 223.2f, 201.3f, 13.0f, 14.4f);
+        SolidBrush hole(Col(255, 255, 255, 255));
+        FillEllipseC(g, &hole, 222.3f, 201.5f, 8.5f, 9.3f);
+    }
+
+    // ---------- 头顶喷水：水幕（浅蓝扇形，底部被头顶描边压住）随呼吸伸缩
+    const float sw = std::sin(t * 3.4f) * 0.055f * amp;        // 水柱伸缩幅度
+    const float ssw = std::sin(t * 4.1f + 0.9f) * 0.04f * amp;  // 水柱左右轻摆
+    {
+        GraphicsState jw = g.Save();
+        g.TranslateTransform(126.0f, 116.0f);
+        g.RotateTransform(ssw * 80.0f);
+        g.ScaleTransform(1.0f + sw, 1.0f + sw * 1.5f);
+        g.TranslateTransform(-126.0f, -116.0f);
+        GraphicsPath jet;
+        jet.AddBezier(PointF(118, 116), PointF(120, 104), PointF(114, 93), PointF(101, 87));
+        jet.AddBezier(PointF(101, 87), PointF(97, 84), PointF(98, 80), PointF(105, 78));
+        jet.AddBezier(PointF(105, 78), PointF(122, 75.5f), PointF(142, 77), PointF(158, 82));
+        jet.AddBezier(PointF(158, 82), PointF(168, 85), PointF(173, 89), PointF(171, 94));
+        jet.AddBezier(PointF(171, 94), PointF(164, 98), PointF(154, 95), PointF(145, 100));
+        jet.AddBezier(PointF(145, 100), PointF(139, 105), PointF(135, 110), PointF(134, 116));
+        jet.CloseFigure();
+        SolidBrush jb(kAqua);
+        g.FillPath(&jb, &jet);
+        g.Restore(jw);
+    }
+
+    // ---------- 身体各部分描边
+    inkPen(pen, 6.0f);
+    g.DrawPath(&pen, &body);
+
+    // 下巴线 → 胸鳍左缘 → 鳍尖 → 胸鳍右缘
+    {
+        GraphicsPath lineA;
+        lineA.AddBezier(PointF(30, 203), PointF(36, 210), PointF(46, 216), PointF(58, 221.5f));
+        lineA.AddBezier(PointF(58, 221.5f), PointF(70, 228), PointF(86, 235), PointF(102, 236.5f));
+        lineA.AddBezier(PointF(102, 236.5f), PointF(108, 236.5f), PointF(112, 234.5f), PointF(115, 235.3f));
+        lineA.AddBezier(PointF(115, 235.3f), PointF(119, 236.5f), PointF(123, 241), PointF(127, 247.5f));
+        lineA.AddBezier(PointF(127, 247.5f), PointF(131, 254.5f), PointF(134, 263), PointF(136, 272));
+        lineA.AddBezier(PointF(136, 272), PointF(140, 284), PointF(146, 293), PointF(154, 301));
+        lineA.AddBezier(PointF(154, 301), PointF(159, 305), PointF(164, 309), PointF(167, 311));
+        lineA.AddBezier(PointF(167, 311), PointF(169, 310), PointF(170, 307), PointF(170.5f, 303));
+        lineA.AddBezier(PointF(170.5f, 303), PointF(171, 294), PointF(172, 280), PointF(174, 270));
+        lineA.AddBezier(PointF(174, 270), PointF(175, 266), PointF(175.5f, 263), PointF(176, 260));
+        inkPen(pen, 6.0f);
+        g.DrawPath(&pen, &lineA);
+    }
+    // 胸鳍右侧与尾柄之间的肚皮分界线
+    {
+        GraphicsPath lineB;
+        lineB.AddBezier(PointF(176, 263), PointF(177, 267.5f), PointF(182, 270), PointF(192, 271.3f));
+        lineB.AddBezier(PointF(192, 271.3f), PointF(200, 272.3f), PointF(207, 273.5f), PointF(213, 272.8f));
+        lineB.AddBezier(PointF(213, 272.8f), PointF(216, 272.4f), PointF(218, 273.5f), PointF(219.5f, 275.5f));
+        inkPen(pen, 4.6f);
+        g.DrawPath(&pen, &lineB);
+    }
+
+    // ---------- 头顶水柱：两道黑色弧线 + 水花/水滴，随呼吸伸缩 + 轻摆，每颗水滴各自跳动
+    {
+        GraphicsState js = g.Save();
+        g.TranslateTransform(126.0f, 114.0f);
+        g.RotateTransform(ssw * 80.0f);
+        g.ScaleTransform(1.0f + sw, 1.0f + sw * 1.6f);
+        g.TranslateTransform(-126.0f, -114.0f);
+
+        GraphicsPath arcL, arcR;
+        arcL.AddBezier(PointF(118, 115), PointF(119, 104), PointF(115, 95), PointF(107, 90));
+        arcL.AddBezier(PointF(107, 90), PointF(101, 86), PointF(95, 86), PointF(92, 90));
+        arcR.AddBezier(PointF(134, 114), PointF(134, 104), PointF(138, 97), PointF(144, 93));
+        arcR.AddBezier(PointF(144, 93), PointF(149, 90), PointF(154, 89), PointF(157, 89));
+        inkPen(pen, 6.0f);
+        g.DrawPath(&pen, &arcL);
+        g.DrawPath(&pen, &arcR);
+
+        SolidBrush aqua(kAqua);
+        // 水滴绕自身中心（cx,cy）平移 / 旋转 / 挤压，让每颗水滴有自己的动态
+        auto blob = [&](GraphicsPath& d, float cx, float cy, float dx, float dy, float rotDeg, float sx, float sy) {
+            GraphicsState bs = g.Save();
+            g.TranslateTransform(cx + dx, cy + dy);
+            g.RotateTransform(rotDeg);
+            g.ScaleTransform(sx, sy);
+            g.TranslateTransform(-cx, -cy);
+            g.FillPath(&aqua, &d);
+            inkPen(pen, 5.4f);
+            g.DrawPath(&pen, &d);
+            g.Restore(bs);
+        };
+
+        // 左侧逗号状水花：随着喷水向内外鼓动
+        GraphicsPath d1;
+        d1.AddBezier(PointF(112, 94), PointF(109, 86), PointF(102, 81), PointF(94, 80.5f));
+        d1.AddBezier(PointF(94, 80.5f), PointF(87, 81), PointF(84, 87), PointF(87, 91));
+        d1.AddBezier(PointF(87, 91), PointF(91, 95), PointF(101, 94.5f), PointF(108, 95.5f));
+        d1.AddBezier(PointF(108, 95.5f), PointF(111, 96), PointF(113, 95), PointF(112, 94));
+        d1.CloseFigure();
+        const float p1 = std::sin(t * 5.2f) * amp;
+        blob(d1, 99.0f, 88.5f, -1.6f * p1, 0.6f * p1, p1 * 5.0f, 1.0f + 0.06f * p1, 1.0f - 0.05f * p1);
+
+        // 左上方弯水滴：像喷泉一样上下弹跳 + 左右轻晃
+        GraphicsPath d2;
+        d2.AddBezier(PointF(117, 80), PointF(115, 74), PointF(113, 69), PointF(110, 65));
+        d2.AddBezier(PointF(110, 65), PointF(107, 58.5f), PointF(101, 56), PointF(97, 60));
+        d2.AddBezier(PointF(97, 60), PointF(93.5f, 64.5f), PointF(97, 69.5f), PointF(104, 70.5f));
+        d2.AddBezier(PointF(104, 70.5f), PointF(108, 71), PointF(111.5f, 74), PointF(114, 77));
+        d2.AddBezier(PointF(114, 77), PointF(115.5f, 78.5f), PointF(116.5f, 79.5f), PointF(117, 80));
+        d2.CloseFigure();
+        const float p2 = std::sin(t * 5.6f) * amp;
+        blob(d2, 106.0f, 67.0f, -2.4f * p2, -3.8f * p2, p2 * 10.0f, 1.0f, 1.0f);
+
+        // 右上方弯水滴（与水花错开相位，交替弹起）
+        GraphicsPath d3;
+        d3.AddBezier(PointF(135, 80), PointF(136, 75), PointF(138, 69), PointF(141, 65));
+        d3.AddBezier(PointF(141, 65), PointF(144, 58.5f), PointF(150, 56), PointF(154, 60));
+        d3.AddBezier(PointF(154, 60), PointF(157, 64.5f), PointF(153, 69.5f), PointF(146, 70.5f));
+        d3.AddBezier(PointF(146, 70.5f), PointF(143, 71), PointF(140, 74), PointF(138, 77));
+        d3.AddBezier(PointF(138, 77), PointF(136.5f, 78.5f), PointF(135.5f, 79.5f), PointF(135, 80));
+        d3.CloseFigure();
+        const float p3 = std::sin(t * 5.6f + 2.2f) * amp;
+        blob(d3, 146.0f, 67.0f, 2.4f * p3, -3.8f * p3, -p3 * 10.0f, 1.0f, 1.0f);
+
+        // 右侧圆水珠：向外弹出 + 呼吸放大缩小
+        {
+            const float p4 = std::sin(t * 6.4f + 1.0f) * amp;
+            const float ex = 160.5f + 2.6f * p4;
+            const float ey = 90.5f - 2.4f * p4;
+            const float er = 8.8f * (1.0f + 0.13f * p4);
+            SolidBrush ink(kInk);
+            FillEllipseC(g, &ink, ex, ey, er, er);
+            FillEllipseC(g, &aqua, ex - 0.5f, ey, er * 0.545f, er * 0.545f);
+        }
+
+        g.Restore(js);
+    }
+
+    // ---------- 循环喷出的细小水珠：从水柱顶端三处不断冒起、向外侧飘散并淡出
+    for (int i = 0; i < 5; ++i) {
+        const float ph = std::fmod(t * 0.55f + i * 0.2f + 1.0f, 1.0f);
+        const int lane = i % 3;                         // 0=左喷口 1=中间 2=右喷口
+        const float bx = (lane == 0) ? 100.0f : ((lane == 1) ? 129.0f : 155.0f);
+        const float dir = (lane == 0) ? -1.0f : ((lane == 2) ? 1.0f : 0.25f);
+        const float drift = (5.0f + 9.0f * ph) * std::min(1.0f, ph * 2.6f);
+        const float px = bx + dir * drift + std::sin(t * 3.2f + i * 1.3f) * 1.4f;
+        const float py = 73.0f - (int)(18.0f + (i % 2) * 6.0f) * ph - 6.0f * ph * ph;
+        const float pr = (2.3f + (i % 2) * 0.8f) * std::sin(kPi * ph) + 0.45f;
+        const float fadeIn = std::min(1.0f, ph * 5.0f);
+        const float fadeOut = std::min(1.0f, (1.0f - ph) * 2.4f);
+        const int pa = (int)(255.0f * fadeIn * fadeOut);
+        if (pa <= 10 || pr <= 0.4f) continue;
+        SolidBrush pb(Col(pa, 146, 186, 220));
+        FillEllipseC(g, &pb, px, py, pr, pr);
+        Pen pp(Col(pa, 5, 6, 10), 1.6f);
+        pp.SetLineJoin(LineJoinRound);
+        DrawEllipseC(g, &pp, px, py, pr, pr);
+    }
+
+    // ---------- 黑豆眼 + 高光（眨眼时变成一条弯弯的闭眼线）
+    if (s.anim.blink && s.blinkT > 0.0f) {
+        SolidBrush lid(kBlue);
+        FillEllipseC(g, &lid, 113.5f, 200.0f, 15.5f, 16.5f);
+        Pen ep(kInk, 4.6f);
+        ep.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+        g.DrawBezier(&ep, PointF(101, 199), PointF(105, 206), PointF(121, 206), PointF(125, 199));
+    } else {
+        SolidBrush ink(kInk);
+        FillEllipseC(g, &ink, 113.5f, 199.6f, 13.0f, 12.9f);
+        SolidBrush hi(Col(255, 255, 255, 255));
+        FillEllipseC(g, &hi, 111.6f, 195.4f, 3.9f, 3.6f);
+    }
+
+    // ---------- 粉色腮红
+    {
+        SolidBrush blush(kCheek);
+        FillEllipseC(g, &blush, 136.5f, 223.3f, 14.2f, 11.4f);
+    }
+
+    g.Restore(ws);
+}
+
 // ---------------------------------------------------------------- 整帧绘制
 static void Render() {
     if (g_petSizeWindowSync && s.hwnd) {
@@ -965,8 +1360,8 @@ static void Render() {
     g.Clear(Color(0, 0, 0, 0));
 
     // 落地软影：贴在任何壁纸上都不显得"飘"（多层低透明度椭圆模拟柔和衰减）
-    // 鲸鱼女仆起跳时影子跟着缩小变淡，落地恢复；小橘猫已裁到桌面板为止（不画地面），不需要落地影
-    if (s.skin == 1) {
+    // 鲸鱼娘起跳时影子跟着缩小变淡，落地恢复；小橘猫已裁到桌面板为止（不画地面），不需要落地影
+    if (s.skin == 1 && !s.whaleForm) {
         const float jumpArc = (s.whaleJumpT < 1.0f)
                                   ? std::sin(kPi * ClampF(s.whaleJumpT, 0.0f, 1.0f)) : 0.0f;
         const float shk = 1.0f - 0.34f * jumpArc;
@@ -994,7 +1389,8 @@ static void Render() {
 
     // ---- 姿态（打字时爪子大幅抬起、身体轻弹、脑袋一点一点跟着敲）
     if (s.skin == 1) {
-        DrawWhalePet(g);
+        if (s.whaleForm) DrawWhaleForm(g);
+        else DrawWhalePet(g);
     } else {
     // 小橘猫：整幅下移 kCatDrop，桌面板底边正好落在画布底边（高 90 的逻辑像素在下方留空不再画任何东西）
     g.TranslateTransform(0.0f, kCatDrop);
@@ -1464,7 +1860,7 @@ static void Render() {
         g.DrawArc(&fs, fx - 5.0f, fy - 2.0f, 8.0f, 6.0f, 300.0f, 120.0f);
     }
 
-    // 小橘猫场景 + 特效都画完了：撤掉下移偏移（鲸鱼女仆本来就没加）
+    // 小橘猫场景 + 特效都画完了：撤掉下移偏移（鲸鱼娘本来就没加）
     if (s.skin == 0) g.ResetTransform();
 
     // ---- 缩放到当前档位大小（逻辑 340x310 → 输出 g_outW x g_outH）
@@ -1573,7 +1969,7 @@ static void PushChar(wchar_t ch, float x, float y, float vy, float size, float l
     s.chars.push_back(c);
 }
 
-// ---------------------------------------------------------------- 蓝发鲸鱼女仆·全屏溜达 & 飞踢图标
+// ---------------------------------------------------------------- 鲸鱼娘·全屏溜达 & 飞踢图标
 static const float kPrankIdleSec = 45.0f;   // 多久没人陪她玩就开始闹别扭
 static const int   kPrankMaxKicks = 3;      // 每轮最多走到 3 个图标面前各踢飞一个，之后哼一声等你来哄
 static const float kRoamSpeed = 58.0f;      // 平时溜达速度（屏幕像素 / 秒）
@@ -1625,7 +2021,7 @@ static void WhaleOnPlayed(bool isReward) {
     }
 }
 
-// ---------------------------------------------------------------- 蓝发鲸鱼女仆：全屏溜达 / 走到图标前飞踢
+// ---------------------------------------------------------------- 鲸鱼娘：全屏溜达 / 走到图标前飞踢
 static void RoamApplyPos(float fx, float fy, bool stance)
 {
     RECT wa = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
@@ -1755,9 +2151,10 @@ static void TickWhaleRoamToIcon(float dt)
     }
 }
 
-// 蓝发鲸鱼女仆：平时全屏随机溜达（走到目标点 → 歇一会儿 → 再换地方）；闹脾气时站定跺脚，复原时站定跳舞
+// 鲸鱼娘：平时全屏随机溜达（走到目标点 → 歇一会儿 → 再换地方）；闹脾气时站定跺脚，复原时站定跳舞
 static void TickWhaleRoam(float dt)
 {
+    if (s.whaleForm) return;
     const WhaleAnimCfg& wa = s.anim;
     if (s.dragging || s.menuOpen) {             // 用户正拖着她 / 开着菜单：别抢位置
         s.roamX = (float)s.winX; s.roamY = (float)s.winY;
@@ -1774,6 +2171,7 @@ static void TickWhaleRoam(float dt)
         RoamStopWalk(dt, 20.0f);
     }
 
+    if (s.whaleForm) { s.whaleNextSwim = 900.0f; }
     const bool active = wa.roam && !wa.paused && !s.sleeping;
     if (!active) {
         s.roamX = (float)s.winX; s.roamY = (float)s.winY;
@@ -1836,6 +2234,85 @@ static void TickWhaleRoam(float dt)
         const float tf = ClampF(dx / 90.0f, -1.0f, 1.0f);
         s.roamFace += (tf - s.roamFace) * (1.0f - std::exp(-dt * 6.0f));
     }
+}
+
+
+// ---------------------------------------------------------------- 鲸鱼变身：开始 / 结束 / 逐帧游动
+static void StartWhaleSwim() {
+    if (s.skin != 1 || s.whaleForm) return;
+    if (s.sleeping) { s.sleeping = false; s.manualSleep = false; s.autoSleep = false; }
+    RECT wa = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    const float minX = (float)wa.left, maxX = (float)std::max((int)wa.left, (int)wa.right - g_outW);
+    const float minY = (float)wa.top, maxY = (float)std::max((int)wa.top, (int)wa.bottom - g_outH);
+    const float curX = ClampF(s.roamInited ? s.roamX : (float)s.winX, minX, maxX);
+    const float curY = ClampF(s.roamInited ? s.roamY : (float)s.winY, minY, maxY);
+    int dir = (curX < (minX + maxX) * 0.5f) ? 1 : -1;
+    float endX = ClampF(curX + dir * std::max(420.0f, (maxX - minX) * 0.68f), minX, maxX);
+    if (std::fabs(endX - curX) < 220.0f) {
+        dir = -dir;
+        endX = ClampF(curX + dir * std::max(420.0f, (maxX - minX) * 0.68f), minX, maxX);
+    }
+    s.whaleForm = true;
+    s.whaleFormT = 0.0f;
+    s.whaleFormDur = 9.0f;
+    s.whaleSwimX0 = curX;
+    s.whaleSwimX1 = endX;
+    s.whaleSwimDir = dir;
+    const float margin = 26.0f;
+    const float yLo = std::min(maxY, minY + margin), yHi = std::max(yLo, maxY - margin);
+    s.whaleSwimBaseY = ClampF(curY, yLo, yHi);
+    s.whaleSwimAmp = 22.0f * ClampF(s.anim.amp, 0.6f, 1.3f);
+    s.whaleSwimPhase = 0.0f;
+    s.roamMode = 0;
+    s.roamTargetIdx = -1;
+    s.roamWait = 0.0f;
+    s.whaleJumpT = 9.0f;
+    s.prankStage = 0;
+    s.playIdle = 0.0f;
+    ShowBubbleNow(L"变身小鲸鱼～");
+    for (int i = 0; i < 8; ++i) {
+        PushChar(L'o', 170.0f + (float)(rand() % 160 - 80), 140.0f + (float)(rand() % 100 - 50),
+                 (float)(rand() % 20 - 10), -24.0f, 1.1f, 170, 230, 255);
+    }
+}
+
+static void EndWhaleSwim(bool arrived) {
+    if (!s.whaleForm) return;
+    s.whaleForm = false;
+    s.whaleFormT = 0.0f;
+    s.roamX = (float)s.winX;
+    s.roamY = (float)s.winY;
+    s.roamMode = 0;
+    s.roamTargetIdx = -1;
+    s.roamWait = 1.4f;
+    s.whaleNextSwim = 20.0f + (float)(rand() % 130) / 10.0f;   // 20~33 秒后再变身
+    RoamStopWalk(1.0f, 20.0f);
+    if (arrived) ShowBubbleNow(L"游回来啦～");
+    for (int i = 0; i < 6; ++i) {
+        PushChar(L'o', 170.0f + (float)(rand() % 120 - 60), 160.0f + (float)(rand() % 80 - 40),
+                 (float)(rand() % 16 - 8), -18.0f, 0.9f, 190, 236, 255);
+    }
+}
+
+static void TickWhaleSwim(float dt) {
+    if (s.dragging || s.menuOpen) {
+        // 用户拖动 / 打开菜单时暂停游动路径，保持当前位置
+        s.whaleSwimX0 = (float)s.winX;
+        s.whaleSwimX1 = (float)s.winX;
+        s.whaleSwimBaseY = (float)s.winY;
+        return;
+    }
+    const float sp = ClampF(s.anim.speed, 0.6f, 1.6f);
+    s.whaleFormT += dt * sp;
+    const float u = ClampF(s.whaleFormT / s.whaleFormDur, 0.0f, 1.0f);
+    const float e = u * u * (3.0f - 2.0f * u);
+    const float x = s.whaleSwimX0 + (s.whaleSwimX1 - s.whaleSwimX0) * e;
+    const float wave = std::sin(u * kPi * 2.0f + s.whaleSwimPhase) * s.whaleSwimAmp;
+    const float y = s.whaleSwimBaseY + wave;
+    RoamApplyPos(x, y, false);
+    s.roamX = x; s.roamY = y;
+    if (u >= 1.0f) EndWhaleSwim(true);
 }
 
 static void Tick(float dt) {
@@ -1931,7 +2408,7 @@ static void Tick(float dt) {
     s.petW += ((s.petTimer > 0.0f ? 1.0f : 0.0f) - s.petW) * (1.0f - std::exp(-dt * 8.0f));
     s.feedW += ((s.feedTimer > 0.0f ? 1.0f : 0.0f) - s.feedW) * (1.0f - std::exp(-dt * 8.0f));
 
-    // 鲸鱼女仆：矢量动画时间（乘速度；暂停时冻结）+ 动作表演推进 + 待机自动表演 + 打字时飘音符 + 拖动惯性
+    // 鲸鱼娘：矢量动画时间（乘速度；暂停时冻结）+ 动作表演推进 + 待机自动表演 + 打字时飘音符 + 拖动惯性
     s.whaleDragVel *= std::exp(-dt * 6.0f);
     {
         const WhaleAnimCfg& wa = s.anim;
@@ -1945,7 +2422,7 @@ static void Tick(float dt) {
                 s.whaleJumpT += dt * actSpd / 0.85f;
                 if (s.whaleJumpT >= 1.0f) s.whaleJumpT = 9.0f;
             }
-            if (!wa.paused && wa.autoAct && !s.sleeping && (s.prankStage == 0 || s.prankStage == 5) &&
+            if (!wa.paused && wa.autoAct && !s.sleeping && !s.whaleForm && (s.prankStage == 0 || s.prankStage == 5) &&
                 s.petTimer <= 0.0f && s.feedTimer <= 0.0f && s.whaleJumpT >= 1.0f) {
                 s.whaleNextAct -= dt * actSpd;
                 if (s.whaleNextAct <= 0.0f) {
@@ -1953,6 +2430,18 @@ static void Tick(float dt) {
                     s.whaleJumpT = 0.0f;
                     const int r = rand() % 100;      // 转圈跳 / 摇摆舞 / 伸懒腰
                     s.whaleJumpKind = (r < 34) ? 0 : (r < 68 ? 1 : 6);
+                }
+            }
+            // ---- 鲸鱼变身：每 20~33 秒自动变成小鲸鱼在桌面上游一圈；用户拖动时立即变回鲸鱼娘
+            if (s.whaleForm) {
+                TickWhaleSwim(dt);
+                if (s.dragging) EndWhaleSwim(false);
+            } else if (!wa.paused && wa.roam && !s.sleeping && (s.prankStage == 0 || s.prankStage == 5) &&
+                       s.petTimer <= 0.0f && s.feedTimer <= 0.0f && s.whaleJumpT >= 1.0f && !s.dragging && !s.menuOpen) {
+                s.whaleNextSwim -= dt * actSpd;
+                if (s.whaleNextSwim <= 0.0f) {
+                    s.whaleNextSwim = 900.0f;   // 游动结束后再重置倒计时
+                    StartWhaleSwim();
                 }
             }
             // ---- 捣蛋状态机：没人陪她玩 → 闹别扭 → 走到某个图标面前飞踢它（只踢那一个）→ 等你哄 → 奖励后摆回原位
@@ -1971,7 +2460,7 @@ static void Tick(float dt) {
             }
             if (!wa.paused) {
                 const bool away = s.sleeping || (g_watching.load() != 0);   // 睡着了 / 在看视频：不算“不陪她玩”
-                if (wa.prank && !away) {
+                if (wa.prank && !away && !s.whaleForm) {
                     if (s.prankStage == 0) {
                         s.playIdle += dt;
                         if (s.playIdle >= kPrankIdleSec) {
@@ -2274,7 +2763,7 @@ static void WriteEnabled(bool on) {
     WriteIniPairs({ { "enabled", on ? "1" : "0" } });
 }
 
-// 宠物形象（pet.ini 的 skin= 行；0 小橘猫，1 蓝发鲸鱼女仆）
+// 宠物形象（pet.ini 的 skin= 行；0 小橘猫，1 鲸鱼娘）
 static int g_skinCache = -1;
 static DWORD g_skinCacheTick = 0;
 static int ReadSkin() {
@@ -2297,7 +2786,7 @@ static void WriteSkin(int skin) {
     WriteIniPairs({ { "skin", skin == 1 ? "1" : "0" } });
 }
 
-// ---- 蓝发鲸鱼女仆动画参数（pet.ini 的 anim_* 键，主程序面板与宠物右键菜单共用）
+// ---- 鲸鱼娘动画参数（pet.ini 的 anim_* 键，主程序面板与宠物右键菜单共用）
 static float ClampAnimSpeed(float v) { return ClampF(v, 0.3f, 2.5f); }
 static float ClampAnimAmp(float v) { return ClampF(v, 0.3f, 2.0f); }
 
@@ -2404,7 +2893,7 @@ static void LoadIni() {
         s.winY += kH - g_outH;
     }
     s.hasSavedPos = hx && hy;
-    s.anim = ReadAnim();     // 蓝发鲸鱼女仆的动画参数（速度/幅度/暂停/分部件开关）
+    s.anim = ReadAnim();     // 鲸鱼娘的动画参数（速度/幅度/暂停/分部件开关）
 }
 
 static void MoveWindowTo(int x, int y, bool clamp);   // 定义在本函数之后，先声明
@@ -2439,7 +2928,7 @@ static void MoveWindowTo(int x, int y, bool clamp) {
 // 命中区域：只有猫 / 桌子 / 显示器等实体区域接收点击，其余透明区穿透到桌面
 static bool HitScene(float x, float y) {
     if (s.skin == 1) {
-        // 蓝发鲸鱼女仆立绘区域
+        // 鲸鱼娘立绘区域
         return x >= 52.0f && x <= 288.0f && y >= 12.0f && y <= 302.0f;
     }
     // 小橘猫整幅下移了 kCatDrop，且桌面以下（挡板/桌腿/椅脚）已不绘制
@@ -2516,13 +3005,13 @@ static void HandleCommand(int cmd) {
     case CMD_SKIN_WHALE:
         s.prankStage = 0; s.prankCount = 0; s.prankTimer = 0.0f; s.playIdle = 0.0f;
         s.skin = 1;
-        s.whaleJumpT = 0.0f;      // 切换过来先转圈跳一下打招呼
+        s.whaleForm = false; s.whaleNextSwim = 16.0f; s.whaleJumpT = 0.0f;      // 切换过来先转圈跳一下打招呼
         s.whaleJumpKind = 0;
         s.whaleNextAct = 4.0f;
         SaveIni();
         if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
         break;
-    // ---- 动画调节（蓝发鲸鱼女仆的矢量动画；与主程序面板共用 pet.ini，实时生效）
+    // ---- 动画调节（鲸鱼娘的矢量动画；与主程序面板共用 pet.ini，实时生效）
     case CMD_ANIM_PAUSE:  s.anim.paused = !s.anim.paused; WriteAnim(s.anim); break;
     case CMD_ANIM_AUTOACT: s.anim.autoAct = !s.anim.autoAct; WriteAnim(s.anim); break;
     case CMD_ANIM_SPD0: s.anim.speed = 0.6f; WriteAnim(s.anim); break;
@@ -2539,6 +3028,7 @@ static void HandleCommand(int cmd) {
     case CMD_ANIM_STEAM: s.anim.steam = !s.anim.steam; WriteAnim(s.anim); break;
     case CMD_ANIM_PRANK: s.anim.prank = !s.anim.prank; WriteAnim(s.anim); break;
     case CMD_ANIM_ROAM:  s.anim.roam  = !s.anim.roam;  WriteAnim(s.anim); break;
+    case CMD_WHALE_SWIM: StartWhaleSwim(); break;
     case CMD_ABOUT:
         MessageBoxW(s.hwnd,
             L"桌面宠物\n\n"
@@ -2546,8 +3036,8 @@ static void HandleCommand(int cmd) {
             L"· 你敲键盘，它也噼里啪啦敲键盘\n"
             L"· 你移动鼠标，它的爪子也跟着推鼠标\n"
             L"· 你看视频 / 全屏播放时，它也靠在椅子里吃爆米花看电视\n\n"
-            L"蓝发鲸鱼女仆：纯代码矢量绘制（不依赖图片素材），\n"
-            L"平时会在整个桌面上自由溜达、眨眼、摆尾、扇动鱼鳍，还会捂嘴笑、转圈跳、摇摆舞和伸懒腰。\n"
+            L"鲸鱼娘：纯代码矢量绘制（不依赖图片素材），\n"
+            L"平时会在整个桌面上自由溜达、眨眼、摆尾、扇动鱼鳍，还会捂嘴笑、转圈跳、摇摆舞和伸懒腰；\n会时不时变身成小鲸鱼在桌面上游一圈再变回来（右键菜单「变身鲸鱼游一圈」可立即触发）。\n"
             L"不陪她玩（约 45 秒没摸摸头 / 喂食）她会闹别扭，然后跑到某个图标面前：\n"
             L"只有她溜达到哪个图标跟前，才把那个图标踢飞（一次只踢那一个，不会弄乱全部图标）；\n"
             L"喂小鱼干或摸摸头哄哄她，她就会开心地把踢飞的图标全部摆回原来的位置。\n"
@@ -2588,7 +3078,7 @@ static void ShowMenu() {
     }
     // 「形象（当前：…）」切换子菜单已按用户要求取消：桌面宠物右键菜单不再提供形象切换
     {
-        // 蓝发鲸鱼女仆动画调节（速度 / 幅度 / 暂停 / 自动表演 / 分部件开关）
+        // 鲸鱼娘动画调节（速度 / 幅度 / 暂停 / 自动表演 / 分部件开关）
         HMENU animMenu = CreatePopupMenu();
         AppendMenuW(animMenu, MF_STRING | (s.anim.paused ? MF_CHECKED : MF_UNCHECKED),
                     CMD_ANIM_PAUSE, Tr(L"暂停动画", L"Pause Animation"));
@@ -2635,12 +3125,13 @@ static void ShowMenu() {
                     Tr(L"全屏溜达", L"Roam Full Screen"));
         AppendMenuW(animMenu, MF_STRING | (s.anim.prank ? MF_CHECKED : MF_UNCHECKED), CMD_ANIM_PRANK,
                     Tr(L"没人陪会捣蛋（溜达到图标前踢飞）", L"Mischief When Idle (kick icons)"));
-        AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)animMenu, Tr(L"动画（蓝发鲸鱼女仆）", L"Animation (Blue Whale Maid)"));
+        AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)animMenu, Tr(L"动画（鲸鱼娘）", L"Animation (Whale Girl)"));
     }
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     // 「设置办公桌 Logo… / 清除办公桌 Logo」已按用户要求取消（不再出现在右键菜单）
+    if (s.skin == 1 && !s.whaleForm)
+        AppendMenuW(m, MF_STRING, CMD_WHALE_SWIM, Tr(L"变身鲸鱼游一圈", L"Turn into a Whale & Swim"));
     AppendMenuW(m, MF_STRING, CMD_ABOUT, Tr(L"关于桌面宠物", L"About Desktop Pet"));
-    AppendMenuW(m, MF_STRING, CMD_EXIT, Tr(L"退出", L"Exit"));
     POINT pt = {};
     GetCursorPos(&pt);
     HWND prev = GetForegroundWindow();
@@ -2672,6 +3163,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
     case WM_LBUTTONDOWN: {
+        if (s.whaleForm) EndWhaleSwim(false);
         SetCapture(hwnd);
         s.dragging = true;
         s.dragMoved = false;
@@ -2789,7 +3281,7 @@ static DWORD WINAPI PetThreadProc(LPVOID) {
     RegisterClassExW(&wc);      // 重启时类已存在（ERROR_CLASS_ALREADY_EXISTS），忽略即可
 
     const DWORD ex = WS_EX_LAYERED | WS_EX_TOOLWINDOW | (s.topmost ? WS_EX_TOPMOST : 0);
-    s.hwnd = CreateWindowExW(ex, kClass, s.skin == 1 ? L"桌面宠物 · 蓝发鲸鱼女仆" : L"桌面宠物 · 小橘猫", WS_POPUP,
+    s.hwnd = CreateWindowExW(ex, kClass, s.skin == 1 ? L"桌面宠物 · 鲸鱼娘" : L"桌面宠物 · 小橘猫", WS_POPUP,
                              s.winX, s.winY, g_outW, g_outH, nullptr, nullptr, inst, nullptr);
     if (!s.hwnd) return 1;
     s.taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
