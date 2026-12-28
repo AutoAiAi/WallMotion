@@ -729,6 +729,7 @@ enum {
     IDM_WIDGET_WEATHER = 1050, IDM_WIDGET_CALENDAR = 1051, IDM_WIDGET_CALC = 1052, IDM_WIDGET_NOTE = 1053, IDM_WIDGET_NEWNOTE = 1054,
     IDM_NAV = 1055, IDM_WIDGET_SHOT = 1056, IDM_WP_SPACE = 1057, IDM_WP_WOLF = 1058, IDM_WIDGET_COUNTDOWN = 1059, IDM_WIDGET_NAV = 1061,
     IDM_LANG_ZH = 1062, IDM_LANG_EN = 1063, IDM_LANG_MENU = 1064,
+IDM_WIDGET_TRANSLATE = 1065, IDM_WIDGET_CHECKLIST = 1066,
     IDM_RECORDER = 1060,
     IDM_FEAT_WALLPAPER = 1070, IDM_FEAT_TRANSFER = 1071, IDM_FEAT_TIDY = 1072,
     IDM_FEAT_PET = 1073, IDM_FEAT_WIDGETS = 1074, IDM_FEAT_NAV = 1075, IDM_FEAT_TOOLS = 1076,
@@ -2457,6 +2458,10 @@ static HMENU BuildWidgetSubMenu()
                 IDM_WIDGET_COUNTDOWN, Tr(L"倒计时", L"Countdown"));
     AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kNav) ? MF_CHECKED : 0),
                 IDM_WIDGET_NAV, Tr(L"网址导航", L"Quick Links"));
+    AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kTranslate) ? MF_CHECKED : 0),
+                IDM_WIDGET_TRANSLATE, Tr(L"AI 翻译", L"AI Translate"));
+    AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kChecklist) ? MF_CHECKED : 0),
+                IDM_WIDGET_CHECKLIST, Tr(L"代办清单", L"Checklist"));
     {
         // 截图项右侧显示当前生效的全局快捷键（\t 让菜单右对齐显示，如「截图    Ctrl+Alt+A」）
         const std::wstring shotItem = std::wstring(Tr(L"截图", L"Screenshot")) + L"\t" + widgets::ShotHotkey();
@@ -6720,6 +6725,49 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
             r.DrawRoundRect(x + 12.0f + cc * (tw + 4.0f), y + 48.0f + rr * 24.0f, tw, tw, 5.0f,
                             tc[i][0], tc[i][1], tc[i][2], 0.95f * dim);
         }
+    } else if (id == widgets::kTranslate) {
+        // AI 翻译：蓝紫渐变卡片 + 文/A 气泡
+        r.DrawRoundRect(x, y, w, h, 12.0f,
+                        0.995f, 0.995f, 1.0f, 0.97f * dim, 0.92f, 0.94f, 1.0f, 0.97f * dim,
+                        1.0f, 1.0f, 1.0f, 0.30f, 0.45f);
+        r.DrawRoundRect(x + 12.0f, y + 12.0f, 30.0f, 30.0f, 15.0f,
+                        0.42f, 0.49f, 1.0f, 0.96f * dim, 0.30f, 0.38f, 0.91f, 0.96f * dim,
+                        0.4f, 0.6f, 0.95f, 0.35f, 0.5f);
+        TextCenterTint(r, L"文", 12, x + 27.5f, y + 27.5f, 0.96f * dim, 255, 255, 255, true);
+        TextAtTint(r, Tr(L"AI 翻译", L"AI Translate"), 13, x + 50.0f, y + 8.0f, 0.92f * dim, 44, 52, 92, true);
+        TextAtTint(r, Tr(L"中英互译 · 自动识别", L"ZH ⇄ EN · Auto detect"), 9, x + 50.0f, y + 27.0f, 0.72f * dim, 104, 112, 150, false);
+        r.DrawRoundRect(x + 14.0f, y + 54.0f, (w - 28.0f) * 0.46f, 26.0f, 8.0f,
+                        0.89f, 0.93f, 1.0f, 0.96f * dim, 0.80f, 0.87f, 1.0f, 0.96f * dim);
+        TextCenterTint(r, L"中文", 10, x + 14.0f + (w - 28.0f) * 0.23f, y + 67.5f, 0.92f * dim, 56, 84, 218, true);
+        TextCenterTint(r, L"⇄", 11, x + w * 0.5f, y + 67.5f, 0.72f * dim, 146, 152, 180, false);
+        r.DrawRoundRect(x + 14.0f + (w - 28.0f) * 0.54f, y + 54.0f, (w - 28.0f) * 0.46f, 26.0f, 8.0f,
+                        0.96f, 0.92f, 1.0f, 0.96f * dim, 0.92f, 0.86f, 1.0f, 0.96f * dim);
+        TextCenterTint(r, L"English", 9, x + 14.0f + (w - 28.0f) * 0.77f, y + 67.5f, 0.92f * dim, 116, 78, 214, true);
+    } else if (id == widgets::kChecklist) {
+        // 代办清单：薄荷绿渐变卡片 + 进度条 + 勾选行
+        r.DrawRoundRect(x, y, w, h, 12.0f,
+                        0.995f, 1.0f, 0.995f, 0.97f * dim, 0.89f, 0.97f, 0.94f, 0.97f * dim,
+                        1.0f, 1.0f, 1.0f, 0.30f, 0.45f);
+        r.DrawRoundRect(x + 12.0f, y + 12.0f, 28.0f, 28.0f, 9.0f,
+                        0.38f, 0.79f, 0.60f, 0.96f * dim, 0.20f, 0.61f, 0.44f, 0.96f * dim,
+                        0.4f, 0.6f, 0.95f, 0.35f, 0.5f);
+        TextCenterTint(r, L"✓", 13, x + 27.5f, y + 27.5f, 0.96f * dim, 255, 255, 255, true);
+        TextAtTint(r, Tr(L"代办清单", L"Checklist"), 13, x + 48.0f, y + 8.0f, 0.92f * dim, 34, 72, 58, true);
+        TextAtTint(r, Tr(L"2 / 5 已完成", L"2 / 5 done"), 9, x + 48.0f, y + 27.0f, 0.72f * dim, 100, 136, 122, false);
+        r.DrawRoundRect(x + 14.0f, y + 48.0f, w - 28.0f, 5.0f, 2.5f,
+                        0.85f, 0.90f, 0.88f, 0.9f * dim, 0.82f, 0.88f, 0.86f, 0.9f * dim);
+        r.DrawRoundRect(x + 14.0f, y + 48.0f, (w - 28.0f) * 0.4f, 5.0f, 2.5f,
+                        0.30f, 0.72f, 0.54f, 0.95f * dim, 0.20f, 0.62f, 0.46f, 0.95f * dim);
+        for (int i = 0; i < 3; ++i) {
+            const float ry = y + 62.0f + i * 15.0f;
+            const bool done = (i < 2);
+            r.DrawRoundRect(x + 16.0f, ry, 10.0f, 10.0f, 3.0f,
+                            done ? 0.30f : 1.0f, done ? 0.72f : 1.0f, done ? 0.54f : 1.0f, 0.95f * dim,
+                            done ? 0.22f : 1.0f, done ? 0.62f : 1.0f, done ? 0.46f : 1.0f, 0.95f * dim,
+                            0.45f, 0.62f, 0.56f, done ? 0.45f : 0.35f, 0.5f);
+            TextAtTint(r, i == 0 ? Tr(L"提交周报", L"Submit weekly report") : (i == 1 ? Tr(L"回复邮件", L"Reply to emails") : Tr(L"预约会议", L"Book a meeting")),
+                       9, x + 32.0f, ry - 1.0f, (done ? 0.55f : 0.84f) * dim, 54, 78, 68, false);
+        }
     } else {
         // 倒计时：图片背景 + 深色遮罩
         r.DrawRoundRect(x, y, w, h, 12.0f,
@@ -6754,6 +6802,8 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
         { widgets::kNote,       Tr(L"待", L"T"), Tr(L"待办", L"To-Do") },
         { widgets::kCountdown,  Tr(L"时", L"D"), Tr(L"倒计时", L"Countdown") },
         { widgets::kNav,        Tr(L"导", L"L"), Tr(L"网址导航", L"Quick Links") },
+        { widgets::kTranslate,  Tr(L"译", L"A"), Tr(L"AI 翻译", L"AI Translate") },
+        { widgets::kChecklist,  Tr(L"单", L"✓"), Tr(L"代办清单", L"Checklist") },
     };
     const int kWCount = (int)(sizeof(kW) / sizeof(kW[0]));
     TextAt(r, Tr(L"小组件开关", L"Widget Switches"), 13, L.cx, L.cy, 0.66f, true);
@@ -6809,7 +6859,7 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
 
 static bool WidgetsHandAt(const GLayout& L, float mx, float my)
 {
-    const int kWCount = 6;   // 天气/日历/换算器/待办/倒计时/网址导航
+    const int kWCount = 8;   // 天气/日历/换算器/待办/倒计时/网址导航/AI翻译/代办清单
     float x = 0, y = 0, w = 0;
     for (int i = 0; i < kWCount; ++i) {
         GridCellRect(L, L.cy + kWidgetCardsOff, kWidgetCols, i, kWidgetCardH, x, y, w);
@@ -6820,11 +6870,11 @@ static bool WidgetsHandAt(const GLayout& L, float mx, float my)
 
 static void WidgetsClick(const GLayout& L, float mx, float my)
 {
-    const int kWCount = 6;
+    const int kWCount = 8;
     float x = 0, y = 0, w = 0;
-    static const int kW[] = { widgets::kWeather, widgets::kCalendar, widgets::kCalculator, widgets::kNote, widgets::kCountdown, widgets::kNav };
-    static const wchar_t* kNames[] = { L"天气", L"日历", L"换算器", L"待办", L"倒计时", L"网址导航" };
-    static const wchar_t* kNamesEn[] = { L"Weather", L"Calendar", L"Converter", L"To-Do", L"Countdown", L"Quick Links" };
+    static const int kW[] = { widgets::kWeather, widgets::kCalendar, widgets::kCalculator, widgets::kNote, widgets::kCountdown, widgets::kNav, widgets::kTranslate, widgets::kChecklist };
+    static const wchar_t* kNames[] = { L"天气", L"日历", L"换算器", L"待办", L"倒计时", L"网址导航", L"AI 翻译", L"代办清单" };
+    static const wchar_t* kNamesEn[] = { L"Weather", L"Calendar", L"Converter", L"To-Do", L"Countdown", L"Quick Links", L"AI Translate", L"Checklist" };
     static const wchar_t* kLvZh[3] = { L"小尺寸", L"中尺寸", L"大尺寸" };
     static const wchar_t* kLvEn[3] = { L"Small", L"Medium", L"Large" };
     auto WidgetName = [](int i) { return Tr(kNames[i], kNamesEn[i]); };
@@ -8656,6 +8706,8 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_WIDGET_NEWNOTE:  if (g.cfg.featWidgets) widgets::AddNote(); break;
         case IDM_WIDGET_COUNTDOWN: if (g.cfg.featWidgets) widgets::Toggle(widgets::kCountdown); break;
         case IDM_WIDGET_NAV:       if (g.cfg.featWidgets) widgets::Toggle(widgets::kNav); break;
+        case IDM_WIDGET_TRANSLATE: if (g.cfg.featWidgets) widgets::Toggle(widgets::kTranslate); break;
+        case IDM_WIDGET_CHECKLIST: if (g.cfg.featWidgets) widgets::Toggle(widgets::kChecklist); break;
         case IDM_WIDGET_SHOT:     if (g.cfg.featWidgets) widgets::Toggle(widgets::kShot); break;
         case IDM_TOOL_NEWNOTE:  if (!g.cfg.featWidgets) FeatureWidgetsSet(true); widgets::AddNote(); break;
         case IDM_TOOL_SHOT:     if (!g.cfg.featWidgets) FeatureWidgetsSet(true); widgets::Toggle(widgets::kShot); break;

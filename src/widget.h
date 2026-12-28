@@ -16,7 +16,9 @@ enum WidgetId {
     kShot       = 4,   // 截图
     kCountdown  = 5,   // 倒计时
     kNav        = 6,   // 网址导航（展开 = 弹出主程序的网址导航面板）
-    kWidgetCount = 7,
+    kTranslate  = 7,   // AI 翻译
+    kChecklist  = 8,   // 代办清单
+    kWidgetCount = 9,
 };
 
 // 在主线程调用：注册窗口类、初始化 GDI+、读取当前桌面配置档（Windows = widgets.ini / macOS = widgets_mac.ini）
