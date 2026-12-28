@@ -6906,7 +6906,7 @@ static ToolPageDef ToolPageAt(int i) {
         { L"便", L"新建便签", L"在桌面新建一张便签，随手记录想法" },
         { L"截", L"截图", L"使用截图快捷键框选区域，复制或标注" },
         { L"录", L"屏幕录像", L"录制桌面或窗口，使用内置录像组件" },
-        { L"卸", L"软件卸载", L"扫描已安装软件，一键卸载并清理登记" },
+        { L"卸", L"软件卸载", L"扫描已安装软件，一键卸载并自动清理残留垃圾与系统工具" },
         { L"驱", L"驱动安装", L"检测缺失或异常驱动，在线更新或本地安装" },
         { L"时", L"定时关机", L"延时、指定时刻或每日循环定时关机 / 重启，随时可取消" },
     };
@@ -6914,7 +6914,7 @@ static ToolPageDef ToolPageAt(int i) {
         { L"N", L"New Sticky Note", L"Create a sticky note on the desktop for quick ideas" },
         { L"C", L"Screenshot", L"Use the screenshot hotkey to select an area, copy or annotate" },
         { L"R", L"Screen Recording", L"Record the desktop or a window with the built-in recorder" },
-        { L"U", L"Uninstall Software", L"Scan installed apps, uninstall and clean up in one click" },
+        { L"U", L"Uninstall Software", L"Scan installed apps, uninstall, auto-clean leftovers and open system tools" },
         { L"D", L"Driver Installer", L"Detect missing or problematic drivers; update online or install locally" },
         { L"D", L"Scheduled Shutdown", L"Delayed, scheduled or daily shutdown / restart, cancellable anytime" },
     };
@@ -13240,15 +13240,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         }
     }
     // 电脑工具独立进程：--tool-uninstaller / --tool-driver / --tool-shutdown
-    if (wcsstr(GetCommandLineW(), L"--tool-")) {
-        const std::wstring cl = GetCommandLineW();
-        std::wstring tool;
-        if (cl.find(L"--tool-uninstaller") != std::wstring::npos) tool = L"uninstaller";
-        else if (cl.find(L"--tool-driver") != std::wstring::npos) tool = L"driver";
-        else if (cl.find(L"--tool-shutdown") != std::wstring::npos) tool = L"shutdown";
-        if (!tool.empty()) {
-            SetProcessDPIAware();
-            return components::RunStandaloneTool(tool);
+    // 右键菜单入口：--force-uninstall / --monitor-install 也打开卸载工具
+    {
+        const wchar_t* rawcl = GetCommandLineW();
+        if (wcsstr(rawcl, L"--tool-") || wcsstr(rawcl, L"--force-uninstall") || wcsstr(rawcl, L"--monitor-install")) {
+            const std::wstring cl = rawcl;
+            std::wstring tool;
+            if (cl.find(L"--tool-uninstaller") != std::wstring::npos ||
+                cl.find(L"--force-uninstall") != std::wstring::npos ||
+                cl.find(L"--monitor-install") != std::wstring::npos) tool = L"uninstaller";
+            else if (cl.find(L"--tool-driver") != std::wstring::npos) tool = L"driver";
+            else if (cl.find(L"--tool-shutdown") != std::wstring::npos) tool = L"shutdown";
+            if (!tool.empty()) {
+                SetProcessDPIAware();
+                return components::RunStandaloneTool(tool);
+            }
         }
     }
     // 图标右键系统菜单独立子进程：--icon-menu 由主进程在右键时拉起，在一次性子进程里构建并弹出 shell 菜单。
