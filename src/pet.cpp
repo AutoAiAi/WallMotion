@@ -60,8 +60,8 @@ static const float kTypeLift = 21.0f;             // 敲键时爪子抬起高度
 // 布局锚点
 static const float CAT_CX = 112.0f;
 static const float HEAD_CY = 92.0f;
-// 小橘猫：整幅下移 91 让猫身底部贴住画布底边（310）；桌子已取消，不再绘制桌面及桌上物件
-static const float kCatDrop = (float)kH - 219.0f;
+// 小橘猫：整只猫 + 键盘鼠标整体下移，让猫身和桌面外设一起贴住画布底部（上方留给状态气泡）
+static const float kCatDrop = (float)kH - 243.0f;
 
 // ---------------------------------------------------------------- 颜色 / 几何小工具
 static inline Color Col(int a, int r, int g, int b) {
@@ -1392,7 +1392,7 @@ static void Render() {
         if (s.whaleForm) DrawWhaleForm(g);
         else DrawWhalePet(g);
     } else {
-    // 小橘猫：整幅下移 kCatDrop，猫身底部落在画布底边附近（桌子已取消，不再画桌面 / 显示器 / 键盘 / 鼠标）
+    // 小橘猫：整幅下移 kCatDrop，猫身 + 键盘 + 鼠标一起落在画布底部（上方留给状态气泡）
     g.TranslateTransform(0.0f, kCatDrop);
     const float bodyDx = -4.0f * wv + 2.5f * wt * (tapL - tapR);
     const float bodyDy = breath * 1.4f + 3.5f * sleepW - 3.5f * wt * tapPulse;
@@ -1404,23 +1404,23 @@ static void Render() {
     const float hx = CAT_CX + headDx, hy = HEAD_CY + headDy;
 
     const float petMouseX = 196.0f + s.petMouseX;
-    const float petMouseY = 208.0f + s.petMouseY;
+    const float petMouseY = 223.5f + s.petMouseY;
 
-    // 爪子位置：待机/打字/鼠标/电视 四个姿态按权重混合
-    const float restLx = 88.0f, restLy = 199.0f;
-    const float restRx = 140.0f, restRy = 199.0f;
-    const float typeLx = 84.0f - 5.0f * tapL, typeLy = 199.0f - kTypeLift * tapL;
-    const float typeRx = 144.0f + 5.0f * tapR, typeRy = 199.0f - kTypeLift * tapR;
-    const float mLx = 88.0f, mLy = 199.0f;
-    const float mRx = petMouseX, mRy = petMouseY - 5.0f;
-    const float tvLx = 133.0f, tvLy = 196.0f;
-    const float tvRx = 163.0f, tvRy = 196.0f;
+    // 爪子位置：待机/打字/鼠标/电视 四个姿态按权重混合（爪子落在下方键盘/鼠标上）
+    const float restLx = 88.0f, restLy = 213.5f;
+    const float restRx = 140.0f, restRy = 213.5f;
+    const float typeLx = 84.0f - 5.0f * tapL, typeLy = 213.5f - kTypeLift * tapL;
+    const float typeRx = 144.0f + 5.0f * tapR, typeRy = 213.5f - kTypeLift * tapR;
+    const float mLx = 88.0f, mLy = 213.5f;
+    const float mRx = petMouseX - 12.0f, mRy = petMouseY + 0.5f;
+    const float tvLx = 108.0f, tvLy = 212.0f;
+    const float tvRx = 138.0f, tvRy = 212.0f;
     const float pawLx = restLx * wi + typeLx * wt + mLx * wm + tvLx * wv;
     const float pawLy = restLy * wi + typeLy * wt + mLy * wm + tvLy * wv;
     const float pawRx = restRx * wi + typeRx * wt + mRx * wm + tvRx * wv;
     const float pawRy = restRy * wi + typeRy * wt + mRy * wm + tvRy * wv;
 
-    // ---- 尾巴（椅背后方）
+    // ---- 尾巴（身体左后侧）
     {
         // 打字时尾巴甩得又快又大，是"卖力敲键盘"最显眼的信号
         const float sway = std::sin(t * (1.7f + 11.0f * wt)) *
@@ -1442,16 +1442,6 @@ static void Render() {
         DrawEllipseC(g, &tipOut, tp[3].X, tp[3].Y, 7.0f, 7.0f);
     }
 
-    // ---- 椅背
-    {
-        SolidBrush sh(Col(255, 42, 50, 72));
-        FillRound(g, &sh, 54.0f, 98.0f, 118.0f, 124.0f, 22.0f);
-        SolidBrush in(Col(255, 58, 70, 98));
-        FillRound(g, &in, 61.0f, 105.0f, 104.0f, 110.0f, 17.0f);
-        Pen edge(Col(255, 28, 34, 50), 2.5f);
-        DrawRound(g, &edge, 54.0f, 98.0f, 118.0f, 124.0f, 22.0f);
-    }
-
     // ---- 猫身体
     {
         const float bx = CAT_CX + bodyDx, by = 158.0f + bodyDy;
@@ -1469,6 +1459,34 @@ static void Render() {
         g.DrawLine(&stripe, bx - 44.0f, by - 6.0f, bx - 30.0f, by - 3.0f);
         g.DrawLine(&stripe, bx + 43.0f, by - 20.0f, bx + 29.0f, by - 15.0f);
         g.DrawLine(&stripe, bx + 44.0f, by - 6.0f, bx + 30.0f, by - 3.0f);
+
+        // 后腿（坐姿大腿）与后脚掌：去掉椅背后把猫的下半身补齐，坐姿更完整
+        auto haunch = [&](float dir) {
+            const float hx = bx + dir * 27.0f;
+            const float hy = by + 35.0f;
+            SolidBrush hOut(Col(255, 138, 75, 30));
+            FillEllipseC(g, &hOut, hx, hy, 19.0f, 17.0f);
+            SolidBrush hFur(Col(255, 244, 166, 84));
+            FillEllipseC(g, &hFur, hx, hy, 16.8f, 14.8f);
+            // 大腿弧线毛纹
+            Pen fold(Col(150, 217, 130, 43), 2.6f);
+            fold.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+            g.DrawArc(&fold, hx - 9.0f, hy - 6.0f, 18.0f, 15.0f,
+                      dir < 0.0f ? 300.0f : 150.0f, dir < 0.0f ? 110.0f : -110.0f);
+            // 后脚掌（米白）
+            const float fx = bx + dir * 25.0f;
+            const float fy = by + 49.5f;
+            SolidBrush fOut(Col(255, 138, 75, 30));
+            FillEllipseC(g, &fOut, fx, fy, 12.0f, 7.8f);
+            SolidBrush fPaw(Col(255, 255, 246, 232));
+            FillEllipseC(g, &fPaw, fx, fy, 10.2f, 6.2f);
+            Pen toe(Col(165, 138, 75, 30), 1.5f);
+            toe.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+            g.DrawLine(&toe, fx - 3.2f, fy - 1.2f, fx - 3.2f, fy + 2.0f);
+            g.DrawLine(&toe, fx + 3.2f, fy - 1.2f, fx + 3.2f, fy + 2.0f);
+        };
+        haunch(-1.0f);
+        haunch(1.0f);
     }
 
     // ---- 猫头
@@ -1641,7 +1659,72 @@ static void Render() {
         g.Restore(gs);
     }
 
-    // ---- （按用户要求取消桌子：桌面板、显示器、键盘、鼠标垫 / 鼠标、爆米花桶和屏幕反光都不再绘制，只留小橘猫和椅背）
+    // ---- 键盘（只保留键盘本体与敲击反馈；桌椅、显示器已取消）
+    {
+        // 底部轻阴影，让悬空的键盘贴在桌面底边不突兀
+        SolidBrush ksh(Col(36, 20, 16, 12));
+        FillEllipseC(g, &ksh, 104.0f, 230.5f, 60.0f, 5.5f);
+        SolidBrush kb(Col(255, 42, 46, 58));
+        FillRound(g, &kb, 46.0f, 215.0f, 116.0f, 16.5f, 4.0f);
+        Pen kbe(Col(255, 24, 27, 36), 1.8f);
+        DrawRound(g, &kbe, 46.0f, 215.0f, 116.0f, 16.5f, 4.0f);
+        // 顶部细高光，小尺寸下也有立体感
+        SolidBrush khi(Col(36, 255, 255, 255));
+        FillRound(g, &khi, 50.0f, 216.4f, 108.0f, 1.8f, 0.9f);
+        for (int row = 0; row < 2; ++row) {
+            for (int i = 0; i < 8; ++i) {
+                const float kx = 50.0f + i * 13.6f + row * 3.0f;
+                const float ky = 218.6f + row * 6.0f;
+                bool lit = false;
+                if (s.tapPhaseL < 0.65f && row == 0 && (i == 2 || i == 3)) lit = true;
+                if (s.tapPhaseR < 0.65f && row == 0 && (i == 5 || i == 6)) lit = true;
+                SolidBrush key(lit ? Col(255, 255, 232, 156) : Col(255, 88, 96, 116));
+                FillRound(g, &key, kx, ky, 10.0f, 4.2f, 1.8f);
+            }
+        }
+        // 敲击瞬间键帽下方的暖光，让"噼里啪啦"更有冲击力
+        if (wt > 0.05f) {
+            auto keyGlow = [&](float ph, float px) {
+                if (ph >= 0.7f) return;
+                const int a = (int)(150.0f * (1.0f - ph / 0.7f) * wt);
+                SolidBrush gl(Col(a, 255, 226, 150));
+                FillEllipseC(g, &gl, px, 228.5f, 15.0f, 3.8f);
+            };
+            keyGlow(s.tapPhaseL, 78.0f);
+            keyGlow(s.tapPhaseR, 142.0f);
+            // 敲击瞬间的亮星：小尺寸下也能一眼看出"敲下去了"
+            auto tapFlash = [&](float ph, float px) {
+                if (ph >= 0.28f) return;
+                const int a = (int)(220.0f * (1.0f - ph / 0.28f) * wt);
+                SolidBrush core(Col(a, 255, 252, 220));
+                FillEllipseC(g, &core, px, 213.5f, 4.2f, 3.0f);
+                Pen ray(Col(a, 255, 226, 140), 2.2f);
+                ray.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+                g.DrawLine(&ray, px - 9.0f, 213.5f, px - 5.0f, 213.5f);
+                g.DrawLine(&ray, px + 5.0f, 213.5f, px + 9.0f, 213.5f);
+                g.DrawLine(&ray, px, 204.5f, px, 208.5f);
+            };
+            tapFlash(s.tapPhaseL, 82.0f);
+            tapFlash(s.tapPhaseR, 146.0f);
+        }
+    }
+
+    // ---- 鼠标垫 + 鼠标（鼠标跟着真实鼠标移动，右爪推着它）
+    {
+        SolidBrush msh(Col(34, 20, 16, 12));
+        FillEllipseC(g, &msh, 197.0f, 233.5f, 30.0f, 5.0f);
+        SolidBrush pad(Col(255, 66, 112, 172));
+        FillRound(g, &pad, 168.0f, 215.0f, 58.0f, 20.5f, 5.0f);
+        Pen pade(Col(255, 44, 78, 126), 1.6f);
+        DrawRound(g, &pade, 168.0f, 215.0f, 58.0f, 20.5f, 5.0f);
+        SolidBrush mo(Col(255, 236, 240, 246));
+        FillEllipseC(g, &mo, petMouseX, petMouseY, 7.4f, 9.6f);
+        Pen moe(Col(255, 90, 100, 118), 1.8f);
+        DrawEllipseC(g, &moe, petMouseX, petMouseY, 7.4f, 9.6f);
+        Pen wheel(Col(255, 90, 100, 118), 1.6f);
+        g.DrawLine(&wheel, petMouseX, petMouseY - 5.2f, petMouseX, petMouseY - 2.0f);
+    }
+
     // ---- 快速抬爪的残影：小尺寸下也能读出"动作很快"
     if (wt > 0.05f) {
         auto trail = [&](float px, float py, float ph) {
@@ -2246,7 +2329,7 @@ static void Tick(float dt) {
             for (int i = 0; i < 3; ++i) {
                 SparkFx sp;
                 sp.x = sx + (float)(rand() % 12 - 6);
-                sp.y = 195.0f;
+                sp.y = 212.0f;
                 sp.vx = (float)(rand() % 26 - 13);
                 sp.vy = -(20.0f + (float)(rand() % 24));
                 sp.maxLife = sp.life = 0.20f + (float)(rand() % 10) / 100.0f;
@@ -2845,11 +2928,13 @@ static bool HitScene(float x, float y) {
         // 鲸鱼娘立绘区域
         return x >= 52.0f && x <= 288.0f && y >= 12.0f && y <= 302.0f;
     }
-    // 小橘猫整幅下移了 kCatDrop；桌子已取消，只有猫 / 椅背 / 尾巴接收点击
+    // 小橘猫整幅下移了 kCatDrop；只有猫 / 尾巴 / 键盘 / 鼠标垫接收点击
     const float sy = y - kCatDrop;
-    if (sy >= 30.0f && sy <= 136.0f && x >= 60.0f && x <= 164.0f) return true;     // 头 + 耳朵
-    if (x >= 54.0f && x <= 176.0f && sy >= 98.0f && sy <= 219.0f) return true;     // 身体 + 椅背
-    if (x >= 12.0f && x <= 70.0f && sy >= 146.0f && sy <= 210.0f) return true;     // 尾巴
+    if (sy >= 28.0f && sy <= 138.0f && x >= 56.0f && x <= 168.0f) return true;     // 头 + 耳朵
+    if (x >= 58.0f && x <= 168.0f && sy >= 100.0f && sy <= 222.0f) return true;    // 身体 + 后腿 + 前爪
+    if (x >= 42.0f && x <= 166.0f && sy >= 210.0f && sy <= 234.0f) return true;    // 键盘
+    if (x >= 164.0f && x <= 232.0f && sy >= 208.0f && sy <= 238.0f) return true;   // 鼠标垫 + 鼠标
+    if (x >= 12.0f && x <= 72.0f && sy >= 146.0f && sy <= 214.0f) return true;     // 尾巴
     return false;
 }
 
@@ -2943,10 +3028,10 @@ static void HandleCommand(int cmd) {
     case CMD_ABOUT:
         MessageBoxW(s.hwnd,
             L"桌面宠物\n\n"
-            L"小橘猫（默认）：坐在电脑桌前陪你，和你同步做事：\n"
+            L"小橘猫（默认）：坐在键盘和鼠标前陪你，和你同步做事：\n"
             L"· 你敲键盘，它也噼里啪啦敲键盘\n"
             L"· 你移动鼠标，它的爪子也跟着推鼠标\n"
-            L"· 你看视频 / 全屏播放时，它也靠在椅子里吃爆米花看电视\n\n"
+            L"· 你看视频 / 全屏播放时，它也会守在键盘前陪你看电视\n\n"
             L"鲸鱼娘：纯代码矢量绘制（不依赖图片素材），\n"
             L"平时会在整个桌面上自由溜达、眨眼、摆尾、扇动鱼鳍，还会捂嘴笑、转圈跳、摇摆舞和伸懒腰；\n会时不时变身成小鲸鱼在桌面上游一圈再变回来（右键菜单「变身鲸鱼游一圈」可立即触发）。\n"
             L"不陪她玩（约 45 秒没摸摸头 / 喂食）她会闹别扭，然后跑到某个图标面前：\n"
