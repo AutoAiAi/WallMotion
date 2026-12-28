@@ -6603,9 +6603,12 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
         MiniCircle(r, ix + 3.0f, iy - 2.0f, 10.5f, 0.88f, 0.92f, 0.98f, 0.96f * dim);
         MiniCircle(r, ix + 12.0f, iy + 4.0f, 7.0f, 0.80f, 0.87f, 0.95f, 0.95f * dim);
         wchar_t info[64] = {};
-        if (pv.weatherOk) { if (UiIsEN()) swprintf_s(info, L"Humidity %d%%  ·  Wind %.0f km/h", pv.hum, pv.wind); else swprintf_s(info, L"湿度 %d%%  ·  风速 %.0f km/h", pv.hum, pv.wind); }
-        else wcscpy_s(info, _countof(info), Tr(L"开启后显示实时天气", L"Turn on to show live weather"));
-        TextAtTint(r, info, 10, x + 12.0f, y + 73.0f, 0.78f * dim, 52, 68, 100, false);
+        if (pv.weatherOk) {
+            if (UiIsEN()) swprintf_s(info, L"Hum %d%%  ·  Wind %.0f km/h", pv.hum, pv.wind);
+            else swprintf_s(info, L"湿度 %d%%  ·  风 %.0f km/h", pv.hum, pv.wind);
+        }
+        else wcscpy_s(info, _countof(info), Tr(L"开启后显示实时天气", L"Turn on to show weather"));
+        TextAtTint(r, info, 9, x + 12.0f, y + 73.0f, 0.78f * dim, 52, 68, 100, false);
     } else if (id == widgets::kCalendar) {
         // 米白 → 暖桃色卡片 + 月历格子
         r.DrawRoundRect(x, y, w, h, 12.0f,
@@ -6645,18 +6648,18 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
             else TextCenterTint(r, db, 8, ccx + 0.5f, ccy + 0.5f, 0.80f * dim, 88, 62, 46, false);
         }
     } else if (id == widgets::kCalculator) {
-        // 浅紫白渐变卡片 + 显示屏 + 按键网格
+        // 深色换算器卡片 + 显示屏 + 按键网格（与展开面板的新深色风格一致）
         r.DrawRoundRect(x, y, w, h, 12.0f,
-                        0.995f, 0.995f, 1.0f, 0.97f * dim, 0.94f, 0.955f, 1.0f, 0.97f * dim,
-                        1.0f, 1.0f, 1.0f, 0.30f, 0.45f);
+                        0.205f, 0.215f, 0.245f, 0.98f * dim, 0.13f, 0.14f, 0.165f, 0.98f * dim,
+                        1.0f, 1.0f, 1.0f, 0.22f, 0.45f);
         r.DrawRoundRect(x + 10.0f, y + 8.0f, w - 20.0f, 24.0f, 7.0f,
-                        0.93f, 0.965f, 1.0f, 0.96f * dim, 0.85f, 0.90f, 0.99f, 0.96f * dim,
-                        0.35f, 0.45f, 0.62f, 0.35f, 0.5f);
+                        0.135f, 0.145f, 0.175f, 0.96f * dim, 0.115f, 0.125f, 0.155f, 0.96f * dim,
+                        1.0f, 1.0f, 1.0f, 0.14f, 0.5f);
         widgets::Preview pv;
         widgets::GetPreview(widgets::kCalculator, pv);
         std::wstring disp = !pv.calcResult.empty() ? (L"= " + pv.calcResult) : (pv.calcExpr.empty() ? L"0" : pv.calcExpr);
         if (disp.size() > 12) disp = disp.substr(disp.size() - 12);
-        TextRightTint(r, disp, 12, x + w - 16.0f, y + 11.5f, 0.95f * dim, 36, 54, 96, true);
+        TextRightTint(r, disp, 11, x + w - 16.0f, y + 12.0f, 0.95f * dim, 240, 242, 248, true);
         static const wchar_t* kLab[16] = { L"C", L"←", L"%", L"÷", L"7", L"8", L"9", L"×",
                                            L"4", L"5", L"6", L"−", L"1", L"2", L"3", L"+" };
         const float gx = x + 8.0f, gy = y + 38.0f, gww = w - 16.0f, gch = h - 38.0f - 6.0f;
@@ -6664,24 +6667,20 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
         for (int rr = 0; rr < 4; ++rr) for (int cc = 0; cc < 4; ++cc) {
             const int idx = rr * 4 + cc;
             const std::wstring lbl = kLab[idx];
-            const bool isOp = (cc == 3 && rr >= 1), isEq = (lbl == L"+"), isFunc = (rr == 0);
+            const bool isOp = (cc == 3), isFunc = (rr == 0 && !isOp);
             float kx = gx + cc * (kw + kg), ky = gy + rr * (kh + kg);
-            if (isEq)
-                r.DrawRoundRect(kx, ky, kw, kh, 4.0f, 0.50f, 0.68f, 1.0f, 0.96f * dim, 0.36f, 0.52f, 0.96f, 0.96f * dim);
-            else if (isOp)
-                r.DrawRoundRect(kx, ky, kw, kh, 4.0f, 0.38f, 0.56f, 0.94f, 0.94f * dim, 0.30f, 0.46f, 0.86f, 0.94f * dim);
-            else if (isFunc)
-                r.DrawRoundRect(kx, ky, kw, kh, 4.0f, 1.0f, 0.90f, 0.91f, 0.94f * dim, 1.0f, 0.82f, 0.85f, 0.94f * dim);
-            else
-                r.DrawRoundRect(kx, ky, kw, kh, 4.0f, 0.995f, 1.0f, 1.0f, 0.93f * dim, 0.93f, 0.95f, 0.99f, 0.93f * dim,
-                                0.3f, 0.5f, 0.72f, 0.28f, 0.5f);
-            const float tcx = kx + kw * 0.5f, tcy = ky + kh * 0.5f + 0.5f;
             if (isOp)
-                TextCenterTint(r, lbl, 8, tcx + 0.5f, tcy + 0.5f, 0.96f * dim, 255, 255, 255, true);
+                r.DrawRoundRect(kx, ky, kw, kh, 4.0f, 0.94f, 0.55f, 0.25f, 0.96f * dim, 0.86f, 0.45f, 0.17f, 0.96f * dim);
             else if (isFunc)
-                TextCenterTint(r, lbl, 8, tcx + 0.5f, tcy + 0.5f, 0.86f * dim, 154, 62, 72, true);
+                r.DrawRoundRect(kx, ky, kw, kh, 4.0f, 0.27f, 0.28f, 0.32f, 0.95f * dim, 0.23f, 0.24f, 0.28f, 0.95f * dim,
+                                1.0f, 1.0f, 1.0f, 0.12f, 0.5f);
             else
-                TextCenterTint(r, lbl, 8, tcx + 0.5f, tcy + 0.5f, 0.88f * dim, 38, 52, 84, false);
+                r.DrawRoundRect(kx, ky, kw, kh, 4.0f, 0.235f, 0.245f, 0.28f, 0.95f * dim, 0.19f, 0.20f, 0.235f, 0.95f * dim,
+                                1.0f, 1.0f, 1.0f, 0.10f, 0.5f);
+            const float tcx = kx + kw * 0.5f, tcy = ky + kh * 0.5f + 0.5f;
+            if (isOp) TextCenterTint(r, lbl, 8, tcx + 0.5f, tcy + 0.5f, 0.98f * dim, 255, 255, 255, true);
+            else if (isFunc) TextCenterTint(r, lbl, 8, tcx + 0.5f, tcy + 0.5f, 0.92f * dim, 255, 166, 92, true);
+            else TextCenterTint(r, lbl, 8, tcx + 0.5f, tcy + 0.5f, 0.92f * dim, 236, 238, 244, true);
         }
     } else if (id == widgets::kNote) {
         // 待办：白底 + 蓝色圆角图标 + To do
@@ -6694,12 +6693,12 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
         TextCenterTint(r, L"✓", 13, x + 28.5f, y + 30.5f, 0.95f * dim, 255, 255, 255, true);
         TextAtTint(r, L"To do", 14, x + 52.0f, y + 12.0f, 0.92f * dim, 64, 108, 222, true);
         TextAtTint(r, Tr(L"新建计划 >>", L"New List >>"), 9, x + 52.0f, y + 33.0f, 0.80f * dim, 112, 146, 236, false);
-        for (int i = 0; i < 3; ++i) {
-            const float ry = y + 62.0f + i * 16.0f;
+        for (int i = 0; i < 2; ++i) {
+            const float ry = y + 60.0f + i * 18.0f;
             r.DrawRoundRect(x + 14.0f, ry + 2.0f, 3.0f, 8.0f, 1.5f,
                             0.96f, 0.67f, 0.25f, 0.94f * dim, 0.90f, 0.56f, 0.18f, 0.94f * dim);
-            TextAtTint(r, i == 0 ? L"1111" : (i == 1 ? Tr(L"添加新的待办事项", L"Add a new to-do") : Tr(L"点击切换大中小形态", L"Click to switch Small / Medium / Large")), 9,
-                       x + 24.0f, ry, (i == 0 ? 0.85f : 0.55f) * dim, i == 0 ? 70 : 140, i == 0 ? 74 : 148, i == 0 ? 84 : 160, false);
+            TextAtTint(r, i == 0 ? L"1111" : Tr(L"添加新的待办事项", L"Add a new to-do"), 9,
+                       x + 24.0f, ry, (i == 0 ? 0.85f : 0.62f) * dim, i == 0 ? 70 : 130, i == 0 ? 74 : 140, i == 0 ? 84 : 152, false);
         }
     } else if (id == widgets::kNav) {
         // 网址导航：蓝白渐变卡片 + 蓝色九宫格图标 + 4×2 站点色块
@@ -6735,14 +6734,14 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
                         0.4f, 0.6f, 0.95f, 0.35f, 0.5f);
         TextCenterTint(r, L"文", 12, x + 27.5f, y + 27.5f, 0.96f * dim, 255, 255, 255, true);
         TextAtTint(r, Tr(L"AI 翻译", L"AI Translate"), 13, x + 50.0f, y + 8.0f, 0.92f * dim, 44, 52, 92, true);
-        TextAtTint(r, Tr(L"中英互译 · 自动识别", L"ZH ⇄ EN · Auto detect"), 9, x + 50.0f, y + 27.0f, 0.72f * dim, 104, 112, 150, false);
+        TextAtTint(r, Tr(L"中英互译 · 自动", L"ZH ⇄ EN · Auto"), 9, x + 50.0f, y + 27.0f, 0.72f * dim, 104, 112, 150, false);
         r.DrawRoundRect(x + 14.0f, y + 54.0f, (w - 28.0f) * 0.46f, 26.0f, 8.0f,
                         0.89f, 0.93f, 1.0f, 0.96f * dim, 0.80f, 0.87f, 1.0f, 0.96f * dim);
         TextCenterTint(r, L"中文", 10, x + 14.0f + (w - 28.0f) * 0.23f, y + 67.5f, 0.92f * dim, 56, 84, 218, true);
-        TextCenterTint(r, L"⇄", 11, x + w * 0.5f, y + 67.5f, 0.72f * dim, 146, 152, 180, false);
+        TextCenterTint(r, L"⇄", 10, x + w * 0.5f, y + 67.5f, 0.72f * dim, 146, 152, 180, false);
         r.DrawRoundRect(x + 14.0f + (w - 28.0f) * 0.54f, y + 54.0f, (w - 28.0f) * 0.46f, 26.0f, 8.0f,
                         0.96f, 0.92f, 1.0f, 0.96f * dim, 0.92f, 0.86f, 1.0f, 0.96f * dim);
-        TextCenterTint(r, L"English", 9, x + 14.0f + (w - 28.0f) * 0.77f, y + 67.5f, 0.92f * dim, 116, 78, 214, true);
+        TextCenterTint(r, L"English", 8, x + 14.0f + (w - 28.0f) * 0.77f, y + 67.5f, 0.92f * dim, 116, 78, 214, true);
     } else if (id == widgets::kChecklist) {
         // 代办清单：薄荷绿渐变卡片 + 进度条 + 勾选行
         r.DrawRoundRect(x, y, w, h, 12.0f,
@@ -6754,19 +6753,19 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
         TextCenterTint(r, L"✓", 13, x + 27.5f, y + 27.5f, 0.96f * dim, 255, 255, 255, true);
         TextAtTint(r, Tr(L"代办清单", L"Checklist"), 13, x + 48.0f, y + 8.0f, 0.92f * dim, 34, 72, 58, true);
         TextAtTint(r, Tr(L"2 / 5 已完成", L"2 / 5 done"), 9, x + 48.0f, y + 27.0f, 0.72f * dim, 100, 136, 122, false);
-        r.DrawRoundRect(x + 14.0f, y + 48.0f, w - 28.0f, 5.0f, 2.5f,
+        r.DrawRoundRect(x + 14.0f, y + 46.0f, w - 28.0f, 5.0f, 2.5f,
                         0.85f, 0.90f, 0.88f, 0.9f * dim, 0.82f, 0.88f, 0.86f, 0.9f * dim);
-        r.DrawRoundRect(x + 14.0f, y + 48.0f, (w - 28.0f) * 0.4f, 5.0f, 2.5f,
+        r.DrawRoundRect(x + 14.0f, y + 46.0f, (w - 28.0f) * 0.4f, 5.0f, 2.5f,
                         0.30f, 0.72f, 0.54f, 0.95f * dim, 0.20f, 0.62f, 0.46f, 0.95f * dim);
         for (int i = 0; i < 3; ++i) {
-            const float ry = y + 62.0f + i * 15.0f;
+            const float ry = y + 56.0f + i * 14.0f;
             const bool done = (i < 2);
-            r.DrawRoundRect(x + 16.0f, ry, 10.0f, 10.0f, 3.0f,
+            r.DrawRoundRect(x + 16.0f, ry, 9.0f, 9.0f, 3.0f,
                             done ? 0.30f : 1.0f, done ? 0.72f : 1.0f, done ? 0.54f : 1.0f, 0.95f * dim,
                             done ? 0.22f : 1.0f, done ? 0.62f : 1.0f, done ? 0.46f : 1.0f, 0.95f * dim,
                             0.45f, 0.62f, 0.56f, done ? 0.45f : 0.35f, 0.5f);
             TextAtTint(r, i == 0 ? Tr(L"提交周报", L"Submit weekly report") : (i == 1 ? Tr(L"回复邮件", L"Reply to emails") : Tr(L"预约会议", L"Book a meeting")),
-                       9, x + 32.0f, ry - 1.0f, (done ? 0.55f : 0.84f) * dim, 54, 78, 68, false);
+                       8, x + 31.0f, ry - 1.0f, (done ? 0.55f : 0.84f) * dim, 54, 78, 68, false);
         }
     } else {
         // 倒计时：图片背景 + 深色遮罩
@@ -6776,10 +6775,10 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
         MiniCircle(r, x + w * 0.26f, y + h * 0.22f, w * 0.22f, 0.40f, 0.52f, 0.34f, 0.30f * dim);
         MiniCircle(r, x + 22.0f, y + 24.0f, 9.0f, 0.26f, 0.77f, 0.46f, 0.96f * dim);
         TextCenterTint(r, L"+", 13, x + 22.0f, y + 24.5f, 0.96f * dim, 255, 255, 255, true);
-        TextCenterTint(r, Tr(L"发工资", L"Payday"), 10, x + w * 0.5f, y + 30.0f, 0.95f * dim, 255, 255, 255, false);
-        TextAtTint(r, L"14", 30, x + w * 0.5f - 26.0f, y + 52.0f, 0.97f * dim, 255, 255, 255, true);
-        TextAtTint(r, Tr(L"天", L"d"), 10, x + w * 0.5f + 20.0f, y + 72.0f, 0.92f * dim, 255, 255, 255, false);
-        TextAtTint(r, Tr(L"2027年1月10日", L"Jan 10, 2027"), 9, x + w * 0.5f - 34.0f, y + 96.0f, 0.82f * dim, 255, 255, 255, false);
+        TextCenterTint(r, Tr(L"发工资", L"Payday"), 10, x + w * 0.5f, y + 24.0f, 0.95f * dim, 255, 255, 255, false);
+        TextAtTint(r, L"14", 26, x + w * 0.5f - 23.0f, y + 42.0f, 0.97f * dim, 255, 255, 255, true);
+        TextAtTint(r, Tr(L"天", L"d"), 10, x + w * 0.5f + 17.0f, y + 60.0f, 0.92f * dim, 255, 255, 255, false);
+        TextCenterTint(r, Tr(L"2027年1月10日", L"Jan 10, 2027"), 8, x + w * 0.5f, y + 86.0f, 0.82f * dim, 255, 255, 255, false);
     }
 }
 

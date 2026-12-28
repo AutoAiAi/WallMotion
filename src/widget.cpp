@@ -143,6 +143,8 @@ struct St {
     std::wstring result;
     bool justEval = false;
     bool calcErr = false;
+    std::vector<std::pair<std::wstring, std::wstring>> calcHist;   // 计算历史：表达式 / 结果（Error 也可记录）
+    int calcHistScroll = 0;                                       // 历史记录向上翻页偏移（0 = 显示最新）
 
     // 便签
     int noteIndex = 0;          // 便签编号（1 起，可同时存在多个便签）
@@ -2160,15 +2162,21 @@ void CalcFeed(St& s, const std::wstring& tok) {
     }
     if (tok == L"=") {
         double v = 0;
-        if (s.expr.empty()) return;
+        if (s.expr.empty() || s.justEval) return;
+        const std::wstring histExpr = s.expr;
         if (CalcEval(s.expr, v)) {
-            s.expr = FmtNum(v);
+            const std::wstring histRes = FmtNum(v);
+            s.expr = histRes;
             s.result.clear();
             s.justEval = true;
             s.calcErr = false;
+            s.calcHist.push_back({histExpr, histRes});
         } else {
             s.calcErr = true;
+            s.calcHist.push_back({histExpr, L"Error"});
         }
+        if (s.calcHist.size() > 60) s.calcHist.erase(s.calcHist.begin(), s.calcHist.begin() + (s.calcHist.size() - 60));
+        s.calcHistScroll = 0;
         return;
     }
     const bool isOp = (tok == L"+" || tok == L"−" || tok == L"×" || tok == L"÷");
@@ -3263,30 +3271,77 @@ void FuncEval(St& s) {
 }
 
 void PaintBasicCalc2(Graphics& g, St& s, int cx0) {
-    const float pw = 520.0f, ph = 548.0f, px = cx0 - pw * 0.5f, py = 64.0f;
+    const float pw = 520.0f, ph = 574.0f, px = cx0 - pw * 0.5f, py = 52.0f;
     DarkRoundRect(g, px, py, pw, ph, 14.0f, Color(255, 44, 45, 50), Color(255, 40, 41, 46), kCvLine);
-    DarkRoundRect(g, px + 20.0f, py + 18.0f, pw - 40.0f, 150.0f, 12.0f, Color(255, 35, 36, 41), Color(255, 32, 33, 38), Color(255, 58, 60, 68));
-    std::wstring big = s.expr.empty() ? L"0" : s.expr;
-    std::wstring small;
-    if (!s.result.empty()) { small = s.expr; big = s.result; }
-    if (s.calcErr) small = Tr(L"表达式错误", L"Invalid expression");
-    if (!small.empty()) {
-        float sfs = 15.0f;
-        while (sfs > 10.0f && MeasureW(g, small, sfs, 1) > pw - 90.0f) sfs -= 1.0f;
-        TextIn(g, small, RectF(px + 40.0f, py + 28.0f, pw - 80.0f, 26.0f), sfs,
-               s.calcErr ? Color(255, 244, 104, 86) : kCvDim, 0, 2, 0);
+    // 历史记录卡（上方）
+    const float hx = px + 20.0f, hy = py + 16.0f, hw = pw - 40.0f, hh = 140.0f;
+    DarkRoundRect(g, hx, hy, hw, hh, 12.0f, Color(255, 33, 34, 39), Color(255, 31, 32, 37), Color(255, 58, 60, 68));
+    TextIn(g, Tr(L"历史记录", L"History"), RectF(hx + 14.0f, hy + 7.0f, 140.0f, 16.0f), 10.5f, Color(255, 116, 120, 132), 0, 0, 0);
+    const int visibleRows = 4;
+    const float rowTop = hy + 25.0f, rowH = 27.0f;
+    const int total = (int)s.calcHist.size();
+    const int maxSc = max(0, total - visibleRows);
+    s.calcHistScroll = max(0, min(s.calcHistScroll, maxSc));
+    if (total == 0) {
+        TextIn(g, Tr(L"暂无历史记录", L"No history yet"), RectF(hx + 1.0f, rowTop - 2.0f, hw - 2.0f, hh - 25.0f), 12.5f, Color(255, 106, 110, 122), 0, 1, 1);
+    } else {
+        const int end = total - s.calcHistScroll;
+        const int start = max(0, end - visibleRows);
+        const int count = end - start;
+        const float exprW = (hw - 32.0f) * 0.55f;
+        const float resW = hw - 32.0f - exprW - 12.0f;
+        for (int i = 0; i < count; ++i) {
+            const auto& e = s.calcHist[start + i];
+            const float y = rowTop + rowH * (float)(visibleRows - count + i);
+            std::wstring ex = e.first;
+            float efs = 13.5f;
+            while (efs > 9.5f && MeasureW(g, ex, efs, 1) > exprW) efs -= 0.5f;
+            if (MeasureW(g, ex, efs, 1) > exprW) {
+                while (ex.size() > 1 && MeasureW(g, ex + L"…", efs, 1) > exprW) ex.pop_back();
+                ex += L"…";
+            }
+            TextIn(g, ex, RectF(hx + 16.0f, y, exprW, rowH), efs, Color(255, 145, 149, 160), 0, 0, 1);
+            const std::wstring rs = L"= " + e.second;
+            float rfs = 13.5f;
+            while (rfs > 9.5f && MeasureW(g, rs, rfs, 1) > resW) rfs -= 0.5f;
+            TextIn(g, rs, RectF(hx + 16.0f + exprW + 12.0f, y, resW, rowH), rfs,
+                   e.second == L"Error" ? Color(255, 226, 124, 110) : Color(255, 198, 202, 212), 0, 2, 1);
+        }
     }
-    float fs = 42.0f;
-    while (fs > 18.0f && MeasureW(g, big, fs, 1) > pw - 90.0f) fs -= 2.0f;
-    if (MeasureW(g, big, fs, 1) > pw - 90.0f) {
-        while (big.size() > 1 && MeasureW(g, L"…" + big, fs, 1) > pw - 90.0f) big.erase(big.begin());
-        big = L"…" + big;
+    if (maxSc > 0) {
+        const float tx = hx + hw - 7.0f, ty = rowTop + 2.0f, th = visibleRows * rowH - 6.0f;
+        FillRound(g, tx, ty, 3.0f, th, 1.5f, Color(40, 255, 255, 255));
+        const float thumbH = max(16.0f, th * (float)visibleRows / (float)total);
+        const float thumbY = ty + (th - thumbH) * (1.0f - (float)s.calcHistScroll / (float)maxSc);
+        FillRound(g, tx, thumbY, 3.0f, thumbH, 1.5f, Color(150, 190, 193, 204));
     }
-    if (big.size() > 34) big = big.substr(big.size() - 34);
-    TextIn(g, big, RectF(px + 36.0f, py + 58.0f, pw - 72.0f, 96.0f), fs,
-           big == L"0" ? Color(255, 118, 122, 134) : kCvText, 1, 2, 1);
+    // 当前表达式 / 实时结果
+    const float cy0 = hy + hh + 8.0f, ch = 64.0f;
+    DarkRoundRect(g, hx, cy0, hw, ch, 10.0f, Color(255, 42, 44, 50), Color(255, 36, 38, 44), Color(255, 66, 69, 78));
+    {
+        std::wstring cur = s.expr.empty() ? L"0" : s.expr;
+        const bool hasRes = s.calcErr || !s.result.empty();
+        const float resW = 196.0f;
+        const float exprW = hasRes ? (hw - 40.0f - resW) : (hw - 32.0f);
+        float cfs = 20.0f;
+        while (cfs > 11.0f && MeasureW(g, cur, cfs, 1) > exprW) cfs -= 1.0f;
+        if (MeasureW(g, cur, cfs, 1) > exprW) {
+            while (cur.size() > 1 && MeasureW(g, L"…" + cur, cfs, 1) > exprW) cur.erase(cur.begin());
+            cur = L"…" + cur;
+        }
+        TextIn(g, cur, RectF(hx + 16.0f, cy0, exprW, ch), cfs,
+               cur == L"0" ? Color(255, 118, 122, 134) : kCvText, 1, 0, 1);
+        if (s.calcErr) {
+            TextIn(g, L"= Error", RectF(hx + hw - resW - 12.0f, cy0, resW, ch), 15.0f, Color(255, 236, 120, 110), 1, 2, 1);
+        } else if (!s.result.empty()) {
+            const std::wstring rs = L"= " + s.result;
+            float rfs = 19.0f;
+            while (rfs > 11.0f && MeasureW(g, rs, rfs, 1) > resW) rfs -= 1.0f;
+            TextIn(g, rs, RectF(hx + hw - resW - 12.0f, cy0, resW, ch), rfs, kCvOrange, 1, 2, 1);
+        }
+    }
 
-    const float m = 20.0f, gap = 10.0f, top = py + 188.0f, kh = 56.0f;
+    const float m = 20.0f, gap = 10.0f, top = cy0 + ch + 14.0f, kh = 54.0f;
     const float kw = (pw - 2.0f * m - 3.0f * gap) / 4.0f;
     for (int r = 0; r < 5; ++r) {
         for (int c = 0; c < 4; ++c) {
@@ -3311,7 +3366,7 @@ void PaintBasicCalc2(Graphics& g, St& s, int cx0) {
             DarkRoundRect(g, x, y, kw, kh, 10.0f, topC, botC, bd);
             if (idx == 0) {
                 Pen dv(Color(45, 255, 255, 255), 1.0f);
-                g.DrawLine(&dv, x + kw * 0.5f, y + 13.0f, x + kw * 0.5f, y + kh - 13.0f);
+                g.DrawLine(&dv, x + kw * 0.5f, y + 12.0f, x + kw * 0.5f, y + kh - 12.0f);
                 TextIn(g, L"(", RectF(x, y - 1.0f, kw * 0.5f, kh), 20.0f, tc, 1, 1, 1);
                 TextIn(g, L")", RectF(x + kw * 0.5f, y - 1.0f, kw * 0.5f, kh), 20.0f, tc, 1, 1, 1);
             } else {
@@ -3320,8 +3375,6 @@ void PaintBasicCalc2(Graphics& g, St& s, int cx0) {
             }
         }
     }
-    TextIn(g, Tr(L"支持键盘输入 · Enter 计算 · Backspace 删除", L"Keyboard input · Enter to evaluate · Backspace to delete"),
-           RectF(px, py + ph + 6.0f, pw, 20.0f), 11.0f, Color(255, 122, 126, 138), 0, 1, 0);
 }
 
 void PaintSciCalc(Graphics& g, St& s, int cx0) {
@@ -5586,10 +5639,10 @@ int HitKeyExpanded(const St& s, int px, int py) {
         const float cx0 = CvCx(s);
         if (fx < kCvSideW) return -1;
         if (s.convTool == kToolBasic) {
-            const float px = cx0 - 260.0f, py = 64.0f, kw = (520.0f - 40.0f - 3.0f * 10.0f) / 4.0f, kh = 56.0f, gap = 10.0f;
+            const float px = cx0 - 260.0f, py = 52.0f, kw = (520.0f - 40.0f - 3.0f * 10.0f) / 4.0f, kh = 54.0f, gap = 10.0f;
             for (int r = 0; r < 5; ++r)
                 for (int c = 0; c < 4; ++c)
-                    if (InRect(fx, fy, px + 20.0f + c * (kw + gap), py + 188.0f + r * (kh + gap), kw, kh)) return r * 4 + c;
+                    if (InRect(fx, fy, px + 20.0f + c * (kw + gap), py + 242.0f + r * (kh + gap), kw, kh)) return r * 4 + c;
         } else if (s.convTool == kToolSci) {
             const float px = cx0 - 300.0f, py = 56.0f, kx0 = px + 18.0f, ky0 = py + 148.0f, gap = 8.0f, kh = 54.0f;
             const float kw = (600.0f - 36.0f - 5.0f * gap) / 6.0f;
@@ -8587,6 +8640,17 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 s.convSideScroll = max(0, min(ConvSideMaxScroll(s.h), s.convSideScroll + step));
                 InvalidateRect(h, nullptr, FALSE);
                 return 0;
+            }
+            if (s.convTool == kToolBasic) {
+                const float px = CvCx(s) - 260.0f, pw = 520.0f;
+                const int visibleRows = 4;
+                const int maxSc = max(0, (int)s.calcHist.size() - visibleRows);
+                if (maxSc > 0 && pt.x >= (int)(px + 20.0f) && pt.x <= (int)(px + pw - 20.0f) &&
+                    pt.y >= 68 && pt.y <= 208) {
+                    s.calcHistScroll = max(0, min(maxSc, s.calcHistScroll + (delta > 0 ? 1 : -1)));
+                    InvalidateRect(h, nullptr, FALSE);
+                    return 0;
+                }
             }
             const int tool = s.convTool;
             if (tool >= kToolLen && tool <= kToolForce && tool != kToolRadix) {
