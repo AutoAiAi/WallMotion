@@ -914,10 +914,10 @@ static void BuildLayout(int W, int H) {
 
     // 卡片1：密码 / 确认密码 / 显示密码
     const int fx = g_L.card1.left + 96;
-    const int fw = std::max(150, (int)(g_L.card1.right - fx - 24 - 92));
+    const int fw = std::max(150, (int)(g_L.card1.right - fx - 24 - 122));
     g_L.field1 = { fx, g_L.card1.top + 18, fx + fw, g_L.card1.top + 58 };
     g_L.field2 = { fx, g_L.card1.top + 72, fx + fw, g_L.card1.top + 112 };
-    g_L.chkShow = { g_L.card1.right - 96, g_L.card1.top + 30, g_L.card1.right - 22, g_L.card1.top + 52 };
+    g_L.chkShow = { g_L.card1.right - 120, g_L.card1.top + 30, g_L.card1.right - 22, g_L.card1.top + 52 };
 
     // 卡片2：三个操作按钮 + 移入回收站选项
     const int px = 18, gap = 10;
@@ -1000,12 +1000,12 @@ static int HitTestUI(int x, int y) {
     return -1;
 }
 
-static void PaintVault(HWND hwnd) {
+static void PaintVault(HWND hwnd, HDC hdcTarget = nullptr) {
     RECT rc = {}; GetClientRect(hwnd, &rc);
     const int W = rc.right - rc.left, H = rc.bottom - rc.top;
     if (W <= 0 || H <= 0) return;
     BuildLayout(W, H);
-    HDC hdcScreen = GetDC(hwnd);
+    HDC hdcScreen = hdcTarget ? hdcTarget : GetDC(hwnd);
     HDC hdcMem = CreateCompatibleDC(hdcScreen);
     HBITMAP bmp = CreateCompatibleBitmap(hdcScreen, W, H);
     HGDIOBJ oldBmp = SelectObject(hdcMem, bmp);
@@ -1193,7 +1193,7 @@ static void PaintVault(HWND hwnd) {
     SelectObject(hdcMem, oldBmp);
     DeleteObject(bmp);
     DeleteDC(hdcMem);
-    ReleaseDC(hwnd, hdcScreen);
+    if (!hdcTarget) ReleaseDC(hwnd, hdcScreen);
 }
 
 static void SetInlineResult(const std::wstring& msg, bool ok, bool canceled = false) {
@@ -1400,7 +1400,7 @@ static LRESULT CALLBACK VaultProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT: {
         PAINTSTRUCT ps = {};
         BeginPaint(hwnd, &ps);
-        PaintVault(hwnd);
+        PaintVault(hwnd, ps.hdc);
         EndPaint(hwnd, &ps);
         return 0;
     }
