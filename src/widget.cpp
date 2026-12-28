@@ -172,14 +172,31 @@ struct St {
     std::wstring todoSearch;
 
     // 换算器
-    int convTool = 0;           // 选中的工具（0 计算器 / 1 住房贷款 / ...）
+    int convTool = 0;           // 选中的工具（0 基础 / 1 科学 / 2 函数 / 3 房贷 / 4 个税 / 5+ 单位）
     int convBase = 0;           // 单位换算中的基础单位下标
-    int convValueFocus = -1;    // 当前输入中的数值框（0 基础数值，1 贷款金额 …）
+    int convValueFocus = -1;    // 当前输入框：-1 无 / 0 基础数值 / 10+ 贷款 / 20+ 个税
+    bool convBufFresh = false;  // 输入框刚获得焦点：首个字符覆盖旧内容
     std::wstring convBuf;       // 数值输入缓冲
     double convBaseVal = 1.0;
-    double loanAmount = 1000000.0, loanYears = 30.0, loanRate = 3.1;
+    double loanAmount = 1000000.0, loanYears = 30.0, loanRate = 4.9;
+    double loanAmount2 = 400000.0, loanRate2 = 3.1;
+    int loanType = 0;           // 0 商业贷款 / 1 公积金贷款 / 2 组合贷款
     bool loanEqualPrincipal = false;   // false 等额本息 / true 等额本金
+    bool loanShowResult = false;
     double taxSalary = 15000.0, taxInsure = 2000.0, taxExtra = 1000.0;
+    int taxType = 0;            // 0 工资薪金 / 1 年终奖金 / 2 劳务报酬
+    int taxMonth = 0;           // 1..12，0 = 当前月份
+    int convRadixBase = 2;      // 0 二进制 / 1 八进制 / 2 十进制 / 3 十六进制
+    std::wstring convRadixBuf;
+    int convSideScroll = 0;     // 侧栏滚动像素
+    int convScroll = 0;         // 单位卡片滚动像素
+    // 科学计算器
+    std::wstring sciExpr, sciResult;
+    bool sciErr = false, sciDeg = true, sciJustEval = false;
+    // 函数计算器
+    std::wstring fnExpr = L"sin(x)", fnX = L"1", fnResult;
+    bool fnErr = false;
+    int fnFocus = 0;            // 0 无 / 1 f(x) / 2 x
 
     // 倒计时
     bool cdLoaded = false;
@@ -1568,22 +1585,11 @@ void PaintCalendarCN(Graphics& g, St& s, int w, int h) {
         g.DrawLine(&xp, (float)w - 22.0f, 18.0f, (float)w - 30.0f, 26.0f);
     }
 
-    // 左上：橙色圆 ×（收起） + 农历全称胶囊
+    // 左上：农历全称胶囊（关闭仅保留右上角 ×）
     {
-        const float cx = 38.0f, cy = 76.0f, r = 14.0f;
-        const bool hot = s.hotKey == 0, pr = s.pressKey == 0;
-        LinearGradientBrush ob(PointF(cx, cy - r), PointF(cx, cy + r),
-                               pr ? Color(255, 236, 120, 60) : (hot ? Color(255, 255, 158, 84) : Color(255, 255, 142, 62)),
-                               pr ? Color(255, 214, 86, 36) : Color(255, 248, 106, 34));
-        g.FillEllipse(&ob, cx - r, cy - r, r * 2.0f, r * 2.0f);
-        Pen xp(Color(255, 255, 255, 255), 2.2f);
-        xp.SetStartCap(LineCapRound);
-        xp.SetEndCap(LineCapRound);
-        g.DrawLine(&xp, cx - 4.4f, cy - 4.4f, cx + 4.4f, cy + 4.4f);
-        g.DrawLine(&xp, cx + 4.4f, cy - 4.4f, cx - 4.4f, cy + 4.4f);
         const lunar::Date sld = lunar::FromSolar(selY, selM, selD);
-        FillRound(g, 62.0f, 61.0f, 236.0f, 30.0f, 15.0f, Color(255, 232, 240, 255));
-        TextIn(g, sld.valid ? lunar::Full(sld) : L"", RectF(62.0f, 61.0f, 236.0f, 29.0f), 13.5f, Color(255, 34, 44, 72), 1, 1, 1);
+        FillRound(g, 24.0f, 61.0f, 274.0f, 30.0f, 15.0f, Color(255, 232, 240, 255));
+        TextIn(g, sld.valid ? lunar::Full(sld) : L"", RectF(24.0f, 61.0f, 274.0f, 29.0f), 13.5f, Color(255, 34, 44, 72), 1, 1, 1);
     }
 
     // 右上：« ‹ 2026年12月 › » 今天
@@ -1934,40 +1940,56 @@ void PaintCalendar(Graphics& g, St& s, int w, int h) {
 }
 
 // ---------------------------------------------------------------- 计算器
+// 通用表达式解析：四则运算、括号、幂、阶乘、百分号、常用数学函数，可选角度制与变量 x
 struct CalcParser {
     const std::wstring& s;
     size_t p = 0;
     bool ok = true;
-    explicit CalcParser(const std::wstring& x) : s(x) {}
+    bool deg = true;
+    bool hasVar = false;
+    double xval = 0;
+    CalcParser(const std::wstring& x, bool d, bool hv, double xv)
+        : s(x), deg(d), hasVar(hv), xval(xv) {}
     void Skip() {
         while (p < s.size() && (s[p] == L' ' || s[p] == L'\t')) ++p;
     }
-    double ParseExpr() {
-        double v = ParseTerm();
+    double ParseExpr() { return ParseAdd(); }
+    double ParseAdd() {
+        double v = ParseMul();
         while (ok) {
             Skip();
             if (p < s.size() && (s[p] == L'+' || s[p] == L'-' || s[p] == L'−')) {
                 wchar_t c = s[p++];
-                double r = ParseTerm();
+                double r = ParseMul();
                 v = (c == L'+') ? v + r : v - r;
             } else break;
         }
         return v;
     }
-    double ParseTerm() {
+    double ParseMul() {
         double v = ParseUnary();
         while (ok) {
             Skip();
             if (p < s.size() && (s[p] == L'×' || s[p] == L'*' || s[p] == L'÷' || s[p] == L'/')) {
                 wchar_t c = s[p++];
                 double r = ParseUnary();
-                if (c == L'×' || c == L'*') {
-                    v *= r;
-                } else {
+                if (c == L'×' || c == L'*') v *= r;
+                else {
                     if (r == 0.0) { ok = false; return 0; }
                     v /= r;
                 }
                 continue;
+            }
+            // 隐式乘法：2π、2x、2(3)、2sin(x)、2√9
+            if (p < s.size()) {
+                const wchar_t c = s[p];
+                const bool implicit = (c == L'(' || c == L'π' || c == L'√' || c == L'x' || c == L'X' ||
+                                       (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z'));
+                if (implicit) {
+                    double r = ParseUnary();
+                    v *= r;
+                    continue;
+                }
             }
             break;
         }
@@ -1977,10 +1999,69 @@ struct CalcParser {
         Skip();
         if (p < s.size() && s[p] == L'+') { ++p; return ParseUnary(); }
         if (p < s.size() && (s[p] == L'-' || s[p] == L'−')) { ++p; return -ParseUnary(); }
-        return ParsePrimary();
+        return ParsePower();
+    }
+    double ParsePower() {
+        double v = ParsePostfix();
+        Skip();
+        if (ok && p < s.size() && s[p] == L'^') {
+            ++p;
+            double e = ParseUnary();
+            v = std::pow(v, e);
+            if (!std::isfinite(v)) ok = false;
+        }
+        return v;
+    }
+    double Factorial(double x) {
+        if (x < 0.0 || x > 170.0 || std::fabs(x - std::floor(x + 0.5)) > 1e-9) { ok = false; return 0; }
+        int n = (int)std::floor(x + 0.5);
+        double r = 1.0;
+        for (int i = 2; i <= n; ++i) r *= i;
+        return r;
+    }
+    double ParsePostfix() {
+        double v = ParsePrimary();
+        while (ok) {
+            Skip();
+            if (p < s.size() && s[p] == L'!') {
+                ++p;
+                v = Factorial(v);
+            } else if (p < s.size() && s[p] == L'%') {
+                ++p;
+                v /= 100.0;
+            } else break;
+        }
+        return v;
+    }
+    double ApplyFunc(const std::wstring& fn, double a) {
+        const double kPi = 3.14159265358979323846;
+        auto toRad = [&](double x) { return deg ? x * kPi / 180.0 : x; };
+        auto fromRad = [&](double x) { return deg ? x * 180.0 / kPi : x; };
+        if (fn == L"sin") return std::sin(toRad(a));
+        if (fn == L"cos") return std::cos(toRad(a));
+        if (fn == L"tan") return std::tan(toRad(a));
+        if (fn == L"asin" || fn == L"arcsin") { if (a < -1.0 || a > 1.0) { ok = false; return 0; } return fromRad(std::asin(a)); }
+        if (fn == L"acos" || fn == L"arccos") { if (a < -1.0 || a > 1.0) { ok = false; return 0; } return fromRad(std::acos(a)); }
+        if (fn == L"atan" || fn == L"arctan") return fromRad(std::atan(a));
+        if (fn == L"sinh") return std::sinh(a);
+        if (fn == L"cosh") return std::cosh(a);
+        if (fn == L"tanh") return std::tanh(a);
+        if (fn == L"ln") { if (a <= 0) { ok = false; return 0; } return std::log(a); }
+        if (fn == L"log" || fn == L"log10" || fn == L"lg") { if (a <= 0) { ok = false; return 0; } return std::log10(a); }
+        if (fn == L"sqrt") { if (a < 0) { ok = false; return 0; } return std::sqrt(a); }
+        if (fn == L"abs") return std::fabs(a);
+        if (fn == L"exp") return std::exp(a);
+        if (fn == L"cbrt") return std::cbrt(a);
+        if (fn == L"floor") return std::floor(a);
+        if (fn == L"ceil") return std::ceil(a);
+        if (fn == L"round") return std::floor(a + 0.5);
+        ok = false;
+        return 0;
     }
     double ParsePrimary() {
         Skip();
+        if (!ok) return 0;
+        const double kPi = 3.14159265358979323846;
         if (p < s.size() && s[p] == L'(') {
             ++p;
             double v = ParseExpr();
@@ -1989,24 +2070,65 @@ struct CalcParser {
             else ok = false;
             return v;
         }
-        const wchar_t* st = s.c_str() + p;
-        wchar_t* end = nullptr;
-        double v = wcstod(st, &end);
-        if (end == st) { ok = false; return 0; }
-        p += (size_t)(end - st);
-        while (p < s.size() && s[p] == L'%') { v /= 100.0; ++p; }   // 后缀百分号
-        return v;
+        if (p < s.size() && s[p] == L'√') {
+            ++p;
+            double a = ParseUnary();
+            if (a < 0) { ok = false; return 0; }
+            return std::sqrt(a);
+        }
+        if (p < s.size() && s[p] == L'π') { ++p; return kPi; }
+        // 数字
+        if (p < s.size() && ((s[p] >= L'0' && s[p] <= L'9') || s[p] == L'.')) {
+            const wchar_t* st = s.c_str() + p;
+            wchar_t* end = nullptr;
+            double v = wcstod(st, &end);
+            if (end == st) { ok = false; return 0; }
+            p += (size_t)(end - st);
+            return v;
+        }
+        // 函数名 / 常量 / 变量 x
+        if (p < s.size() && (((s[p] >= L'a' && s[p] <= L'z') || (s[p] >= L'A' && s[p] <= L'Z')))) {
+            std::wstring word;
+            while (p < s.size() && (((s[p] >= L'a' && s[p] <= L'z') || (s[p] >= L'A' && s[p] <= L'Z')))) {
+                wchar_t ch = s[p++];
+                if (ch >= L'A' && ch <= L'Z') ch = (wchar_t)(ch - L'A' + L'a');
+                word.push_back(ch);
+            }
+            if (word == L"pi") return kPi;
+            if (word == L"e") return 2.71828182845904523536;
+            if (word == L"x") {
+                if (!hasVar) { ok = false; return 0; }
+                return xval;
+            }
+            Skip();
+            if (p >= s.size() || s[p] != L'(') { ok = false; return 0; }
+            ++p;
+            double a = ParseExpr();
+            Skip();
+            if (p < s.size() && s[p] == L')') ++p;
+            else { ok = false; return 0; }
+            if (!ok) return 0;
+            double r = ApplyFunc(word, a);
+            if (!std::isfinite(r)) ok = false;
+            return r;
+        }
+        ok = false;
+        return 0;
     }
 };
 
-bool CalcEval(const std::wstring& in, double& out) {
-    if (in.empty() || in.size() > 64) return false;
-    CalcParser ps(in);
+bool CalcEvalEx(const std::wstring& in, bool deg, bool hasVar, double xval, double& out) {
+    if (in.empty() || in.size() > 200) return false;
+    CalcParser ps(in, deg, hasVar, xval);
     double v = ps.ParseExpr();
     ps.Skip();
     if (!ps.ok || ps.p != in.size() || !std::isfinite(v)) return false;
     out = v;
     return true;
+}
+
+bool CalcEval(const std::wstring& in, double& out) {
+    return CalcEvalEx(in, false, false, 0.0, out);
 }
 
 std::wstring FmtNum(double v) {
@@ -2166,20 +2288,50 @@ const Color kOrange(255, 245, 166, 35);
 struct ConvUnit { const wchar_t* name; const wchar_t* sym; double factor; };
 struct ConvToolDef { const wchar_t* name; const ConvUnit* units; int n; int kind; };  // kind: 0 普通 / 1 温度 / 2 进制
 
-const ConvUnit kULen[]  = {{L"毫米",L"mm",0.001},{L"厘米",L"cm",0.01},{L"分米",L"dm",0.1},{L"米",L"m",1},{L"千米",L"km",1000},{L"英寸",L"in",0.0254},{L"英尺",L"ft",0.3048},{L"码",L"yd",0.9144},{L"英里",L"mi",1609.344},{L"海里",L"nmi",1852}};
-const ConvUnit kUMass[] = {{L"毫克",L"mg",0.000001},{L"克",L"g",0.001},{L"千克",L"kg",1},{L"吨",L"t",1000},{L"斤",L"斤",0.5},{L"两",L"两",0.05},{L"盎司",L"oz",0.0283495},{L"磅",L"lb",0.453592},{L"克拉",L"ct",0.0002}};
-const ConvUnit kUArea[] = {{L"平方毫米",L"mm²",0.000001},{L"平方厘米",L"cm²",0.0001},{L"平方米",L"m²",1},{L"公顷",L"ha",10000},{L"平方千米",L"km²",1000000},{L"亩",L"亩",666.6667},{L"平方英尺",L"ft²",0.092903},{L"平方英寸",L"in²",0.00064516}};
-const ConvUnit kUVol[]  = {{L"毫升",L"mL",0.001},{L"升",L"L",1},{L"立方米",L"m³",1000},{L"立方厘米",L"cm³",0.001},{L"加仑(美)",L"gal",3.78541},{L"品脱(美)",L"pt",0.473176},{L"立方英尺",L"ft³",28.3168}};
-const ConvUnit kUTemp[] = {{L"摄氏度",L"°C",1},{L"华氏度",L"°F",1},{L"开尔文",L"K",1}};
-const ConvUnit kUSpeed[] = {{L"米/秒",L"m/s",1},{L"千米/时",L"km/h",0.277778},{L"英里/时",L"mph",0.44704},{L"节",L"kn",0.514444},{L"英尺/秒",L"ft/s",0.3048}};
+// 每组第 0 项为该类的基础单位（默认显示「基础单位」）
+const ConvUnit kULen[]  = {{L"米",L"m",1.0},{L"分米",L"dm",0.1},{L"厘米",L"cm",0.01},{L"毫米",L"mm",0.001},
+    {L"微米",L"μm",1e-6},{L"纳米",L"nm",1e-9},{L"皮米",L"pm",1e-12},{L"英寸",L"in",0.0254},
+    {L"密耳",L"mil",0.0000254},{L"英尺",L"ft",0.3048},{L"码",L"yd",0.9144},{L"英里",L"mi",1609.344},
+    {L"海里",L"nmi",1852},{L"千米",L"km",1000}};
+const ConvUnit kUMass[] = {{L"千克",L"kg",1.0},{L"吨",L"t",1000},{L"克",L"g",0.001},{L"毫克",L"mg",1e-6},
+    {L"微克",L"μg",1e-9},{L"公担",L"q",100},{L"克拉",L"ct",0.0002},{L"磅",L"lb",0.45359237},
+    {L"盎司",L"oz",0.028349523125},{L"格令",L"gr",0.00006479891},{L"长吨",L"lt",1016.0469088},
+    {L"短吨",L"st",907.18474},{L"打兰",L"dr",0.001771845195},{L"斤",L"斤",0.5},{L"两",L"两",0.05}};
+const ConvUnit kUArea[] = {{L"平方米",L"m²",1.0},{L"平方千米",L"km²",1e6},{L"公顷",L"ha",1e4},{L"公亩",L"are",100},
+    {L"平方分米",L"dm²",0.01},{L"平方厘米",L"cm²",0.0001},{L"平方毫米",L"mm²",1e-6},{L"平方微米",L"μm²",1e-12},
+    {L"平方英寸",L"in²",0.00064516},{L"平方英尺",L"ft²",0.09290304},{L"平方竿",L"rd²",25.29285264},
+    {L"英亩",L"acre",4046.8564224},{L"平方英里",L"mile²",2589988.110336}};
+const ConvUnit kUVol[]  = {{L"立方米",L"m³",1.0},{L"立方分米",L"dm³",0.001},{L"立方厘米",L"cm³",1e-6},
+    {L"立方毫米",L"mm³",1e-9},{L"百升",L"hl",0.1},{L"升",L"L",0.001},{L"分升",L"dl",0.0001},
+    {L"厘升",L"cl",1e-5},{L"毫升",L"mL",1e-6},{L"立方英尺",L"ft³",0.028316846592},
+    {L"立方英寸",L"in³",1.6387064e-5},{L"立方码",L"yd³",0.764554857984},{L"英制加仑",L"uk gal",0.00454609}};
+const ConvUnit kUTemp[] = {{L"摄氏度",L"°C",1},{L"华氏度",L"°F",1},{L"开尔文",L"K",1},{L"兰氏度",L"°R",1},{L"列氏度",L"°Re",1}};
+const ConvUnit kUSpeed[] = {{L"米/秒",L"m/s",1},{L"千米/时",L"km/h",0.2777777778},{L"千米/秒",L"km/s",1000},
+    {L"光速",L"c",299792458.0},{L"马赫",L"mach",340.3},{L"英里/时",L"mph",0.44704},{L"英寸/秒",L"in/s",0.0254}};
 const ConvUnit kURadix[] = {{L"十进制",L"DEC",10},{L"二进制",L"BIN",2},{L"八进制",L"OCT",8},{L"十六进制",L"HEX",16}};
-const ConvUnit kUHeat[] = {{L"焦耳",L"J",1},{L"千焦",L"kJ",1000},{L"千瓦时",L"kW·h",3600000},{L"千克米",L"kgf·m",9.80665},{L"米制马力时",L"PS·h",2647795.5},{L"卡",L"cal",4.184},{L"千卡",L"kcal",4184},{L"英热单位",L"BTU",1055.06},{L"英尺磅",L"ft·lb",1.35582}};
-const ConvUnit kUPress[] = {{L"帕斯卡",L"Pa",1},{L"千帕",L"kPa",1000},{L"兆帕",L"MPa",1000000},{L"巴",L"bar",100000},{L"毫巴",L"mbar",100},{L"标准大气压",L"atm",101325},{L"毫米汞柱",L"mmHg",133.322},{L"磅/平方英寸",L"psi",6894.76}};
-const ConvUnit kUPower[] = {{L"瓦",L"W",1},{L"千瓦",L"kW",1000},{L"兆瓦",L"MW",1000000},{L"米制马力",L"PS",735.49875},{L"英制马力",L"hp",745.7},{L"卡/秒",L"cal/s",4.184},{L"千卡/时",L"kcal/h",1.163}};
-const ConvUnit kUForce[] = {{L"牛顿",L"N",1},{L"千牛",L"kN",1000},{L"千克力",L"kgf",9.80665},{L"达因",L"dyn",0.00001},{L"磅力",L"lbf",4.44822},{L"吨力",L"tf",9806.65}};
+const ConvUnit kUHeat[] = {{L"焦耳",L"J",1},{L"千焦",L"kJ",1000},{L"千瓦时",L"kW·h",3600000},
+    {L"千克米",L"kg·m",9.80665},{L"米制马力时",L"PS·h",2647795.5},{L"英制马力时",L"hp·h",2684519.5377},
+    {L"卡",L"cal",4.184},{L"千卡",L"kcal",4184},{L"英热单位",L"BTU",1055.05585},{L"英尺磅",L"ft·lb",1.35581795}};
+const ConvUnit kUPress[] = {{L"帕斯卡",L"Pa",1},{L"巴",L"bar",100000},{L"兆帕",L"MPa",1000000},
+    {L"千帕",L"kPa",1000},{L"百帕",L"hPa",100},{L"毫巴",L"mbar",100},{L"英寸汞柱",L"inHg",3386.389},
+    {L"标准大气压",L"atm",101325},{L"毫米汞柱",L"mmHg",133.322387415},{L"毫米水柱",L"mmH2O",9.80665}};
+const ConvUnit kUPower[] = {{L"瓦特",L"W",1},{L"千瓦",L"kW",1000},{L"英制马力",L"hp",745.6998716},
+    {L"米制马力",L"PS",735.49875},{L"焦耳/秒",L"J/s",1},{L"公斤米/秒",L"kgf·m/s",9.80665},
+    {L"千卡/秒",L"kcal/s",4184},{L"英热单位/秒",L"Btu/s",1055.05585},{L"英尺磅/秒",L"ft·lb/s",1.35581795}};
+const ConvUnit kUForce[] = {{L"牛顿",L"N",1},{L"千牛",L"kN",1000},{L"千克力",L"kgf",9.80665},
+    {L"克力",L"gf",0.00980665},{L"公吨力",L"tf",9806.65},{L"磅力",L"lbf",4.448221615},
+    {L"达因",L"dyn",1e-5},{L"千磅力",L"kip",4448.221615}};
 
-const ConvToolDef kConvTools[14] = {
+enum {
+    kToolBasic = 0, kToolSci = 1, kToolFunc = 2, kToolLoan = 3, kToolTax = 4,
+    kToolLen = 5, kToolWeight = 6, kToolArea = 7, kToolVolume = 8, kToolTemp = 9,
+    kToolSpeed = 10, kToolRadix = 11, kToolHeat = 12, kToolPressure = 13,
+    kToolPower = 14, kToolForce = 15
+};
+const ConvToolDef kConvTools[16] = {
     { L"计算器",     nullptr, 0, 0 },
+    { L"科学计算器", nullptr, 0, 0 },
+    { L"函数计算器", nullptr, 0, 0 },
     { L"住房贷款",   nullptr, 0, 0 },
     { L"个人所得税", nullptr, 0, 0 },
     { L"长度单位",   kULen,   (int)(sizeof(kULen) / sizeof(kULen[0])), 0 },
@@ -2194,36 +2346,46 @@ const ConvToolDef kConvTools[14] = {
     { L"功率",       kUPower, (int)(sizeof(kUPower) / sizeof(kUPower[0])), 0 },
     { L"力转换",     kUForce, (int)(sizeof(kUForce) / sizeof(kUForce[0])), 0 },
 };
-const int kConvToolCount = 14;
+const int kConvToolCount = 16;
 const int kConvGridTools[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };   // 中/大卡片上的快捷入口
 
 static const wchar_t* ConvToolName(int i) {
-    static const wchar_t* en[] = {L"Calculator", L"Mortgage", L"Income Tax", L"Length", L"Weight", L"Area", L"Volume",
+    static const wchar_t* en[] = {L"Calculator", L"Scientific", L"Function", L"Mortgage", L"Income Tax", L"Length", L"Weight", L"Area", L"Volume",
         L"Temperature", L"Speed", L"Base Convert", L"Heat", L"Pressure", L"Power", L"Force"};
-    if (i < 0 || i >= 14) return L"";
+    if (i < 0 || i >= kConvToolCount) return L"";
     return UiIsEN() ? en[i] : kConvTools[i].name;
 }
 static const wchar_t* UnitName(const wchar_t* zh) {
     if (!UiIsEN()) return zh;
     static const struct { const wchar_t* zh; const wchar_t* en; } kM[] = {
-        {L"毫米",L"Millimeter"},{L"厘米",L"Centimeter"},{L"分米",L"Decimeter"},{L"米",L"Meter"},{L"千米",L"Kilometer"},
-        {L"英寸",L"Inch"},{L"英尺",L"Foot"},{L"码",L"Yard"},{L"英里",L"Mile"},{L"海里",L"Nautical Mile"},
-        {L"毫克",L"Milligram"},{L"克",L"Gram"},{L"千克",L"Kilogram"},{L"吨",L"Tonne"},{L"斤",L"Jin"},{L"两",L"Liang"},
-        {L"盎司",L"Ounce"},{L"磅",L"Pound"},{L"克拉",L"Carat"},
-        {L"平方毫米",L"Sq Millimeter"},{L"平方厘米",L"Sq Centimeter"},{L"平方米",L"Sq Meter"},{L"公顷",L"Hectare"},
-        {L"平方千米",L"Sq Kilometer"},{L"亩",L"Mu"},{L"平方英尺",L"Sq Foot"},{L"平方英寸",L"Sq Inch"},
-        {L"毫升",L"Milliliter"},{L"升",L"Liter"},{L"立方米",L"Cubic Meter"},{L"立方厘米",L"Cubic Centimeter"},
-        {L"加仑(美)",L"Gallon (US)"},{L"品脱(美)",L"Pint (US)"},{L"立方英尺",L"Cubic Foot"},
-        {L"摄氏度",L"Celsius"},{L"华氏度",L"Fahrenheit"},{L"开尔文",L"Kelvin"},
-        {L"米/秒",L"Meter/sec"},{L"千米/时",L"km/hour"},{L"英里/时",L"Mile/hour"},{L"节",L"Knot"},{L"英尺/秒",L"Foot/sec"},
-        {L"十进制",L"Decimal"},{L"二进制",L"Binary"},{L"八进制",L"Octal"},{L"十六进制",L"Hexadecimal"},
-        {L"焦耳",L"Joule"},{L"千焦",L"Kilojoule"},{L"千瓦时",L"Kilowatt-hour"},{L"千克米",L"kgf·m"},{L"米制马力时",L"Metric hp·h"},
-        {L"卡",L"Calorie"},{L"千卡",L"Kilocalorie"},{L"英热单位",L"BTU"},{L"英尺磅",L"Foot-pound"},
-        {L"帕斯卡",L"Pascal"},{L"千帕",L"Kilopascal"},{L"兆帕",L"Megapascal"},{L"巴",L"Bar"},{L"毫巴",L"Millibar"},
-        {L"标准大气压",L"Atmosphere"},{L"毫米汞柱",L"mmHg"},{L"磅/平方英寸",L"psi"},
-        {L"瓦",L"Watt"},{L"千瓦",L"Kilowatt"},{L"兆瓦",L"Megawatt"},{L"米制马力",L"Metric hp"},{L"英制马力",L"Horsepower"},
-        {L"卡/秒",L"cal/sec"},{L"千卡/时",L"kcal/hour"},
-        {L"牛顿",L"Newton"},{L"千牛",L"Kilonewton"},{L"千克力",L"kgf"},{L"达因",L"Dyne"},{L"磅力",L"lbf"},{L"吨力",L"tf"},
+        {L"米",L"Meter"},{L"分米",L"Decimeter"},{L"厘米",L"Centimeter"},{L"毫米",L"Millimeter"},{L"千米",L"Kilometer"},
+        {L"微米",L"Micrometer"},{L"纳米",L"Nanometer"},{L"皮米",L"Picometer"},{L"英寸",L"Inch"},{L"密耳",L"Mil"},
+        {L"英尺",L"Foot"},{L"码",L"Yard"},{L"英里",L"Mile"},{L"海里",L"Nautical Mile"},
+        {L"千克",L"Kilogram"},{L"吨",L"Tonne"},{L"克",L"Gram"},{L"毫克",L"Milligram"},{L"微克",L"Microgram"},
+        {L"公担",L"Quintal"},{L"克拉",L"Carat"},{L"磅",L"Pound"},{L"盎司",L"Ounce"},{L"格令",L"Grain"},
+        {L"长吨",L"Long Ton"},{L"短吨",L"Short Ton"},{L"打兰",L"Dram"},{L"斤",L"Jin"},{L"两",L"Liang"},
+        {L"平方米",L"Square Meter"},{L"平方千米",L"Sq Kilometer"},{L"公顷",L"Hectare"},{L"公亩",L"Are"},
+        {L"平方分米",L"Sq Decimeter"},{L"平方厘米",L"Sq Centimeter"},{L"平方毫米",L"Sq Millimeter"},
+        {L"平方微米",L"Sq Micrometer"},{L"平方英寸",L"Sq Inch"},{L"平方英尺",L"Sq Foot"},{L"平方竿",L"Sq Rod"},
+        {L"英亩",L"Acre"},{L"平方英里",L"Sq Mile"},
+        {L"立方米",L"Cubic Meter"},{L"立方分米",L"Cubic Decimeter"},{L"立方厘米",L"Cubic Centimeter"},
+        {L"立方毫米",L"Cubic Millimeter"},{L"百升",L"Hectoliter"},{L"升",L"Liter"},{L"分升",L"Deciliter"},
+        {L"厘升",L"Centiliter"},{L"毫升",L"Milliliter"},{L"立方英尺",L"Cubic Foot"},{L"立方英寸",L"Cubic Inch"},
+        {L"立方码",L"Cubic Yard"},{L"英制加仑",L"UK Gallon"},
+        {L"摄氏度",L"Celsius"},{L"华氏度",L"Fahrenheit"},{L"开尔文",L"Kelvin"},{L"兰氏度",L"Rankine"},{L"列氏度",L"Réaumur"},
+        {L"米/秒",L"Meter/sec"},{L"千米/时",L"km/hour"},{L"千米/秒",L"km/sec"},{L"光速",L"Speed of Light"},
+        {L"马赫",L"Mach"},{L"英里/时",L"Mile/hour"},{L"英寸/秒",L"Inch/sec"},
+        {L"焦耳",L"Joule"},{L"千焦",L"Kilojoule"},{L"千瓦时",L"Kilowatt-hour"},{L"千克米",L"kgf·m"},
+        {L"米制马力时",L"Metric hp·h"},{L"英制马力时",L"hp·h"},{L"卡",L"Calorie"},{L"千卡",L"Kilocalorie"},
+        {L"英热单位",L"BTU"},{L"英尺磅",L"Foot-pound"},
+        {L"帕斯卡",L"Pascal"},{L"巴",L"Bar"},{L"兆帕",L"Megapascal"},{L"千帕",L"Kilopascal"},
+        {L"百帕",L"Hectopascal"},{L"毫巴",L"Millibar"},{L"英寸汞柱",L"inHg"},{L"标准大气压",L"Atmosphere"},
+        {L"毫米汞柱",L"mmHg"},{L"毫米水柱",L"mmH2O"},
+        {L"瓦特",L"Watt"},{L"千瓦",L"Kilowatt"},{L"英制马力",L"Horsepower"},{L"米制马力",L"Metric hp"},
+        {L"焦耳/秒",L"J/sec"},{L"公斤米/秒",L"kgf·m/sec"},{L"千卡/秒",L"kcal/sec"},
+        {L"英热单位/秒",L"Btu/sec"},{L"英尺磅/秒",L"ft·lb/sec"},
+        {L"牛顿",L"Newton"},{L"千牛",L"Kilonewton"},{L"千克力",L"kgf"},{L"克力",L"gf"},{L"公吨力",L"tonne-force"},
+        {L"磅力",L"lbf"},{L"达因",L"Dyne"},{L"千磅力",L"kip"},
     };
     for (auto& m : kM) if (wcscmp(zh, m.zh) == 0) return m.en;
     return zh;
@@ -2231,48 +2393,94 @@ static const wchar_t* UnitName(const wchar_t* zh) {
 
 double ConvConvert(int tool, int from, int to, double v) {
     const ConvToolDef& td = kConvTools[tool];
-    if (!td.units || td.kind == 0) {
-        const double f1 = td.units[from].factor, f2 = td.units[to].factor;
-        return v * f1 / f2;
-    }
+    if (!td.units) return v;
     if (td.kind == 1) {
-        // 温度：先转摄氏
+        // 温度：先统一到摄氏度
         double c = v;
         if (from == 1) c = (v - 32.0) * 5.0 / 9.0;
         else if (from == 2) c = v - 273.15;
+        else if (from == 3) c = (v - 491.67) * 5.0 / 9.0;
+        else if (from == 4) c = v * 1.25;
         if (to == 1) return c * 9.0 / 5.0 + 32.0;
         if (to == 2) return c + 273.15;
+        if (to == 3) return (c + 273.15) * 9.0 / 5.0;
+        if (to == 4) return c * 0.8;
         return c;
     }
-    return v;
+    if (td.kind == 2) return v;
+    if (from < 0 || to < 0 || from >= td.n || to >= td.n) return v;
+    return v * td.units[from].factor / td.units[to].factor;
+}
+
+std::wstring TrimFixedZeros(std::wstring s) {
+    if (s.find(L'.') != std::wstring::npos) {
+        while (!s.empty() && s.back() == L'0') s.pop_back();
+        if (!s.empty() && s.back() == L'.') s.pop_back();
+    }
+    if (s == L"-0") s = L"0";
+    if (s.empty()) s = L"0";
+    return s;
+}
+
+// 单位换算数值：普通范围固定 5 位小数并去掉尾零（与参考图一致），过大/过小用科学计数法
+std::wstring FmtConvNum(double v) {
+    if (!std::isfinite(v)) return L"—";
+    const double av = std::fabs(v);
+    if (av > 0.0 && (av >= 1e6 || av < 1e-4)) {
+        wchar_t buf[64] = {};
+        swprintf(buf, 64, L"%.5e", v);
+        std::wstring s = buf;
+        const size_t ep = s.find(L'e');
+        if (ep == std::wstring::npos) return TrimFixedZeros(s);
+        std::wstring mant = TrimFixedZeros(s.substr(0, ep));
+        std::wstring ex = s.substr(ep + 1);
+        wchar_t sign = L'+';
+        size_t pos = 0;
+        if (!ex.empty() && (ex[0] == L'+' || ex[0] == L'-')) { sign = ex[0]; pos = 1; }
+        std::wstring digits = ex.substr(pos);
+        while (digits.size() > 1 && digits[0] == L'0') digits.erase(digits.begin());
+        if (digits.empty()) digits = L"0";
+        return mant + L"e" + std::wstring(1, sign) + digits;
+    }
+    wchar_t buf[96] = {};
+    swprintf(buf, 96, L"%.5f", v);
+    return TrimFixedZeros(buf);
+}
+
+std::wstring FmtMoney(double v) {
+    if (!std::isfinite(v)) return L"—";
+    const bool neg = v < 0;
+    wchar_t buf[80] = {};
+    swprintf(buf, 80, L"%.2f", std::fabs(v));
+    std::wstring s = buf;
+    const size_t dot = s.find(L'.');
+    std::wstring ip = (dot == std::wstring::npos) ? s : s.substr(0, dot);
+    std::wstring fp = (dot == std::wstring::npos) ? L"" : s.substr(dot);
+    std::wstring out;
+    for (size_t i = 0; i < ip.size(); ++i) {
+        if (i > 0 && (ip.size() - i) % 3 == 0) out.push_back(L',');
+        out.push_back(ip[i]);
+    }
+    out += fp;
+    if (neg) out = L"-" + out;
+    return out;
 }
 
 std::wstring ConvValueStr(int tool, int idx, double baseVal, int baseIdx) {
     const ConvToolDef& td = kConvTools[tool];
     if (td.kind == 2) {
-        // 进制转换：按整数显示
         long long n = (long long)(baseVal + (baseVal >= 0 ? 0.5 : -0.5));
-        wchar_t buf[80] = {};
+        if (n < 0) n = 0;
         const int base = (int)td.units[idx].factor;
+        wchar_t buf[80] = {};
         if (base == 10) swprintf(buf, 80, L"%lld", n);
-        else if (base == 2) { int p = 0; if (n == 0) buf[p++] = L'0'; unsigned long long u = n < 0 ? 0 : (unsigned long long)n; wchar_t t[70]; int k = 0; while (u > 0 && k < 68) { t[k++] = L'0' + (int)(u % 2); u /= 2; } while (k > 0) buf[p++] = t[--k]; buf[p] = 0; }
-        else if (base == 8) swprintf(buf, 80, L"%llo", n < 0 ? 0ULL : (unsigned long long)n);
-        else swprintf(buf, 80, L"%llX", n < 0 ? 0ULL : (unsigned long long)n);
+        else if (base == 2) { int pp = 0; if (n == 0) buf[pp++] = L'0'; unsigned long long u = (unsigned long long)n; wchar_t t[70]; int k = 0; while (u > 0 && k < 68) { t[k++] = L'0' + (int)(u % 2); u /= 2; } while (k > 0) buf[pp++] = t[--k]; buf[pp] = 0; }
+        else if (base == 8) swprintf(buf, 80, L"%llo", (unsigned long long)n);
+        else swprintf(buf, 80, L"%llX", (unsigned long long)n);
         return buf;
     }
     const double v = ConvConvert(tool, baseIdx, idx, baseVal);
-    wchar_t buf[64];
-    const double av = fabs(v);
-    if (av >= 1e7 || (av > 0 && av < 0.001)) {
-        swprintf(buf, 64, L"%.4g", v);
-        // 把 e-07 写成 e-7
-        std::wstring s = buf;
-        const size_t ep = s.find(L'e');
-        if (ep != std::wstring::npos && ep + 2 < s.size() && s[ep + 1] == L'-' && s[ep + 2] == L'0') s.erase(ep + 2, 1);
-        return s;
-    }
-    swprintf(buf, 64, L"%.4g", v);
-    return buf;
+    return FmtConvNum(v);
 }
 
 void DrawConvIcon(Graphics& g, int tool, float cx, float cy, float sz, const Color& col) {
@@ -2282,46 +2490,61 @@ void DrawConvIcon(Graphics& g, int tool, float cx, float cy, float sz, const Col
     SolidBrush br(col);
     const float h = sz * 0.5f;
     switch (tool) {
-    case 0: {   // 计算器：± ×=
+    case 0: {   // 基础计算器：± × ÷ =
         TextIn(g, L"±", RectF(cx - h, cy - h * 0.9f, h, h), sz * 0.46f, col, 1, 1, 1);
         TextIn(g, L"×", RectF(cx, cy - h * 0.9f, h, h), sz * 0.46f, col, 1, 1, 1);
         TextIn(g, L"÷", RectF(cx - h, cy, h, h), sz * 0.46f, col, 1, 1, 1);
         TextIn(g, L"=", RectF(cx, cy, h, h), sz * 0.46f, col, 1, 1, 1);
         break;
     }
-    case 1: {   // 住房：房子 + %
+    case 1: {   // 科学计算器：π + √
+        TextIn(g, L"π", RectF(cx - h, cy - h, h * 1.3f, h * 1.3f), sz * 0.52f, col, 1, 1, 1);
+        TextIn(g, L"√", RectF(cx - h * 0.2f, cy - h * 0.05f, h * 1.2f, h * 1.2f), sz * 0.44f, col, 1, 1, 1);
+        g.DrawLine(&pen, cx + h * 0.15f, cy + h * 0.1f, cx + h * 0.2f, cy + h * 0.78f);
+        g.DrawLine(&pen, cx + h * 0.2f, cy + h * 0.78f, cx + h, cy - h * 0.75f);
+        break;
+    }
+    case 2: {   // 函数计算器：坐标轴 + 函数曲线
+        g.DrawLine(&pen, cx - h, cy + h * 0.65f, cx + h, cy + h * 0.65f);
+        g.DrawLine(&pen, cx - h * 0.65f, cy - h, cx - h * 0.65f, cy + h);
+        PointF pts[9];
+        for (int i = 0; i < 9; ++i) {
+            const float t = (float)i / 8.0f;
+            pts[i] = PointF(cx - h * 0.65f + t * h * 1.55f, cy + h * 0.3f - sinf(t * 3.14159f * 1.35f) * h * 0.85f);
+        }
+        g.DrawLines(&pen, pts, 9);
+        break;
+    }
+    case 3: {   // 住房：房子 + %
         PointF pts[5] = { PointF(cx, cy - h), PointF(cx + h, cy - h * 0.15f), PointF(cx + h * 0.72f, cy - h * 0.15f),
                           PointF(cx + h * 0.72f, cy + h * 0.9f), PointF(cx - h * 0.72f, cy + h * 0.9f) };
-        PointF pts2[5] = { PointF(cx, cy - h), PointF(cx - h, cy - h * 0.15f), PointF(cx - h * 0.72f, cy - h * 0.15f),
-                           PointF(cx - h * 0.72f, cy + h * 0.9f), PointF(cx + h * 0.72f, cy + h * 0.9f) };
         g.DrawPolygon(&pen, pts, 5);
         g.DrawLine(&pen, cx - h, cy - h * 0.15f, cx - h * 0.72f, cy - h * 0.15f);
         g.DrawLine(&pen, cx + h, cy - h * 0.15f, cx + h * 0.72f, cy - h * 0.15f);
         TextIn(g, L"%", RectF(cx - h * 0.5f, cy - h * 0.15f, h, h * 0.9f), sz * 0.32f, col, 1, 1, 1);
-        (void)pts2;
         break;
     }
-    case 2:     // 个人：人形 + ¥
+    case 4:     // 个人：人形 + ¥
         g.DrawEllipse(&pen, cx - h * 0.38f, cy - h * 0.95f, h * 0.76f, h * 0.76f);
         g.DrawArc(&pen, cx - h * 0.8f, cy + h * 0.05f, h * 1.6f, h * 1.5f, 190.0f, 160.0f);
         TextIn(g, L"¥", RectF(cx + h * 0.15f, cy + h * 0.1f, h, h), sz * 0.34f, col, 1, 0, 0);
         break;
-    case 3: {   // 长度：直尺
+    case 5: {   // 长度：直尺
         g.DrawRectangle(&pen, cx - h, cy - h * 0.35f, h * 2.0f, h * 0.7f);
         for (int i = 0; i <= 4; ++i) g.DrawLine(&pen, cx - h + h * 0.4f * i, cy - h * 0.35f, cx - h + h * 0.4f * i, cy - h * 0.35f + (i % 2 ? h * 0.22f : h * 0.42f));
         break;
     }
-    case 4: {    // 重量：砝码
+    case 6: {    // 重量：砝码
         g.DrawArc(&pen, cx - h * 0.32f, cy - h, h * 0.64f, h * 0.64f, 180.0f, 180.0f);
         PointF w[4] = { PointF(cx - h * 0.55f, cy - h * 0.45f), PointF(cx + h * 0.55f, cy - h * 0.45f), PointF(cx + h * 0.9f, cy + h * 0.8f), PointF(cx - h * 0.9f, cy + h * 0.8f) };
         g.DrawPolygon(&pen, w, 4);
         break;
     }
-    case 5:     // 面积：斜线填充方块
+    case 7:     // 面积：斜线填充方块
         g.DrawRectangle(&pen, cx - h * 0.85f, cy - h * 0.85f, h * 1.7f, h * 1.7f);
         for (int i = 0; i < 4; ++i) g.DrawLine(&pen, cx - h * 0.85f + h * 0.35f * i, cy + h * 0.85f, cx - h * 0.85f, cy + h * 0.85f - h * 0.35f * i);
         break;
-    case 6: {   // 体积：立方体
+    case 8: {   // 体积：立方体
         const float r = h * 0.85f;
         PointF top[4] = { PointF(cx, cy - r), PointF(cx + r * 0.9f, cy - r * 0.45f), PointF(cx, cy + r * 0.1f), PointF(cx - r * 0.9f, cy - r * 0.45f) };
         g.DrawPolygon(&pen, top, 4);
@@ -2332,21 +2555,21 @@ void DrawConvIcon(Graphics& g, int tool, float cx, float cy, float sz, const Col
         g.DrawLine(&pen, cx + r * 0.9f, cy + r * 0.55f, cx, cy + r * 1.08f);
         break;
     }
-    case 7:     // 温度：温度计
+    case 9:     // 温度：温度计
         g.DrawLine(&pen, cx, cy - h, cx, cy + h * 0.35f);
         g.DrawEllipse(&pen, cx - h * 0.28f, cy + h * 0.25f, h * 0.56f, h * 0.56f);
         for (int i = -1; i <= 1; ++i) g.DrawLine(&pen, cx + h * 0.22f, cy - h * 0.55f + i * h * 0.32f, cx + h * 0.5f, cy - h * 0.55f + i * h * 0.32f);
         break;
-    case 8:     // 速度：仪表盘
+    case 10:    // 速度：仪表盘
         g.DrawArc(&pen, cx - h, cy - h * 0.55f, h * 2.0f, h * 2.0f, 160.0f, 220.0f);
         g.DrawLine(&pen, cx, cy + h * 0.25f, cx + h * 0.55f, cy - h * 0.5f);
         g.FillEllipse(&br, cx - h * 0.14f, cy + h * 0.11f, h * 0.28f, h * 0.28f);
         break;
-    case 9:     // 进制：10 / 01
+    case 11:    // 进制：10 / 01
         TextIn(g, L"10", RectF(cx - h * 0.9f, cy - h, h * 1.8f, h), sz * 0.42f, col, 1, 1, 1);
         TextIn(g, L"01", RectF(cx - h * 0.9f, cy - h * 0.1f, h * 1.8f, h), sz * 0.42f, col, 1, 1, 1);
         break;
-    case 10: {  // 热能：火苗
+    case 12: {  // 热能：火苗
         Pen p2(col, max(1.3f, sz * 0.10f));
         p2.SetStartCap(LineCapRound);
         p2.SetEndCap(LineCapRound);
@@ -2359,12 +2582,12 @@ void DrawConvIcon(Graphics& g, int tool, float cx, float cy, float sz, const Col
         g.DrawLine(&pen, cx - h, cy + h * 0.9f, cx + h, cy + h * 0.9f);
         break;
     }
-    case 11:    // 压强：圆盘指针
+    case 13:    // 压强：圆盘指针
         g.DrawEllipse(&pen, cx - h * 0.9f, cy - h * 0.9f, h * 1.8f, h * 1.8f);
         g.DrawLine(&pen, cx, cy, cx + h * 0.5f, cy - h * 0.45f);
         g.FillEllipse(&br, cx - h * 0.15f, cy - h * 0.15f, h * 0.3f, h * 0.3f);
         break;
-    case 12: {  // 功率：闪电
+    case 14: {  // 功率：闪电
         PointF pts[6] = { PointF(cx + h * 0.25f, cy - h), PointF(cx - h * 0.45f, cy + h * 0.1f), PointF(cx + h * 0.02f, cy + h * 0.1f),
                           PointF(cx - h * 0.25f, cy + h), PointF(cx + h * 0.5f, cy - h * 0.15f), PointF(cx + h * 0.05f, cy - h * 0.15f) };
         g.DrawPolygon(&pen, pts, 6);
@@ -2686,16 +2909,873 @@ void PaintTaxExpanded(Graphics& g, St& s, float cx0, int w, int h) {
     TextIn(g, Tr(L"按月度综合所得税率表估算，不含年终奖等特殊计税", L"Estimated with the monthly tax table; excludes bonuses and special items"), RectF(px + 48.0f, ry + 186.0f, pw - 96.0f, 18.0f), 11.5f, kDarkDim, 0, 0, 0);
 }
 
-void PaintConvExpanded(Graphics& g, St& s, int w, int h) {
-    // 整个深色窗口
-    DrawPanelBase(g, w, h, Color(255, 50, 51, 56), Color(255, 40, 41, 45), Color(255, 80, 84, 94), 18.0f, 250, 248);
-    // 标题栏
-    SolidBrush tb(Color(255, 46, 47, 52));
-    FillRectF(g, &tb, 0, 0, (float)w, 48.0f);
-    Separator(g, 0.0f, (float)w, 48.5f);
-    TextIn(g, Tr(L"换算器", L"Converter"), RectF(0, 12.0f, (float)w, 24.0f), 16.0f, kDarkTxt, 1, 1, 1);
+// ================================================================ 新版换算器（深色侧栏：计算器 / 科学 / 函数 / 房贷 / 个税 / 单位 / 进制）
+const Color kCvBg(255, 30, 31, 35);
+const Color kCvTop(255, 43, 44, 49);
+const Color kCvSide(255, 45, 46, 50);
+const Color kCvCard(255, 45, 46, 52);
+const Color kCvCard2(255, 39, 40, 45);
+const Color kCvLine(255, 64, 66, 74);
+const Color kCvText(255, 240, 241, 244);
+const Color kCvDim(255, 150, 154, 164);
+const Color kCvSub(255, 190, 194, 204);
+const Color kCvOrange(255, 245, 166, 35);
+const float kCvSideW = 240.0f;
+const float kCvSideTop = 58.0f;
+const float kCvSideItemH = 48.0f;
+
+float CvCx(const St& s) { return (kCvSideW + (float)s.w) * 0.5f; }
+int ConvSideMaxScroll(int h) {
+    const int contentBottom = (int)(kCvSideTop + kConvToolCount * kCvSideItemH + 8.0f);
+    return max(0, contentBottom - (h - 4));
+}
+void EnsureConvSideVisible(St& s, int h) {
+    const int y0 = (int)(kCvSideTop + s.convTool * kCvSideItemH);
+    const int y1 = y0 + (int)kCvSideItemH;
+    int sc = s.convSideScroll;
+    if (y0 - sc < (int)kCvSideTop) sc = y0 - (int)kCvSideTop;
+    if (y1 - sc > h - 10) sc = y1 - (h - 10);
+    s.convSideScroll = max(0, min(ConvSideMaxScroll(h), sc));
+}
+
+void CvCardBg(Graphics& g, float x, float y, float w, float h, float r, bool hot, bool focus) {
+    const Color top = focus ? Color(255, 54, 55, 62) : (hot ? Color(255, 51, 52, 59) : Color(255, 45, 46, 52));
+    const Color bot = focus ? Color(255, 49, 50, 57) : (hot ? Color(255, 47, 48, 55) : Color(255, 41, 42, 48));
+    const Color bd = focus ? kCvOrange : (hot ? Color(255, 112, 115, 126) : kCvLine);
+    DarkRoundRect(g, x, y, w, h, r, top, bot, bd);
+}
+
+std::wstring FmtIntComma(double v) {
+    if (!std::isfinite(v)) return L"—";
+    const bool neg = v < 0;
+    wchar_t buf[64] = {};
+    swprintf(buf, 64, L"%.0f", std::fabs(v));
+    std::wstring ip = buf;
+    std::wstring out;
+    for (size_t i = 0; i < ip.size(); ++i) {
+        if (i > 0 && (ip.size() - i) % 3 == 0) out.push_back(L',');
+        out.push_back(ip[i]);
+    }
+    if (neg && out != L"0") out = L"-" + out;
+    return out;
+}
+
+// ---- 住房贷款
+int LoanFieldCount(const St& s) { return s.loanType == 2 ? 5 : 3; }
+double LoanFieldValue(const St& s, int fi) {
+    if (s.loanType == 2) {
+        if (fi == 0) return s.loanAmount / 10000.0;
+        if (fi == 1) return s.loanAmount2 / 10000.0;
+        if (fi == 2) return s.loanYears;
+        if (fi == 3) return s.loanRate;
+        return s.loanRate2;
+    }
+    if (fi == 0) return s.loanAmount / 10000.0;
+    if (fi == 1) return s.loanYears;
+    return s.loanRate;
+}
+void LoanSetField(St& s, int fi, double v) {
+    if (!std::isfinite(v)) return;
+    if (s.loanType == 2) {
+        if (fi == 0) s.loanAmount = max(0.0, min(100000.0, v)) * 10000.0;
+        else if (fi == 1) s.loanAmount2 = max(0.0, min(100000.0, v)) * 10000.0;
+        else if (fi == 2) s.loanYears = max(1.0, min(50.0, v));
+        else if (fi == 3) s.loanRate = max(0.0, min(30.0, v));
+        else s.loanRate2 = max(0.0, min(30.0, v));
+    } else {
+        if (fi == 0) s.loanAmount = max(0.0, min(100000.0, v)) * 10000.0;
+        else if (fi == 1) s.loanYears = max(1.0, min(50.0, v));
+        else s.loanRate = max(0.0, min(30.0, v));
+    }
+}
+std::wstring LoanFieldLabel(const St& s, int fi) {
+    if (s.loanType == 2) {
+        if (fi == 0) return Tr(L"商业贷款金额（万元）", L"Commercial Amount (10k ¥)");
+        if (fi == 1) return Tr(L"公积金贷款金额（万元）", L"Provident Amount (10k ¥)");
+        if (fi == 2) return Tr(L"贷款年限（年）", L"Term (years)");
+        if (fi == 3) return Tr(L"商业贷款利率（%）", L"Commercial Rate (%)");
+        return Tr(L"公积金贷款利率（%）", L"Provident Rate (%)");
+    }
+    if (fi == 0) return Tr(L"贷款金额（万元）", L"Loan Amount (10k ¥)");
+    if (fi == 1) return Tr(L"贷款年限（年）", L"Term (years)");
+    return Tr(L"贷款利率（%）", L"Interest Rate (%)");
+}
+std::wstring LoanFieldDisplay(const St& s, int fi) {
+    wchar_t buf[40] = {};
+    swprintf(buf, 40, L"%.4g", LoanFieldValue(s, fi));
+    return buf;
+}
+struct LoanCalcOut { double monthly = 0, lastMonth = 0, totalInterest = 0, totalPay = 0; };
+LoanCalcOut LoanCalc(const St& s) {
+    LoanCalcOut out;
+    const double n = max(1.0, s.loanYears) * 12.0;
+    auto addLoan = [&](double P, double annualRate) {
+        if (P <= 0.0) return;
+        const double r = annualRate / 100.0 / 12.0;
+        if (!s.loanEqualPrincipal) {
+            const double m = (r <= 0.0) ? P / n : P * r * std::pow(1.0 + r, n) / (std::pow(1.0 + r, n) - 1.0);
+            const double pay = m * n;
+            out.monthly += m;
+            out.lastMonth += m;
+            out.totalPay += pay;
+            out.totalInterest += pay - P;
+        } else {
+            const double principal = P / n;
+            const double interestTotal = (n + 1.0) * P * r / 2.0;
+            out.monthly += principal + P * r;
+            out.lastMonth += principal + principal * r;
+            out.totalInterest += interestTotal;
+            out.totalPay += P + interestTotal;
+        }
+    };
+    if (s.loanType == 2) {
+        addLoan(s.loanAmount, s.loanRate);
+        addLoan(s.loanAmount2, s.loanRate2);
+    } else {
+        addLoan(s.loanAmount, s.loanRate);
+    }
+    return out;
+}
+
+// ---- 个人所得税
+int CurrentMonthNow() { SYSTEMTIME lt; GetLocalTime(&lt); return (int)lt.wMonth; }
+double TaxFieldValue(const St& s, int fi) {
+    if (fi == 0) return s.taxSalary;
+    if (fi == 1) return s.taxExtra;
+    return s.taxInsure;
+}
+void TaxSetField(St& s, int fi, double v) {
+    if (!std::isfinite(v)) return;
+    v = max(0.0, min(1.0e8, v));
+    if (fi == 0) s.taxSalary = v;
+    else if (fi == 1) s.taxExtra = v;
+    else s.taxInsure = v;
+}
+std::wstring TaxFieldLabel(int fi) {
+    if (fi == 0) return Tr(L"税前薪资", L"Gross Salary");
+    if (fi == 1) return Tr(L"专项附加扣除", L"Special Deductions");
+    if (fi == 2) return Tr(L"五险一金", L"Social Insurance");
+    return Tr(L"减除费用（起征点）", L"Standard Deduction");
+}
+struct TaxMetrics {
+    double cumIncome = 0, cumInsure = 0, taxable = 0, ratePct = 0;
+    double cumTax = 0, prevTax = 0, monthTax = 0, afterTax = 0;
+};
+TaxMetrics CalcTaxMetrics(const St& s) {
+    TaxMetrics r;
+    const int m = (s.taxMonth >= 1 && s.taxMonth <= 12) ? s.taxMonth : CurrentMonthNow();
+    if (s.taxType == 0) {
+        const double sal = max(0.0, s.taxSalary), ins = max(0.0, s.taxInsure), extra = max(0.0, s.taxExtra);
+        r.cumIncome = sal * m;
+        r.cumInsure = ins * m;
+        static const double thr[7] = {0, 36000, 144000, 300000, 420000, 660000, 960000};
+        static const double rate[7] = {0.03, 0.10, 0.20, 0.25, 0.30, 0.35, 0.45};
+        static const double quick[7] = {0, 2520, 16920, 31920, 52920, 85920, 181920};
+        auto cumFor = [&](int months, double& rateOut, double& taxableOut) {
+            const double taxable = max(0.0, sal * months - ins * months - extra * months - 5000.0 * months);
+            int br = 0;
+            for (int i = 6; i >= 0; --i) if (taxable > thr[i]) { br = i; break; }
+            rateOut = rate[br];
+            taxableOut = taxable;
+            return taxable > 0.0 ? taxable * rate[br] - quick[br] : 0.0;
+        };
+        double rateNow = 0.03, taxableNow = 0;
+        r.cumTax = cumFor(m, rateNow, taxableNow);
+        r.taxable = taxableNow;
+        r.ratePct = rateNow * 100.0;
+        double ratePrev = 0.03, taxablePrev = 0;
+        r.prevTax = (m > 1) ? cumFor(m - 1, ratePrev, taxablePrev) : 0.0;
+        r.monthTax = max(0.0, r.cumTax - r.prevTax);
+        r.afterTax = sal - ins - r.monthTax;
+    } else if (s.taxType == 1) {
+        const double bonus = max(0.0, s.taxSalary);
+        static const double thr[7] = {0, 3000, 12000, 25000, 35000, 55000, 80000};
+        static const double rate[7] = {0.03, 0.10, 0.20, 0.25, 0.30, 0.35, 0.45};
+        static const double quick[7] = {0, 210, 1410, 2660, 4410, 7160, 15160};
+        const double per = bonus / 12.0;
+        int br = 0;
+        for (int i = 6; i >= 0; --i) if (per > thr[i]) { br = i; break; }
+        const double tax = bonus > 0.0 ? max(0.0, bonus * rate[br] - quick[br]) : 0.0;
+        r.cumIncome = bonus;
+        r.cumInsure = 0;
+        r.taxable = bonus;
+        r.ratePct = rate[br] * 100.0;
+        r.cumTax = tax;
+        r.prevTax = 0;
+        r.monthTax = tax;
+        r.afterTax = bonus - tax;
+    } else {
+        const double gross = max(0.0, s.taxSalary);
+        const double taxable = gross <= 4000.0 ? max(0.0, gross - 800.0) : gross * 0.8;
+        double rate = 0.20, quick = 0;
+        if (taxable > 50000.0) { rate = 0.40; quick = 7000.0; }
+        else if (taxable > 20000.0) { rate = 0.30; quick = 2000.0; }
+        const double tax = taxable > 0.0 ? max(0.0, taxable * rate - quick) : 0.0;
+        r.cumIncome = gross;
+        r.cumInsure = 0;
+        r.taxable = taxable;
+        r.ratePct = rate * 100.0;
+        r.cumTax = tax;
+        r.prevTax = 0;
+        r.monthTax = tax;
+        r.afterTax = gross - tax;
+    }
+    return r;
+}
+
+// ---- 进制转换
+int RadixBaseVal(int sel) {
+    static const int b[4] = {2, 8, 10, 16};
+    return b[max(0, min(3, sel))];
+}
+std::wstring RadixToString(unsigned long long v, int sel) {
+    const int base = RadixBaseVal(sel);
+    if (v == 0) return L"0";
+    static const wchar_t* digs = L"0123456789ABCDEF";
+    wchar_t buf[80]; int p = 0;
+    while (v > 0 && p < 78) { buf[p++] = digs[v % (unsigned)base]; v /= (unsigned)base; }
+    std::wstring out;
+    while (p > 0) out.push_back(buf[--p]);
+    return out;
+}
+bool RadixParseStr(const std::wstring& str, int sel, unsigned long long& out) {
+    const int base = RadixBaseVal(sel);
+    if (str.empty()) { out = 0; return true; }
+    unsigned long long v = 0;
+    for (wchar_t c : str) {
+        int d = -1;
+        if (c >= L'0' && c <= L'9') d = c - L'0';
+        else if (c >= L'A' && c <= L'F') d = c - L'A' + 10;
+        else if (c >= L'a' && c <= L'f') d = c - L'a' + 10;
+        if (d < 0 || d >= base) return false;
+        if (v > (0xFFFFFFFFFFFFFFFFULL - (unsigned long long)d) / (unsigned long long)base) return false;
+        v = v * (unsigned long long)base + (unsigned long long)d;
+    }
+    out = v;
+    return true;
+}
+const wchar_t* RadixSelName(int sel) {
+    static const wchar_t* zh[4] = {L"二进制", L"八进制", L"十进制", L"十六进制"};
+    static const wchar_t* en[4] = {L"Binary", L"Octal", L"Decimal", L"Hex"};
+    return UiIsEN() ? en[max(0, min(3, sel))] : zh[max(0, min(3, sel))];
+}
+const wchar_t* kRadixKeys[16] = {L"7",L"8",L"9",L"F", L"4",L"5",L"6",L"E",
+                                 L"1",L"2",L"3",L"D", L"0",L"A",L"B",L"C"};
+const int kRadixKeyVal[16] = {7,8,9,15, 4,5,6,14, 1,2,3,13, 0,10,11,12};
+void RadixSelectBase(St& s, int newSel) {
+    newSel = max(0, min(3, newSel));
+    if (newSel == s.convRadixBase) return;
+    unsigned long long v = 0;
+    if (!RadixParseStr(s.convRadixBuf, RadixBaseVal(s.convRadixBase), v)) v = 0;
+    s.convRadixBase = newSel;
+    s.convRadixBuf = RadixToString(v, newSel);
+}
+void RadixPushKey(St& s, int idx) {
+    if (idx < 0 || idx >= 16) return;
+    if (kRadixKeyVal[idx] >= RadixBaseVal(s.convRadixBase)) return;
+    if (s.convRadixBuf == L"0") s.convRadixBuf.clear();
+    if (s.convRadixBuf.size() >= 16) return;
+    s.convRadixBuf.push_back(kRadixKeys[idx][0]);
+}
+
+// ---- 科学计算器
+const wchar_t* kSciLabels[36] = {
+    L"sin", L"cos", L"tan", L"ln", L"log", L"√",
+    L"asin", L"acos", L"atan", L"x²", L"xʸ", L"n!",
+    L"π", L"e", L"(", L")", L"%", L"⌫",
+    L"7", L"8", L"9", L"÷", L"C", L"DEG",
+    L"4", L"5", L"6", L"×", L"0", L".",
+    L"1", L"2", L"3", L"−", L"+", L"="
+};
+const wchar_t* kSciTokens[36] = {
+    L"sin(", L"cos(", L"tan(", L"ln(", L"log(", L"√(",
+    L"asin(", L"acos(", L"atan(", L"^2", L"^", L"!",
+    L"π", L"e", L"(", L")", L"%", L"",
+    L"7", L"8", L"9", L"÷", L"", L"",
+    L"4", L"5", L"6", L"×", L"0", L".",
+    L"1", L"2", L"3", L"−", L"+", L""
+};
+void SciPreview(St& s) {
+    s.sciResult.clear();
+    if (s.sciExpr.empty()) return;
+    double v = 0;
+    if (CalcEvalEx(s.sciExpr, s.sciDeg, false, 0.0, v)) s.sciResult = FmtNum(v);
+}
+void SciAppend(St& s, const std::wstring& tok) {
+    if (tok.empty()) return;
+    const bool isOp = (tok == L"+" || tok == L"−" || tok == L"×" || tok == L"÷" || tok == L"^" || tok == L"%" || tok == L"!");
+    if (s.sciJustEval) {
+        if (!isOp) s.sciExpr.clear();
+        s.sciJustEval = false;
+    }
+    if (s.sciExpr.size() + tok.size() > 120) return;
+    s.sciExpr += tok;
+    s.sciErr = false;
+    SciPreview(s);
+}
+void SciBackspace(St& s) {
+    if (s.sciJustEval) s.sciJustEval = false;
+    if (!s.sciExpr.empty()) s.sciExpr.pop_back();
+    s.sciErr = false;
+    SciPreview(s);
+}
+void SciClear(St& s) {
+    s.sciExpr.clear(); s.sciResult.clear(); s.sciErr = false; s.sciJustEval = false;
+}
+void SciEval(St& s) {
+    if (s.sciExpr.empty()) return;
+    double v = 0;
+    if (CalcEvalEx(s.sciExpr, s.sciDeg, false, 0.0, v)) {
+        s.sciExpr = FmtNum(v);
+        s.sciResult.clear();
+        s.sciErr = false;
+        s.sciJustEval = true;
+    } else {
+        s.sciErr = true;
+    }
+}
+void SciFeedKey(St& s, int idx) {
+    if (idx < 0 || idx >= 36) return;
+    if (idx == 17) { SciBackspace(s); return; }
+    if (idx == 22) { SciClear(s); return; }
+    if (idx == 23) { s.sciDeg = !s.sciDeg; s.sciErr = false; SciPreview(s); return; }
+    if (idx == 35) { SciEval(s); return; }
+    SciAppend(s, kSciTokens[idx]);
+}
+
+// ---- 函数计算器
+const wchar_t* kFnChips[12] = {L"sin(", L"cos(", L"tan(", L"ln(", L"log(", L"√(",
+                               L"π", L"e", L"x", L"^2", L"^", L"abs("};
+void FuncEval(St& s) {
+    if (s.fnExpr.empty()) { s.fnErr = true; s.fnResult.clear(); return; }
+    wchar_t* end = nullptr;
+    const std::wstring xs = s.fnX;
+    const double xv = wcstod(xs.c_str(), &end);
+    if (end == xs.c_str() || !std::isfinite(xv)) { s.fnErr = true; s.fnResult.clear(); return; }
+    double v = 0;
+    if (CalcEvalEx(s.fnExpr, false, true, xv, v)) {
+        s.fnResult = FmtNum(v);
+        s.fnErr = false;
+    } else {
+        s.fnErr = true;
+        s.fnResult.clear();
+    }
+}
+
+void PaintBasicCalc2(Graphics& g, St& s, int cx0) {
+    const float pw = 520.0f, ph = 548.0f, px = cx0 - pw * 0.5f, py = 64.0f;
+    DarkRoundRect(g, px, py, pw, ph, 14.0f, Color(255, 44, 45, 50), Color(255, 40, 41, 46), kCvLine);
+    DarkRoundRect(g, px + 20.0f, py + 18.0f, pw - 40.0f, 150.0f, 12.0f, Color(255, 35, 36, 41), Color(255, 32, 33, 38), Color(255, 58, 60, 68));
+    std::wstring big = s.expr.empty() ? L"0" : s.expr;
+    std::wstring small;
+    if (!s.result.empty()) { small = s.expr; big = s.result; }
+    if (s.calcErr) small = Tr(L"表达式错误", L"Invalid expression");
+    if (!small.empty()) {
+        float sfs = 15.0f;
+        while (sfs > 10.0f && MeasureW(g, small, sfs, 1) > pw - 90.0f) sfs -= 1.0f;
+        TextIn(g, small, RectF(px + 40.0f, py + 28.0f, pw - 80.0f, 26.0f), sfs,
+               s.calcErr ? Color(255, 244, 104, 86) : kCvDim, 0, 2, 0);
+    }
+    float fs = 42.0f;
+    while (fs > 18.0f && MeasureW(g, big, fs, 1) > pw - 90.0f) fs -= 2.0f;
+    if (MeasureW(g, big, fs, 1) > pw - 90.0f) {
+        while (big.size() > 1 && MeasureW(g, L"…" + big, fs, 1) > pw - 90.0f) big.erase(big.begin());
+        big = L"…" + big;
+    }
+    if (big.size() > 34) big = big.substr(big.size() - 34);
+    TextIn(g, big, RectF(px + 36.0f, py + 58.0f, pw - 72.0f, 96.0f), fs,
+           big == L"0" ? Color(255, 118, 122, 134) : kCvText, 1, 2, 1);
+
+    const float m = 20.0f, gap = 10.0f, top = py + 188.0f, kh = 56.0f;
+    const float kw = (pw - 2.0f * m - 3.0f * gap) / 4.0f;
+    for (int r = 0; r < 5; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            const int idx = r * 4 + c;
+            const float x = px + m + c * (kw + gap), y = top + r * (kh + gap);
+            const std::wstring lbl = kCalcKeys[idx];
+            const bool hot = s.hotKey == idx, pr = s.pressKey == idx;
+            const bool isEq = (lbl == L"=");
+            const bool isOp = (lbl == L"÷" || lbl == L"×" || lbl == L"−" || lbl == L"+");
+            Color topC(255, 58, 60, 68), botC(255, 50, 52, 60), bd(255, 74, 77, 88), tc = kCvText;
+            if (isEq) {
+                topC = pr ? Color(255, 255, 190, 64) : (hot ? Color(255, 255, 185, 60) : Color(255, 248, 170, 38));
+                botC = pr ? Color(255, 226, 146, 22) : Color(255, 234, 148, 24);
+                bd = Color(150, 255, 224, 160);
+                tc = Color(255, 255, 255, 255);
+            } else if (isOp) {
+                tc = kCvOrange;
+                if (pr || hot) { topC = Color(255, 68, 70, 80); bd = Color(255, 120, 122, 134); }
+            } else if (lbl == L"C") {
+                tc = kCvOrange;
+            }
+            DarkRoundRect(g, x, y, kw, kh, 10.0f, topC, botC, bd);
+            if (idx == 0) {
+                Pen dv(Color(45, 255, 255, 255), 1.0f);
+                g.DrawLine(&dv, x + kw * 0.5f, y + 13.0f, x + kw * 0.5f, y + kh - 13.0f);
+                TextIn(g, L"(", RectF(x, y - 1.0f, kw * 0.5f, kh), 20.0f, tc, 1, 1, 1);
+                TextIn(g, L")", RectF(x + kw * 0.5f, y - 1.0f, kw * 0.5f, kh), 20.0f, tc, 1, 1, 1);
+            } else {
+                const float fpx = (lbl.size() > 1) ? 17.0f : ((isOp || isEq) ? 24.0f : 20.0f);
+                TextIn(g, lbl, RectF(x, y - 1.0f, kw, kh), fpx, tc, (isOp || isEq) ? 1 : 0, 1, 1);
+            }
+        }
+    }
+    TextIn(g, Tr(L"支持键盘输入 · Enter 计算 · Backspace 删除", L"Keyboard input · Enter to evaluate · Backspace to delete"),
+           RectF(px, py + ph + 6.0f, pw, 20.0f), 11.0f, Color(255, 122, 126, 138), 0, 1, 0);
+}
+
+void PaintSciCalc(Graphics& g, St& s, int cx0) {
+    const float pw = 600.0f, ph = 560.0f, px = cx0 - pw * 0.5f, py = 56.0f;
+    DarkRoundRect(g, px, py, pw, ph, 14.0f, Color(255, 44, 45, 50), Color(255, 40, 41, 46), kCvLine);
+    DarkRoundRect(g, px + 18.0f, py + 14.0f, pw - 36.0f, 120.0f, 12.0f, Color(255, 35, 36, 41), Color(255, 32, 33, 38), Color(255, 58, 60, 68));
+    // 角度模式徽标
     {
-        const float cx = 24.0f, cy = 24.0f, r = 10.0f;
+        const wchar_t* mode = s.sciDeg ? L"DEG" : L"RAD";
+        DarkRoundRect(g, px + 32.0f, py + 26.0f, 52.0f, 22.0f, 6.0f, Color(58, 245, 166, 35), Color(36, 245, 166, 35), Color(120, 245, 166, 35));
+        TextIn(g, mode, RectF(px + 32.0f, py + 25.0f, 52.0f, 22.0f), 11.0f, kCvOrange, 1, 1, 1);
+    }
+    std::wstring big = s.sciExpr.empty() ? L"0" : s.sciExpr;
+    std::wstring small;
+    if (!s.sciResult.empty()) { small = s.sciExpr; big = s.sciResult; }
+    if (s.sciErr) small = Tr(L"表达式错误，请检查格式", L"Invalid expression");
+    if (!small.empty()) {
+        float sfs = 14.0f;
+        while (sfs > 9.5f && MeasureW(g, small, sfs, 1) > pw - 160.0f) sfs -= 1.0f;
+        TextIn(g, small, RectF(px + 96.0f, py + 24.0f, pw - 132.0f, 24.0f), sfs,
+               s.sciErr ? Color(255, 244, 104, 86) : kCvDim, 0, 2, 0);
+    }
+    float fs = 36.0f;
+    while (fs > 16.0f && MeasureW(g, big, fs, 1) > pw - 96.0f) fs -= 2.0f;
+    if (MeasureW(g, big, fs, 1) > pw - 96.0f) {
+        while (big.size() > 1 && MeasureW(g, L"…" + big, fs, 1) > pw - 96.0f) big.erase(big.begin());
+        big = L"…" + big;
+    }
+    TextIn(g, big, RectF(px + 30.0f, py + 52.0f, pw - 60.0f, 66.0f), fs,
+           (big == L"0") ? Color(255, 118, 122, 134) : kCvText, 1, 2, 1);
+
+    const float kx0 = px + 18.0f, ky0 = py + 148.0f, gap = 8.0f, kh = 54.0f;
+    const float kw = (pw - 36.0f - 5.0f * gap) / 6.0f;
+    for (int idx = 0; idx < 36; ++idx) {
+        const int r = idx / 6, c = idx % 6;
+        const float x = kx0 + c * (kw + gap), y = ky0 + r * (kh + gap);
+        std::wstring lbl = kSciLabels[idx];
+        if (idx == 23) lbl = s.sciDeg ? L"DEG" : L"RAD";
+        const bool hot = s.hotKey == 2000 + idx, pr = s.pressKey == 2000 + idx;
+        const bool isEq = (idx == 35);
+        const bool isOp = (idx == 21 || idx == 27 || idx == 33 || idx == 34);
+        const bool isFunc = (idx < 18);
+        Color topC(255, 54, 56, 64), botC(255, 47, 49, 57), bd(255, 71, 74, 84), tc = kCvText;
+        if (isEq) {
+            topC = pr ? Color(255, 255, 190, 64) : Color(255, 248, 170, 38);
+            botC = Color(255, 232, 146, 24);
+            bd = Color(150, 255, 224, 160);
+            tc = Color(255, 255, 255, 255);
+        } else if (isOp) {
+            tc = kCvOrange;
+        } else if (idx == 22) {
+            tc = kCvOrange;
+        } else if (isFunc) {
+            tc = Color(255, 222, 225, 233);
+            topC = Color(255, 49, 51, 58);
+            botC = Color(255, 43, 45, 52);
+        }
+        if (pr || (hot && !isEq)) { topC = Color(255, 70, 72, 82); bd = Color(255, 122, 124, 136); }
+        DarkRoundRect(g, x, y, kw, kh, 9.0f, topC, botC, bd);
+        float fpx = 20.0f;
+        if (isFunc) fpx = (lbl.size() > 2) ? 11.5f : 14.0f;
+        else if (idx == 23) fpx = 12.0f;
+        else if (lbl.size() > 1) fpx = 17.0f;
+        TextIn(g, lbl, RectF(x, y - 1.0f, kw, kh), fpx, tc, (isEq || isOp) ? 1 : 0, 1, 1);
+    }
+    TextIn(g, Tr(L"支持直接键盘输入，例如 sin(30)+√(16)^2，Enter 计算", L"Type expressions directly, e.g. sin(30)+sqrt(16)^2, Enter to evaluate"),
+           RectF(px, py + ph + 6.0f, pw, 20.0f), 11.0f, Color(255, 122, 126, 138), 0, 1, 0);
+}
+
+void PaintFuncCalc(Graphics& g, St& s, int cx0) {
+    const float pw = 720.0f, ph = 540.0f, px = cx0 - pw * 0.5f, py = 74.0f;
+    DarkRoundRect(g, px, py, pw, ph, 14.0f, Color(255, 44, 45, 50), Color(255, 40, 41, 46), kCvLine);
+    TextIn(g, Tr(L"函数计算器", L"Function Calculator"), RectF(px + 24.0f, py + 18.0f, 300.0f, 28.0f), 18.0f, kCvText, 1, 0, 0);
+    {
+        const bool hot = s.hotKey == 2103, pr = s.pressKey == 2103;
+        DarkRoundRect(g, px + 318.0f, py + 58.0f, 66.0f, 26.0f, 7.0f, pr ? Color(255, 74, 76, 86) : Color(255, 50, 52, 59), Color(255, 43, 45, 52),
+                      hot ? kCvOrange : kCvLine);
+        TextIn(g, Tr(L"清空", L"Clear"), RectF(px + 318.0f, py + 57.0f, 66.0f, 26.0f), 12.0f, kCvSub, 0, 1, 1);
+    }
+    TextIn(g, L"f(x)", RectF(px + 24.0f, py + 64.0f, 80.0f, 20.0f), 13.0f, kCvOrange, 1, 0, 0);
+    {
+        const bool focus = (s.fnFocus == 1);
+        const bool hot = s.hotKey == 2100, pr = s.pressKey == 2100;
+        CvCardBg(g, px + 24.0f, py + 86.0f, 360.0f, 50.0f, 9.0f, hot || pr, focus);
+        std::wstring disp = s.fnExpr;
+        if (disp.empty()) {
+            TextIn(g, Tr(L"例如：sin(x)+x^2", L"e.g. sin(x)+x^2"), RectF(px + 38.0f, py + 86.0f, 330.0f, 50.0f), 14.0f, Color(255, 110, 114, 126), 0, 0, 1);
+        } else {
+            if (focus) disp += L"|";
+            float fs = 16.0f;
+            while (fs > 10.0f && MeasureW(g, disp, fs, 1) > 328.0f) fs -= 1.0f;
+            if (disp.size() > 40) disp = disp.substr(disp.size() - 40);
+            TextIn(g, disp, RectF(px + 38.0f, py + 86.0f, 332.0f, 50.0f), fs, kCvText, 1, 0, 1);
+        }
+    }
+    TextIn(g, L"x =", RectF(px + 24.0f, py + 148.0f, 60.0f, 20.0f), 13.0f, kCvOrange, 1, 0, 0);
+    {
+        const bool focus = (s.fnFocus == 2);
+        const bool hot = s.hotKey == 2101, pr = s.pressKey == 2101;
+        CvCardBg(g, px + 24.0f, py + 170.0f, 150.0f, 44.0f, 9.0f, hot || pr, focus);
+        std::wstring disp = s.fnX;
+        if (focus) disp += L"|";
+        TextIn(g, disp, RectF(px + 38.0f, py + 170.0f, 122.0f, 44.0f), 16.0f, kCvText, 1, 0, 1);
+    }
+    {
+        const bool hot = s.hotKey == 2102, pr = s.pressKey == 2102;
+        const float bx = px + 190.0f, by = py + 170.0f, bw = 194.0f, bh = 44.0f;
+        DarkRoundRect(g, bx, by, bw, bh, 10.0f, pr ? Color(255, 255, 188, 58) : Color(255, 245, 166, 35),
+                      Color(255, 228, 142, 22), Color(150, 255, 224, 160));
+        TextIn(g, Tr(L"计算 f(x)", L"Calculate f(x)"), RectF(bx, by - 1.0f, bw, bh), 15.5f, Color(255, 255, 255, 255), 1, 1, 1);
+    }
+    DarkRoundRect(g, px + 24.0f, py + 228.0f, 360.0f, 84.0f, 10.0f, Color(255, 35, 36, 41), Color(255, 32, 33, 38), Color(255, 58, 60, 68));
+    TextIn(g, Tr(L"计算结果", L"Result"), RectF(px + 38.0f, py + 238.0f, 200.0f, 20.0f), 12.5f, kCvDim, 0, 0, 0);
+    {
+        std::wstring rt;
+        Color rc = kCvOrange;
+        if (s.fnErr) { rt = Tr(L"无法计算，请检查表达式或 x", L"Invalid expression or x"); rc = Color(255, 244, 104, 86); }
+        else if (s.fnResult.empty()) rt = L"—";
+        else rt = L"f(x) = " + s.fnResult;
+        float fs = 24.0f;
+        while (fs > 12.0f && MeasureW(g, rt, fs, 1) > 332.0f) fs -= 1.5f;
+        TextIn(g, rt, RectF(px + 38.0f, py + 256.0f, 332.0f, 44.0f), fs, rc, 1, 0, 1);
+    }
+    TextIn(g, Tr(L"常用函数", L"Quick Functions"), RectF(px + 24.0f, py + 326.0f, 160.0f, 20.0f), 12.5f, kCvDim, 0, 0, 0);
+    for (int i = 0; i < 12; ++i) {
+        const int col = i % 6, row = i / 6;
+        const float bx = px + 24.0f + col * 60.0f, by = py + 352.0f + row * 38.0f;
+        const bool hot = s.hotKey == 2110 + i, pr = s.pressKey == 2110 + i;
+        const Color top = (hot || pr) ? Color(255, 64, 66, 76) : Color(255, 49, 51, 58);
+        DarkRoundRect(g, bx, by, 54.0f, 30.0f, 7.0f, top, Color(255, 43, 45, 52), (hot || pr) ? kCvOrange : Color(255, 68, 70, 80));
+        TextIn(g, kFnChips[i], RectF(bx, by - 1.0f, 54.0f, 30.0f), 12.5f, kCvSub, 0, 1, 1);
+    }
+    TextIn(g, Tr(L"支持 + − × ÷ ^ ! %、π、e、sin/cos/tan/ln/log/√/abs，Enter 计算", L"Supports + - * / ^ ! %, pi, e, sin/cos/tan/ln/log/sqrt/abs; Enter to evaluate"),
+           RectF(px + 24.0f, py + 436.0f, 360.0f, 36.0f), 10.5f, Color(255, 120, 124, 136), 0, 0, 0);
+
+    // 右侧函数图像
+    const float gx = px + 404.0f, gy = py + 70.0f, gw = 292.0f, gh = 420.0f;
+    DarkRoundRect(g, gx, gy, gw, gh, 12.0f, Color(255, 35, 36, 41), Color(255, 31, 32, 37), Color(255, 58, 60, 68));
+    TextIn(g, Tr(L"函数图像", L"Graph"), RectF(gx + 14.0f, gy + 12.0f, 160.0f, 20.0f), 12.5f, kCvDim, 0, 0, 0);
+    const float plotX = gx + 14.0f, plotY = gy + 40.0f, plotW = gw - 28.0f, plotH = gh - 58.0f;
+    SolidBrush plotBg(Color(255, 26, 27, 32));
+    g.FillRectangle(&plotBg, plotX, plotY, plotW, plotH);
+    // 采样
+    const int N = 240;
+    std::vector<double> ys(N, 0.0);
+    std::vector<bool> good(N, false);
+    double minY = 1e300, maxY = -1e300;
+    bool anyGood = false;
+    for (int i = 0; i < N; ++i) {
+        const double xv = -6.0 + 12.0 * (double)i / (double)(N - 1);
+        double yv = 0;
+        if (CalcEvalEx(s.fnExpr, false, true, xv, yv) && std::isfinite(yv) && std::fabs(yv) < 1e9) {
+            ys[i] = yv; good[i] = true; anyGood = true;
+            minY = min(minY, yv); maxY = max(maxY, yv);
+        }
+    }
+    if (anyGood) {
+        if (maxY - minY < 1e-6) { minY -= 1.0; maxY += 1.0; }
+        const double pad = (maxY - minY) * 0.10;
+        minY -= pad; maxY += pad;
+        // 网格
+        Pen gridPen(Color(34, 255, 255, 255), 1.0f);
+        for (int i = 1; i < 6; ++i) {
+            const float gxl = plotX + plotW * (float)i / 6.0f;
+            const float gyl = plotY + plotH * (float)i / 6.0f;
+            g.DrawLine(&gridPen, gxl, plotY, gxl, plotY + plotH);
+            g.DrawLine(&gridPen, plotX, gyl, plotX + plotW, gyl);
+        }
+        auto mapY = [&](double yv) { return plotY + (float)((maxY - yv) / (maxY - minY)) * plotH; };
+        // 坐标轴
+        Pen axisPen(Color(85, 255, 255, 255), 1.2f);
+        const float axX = plotX + plotW * 0.5f;
+        g.DrawLine(&axisPen, axX, plotY, axX, plotY + plotH);
+        if (minY <= 0.0 && maxY >= 0.0) {
+            const float ay = mapY(0.0);
+            g.DrawLine(&axisPen, plotX, ay, plotX + plotW, ay);
+        }
+        // 曲线
+        Pen curvePen(Color(255, 245, 166, 35), 2.2f);
+        curvePen.SetStartCap(LineCapRound);
+        curvePen.SetEndCap(LineCapRound);
+        bool hasPrev = false; float prevX = 0, prevY = 0;
+        for (int i = 0; i < N; ++i) {
+            if (!good[i]) { hasPrev = false; continue; }
+            const float xx = plotX + plotW * (float)i / (float)(N - 1);
+            float yy = mapY(ys[i]);
+            if (yy < plotY - plotH || yy > plotY + 2.0f * plotH) { hasPrev = false; continue; }
+            yy = max(plotY, min(plotY + plotH, yy));
+            if (hasPrev) g.DrawLine(&curvePen, prevX, prevY, xx, yy);
+            prevX = xx; prevY = yy; hasPrev = true;
+        }
+        TextIn(g, L"-6", RectF(plotX, plotY + plotH + 2.0f, 30.0f, 16.0f), 10.0f, Color(255, 120, 124, 136), 0, 0, 0);
+        TextIn(g, L"6", RectF(plotX + plotW - 30.0f, plotY + plotH + 2.0f, 30.0f, 16.0f), 10.0f, Color(255, 120, 124, 136), 0, 2, 0);
+        TextIn(g, L"0", RectF(axX - 15.0f, plotY + plotH + 2.0f, 30.0f, 16.0f), 10.0f, Color(255, 120, 124, 136), 0, 1, 0);
+    } else {
+        TextIn(g, Tr(L"表达式无效，无法绘制图像", L"Invalid expression; cannot plot"), RectF(plotX, plotY, plotW, plotH), 12.0f, Color(255, 140, 144, 156), 0, 1, 1);
+    }
+}
+
+void PaintLoan2(Graphics& g, St& s, int cx0) {
+    const float px = cx0 - 300.0f, py = 64.0f, pw = 600.0f;
+    // 顶部贷款类型分段
+    DarkRoundRect(g, px, py, pw, 40.0f, 10.0f, Color(255, 37, 38, 43), Color(255, 35, 36, 41), Color(255, 56, 58, 66));
+    {
+        const wchar_t* zh[3] = {L"商业贷款", L"公积金", L"组合贷款"};
+        const wchar_t* en[3] = {L"Commercial", L"Provident", L"Combined"};
+        for (int t = 0; t < 3; ++t) {
+            const float tx = px + t * 200.0f + 3.0f, ty = py + 3.0f, tw = 194.0f, th = 34.0f;
+            const bool sel = (s.loanType == t);
+            const bool hot = s.hotKey == 430 + t, pr = s.pressKey == 430 + t;
+            if (sel) DarkRoundRect(g, tx, ty, tw, th, 8.0f, Color(255, 64, 66, 74), Color(255, 55, 57, 64), Color(255, 84, 86, 96));
+            else if (hot || pr) FillRound(g, tx, ty, tw, th, 8.0f, Color(255, 49, 51, 58));
+            TextIn(g, UiIsEN() ? en[t] : zh[t], RectF(tx, ty - 1.0f, tw, th), 14.5f, sel ? kCvText : kCvDim, sel ? 1 : 0, 1, 1);
+        }
+    }
+    const int nf = LoanFieldCount(s);
+    for (int i = 0; i < nf; ++i) {
+        const float fy = py + 58.0f + i * 54.0f;
+        const bool focus = (s.convValueFocus == 10 + i);
+        const bool hot = (s.hotKey == 440 + i) || (s.pressKey == 440 + i);
+        CvCardBg(g, px, fy, pw, 44.0f, 8.0f, hot, focus);
+        TextIn(g, LoanFieldLabel(s, i), RectF(px + 16.0f, fy, pw - 220.0f, 44.0f), 14.5f, kCvSub, 0, 0, 1);
+        std::wstring val = focus ? (s.convBuf + L"|") : LoanFieldDisplay(s, i);
+        TextIn(g, val, RectF(px + pw - 220.0f, fy, 204.0f, 44.0f), 16.5f, kCvText, 1, 2, 1);
+    }
+    const float methodY = py + 58.0f + nf * 54.0f + 2.0f;
+    {
+        const bool hot = s.hotKey == 433, pr = s.pressKey == 433;
+        if (hot || pr) FillRound(g, px, methodY, pw, 34.0f, 8.0f, Color(255, 45, 46, 53));
+        TextIn(g, Tr(L"贷款方式", L"Repayment"), RectF(px + 6.0f, methodY, 180.0f, 34.0f), 14.5f, kCvSub, 0, 0, 1);
+        const wchar_t* mt = s.loanEqualPrincipal ? Tr(L"等额本金", L"Equal Principal") : Tr(L"等额本息", L"Equal Payment");
+        TextIn(g, mt, RectF(px + pw - 170.0f, methodY, 142.0f, 34.0f), 15.0f, (hot || pr) ? kCvOrange : kCvText, 1, 2, 1);
+        TextIn(g, L"⌄", RectF(px + pw - 28.0f, methodY, 22.0f, 34.0f), 14.0f, kCvDim, 0, 1, 1);
+    }
+    const float btnY = methodY + 40.0f, btnH = 46.0f;
+    {
+        const bool hot = s.hotKey == 434, pr = s.pressKey == 434;
+        DarkRoundRect(g, px, btnY, pw, btnH, 10.0f,
+                      pr ? Color(255, 255, 188, 58) : (hot ? Color(255, 252, 178, 48) : Color(255, 245, 166, 35)),
+                      Color(255, 228, 142, 22), Color(150, 255, 224, 160));
+        TextIn(g, Tr(L"开始计算", L"Calculate"), RectF(px, btnY - 1.0f, pw, btnH), 16.0f, Color(255, 255, 255, 255), 1, 1, 1);
+    }
+    if (s.loanShowResult) {
+        const float ry = btnY + 58.0f;
+        const float rh = max(90.0f, min(138.0f, (float)s.h - ry - 12.0f));
+        DarkRoundRect(g, px, ry, pw, rh, 12.0f, Color(255, 35, 36, 41), Color(255, 32, 33, 38), Color(255, 58, 60, 68));
+        const LoanCalcOut lr = LoanCalc(s);
+        const float leftX = px + 24.0f, rightX = px + 322.0f, rightW = pw - 346.0f;
+        TextIn(g, s.loanEqualPrincipal ? Tr(L"首月月供", L"First Payment") : Tr(L"每月月供", L"Monthly Payment"),
+               RectF(leftX, ry + 14.0f, 260.0f, 20.0f), 12.5f, kCvDim, 0, 0, 0);
+        const std::wstring monthly = L"¥ " + FmtMoney(lr.monthly);
+        float mfs = 28.0f;
+        while (mfs > 14.0f && MeasureW(g, monthly, mfs, 1) > 270.0f) mfs -= 1.5f;
+        TextIn(g, monthly, RectF(leftX, ry + 38.0f, 280.0f, 40.0f), mfs, kCvOrange, 1, 0, 0);
+        TextIn(g, Tr(L"支付总利息", L"Total Interest"), RectF(rightX, ry + 18.0f, 150.0f, 18.0f), 12.0f, kCvDim, 0, 0, 0);
+        TextIn(g, L"¥ " + FmtMoney(lr.totalInterest), RectF(rightX, ry + 38.0f, rightW, 22.0f), 14.5f, kCvText, 1, 2, 0);
+        TextIn(g, Tr(L"还款总额", L"Total Payment"), RectF(rightX, ry + 66.0f, 150.0f, 18.0f), 12.0f, kCvDim, 0, 0, 0);
+        TextIn(g, L"¥ " + FmtMoney(lr.totalPay), RectF(rightX, ry + 86.0f, rightW, 22.0f), 14.5f, kCvText, 1, 2, 0);
+        if (s.loanEqualPrincipal && rh > 112.0f) {
+            TextIn(g, Tr(L"末月月供 ¥ ", L"Last Payment ¥ ") + FmtMoney(lr.lastMonth), RectF(leftX, ry + 86.0f, 280.0f, 22.0f), 12.5f, kCvDim, 0, 0, 0);
+        }
+    }
+}
+
+void PaintTax2(Graphics& g, St& s, int cx0) {
+    const float px = cx0 - 300.0f, py = 64.0f, pw = 600.0f;
+    DarkRoundRect(g, px, py, pw, 40.0f, 10.0f, Color(255, 37, 38, 43), Color(255, 35, 36, 41), Color(255, 56, 58, 66));
+    {
+        const wchar_t* zh[3] = {L"工资薪金", L"年终奖金", L"劳务报酬"};
+        const wchar_t* en[3] = {L"Salary", L"Annual Bonus", L"Freelance"};
+        for (int t = 0; t < 3; ++t) {
+            const float tx = px + t * 200.0f + 3.0f, ty = py + 3.0f, tw = 194.0f, th = 34.0f;
+            const bool sel = (s.taxType == t);
+            const bool hot = s.hotKey == 450 + t, pr = s.pressKey == 450 + t;
+            if (sel) DarkRoundRect(g, tx, ty, tw, th, 8.0f, Color(255, 64, 66, 74), Color(255, 55, 57, 64), Color(255, 84, 86, 96));
+            else if (hot || pr) FillRound(g, tx, ty, tw, th, 8.0f, Color(255, 49, 51, 58));
+            TextIn(g, UiIsEN() ? en[t] : zh[t], RectF(tx, ty - 1.0f, tw, th), 14.5f, sel ? kCvText : kCvDim, sel ? 1 : 0, 1, 1);
+        }
+    }
+    const int month = (s.taxMonth >= 1 && s.taxMonth <= 12) ? s.taxMonth : CurrentMonthNow();
+    {
+        const float my = py + 46.0f;
+        const bool hot = s.hotKey == 453, pr = s.pressKey == 453;
+        if (hot || pr) FillRound(g, px + pw - 190.0f, my, 190.0f, 36.0f, 8.0f, Color(255, 45, 46, 53));
+        TextIn(g, Tr(L"当前月份", L"Current Month"), RectF(px + 6.0f, my, 180.0f, 36.0f), 14.5f, kCvSub, 0, 0, 1);
+        wchar_t mb[24] = {};
+        if (UiIsEN()) swprintf(mb, 24, L"%d", month); else swprintf(mb, 24, L"%d月", month);
+        TextIn(g, mb, RectF(px + pw - 160.0f, my, 132.0f, 36.0f), 15.0f, (hot || pr) ? kCvOrange : kCvText, 1, 2, 1);
+        TextIn(g, L"⌄", RectF(px + pw - 28.0f, my, 22.0f, 36.0f), 14.0f, kCvDim, 0, 1, 1);
+    }
+    for (int i = 0; i < 4; ++i) {
+        const float fy = py + 92.0f + i * 50.0f;
+        const bool focus = (i < 3 && s.convValueFocus == 20 + i);
+        const bool hot = (i < 3) && ((s.hotKey == 460 + i) || (s.pressKey == 460 + i));
+        CvCardBg(g, px, fy, pw, 42.0f, 8.0f, hot, focus);
+        TextIn(g, TaxFieldLabel(i), RectF(px + 16.0f, fy, pw - 240.0f, 42.0f), 14.5f, kCvSub, 0, 0, 1);
+        std::wstring val;
+        if (i < 3) val = focus ? (s.convBuf + L"|") : FmtIntComma(TaxFieldValue(s, i));
+        else val = Tr(L"¥ 5,000", L"¥ 5,000");
+        TextIn(g, val, RectF(px + pw - 230.0f, fy, 214.0f, 42.0f), 16.0f, i == 3 ? kCvDim : kCvText, 1, 2, 1);
+    }
+    const TaxMetrics tm = CalcTaxMetrics(s);
+    wchar_t rateBuf[32] = {};
+    swprintf(rateBuf, 32, L"%.1f%%", tm.ratePct);
+    std::wstring rateStr = rateBuf;
+    if (!rateStr.empty() && rateStr.find(L".0%") != std::wstring::npos) rateStr.replace(rateStr.find(L".0%"), 3, L"%");
+    const std::wstring vals[8] = {
+        L"¥ " + FmtMoney(tm.cumIncome), L"¥ " + FmtMoney(tm.cumInsure), L"¥ " + FmtMoney(tm.taxable), rateStr,
+        L"¥ " + FmtMoney(tm.cumTax), L"¥ " + FmtMoney(tm.prevTax), L"¥ " + FmtMoney(tm.monthTax), L"¥ " + FmtMoney(tm.afterTax)
+    };
+    const wchar_t* lblZh[8] = {L"累计收入", L"累计五险一金", L"应纳税所得额", L"税率", L"累计应纳税额", L"累计已缴纳税额", L"当月个税（应补税额）", L"税后工资"};
+    const wchar_t* lblEn[8] = {L"Cumulative Income", L"Cumulative Insurance", L"Taxable Income", L"Tax Rate", L"Cumulative Tax", L"Paid Tax", L"Tax Payable This Month", L"After-tax Salary"};
+    const float startY = py + 304.0f, cw = (pw - 10.0f) * 0.5f, chh = 58.0f;
+    for (int i = 0; i < 8; ++i) {
+        const int col = i % 2, row = i / 2;
+        const float x = px + col * (cw + 10.0f), y = startY + row * 66.0f;
+        DarkRoundRect(g, x, y, cw, chh, 8.0f, Color(255, 39, 40, 46), Color(255, 35, 36, 42), Color(255, 70, 72, 82));
+        float vfs = 14.5f;
+        while (vfs > 10.0f && MeasureW(g, vals[i], vfs, 1) > cw - 20.0f) vfs -= 0.5f;
+        TextIn(g, vals[i], RectF(x + 8.0f, y + 7.0f, cw - 16.0f, 22.0f), vfs, kCvOrange, 1, 1, 0);
+        TextIn(g, UiIsEN() ? lblEn[i] : lblZh[i], RectF(x + 8.0f, y + 30.0f, cw - 16.0f, 18.0f), 11.0f, kCvDim, 0, 1, 0);
+    }
+}
+
+void PaintUnit2(Graphics& g, St& s, int w, int h, int cx0, int tool) {
+    const ConvToolDef& td = kConvTools[tool];
+    const int base = max(0, min(s.convBase, td.n - 1));
+    const float px = cx0 - 190.0f, py = 70.0f, pw = 380.0f;
+    const float viewH = (float)h - py - 12.0f;
+    DarkRoundRect(g, px, py, pw, viewH, 14.0f, Color(255, 44, 45, 50), Color(255, 39, 40, 45), kCvLine);
+    // 基础单位
+    {
+        const float bx = px + 10.0f, by = py + 10.0f, bw = pw - 20.0f, bh = 78.0f;
+        const bool focus = (s.convValueFocus == 0);
+        const bool hot = (s.hotKey == 90) || (s.pressKey == 90);
+        CvCardBg(g, bx, by, bw, bh, 10.0f, hot, focus);
+        TextIn(g, Tr(L"基础单位", L"Base Unit"), RectF(bx + 16.0f, by + 10.0f, 130.0f, 18.0f), 12.5f, kCvOrange, 1, 0, 0);
+        const ConvUnit& bu = td.units[base];
+        TextIn(g, UnitName(bu.name), RectF(bx + 16.0f, by + 30.0f, bw - 190.0f, 30.0f), 18.0f, kCvText, 1, 0, 0);
+        std::wstring bv = focus ? (s.convBuf + L"|") : ConvValueStr(tool, base, s.convBaseVal, base);
+        float bfs = 25.0f;
+        while (bfs > 13.0f && MeasureW(g, bv, bfs, 1) > 190.0f) bfs -= 1.5f;
+        TextIn(g, bv, RectF(bx + bw - 212.0f, by + 8.0f, 198.0f, 36.0f), bfs, kCvText, 1, 2, 1);
+        TextIn(g, bu.sym, RectF(bx + bw - 96.0f, by + 45.0f, 82.0f, 20.0f), 12.5f, kCvDim, 0, 2, 0);
+    }
+    Pen sep(Color(52, 255, 255, 255), 1.0f);
+    g.DrawLine(&sep, px + 1.0f, py + 96.0f, px + pw - 1.0f, py + 96.0f);
+    // 其余单位卡片
+    const float cardTop = py + 104.0f;
+    const float cardBottom = py + viewH - 10.0f;
+    const float viewCardsH = cardBottom - cardTop;
+    const int rows = (td.n - 1 + 1) / 2;
+    const float rowPitch = 60.0f, chh = 54.0f, cw = (pw - 20.0f - 8.0f) * 0.5f;
+    const float contentH = rows * rowPitch - 6.0f;
+    const int maxScroll = max(0, (int)(contentH - viewCardsH));
+    s.convScroll = max(0, min(s.convScroll, maxScroll));
+    {
+        Region oldRgn;
+        g.GetClip(&oldRgn);
+        g.SetClip(RectF(px + 1.0f, cardTop, pw - 2.0f, viewCardsH));
+        int idx = 0;
+        for (int i = 0; i < td.n; ++i) {
+            if (i == base) continue;
+            const int col = idx % 2, row = idx / 2;
+            ++idx;
+            const float x = px + 10.0f + col * (cw + 8.0f);
+            const float y = cardTop + row * rowPitch - (float)s.convScroll;
+            if (y + chh < cardTop - 2.0f || y > cardBottom + 2.0f) continue;
+            const bool hot = (s.hotKey == 300 + i) || (s.pressKey == 300 + i);
+            CvCardBg(g, x, y, cw, chh, 9.0f, hot, false);
+            const std::wstring vs = ConvValueStr(tool, i, s.convBaseVal, base);
+            float vfs = 15.0f;
+            while (vfs > 10.5f && MeasureW(g, vs, vfs, 1) > cw - 20.0f) vfs -= 0.5f;
+            TextIn(g, vs, RectF(x + 10.0f, y + 6.0f, cw - 20.0f, 22.0f), vfs, kCvText, 1, 2, 0);
+            TextIn(g, UnitName(td.units[i].name), RectF(x + 10.0f, y + 28.0f, cw - 58.0f, 18.0f), 12.0f, kCvDim, 0, 0, 0);
+            TextIn(g, td.units[i].sym, RectF(x + cw - 58.0f, y + 29.0f, 48.0f, 16.0f), 11.0f, Color(255, 126, 130, 142), 0, 2, 0);
+        }
+        g.SetClip(&oldRgn);
+    }
+    if (maxScroll > 0) {
+        const float trackX = px + pw - 8.0f, trackY = cardTop + 4.0f, trackH = viewCardsH - 8.0f;
+        FillRound(g, trackX, trackY, 4.0f, trackH, 2.0f, Color(45, 255, 255, 255));
+        const float thumbH = max(28.0f, trackH * viewCardsH / contentH);
+        const float thumbY = trackY + (trackH - thumbH) * ((float)s.convScroll / (float)maxScroll);
+        FillRound(g, trackX, thumbY, 4.0f, thumbH, 2.0f, Color(150, 190, 193, 204));
+    }
+}
+
+void PaintRadix2(Graphics& g, St& s, int cx0) {
+    const float px = cx0 - 190.0f, py = 70.0f, pw = 380.0f;
+    unsigned long long val = 0;
+    if (!RadixParseStr(s.convRadixBuf, RadixBaseVal(s.convRadixBase), val)) val = 0;
+    for (int i = 0; i < 4; ++i) {
+        const float y = py + i * 50.0f;
+        const bool sel = (i == s.convRadixBase);
+        const bool hot = (s.hotKey == 500 + i);
+        if (sel) DarkRoundRect(g, px, y, pw, 42.0f, 8.0f, Color(255, 49, 50, 57), Color(255, 43, 44, 50), kCvOrange);
+        else DarkRoundRect(g, px, y, pw, 42.0f, 8.0f, hot ? Color(255, 49, 50, 57) : Color(255, 43, 44, 50),
+                           Color(255, 39, 40, 46), hot ? Color(255, 112, 115, 126) : Color(255, 64, 66, 74));
+        TextIn(g, RadixSelName(i), RectF(px + 18.0f, y, pw - 200.0f, 42.0f), 15.0f, sel ? kCvText : kCvDim, sel ? 1 : 0, 0, 1);
+        std::wstring show = (sel && !s.convRadixBuf.empty()) ? s.convRadixBuf : RadixToString(val, i);
+        if (show.empty()) show = L"0";
+        float fs = 16.0f;
+        while (fs > 11.0f && MeasureW(g, show, fs, 1) > 178.0f) fs -= 0.5f;
+        TextIn(g, show, RectF(px + pw - 194.0f, y, 176.0f, 42.0f), fs, sel ? kCvText : kCvSub, 1, 2, 1);
+    }
+    const float tabsY = py + 206.0f, tabsH = 36.0f;
+    DarkRoundRect(g, px, tabsY, pw, tabsH, 8.0f, Color(255, 35, 36, 41), Color(255, 33, 34, 39), Color(255, 56, 58, 66));
+    for (int i = 0; i < 4; ++i) {
+        const float tx = px + i * (pw * 0.25f) + 3.0f, tw = pw * 0.25f - 6.0f;
+        const bool sel = (i == s.convRadixBase);
+        const bool hot = (s.hotKey == 500 + i);
+        if (sel) FillRound(g, tx, tabsY + 3.0f, tw, tabsH - 6.0f, 6.0f, Color(255, 61, 63, 71));
+        else if (hot) FillRound(g, tx, tabsY + 3.0f, tw, tabsH - 6.0f, 6.0f, Color(255, 46, 47, 54));
+        TextIn(g, RadixSelName(i), RectF(tx, tabsY - 1.0f, tw, tabsH), 12.5f, sel ? kCvText : kCvDim, sel ? 1 : 0, 1, 1);
+    }
+    const float kx = px + 19.0f, ky = py + 254.0f, keyW = 62.0f, colPitch = 70.0f, keyH = 58.0f, rowPitch = 66.0f;
+    const int base = RadixBaseVal(s.convRadixBase);
+    for (int idx = 0; idx < 16; ++idx) {
+        const int col = idx % 4, row = idx / 4;
+        const float x = kx + col * colPitch, y = ky + row * rowPitch;
+        const bool enabled = (kRadixKeyVal[idx] < base);
+        const bool hot = (s.hotKey == 510 + idx), pr = (s.pressKey == 510 + idx);
+        Color top = enabled ? (pr ? Color(255, 73, 76, 86) : (hot ? Color(255, 66, 68, 78) : Color(255, 59, 61, 69))) : Color(255, 47, 49, 55);
+        Color bot = enabled ? Color(255, 51, 53, 60) : Color(255, 43, 45, 51);
+        Color bd = (hot && enabled) ? kCvOrange : Color(255, 76, 79, 90);
+        Color tc = enabled ? kCvText : Color(255, 92, 95, 106);
+        DarkRoundRect(g, x, y, keyW, keyH, 9.0f, top, bot, bd);
+        TextIn(g, kRadixKeys[idx], RectF(x, y - 1.0f, keyW, keyH), 20.0f, tc, 1, 1, 1);
+    }
+    {
+        const bool hot = s.hotKey == 526, pr = s.pressKey == 526;
+        const float x = kx + 4 * colPitch, y = ky;
+        DarkRoundRect(g, x, y, keyW, keyH, 9.0f, pr ? Color(255, 73, 76, 86) : Color(255, 59, 61, 69), Color(255, 51, 53, 60), hot ? kCvOrange : Color(255, 76, 79, 90));
+        TextIn(g, L"⌫", RectF(x, y - 1.0f, keyW, keyH), 21.0f, kCvText, 1, 1, 1);
+    }
+    {
+        const bool hot = s.hotKey == 527, pr = s.pressKey == 527;
+        const float x = kx + 4 * colPitch, y = ky + rowPitch;
+        const float chh = keyH + 2.0f * rowPitch;
+        DarkRoundRect(g, x, y, keyW, chh, 9.0f, pr ? Color(255, 73, 76, 86) : Color(255, 59, 61, 69), Color(255, 51, 53, 60), hot ? kCvOrange : Color(255, 76, 79, 90));
+        TextIn(g, Tr(L"清空", L"Clear"), RectF(x, y - 1.0f, keyW, chh), 15.0f, kCvText, 0, 1, 1);
+    }
+}
+
+void PaintConvExpanded(Graphics& g, St& s, int w, int h) {
+    DrawPanelBase(g, w, h, kCvTop, kCvBg, kCvOrange, 18.0f, 252, 250);
+    // 标题栏
+    {
+        SolidBrush tb(kCvTop);
+        FillRectF(g, &tb, 0, 0, (float)w, 48.0f);
+        Separator(g, 0.0f, (float)w, 48.5f);
+        TextIn(g, Tr(L"换算器", L"Converter"), RectF(0, 12.0f, (float)w, 24.0f), 16.5f, kCvText, 1, 1, 1);
+        const float cx = 24.0f, cy = 24.0f, r = 10.5f;
         const bool hot = s.hotKey == 900, pr = s.pressKey == 900;
         LinearGradientBrush b(PointF(cx, cy - r), PointF(cx, cy + r),
                               pr ? Color(255, 236, 120, 60) : (hot ? Color(255, 255, 158, 84) : Color(255, 255, 142, 62)),
@@ -2704,37 +3784,63 @@ void PaintConvExpanded(Graphics& g, St& s, int w, int h) {
         Pen xp(Color(255, 255, 255, 255), 2.2f);
         xp.SetStartCap(LineCapRound);
         xp.SetEndCap(LineCapRound);
-        g.DrawLine(&xp, cx - 3.8f, cy - 3.8f, cx + 3.8f, cy + 3.8f);
-        g.DrawLine(&xp, cx + 3.8f, cy - 3.8f, cx - 3.8f, cy + 3.8f);
+        g.DrawLine(&xp, cx - 4.0f, cy - 4.0f, cx + 4.0f, cy + 4.0f);
+        g.DrawLine(&xp, cx + 4.0f, cy - 4.0f, cx - 4.0f, cy + 4.0f);
     }
-    // 左侧工具栏
-    SolidBrush sb(Color(255, 52, 53, 58));
-    FillRectF(g, &sb, 0, 49.0f, 240.0f, (float)h - 49.0f);
-    Pen vsep(Color(60, 255, 255, 255), 1.0f);
-    g.DrawLine(&vsep, 240.5f, 49.0f, 240.5f, (float)h);
-    const float itemH = 40.0f, top = 58.0f;
-    for (int i = 0; i < kConvToolCount; ++i) {
-        const float y = top + itemH * (float)i;
-        const bool cur = (i == s.convTool);
-        const bool hot = (s.hotKey == 10 + i);
-        if (cur) {
-            LinearGradientBrush b(PointF(16.0f, y), PointF(216.0f, y + 34.0f), Color(255, 250, 176, 48), Color(255, 240, 150, 24));
-            GraphicsPath p;
-            RoundPath(p, 16.0f, y, 200.0f, 34.0f, 8.0f);
-            g.FillPath(&b, &p);
-        } else if (hot) {
-            FillRound(g, 16.0f, y, 200.0f, 34.0f, 8.0f, Color(255, 68, 70, 76));
+    // 主区域底色
+    {
+        SolidBrush mainBg(kCvBg);
+        FillRectF(g, &mainBg, kCvSideW + 0.5f, 49.0f, (float)w - kCvSideW - 0.5f, (float)h - 49.0f);
+    }
+    // 左侧栏
+    {
+        SolidBrush sb(kCvSide);
+        FillRectF(g, &sb, 0, 49.0f, kCvSideW, (float)h - 49.0f);
+        Pen vsep(Color(48, 255, 255, 255), 1.0f);
+        g.DrawLine(&vsep, kCvSideW + 0.5f, 49.0f, kCvSideW + 0.5f, (float)h);
+        const int maxSc = ConvSideMaxScroll(h);
+        s.convSideScroll = max(0, min(s.convSideScroll, maxSc));
+        Region oldRgn;
+        g.GetClip(&oldRgn);
+        g.SetClip(RectF(0.0f, 49.0f, kCvSideW, (float)h - 49.0f));
+        for (int i = 0; i < kConvToolCount; ++i) {
+            const float y = kCvSideTop + kCvSideItemH * (float)i - (float)s.convSideScroll;
+            if (y + kCvSideItemH < 49.0f || y > (float)h) continue;
+            const bool cur = (i == s.convTool);
+            const bool hot = (s.hotKey == 1000 + i) || (s.pressKey == 1000 + i);
+            const float py = y + 6.0f;
+            if (cur) {
+                LinearGradientBrush b(PointF(12.0f, py), PointF(228.0f, py + 36.0f), Color(255, 250, 176, 48), Color(255, 240, 150, 24));
+                GraphicsPath p;
+                RoundPath(p, 12.0f, py, 216.0f, 36.0f, 10.0f);
+                g.FillPath(&b, &p);
+            } else if (hot) {
+                FillRound(g, 12.0f, py, 216.0f, 36.0f, 10.0f, Color(255, 60, 62, 69));
+            }
+            const Color col = cur ? Color(255, 255, 255, 255) : Color(255, 172, 176, 186);
+            DrawConvIcon(g, i, 34.0f, py + 18.0f, 18.0f, col);
+            TextIn(g, ConvToolName(i), RectF(58.0f, py - 1.0f, 168.0f, 36.0f), 14.5f, col, cur ? 1 : 0, 0, 1);
         }
-        const Color col = cur ? Color(255, 255, 255, 255) : Color(255, 168, 172, 182);
-        DrawConvIcon(g, i, 34.0f, y + 17.0f, 17.0f, col);
-        TextIn(g, ConvToolName(i), RectF(56.0f, y - 1.0f, 155.0f, 34.0f), 14.5f, col, cur ? 1 : 0, 0, 1);
+        g.SetClip(&oldRgn);
+        if (maxSc > 0) {
+            const float trackX = kCvSideW - 7.0f, trackY = 56.0f, trackH = (float)h - 66.0f;
+            FillRound(g, trackX, trackY, 4.0f, trackH, 2.0f, Color(40, 255, 255, 255));
+            const float contentH = kConvToolCount * kCvSideItemH;
+            const float thumbH = max(30.0f, trackH * trackH / contentH);
+            const float thumbY = trackY + (trackH - thumbH) * ((float)s.convSideScroll / (float)maxSc);
+            FillRound(g, trackX, thumbY, 4.0f, thumbH, 2.0f, Color(150, 190, 193, 204));
+        }
     }
-    // 右侧内容
-    const float cx0 = (240.0f + (float)w) * 0.5f;
-    if (s.convTool == 0) PaintCalcExpanded(g, s, w, h, cx0, 0.0f);
-    else if (s.convTool == 1) PaintLoanExpanded(g, s, cx0, w, h);
-    else if (s.convTool == 2) PaintTaxExpanded(g, s, cx0, w, h);
-    else PaintUnitExpanded(g, s, w, h, cx0, s.convTool);
+    const float cx0 = CvCx(s);
+    switch (s.convTool) {
+    case kToolBasic: PaintBasicCalc2(g, s, (int)cx0); break;
+    case kToolSci: PaintSciCalc(g, s, (int)cx0); break;
+    case kToolFunc: PaintFuncCalc(g, s, (int)cx0); break;
+    case kToolLoan: PaintLoan2(g, s, (int)cx0); break;
+    case kToolTax: PaintTax2(g, s, (int)cx0); break;
+    case kToolRadix: PaintRadix2(g, s, (int)cx0); break;
+    default: PaintUnit2(g, s, w, h, (int)cx0, s.convTool); break;
+    }
 }
 
 void PaintCalc(Graphics& g, St& s, int w, int h) {
@@ -4443,9 +5549,8 @@ int HitKeyExpanded(const St& s, int px, int py) {
     }
     if (s.id == kCalendar) {
         if (!UiIsEN()) {
-            // 右上角 × / 左上橙色圆 ×：收起
+            // 右上角 ×：收起（仅此一个关闭按钮）
             if (InRect(fx, fy, (float)s.w - 44.0f, 4.0f, 40.0f, 38.0f)) return 0;
-            if (InRect(fx, fy, 8.0f, 48.0f, 60.0f, 58.0f)) return 0;
             if (InRect(fx, fy, 516.0f, 56.0f, 42.0f, 40.0f)) return 3;   // « 上一年
             if (InRect(fx, fy, 554.0f, 56.0f, 42.0f, 40.0f)) return 1;   // ‹ 上一月
             if (InRect(fx, fy, 746.0f, 56.0f, 42.0f, 40.0f)) return 2;   // › 下一月
@@ -4470,42 +5575,89 @@ int HitKeyExpanded(const St& s, int px, int py) {
     }
     if (s.id == kCalculator) {
         if (InRect(fx, fy, 6.0f, 8.0f, 36.0f, 36.0f)) return 900;        // ×
-        for (int i = 0; i < kConvToolCount; ++i)
-            if (InRect(fx, fy, 12.0f, 56.0f + 40.0f * i, 210.0f, 36.0f)) return 10 + i;
-        if (s.convTool == 0) {
-            const float px0 = 402.0f, py0 = 312.0f, kw = 107.5f, kh = 44.0f, gap = 10.0f;
+        // 侧栏（可滚动）
+        if (fx >= 0.0f && fx < kCvSideW && fy >= 49.0f) {
+            for (int i = 0; i < kConvToolCount; ++i) {
+                const float y = kCvSideTop + kCvSideItemH * (float)i - (float)s.convSideScroll;
+                if (InRect(fx, fy, 8.0f, y + 4.0f, 220.0f, kCvSideItemH - 8.0f)) return 1000 + i;
+            }
+            return -1;
+        }
+        const float cx0 = CvCx(s);
+        if (fx < kCvSideW) return -1;
+        if (s.convTool == kToolBasic) {
+            const float px = cx0 - 260.0f, py = 64.0f, kw = (520.0f - 40.0f - 3.0f * 10.0f) / 4.0f, kh = 56.0f, gap = 10.0f;
             for (int r = 0; r < 5; ++r)
                 for (int c = 0; c < 4; ++c)
-                    if (InRect(fx, fy, px0 + c * (kw + gap), py0 + r * (kh + gap), kw, kh)) return r * 4 + c;
-        } else if (s.convTool >= 3) {
+                    if (InRect(fx, fy, px + 20.0f + c * (kw + gap), py + 188.0f + r * (kh + gap), kw, kh)) return r * 4 + c;
+        } else if (s.convTool == kToolSci) {
+            const float px = cx0 - 300.0f, py = 56.0f, kx0 = px + 18.0f, ky0 = py + 148.0f, gap = 8.0f, kh = 54.0f;
+            const float kw = (600.0f - 36.0f - 5.0f * gap) / 6.0f;
+            for (int idx = 0; idx < 36; ++idx) {
+                const int r = idx / 6, c = idx % 6;
+                if (InRect(fx, fy, kx0 + c * (kw + gap), ky0 + r * (kh + gap), kw, kh)) return 2000 + idx;
+            }
+        } else if (s.convTool == kToolFunc) {
+            const float px = cx0 - 360.0f, py = 74.0f;
+            if (InRect(fx, fy, px + 24.0f, py + 86.0f, 360.0f, 50.0f)) return 2100;
+            if (InRect(fx, fy, px + 24.0f, py + 170.0f, 150.0f, 44.0f)) return 2101;
+            if (InRect(fx, fy, px + 190.0f, py + 170.0f, 194.0f, 44.0f)) return 2102;
+            if (InRect(fx, fy, px + 318.0f, py + 58.0f, 66.0f, 26.0f)) return 2103;
+            for (int i = 0; i < 12; ++i) {
+                const int col = i % 6, row = i / 6;
+                if (InRect(fx, fy, px + 24.0f + col * 60.0f, py + 352.0f + row * 38.0f, 54.0f, 30.0f)) return 2110 + i;
+            }
+        } else if (s.convTool == kToolLoan) {
+            const float px = cx0 - 300.0f, py = 64.0f, pw = 600.0f;
+            for (int t = 0; t < 3; ++t)
+                if (InRect(fx, fy, px + t * 200.0f, py, 200.0f, 40.0f)) return 430 + t;
+            const int nf = LoanFieldCount(s);
+            for (int i = 0; i < nf; ++i)
+                if (InRect(fx, fy, px, py + 58.0f + i * 54.0f, pw, 44.0f)) return 440 + i;
+            const float methodY = py + 58.0f + nf * 54.0f + 2.0f;
+            if (InRect(fx, fy, px, methodY, pw, 34.0f)) return 433;
+            if (InRect(fx, fy, px, methodY + 40.0f, pw, 46.0f)) return 434;
+        } else if (s.convTool == kToolTax) {
+            const float px = cx0 - 300.0f, py = 64.0f, pw = 600.0f;
+            for (int t = 0; t < 3; ++t)
+                if (InRect(fx, fy, px + t * 200.0f, py, 200.0f, 40.0f)) return 450 + t;
+            if (InRect(fx, fy, px + pw - 190.0f, py + 46.0f, 190.0f, 36.0f)) return 453;
+            for (int i = 0; i < 3; ++i)
+                if (InRect(fx, fy, px, py + 92.0f + i * 50.0f, pw, 42.0f)) return 460 + i;
+        } else if (s.convTool == kToolRadix) {
+            const float px = cx0 - 190.0f, py = 70.0f, pw = 380.0f;
+            for (int i = 0; i < 4; ++i)
+                if (InRect(fx, fy, px, py + i * 50.0f, pw, 42.0f)) return 500 + i;
+            for (int i = 0; i < 4; ++i)
+                if (InRect(fx, fy, px + i * (pw * 0.25f), py + 206.0f, pw * 0.25f, 36.0f)) return 500 + i;
+            const float kx = px + 19.0f, ky = py + 254.0f;
+            for (int idx = 0; idx < 16; ++idx) {
+                const int col = idx % 4, row = idx / 4;
+                if (InRect(fx, fy, kx + col * 70.0f, ky + row * 66.0f, 62.0f, 58.0f)) return 510 + idx;
+            }
+            if (InRect(fx, fy, kx + 4 * 70.0f, ky, 62.0f, 58.0f)) return 526;
+            if (InRect(fx, fy, kx + 4 * 70.0f, ky + 66.0f, 62.0f, 190.0f)) return 527;
+        } else {
             const ConvToolDef& td = kConvTools[s.convTool];
             const int base = max(0, min(s.convBase, td.n - 1));
-            const float c0 = (240.0f + (float)s.w) * 0.5f;
-            const float px0 = c0 - 180.0f, py0 = 82.0f, pw = 360.0f;
-            if (InRect(fx, fy, px0 + 10.0f, py0 + 10.0f, pw - 20.0f, 74.0f)) return 90;   // 基础数值输入
+            const float px0 = cx0 - 190.0f, py0 = 70.0f, pw = 380.0f;
+            const float viewH = (float)s.h - py0 - 12.0f;
+            if (InRect(fx, fy, px0 + 10.0f, py0 + 10.0f, pw - 20.0f, 78.0f)) return 90;
+            const float cardTop = py0 + 104.0f, cardBottom = py0 + viewH - 10.0f;
+            if (fy < cardTop || fy >= cardBottom) return -1;
+            const int rows = (td.n - 1 + 1) / 2;
+            const float viewCardsH = cardBottom - cardTop;
+            int maxScroll = max(0, (int)(rows * 60.0f - 6.0f - viewCardsH));
+            const int sc = max(0, min(s.convScroll, maxScroll));
+            const float cw = (pw - 20.0f - 8.0f) * 0.5f, chh = 54.0f;
             int idx = 0;
             for (int i = 0; i < td.n; ++i) {
                 if (i == base) continue;
                 const int col = idx % 2, row = idx / 2;
                 ++idx;
-                const float cw = (pw - 30.0f) * 0.5f, chh = 52.0f;
-                if (InRect(fx, fy, px0 + 10.0f + col * (cw + 10.0f), py0 + 92.0f + row * 58.0f, cw, chh)) return 300 + i;
-            }
-        } else if (s.convTool == 1) {
-            const float c0 = (240.0f + (float)s.w) * 0.5f;
-            for (int i = 0; i < 3; ++i) {
-                const float y = 158.0f + i * 56.0f;
-                if (InRect(fx, fy, c0 + 8.0f, y, 40.0f, 40.0f)) return 400 + i * 2;
-                if (InRect(fx, fy, c0 + 200.0f, y, 40.0f, 40.0f)) return 400 + i * 2 + 1;
-            }
-            if (InRect(fx, fy, c0 - 228.0f, 334.0f, 218.0f, 38.0f)) return 410;
-            if (InRect(fx, fy, c0 + 10.0f, 334.0f, 218.0f, 38.0f)) return 411;
-        } else if (s.convTool == 2) {
-            const float c0 = (240.0f + (float)s.w) * 0.5f;
-            for (int i = 0; i < 3; ++i) {
-                const float y = 158.0f + i * 56.0f;
-                if (InRect(fx, fy, c0 + 8.0f, y, 40.0f, 40.0f)) return 420 + i * 2;
-                if (InRect(fx, fy, c0 + 200.0f, y, 40.0f, 40.0f)) return 420 + i * 2 + 1;
+                const float x = px0 + 10.0f + col * (cw + 8.0f);
+                const float y = cardTop + row * 60.0f - (float)sc;
+                if (InRect(fx, fy, x, y, cw, chh) && fy >= cardTop && fy < cardBottom) return 300 + i;
             }
         }
         return -1;
@@ -6415,6 +7567,26 @@ bool ParseCdDateW(const std::wstring& in, int& y, int& m, int& d) {
     return true;
 }
 
+void ApplyConvInput(St& s) {
+    if (s.convValueFocus < 0) return;
+    const std::wstring b = s.convBuf;
+    if (b.empty() || b == L"-" || b == L"." || b == L"-.") {
+        if (s.convValueFocus == 0) s.convBaseVal = 0.0;
+        else if (s.convValueFocus >= 10 && s.convValueFocus < 10 + LoanFieldCount(s)) LoanSetField(s, s.convValueFocus - 10, 0.0);
+        else if (s.convValueFocus >= 20 && s.convValueFocus < 23) TaxSetField(s, s.convValueFocus - 20, 0.0);
+        return;
+    }
+    wchar_t* end = nullptr;
+    const double v = wcstod(b.c_str(), &end);
+    if (end == b.c_str() || !std::isfinite(v)) return;
+    if (s.convValueFocus == 0) {
+        s.convBaseVal = v;
+    } else if (s.convValueFocus >= 10 && s.convValueFocus < 10 + LoanFieldCount(s)) {
+        LoanSetField(s, s.convValueFocus - 10, v);
+    } else if (s.convValueFocus >= 20 && s.convValueFocus < 23) {
+        TaxSetField(s, s.convValueFocus - 20, v);
+    }
+}
 void OnKey(St& s, int key) {
     if (s.id == kShot) {
         if (key == 0) DoScreenshot(s, false);
@@ -6471,50 +7643,104 @@ void OnKey(St& s, int key) {
             }
         } else if (s.id == kCalculator) {
             if (key == 900) { CollapseExpand(s); return; }
-            if (key >= 10 && key < 10 + kConvToolCount) {
-                s.convTool = key - 10;
-                s.convValueFocus = false;
+            if (key >= 1000 && key < 1000 + kConvToolCount) {
+                s.convTool = key - 1000;
+                s.convValueFocus = -1;
                 s.convBuf.clear();
-                s.convBase = 0;
-                s.convBaseVal = 1.0;
+                s.convBufFresh = false;
+                s.convScroll = 0;
+                EnsureConvSideVisible(s, s.h);
                 return;
             }
-            if (s.convTool == 0) {
-                if (key >= 0 && key < 20) {
-                    if (key == 0) CalcFeed(s, s.pressPt.x < 455.75f ? L"(" : L")");
-                    else CalcFeed(s, kCalcKeys[key]);
+            if (key >= 2000 && key < 2036) {
+                SciFeedKey(s, key - 2000);
+                return;
+            }
+            if (key >= 2100 && key < 2122) {
+                if (key == 2100) { s.fnFocus = 1; }
+                else if (key == 2101) { s.fnFocus = 2; }
+                else if (key == 2102) { s.fnFocus = 0; FuncEval(s); }
+                else if (key == 2103) { s.fnExpr.clear(); s.fnX = L"1"; s.fnResult.clear(); s.fnErr = false; s.fnFocus = 1; }
+                else {
+                    const int ci = key - 2110;
+                    if (ci >= 0 && ci < 12) {
+                        if (s.fnExpr.size() + wcslen(kFnChips[ci]) <= 100) s.fnExpr += kFnChips[ci];
+                        s.fnFocus = 1;
+                        s.fnResult.clear();
+                        s.fnErr = false;
+                    }
                 }
-            } else if (s.convTool == 1) {
-                if (key == 400) s.loanAmount = max(10000.0, s.loanAmount - 10000.0);
-                else if (key == 401) s.loanAmount = min(100000000.0, s.loanAmount + 10000.0);
-                else if (key == 402) s.loanYears = max(1.0, s.loanYears - 1.0);
-                else if (key == 403) s.loanYears = min(50.0, s.loanYears + 1.0);
-                else if (key == 404) s.loanRate = max(0.1, s.loanRate - 0.1);
-                else if (key == 405) s.loanRate = min(30.0, s.loanRate + 0.1);
-                else if (key == 410) s.loanEqualPrincipal = false;
-                else if (key == 411) s.loanEqualPrincipal = true;
-            } else if (s.convTool == 2) {
-                if (key == 420) s.taxSalary = max(0.0, s.taxSalary - 500.0);
-                else if (key == 421) s.taxSalary = min(1000000.0, s.taxSalary + 500.0);
-                else if (key == 422) s.taxInsure = max(0.0, s.taxInsure - 200.0);
-                else if (key == 423) s.taxInsure = min(200000.0, s.taxInsure + 200.0);
-                else if (key == 424) s.taxExtra = max(0.0, s.taxExtra - 500.0);
-                else if (key == 425) s.taxExtra = min(200000.0, s.taxExtra + 500.0);
+                return;
+            }
+            if (s.convTool == kToolBasic) {
+                if (key >= 0 && key < 20) {
+                    if (key == 0) {
+                        const float kw = (520.0f - 40.0f - 3.0f * 10.0f) / 4.0f;
+                        const float splitX = CvCx(s) - 260.0f + 20.0f + kw * 0.5f;
+                        CalcFeed(s, s.pressPt.x < splitX ? L"(" : L")");
+                    } else CalcFeed(s, kCalcKeys[key]);
+                }
+            } else if (s.convTool == kToolLoan) {
+                if (key >= 430 && key <= 432) {
+                    const int nt = key - 430;
+                    if (s.loanType != nt) { s.loanType = nt; s.convValueFocus = -1; s.convBuf.clear(); s.convBufFresh = false; s.loanShowResult = false; }
+                } else if (key >= 440 && key <= 444) {
+                    const int fi = key - 440;
+                    if (fi < LoanFieldCount(s)) {
+                        s.convValueFocus = 10 + fi;
+                        s.convBuf = LoanFieldDisplay(s, fi);
+                        s.convBufFresh = true;
+                    }
+                } else if (key == 433) {
+                    s.loanEqualPrincipal = !s.loanEqualPrincipal;
+                } else if (key == 434) {
+                    ApplyConvInput(s);
+                    s.convValueFocus = -1;
+                    s.convBuf.clear();
+                    s.convBufFresh = false;
+                    s.loanShowResult = true;
+                }
+            } else if (s.convTool == kToolTax) {
+                if (key >= 450 && key <= 452) {
+                    const int nt = key - 450;
+                    if (s.taxType != nt) { s.taxType = nt; s.convValueFocus = -1; s.convBuf.clear(); s.convBufFresh = false; }
+                } else if (key == 453) {
+                    const int curM = (s.taxMonth >= 1 && s.taxMonth <= 12) ? s.taxMonth : CurrentMonthNow();
+                    s.taxMonth = curM % 12 + 1;
+                } else if (key >= 460 && key <= 462) {
+                    const int fi = key - 460;
+                    s.convValueFocus = 20 + fi;
+                    wchar_t b[32] = {};
+                    swprintf(b, 32, L"%.0f", TaxFieldValue(s, fi));
+                    s.convBuf = b;
+                    s.convBufFresh = true;
+                }
+            } else if (s.convTool == kToolRadix) {
+                if (key >= 500 && key <= 503) RadixSelectBase(s, key - 500);
+                else if (key >= 510 && key <= 525) RadixPushKey(s, key - 510);
+                else if (key == 526) { if (!s.convRadixBuf.empty()) s.convRadixBuf.pop_back(); }
+                else if (key == 527) { s.convRadixBuf.clear(); }
+            } else if (s.convTool == kToolSci) {
+                // 已在上方按 2000+ 处理
+            } else if (s.convTool == kToolFunc) {
+                // 已在上方按 2100+ 处理
             } else {
                 const ConvToolDef& td = kConvTools[s.convTool];
+                const int base = max(0, min(s.convBase, td.n - 1));
                 if (key == 90) {
-                    s.convValueFocus = true;
-                    s.convBuf = ConvValueStr(s.convTool, max(0, min(s.convBase, td.n - 1)), s.convBaseVal, max(0, min(s.convBase, td.n - 1)));
+                    s.convValueFocus = 0;
+                    s.convBuf = ConvValueStr(s.convTool, base, s.convBaseVal, base);
+                    s.convBufFresh = true;
                 } else if (key >= 300 && key < 300 + td.n) {
                     const int i = key - 300;
-                    const int oldBase = max(0, min(s.convBase, td.n - 1));
-                    if (i != oldBase) {
-                        // 把这张结果卡设为基础单位，保留当前数值
-                        const double v = ConvConvert(s.convTool, oldBase, i, s.convBaseVal);
+                    if (i != base) {
+                        const double v = ConvConvert(s.convTool, base, i, s.convBaseVal);
                         s.convBase = i;
                         s.convBaseVal = v;
-                        s.convValueFocus = false;
+                        s.convValueFocus = -1;
                         s.convBuf.clear();
+                        s.convBufFresh = false;
+                        s.convScroll = 0;
                     }
                 }
             }
@@ -7351,11 +8577,77 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         ShowWidgetMenu(s, pt);
         break;
     }
+    case WM_MOUSEWHEEL: {
+        if (s.id == kCalculator && s.sizeLevel == 3) {
+            POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ScreenToClient(h, &pt);
+            const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+            if (pt.x >= 0 && pt.x < (int)kCvSideW && pt.y >= 48) {
+                const int step = delta > 0 ? -48 : 48;
+                s.convSideScroll = max(0, min(ConvSideMaxScroll(s.h), s.convSideScroll + step));
+                InvalidateRect(h, nullptr, FALSE);
+                return 0;
+            }
+            const int tool = s.convTool;
+            if (tool >= kToolLen && tool <= kToolForce && tool != kToolRadix) {
+                const ConvToolDef& td = kConvTools[tool];
+                const float px = CvCx(s) - 190.0f, pw = 380.0f;
+                if (pt.x >= (int)px && pt.x <= (int)(px + pw)) {
+                    const float viewH = (float)s.h - 70.0f - 12.0f;
+                    const float viewCardsH = viewH - 10.0f - 104.0f;
+                    const int rows = (td.n - 1 + 1) / 2;
+                    const int maxScroll = max(0, (int)(rows * 60.0f - 6.0f - viewCardsH));
+                    if (maxScroll > 0) {
+                        s.convScroll = max(0, min(maxScroll, s.convScroll + (delta > 0 ? -60 : 60)));
+                        InvalidateRect(h, nullptr, FALSE);
+                        return 0;
+                    }
+                }
+            }
+        }
+        break;
+    }
     case WM_KEYDOWN:
-        if (s.id == kCalculator && s.sizeLevel == 3 && s.convTool == 0) {
-            if (wp == VK_RETURN) { CalcFeed(s, L"="); InvalidateRect(h, nullptr, FALSE); }
-            else if (wp == VK_BACK) { CalcFeed(s, L"⌫"); InvalidateRect(h, nullptr, FALSE); }
-            else if (wp == VK_ESCAPE) { CalcFeed(s, L"C"); InvalidateRect(h, nullptr, FALSE); }
+        if (s.id == kCalculator && s.sizeLevel == 3) {
+            const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+            if (s.convTool == kToolBasic) {
+                if (wp == VK_RETURN) { CalcFeed(s, L"="); InvalidateRect(h, nullptr, FALSE); return 0; }
+                else if (wp == VK_BACK) { CalcFeed(s, L"⌫"); InvalidateRect(h, nullptr, FALSE); return 0; }
+                else if (wp == VK_ESCAPE) { CalcFeed(s, L"C"); InvalidateRect(h, nullptr, FALSE); return 0; }
+            } else if (s.convTool == kToolSci && !ctrl && !alt) {
+                if (wp == VK_RETURN) { SciEval(s); InvalidateRect(h, nullptr, FALSE); return 0; }
+                else if (wp == VK_BACK) { SciBackspace(s); InvalidateRect(h, nullptr, FALSE); return 0; }
+                else if (wp == VK_ESCAPE) { SciClear(s); InvalidateRect(h, nullptr, FALSE); return 0; }
+            } else if (s.convTool == kToolFunc && !ctrl && !alt) {
+                if (wp == VK_RETURN) { s.fnFocus = 0; FuncEval(s); InvalidateRect(h, nullptr, FALSE); return 0; }
+                else if (wp == VK_TAB) { s.fnFocus = (s.fnFocus == 1) ? 2 : 1; InvalidateRect(h, nullptr, FALSE); return 0; }
+                else if (wp == VK_BACK) {
+                    if (s.fnFocus == 1) { if (!s.fnExpr.empty()) s.fnExpr.pop_back(); }
+                    else if (s.fnFocus == 2) { if (!s.fnX.empty()) s.fnX.pop_back(); }
+                    else if (!s.fnExpr.empty()) s.fnExpr.pop_back();
+                    s.fnErr = false; s.fnResult.clear();
+                    InvalidateRect(h, nullptr, FALSE); return 0;
+                } else if (wp == VK_ESCAPE) {
+                    if (s.fnFocus) s.fnFocus = 0;
+                    else { s.fnExpr.clear(); s.fnX = L"1"; s.fnResult.clear(); s.fnErr = false; }
+                    InvalidateRect(h, nullptr, FALSE); return 0;
+                }
+            } else if (s.convTool == kToolRadix && !ctrl && !alt) {
+                if (wp == VK_BACK) { if (!s.convRadixBuf.empty()) s.convRadixBuf.pop_back(); InvalidateRect(h, nullptr, FALSE); return 0; }
+                else if (wp == VK_DELETE || wp == VK_ESCAPE) { s.convRadixBuf.clear(); InvalidateRect(h, nullptr, FALSE); return 0; }
+            } else if (s.convTool == kToolLoan || s.convTool == kToolTax ||
+                       (s.convTool >= kToolLen && s.convTool <= kToolForce && s.convTool != kToolRadix)) {
+                if (s.convValueFocus >= 0) {
+                    if (wp == VK_RETURN) {
+                        ApplyConvInput(s); s.convValueFocus = -1; s.convBuf.clear(); s.convBufFresh = false;
+                        InvalidateRect(h, nullptr, FALSE); return 0;
+                    } else if (wp == VK_ESCAPE) {
+                        s.convValueFocus = -1; s.convBuf.clear(); s.convBufFresh = false;
+                        InvalidateRect(h, nullptr, FALSE); return 0;
+                    }
+                }
+            }
         }
         if (s.id == kTranslate && s.sizeLevel == 3 && s.trFocus && (GetKeyState(VK_CONTROL) & 0x8000) && wp == 'V') {
             std::wstring clip = ReadClipboardText(h);
@@ -7390,7 +8682,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CHAR: {
         const wchar_t c = (wchar_t)wp;
         if (s.id == kCalculator && s.sizeLevel == 3) {
-            if (s.convTool == 0) {
+            if (s.convTool == kToolBasic) {
                 std::wstring tok;
                 if (c >= L'0' && c <= L'9') tok.assign(1, c);
                 else if (c == L'.' || c == L'(' || c == L')') tok.assign(1, c);
@@ -7404,30 +8696,83 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     CalcFeed(s, tok);
                     InvalidateRect(h, nullptr, FALSE);
                 }
-            } else if (s.convTool >= 3 && s.convValueFocus) {
-                const ConvToolDef& td = kConvTools[s.convTool];
-                const int kind = td.kind;
-                if (c == 27) { s.convValueFocus = false; s.convBuf.clear(); InvalidateRect(h, nullptr, FALSE); }
-                else if (c == 8) {
-                    if (!s.convBuf.empty()) s.convBuf.pop_back();
-                    InvalidateRect(h, nullptr, FALSE);
-                } else if (c == '\r') {
-                    if (!s.convBuf.empty()) {
-                        if (kind == 2) {
-                            long long n = wcstoll(s.convBuf.c_str(), nullptr, 10);
-                            s.convBaseVal = (double)n;
-                        } else {
-                            s.convBaseVal = wcstod(s.convBuf.c_str(), nullptr);
+            } else if (s.convTool == kToolSci) {
+                const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                if (!ctrl && c >= 32 && c != 127) {
+                    bool appended = false;
+                    if (c == L'=') { SciEval(s); }
+                    else if (c == L'×' || c == L'*') { SciAppend(s, L"×"); appended = true; }
+                    else if (c == L'÷' || c == L'/') { SciAppend(s, L"÷"); appended = true; }
+                    else if (c == L'−' || c == L'-') { SciAppend(s, L"−"); appended = true; }
+                    else if (c == L'π') { SciAppend(s, L"π"); appended = true; }
+                    else if (c == L'√') { SciAppend(s, L"√("); appended = true; }
+                    else if ((c >= L'0' && c <= L'9') || c == L'.' || c == L'+' || c == L'(' || c == L')' ||
+                             c == L'^' || c == L'!' || c == L'%' || (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z')) {
+                        SciAppend(s, std::wstring(1, c));
+                        appended = true;
+                    }
+                    if (appended || c == L'=') InvalidateRect(h, nullptr, FALSE);
+                }
+            } else if (s.convTool == kToolFunc) {
+                if (s.fnFocus == 1) {
+                    if (c >= 32 && c != 127 && s.fnExpr.size() < 90) {
+                        const bool okc = (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') ||
+                                         c == L'.' || c == L'(' || c == L')' || c == L'+' || c == L'-' || c == L'*' ||
+                                         c == L'/' || c == L'^' || c == L'!' || c == L'%' || c == L'π' || c == L'√' ||
+                                         c == L'×' || c == L'÷' || c == L'−';
+                        if (okc) {
+                            s.fnExpr.push_back(c);
+                            s.fnErr = false; s.fnResult.clear();
+                            InvalidateRect(h, nullptr, FALSE);
                         }
                     }
-                    s.convValueFocus = false;
-                    s.convBuf.clear();
+                } else if (s.fnFocus == 2) {
+                    if (c >= 32 && c != 127 && s.fnX.size() < 14) {
+                        if ((c >= L'0' && c <= L'9') || c == L'.' || (c == L'-' && s.fnX.empty())) {
+                            s.fnX.push_back(c);
+                            s.fnErr = false; s.fnResult.clear();
+                            InvalidateRect(h, nullptr, FALSE);
+                        }
+                    }
+                }
+            } else if (s.convTool == kToolRadix) {
+                int d = -1;
+                if (c >= L'0' && c <= L'9') d = c - L'0';
+                else if (c >= L'a' && c <= L'f') d = c - L'a' + 10;
+                else if (c >= L'A' && c <= L'F') d = c - L'A' + 10;
+                if (c == 27) { s.convRadixBuf.clear(); InvalidateRect(h, nullptr, FALSE); }
+                else if (d >= 0 && d < RadixBaseVal(s.convRadixBase)) {
+                    if (s.convRadixBuf == L"0") s.convRadixBuf.clear();
+                    if (s.convRadixBuf.size() < 16) {
+                        if (c >= L'a' && c <= L'f') s.convRadixBuf.push_back((wchar_t)(c - L'a' + L'A'));
+                        else s.convRadixBuf.push_back(c);
+                        InvalidateRect(h, nullptr, FALSE);
+                    }
+                }
+            } else if (s.convValueFocus >= 0) {
+                if (c == 27) {
+                    s.convValueFocus = -1; s.convBuf.clear(); s.convBufFresh = false;
+                    InvalidateRect(h, nullptr, FALSE);
+                } else if (c == 8) {
+                    if (!s.convBuf.empty()) s.convBuf.pop_back();
+                    s.convBufFresh = false;
+                    ApplyConvInput(s);
+                    InvalidateRect(h, nullptr, FALSE);
+                } else if (c == '\r') {
+                    ApplyConvInput(s);
+                    s.convValueFocus = -1; s.convBuf.clear(); s.convBufFresh = false;
                     InvalidateRect(h, nullptr, FALSE);
                 } else if ((c >= L'0' && c <= L'9') || c == L'.' || c == L'-') {
-                    if (s.convBuf.size() < 14) {
-                        if (kind == 2 && !(c >= L'0' && c <= L'9')) { /* 进制只允许整数 */ }
-                        else { s.convBuf.push_back(c); InvalidateRect(h, nullptr, FALSE); }
+                    if (s.convBufFresh) { s.convBuf.clear(); s.convBufFresh = false; }
+                    if (c == L'-') {
+                        if (s.convBuf.empty()) s.convBuf.push_back(c);
+                    } else if (c == L'.') {
+                        if (s.convBuf.find(L'.') == std::wstring::npos) s.convBuf.push_back(c);
+                    } else if (s.convBuf.size() < 14) {
+                        s.convBuf.push_back(c);
                     }
+                    ApplyConvInput(s);
+                    InvalidateRect(h, nullptr, FALSE);
                 }
             }
         } else if (s.id == kNote && s.sizeLevel == 3) {

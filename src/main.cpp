@@ -9701,8 +9701,10 @@ static bool DesktopTypingTarget()
         !wcscmp(cls, L"WmNavBrowser"))
         return false;   // 搜索窗 / 便签编辑 / 导航搜索与内嵌浏览器：交给它们自己输入
     if (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") ||
-        !wcscmp(cls, L"DesktopPetCat") || !wcscmp(cls, L"WmDesktopWidget") ||
-        !wcscmp(cls, L"WallMotionChrome")) return true;
+        !wcscmp(cls, L"DesktopPetCat") || !wcscmp(cls, L"WallMotionChrome")) return true;
+    // 注意：WmDesktopWidget（小组件窗口）不是桌面输入目标——小组件展开后自带输入框/计算器/函数键盘，
+    // 不能把按键抢去桌面搜索框；焦点在小组件上时一律交给小组件自己处理。
+    if (!wcscmp(cls, L"WmDesktopWidget")) return false;
     return false;
 }
 
@@ -9713,6 +9715,15 @@ static bool SearchBoxKeyProc(WPARAM wp, LPARAM lp)
     if (wp != WM_KEYDOWN && wp != WM_SYSKEYDOWN) return false;
     const KBDLLHOOKSTRUCT* k = (const KBDLLHOOKSTRUCT*)lp;
     const bool focused = g.icons.SearchBoxFocused();
+    // 小组件窗口在前台时绝不截获按键：否则计算器/函数输入/翻译/待办等输入框全都收不到字符
+    {
+        HWND fg = GetForegroundWindow();
+        wchar_t fcls[64] = {};
+        if (fg && fg != g.hwnd && GetClassNameW(fg, fcls, 64) && !wcscmp(fcls, L"WmDesktopWidget")) {
+            if (focused) { g.icons.SetSearchBoxFocus(false); InterlockedIncrement(&g_sbDirtySeq); }
+            return false;
+        }
+    }
     if (!focused && !DesktopTypingTarget()) return false;
     const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     const bool alt  = (GetKeyState(VK_MENU) & 0x8000) != 0;
