@@ -56,6 +56,7 @@ struct DeskIcon {
     std::wstring sortType;             // 项目类型（排序用）
     bool  isFolder = false;
     bool  hasPos = false;              // 散放坐标已确定（保持原有排列不再自动挪动）
+    DWORD texRetryAt = 0;              // 图标纹理提取失败后的下次重试时刻（GetTickCount）
     bool  portal = false;              // 文件夹门户里显示的项目（真实路径在源目录，不属于桌面）
     int   nameGroup = 1;               // 「按名称排序」分组：0 系统命名空间项 1 用户桌面 2 公共桌面（与 Windows 桌面一致）
     int   nameOrder = 0;               // 命名空间项的枚举顺序（Windows 桌面把它们固定排在文件前面）
@@ -105,6 +106,11 @@ public:
     void TextureStep(ID3D11Device* dev, int budgetMs);
     // Dock 关闭时不必启动就预加载 147 个开始菜单图标：等 Dock / Launchpad 真正打开再补（对齐 RDI 仅加载可见页）
     bool Pending() const { return m_texCursor < (int)m_items.size() + ((m_dockOn || m_launchpad) ? (int)m_apps.size() : 0); }
+    // 还有桌面图标没拿到纹理（新出现/上次提取失败）：主循环要继续调 TextureStep 重试，否则该项永远画不出来
+    bool HasMissingTextures() const {
+        for (const auto& it : m_items) if (!it.srv) return true;
+        return false;
+    }
     void Release();
 
     void Organize();                       // 自动分类 + 排布

@@ -9172,7 +9172,10 @@ static void GuardRealDesktopIconList()
     if (InterlockedCompareExchange(&g_nativeIconMenuActive, 0, 0)) return;   // 原版菜单会话期间：真列表要一直露着让 explorer 弹菜单
     static DWORD last = 0;
     const DWORD now = GetTickCount();
-    if (last && now - last < 700) return;
+    // 新文件创建 / 重命名时 explorer 会短暂把真实图标列表重新显示出来，并可能随激活把桌面壳抬到最上层；
+    // 以前 700ms 才查一次，这段空窗里用户去拖新图标，实际拖到的是 explorer 自己的图标（或被真图标挡住）→「拖不动」。
+    // 缩短到 80ms：自绘覆盖层下真列表几乎不会再露头。
+    if (last && now - last < 80) return;
     last = now;
     HWND lv = FindDesktopListView();
     if (!lv) return;
@@ -10881,10 +10884,10 @@ static void Frame(float dt, bool renderFrame)
         static DWORD s_lastDeskSync = 0, s_deskDirtyAt = 0;
         const DWORD nowD = GetTickCount();
         if (InterlockedExchange(&g_deskWatchDirty, 0)) s_deskDirtyAt = nowD;
-        const bool idleInput = !g.mouseDown && g_lbDown == 0 && g.fenceIdx < 0 &&
+        const bool idleInput = !g.mouseDown && g_lbDown == 0 && g.fenceIdx < 0 && g.dragIdx < 0 &&
                                !g.icons.DockDragActive() && !g.icons.MarqueeActive() &&
                                !AnyMouseButtonHeld();
-        const bool dirtyReady = s_deskDirtyAt && (nowD - s_deskDirtyAt >= 400);
+        const bool dirtyReady = s_deskDirtyAt && (nowD - s_deskDirtyAt >= 150);
         const bool pollDue = (nowD - s_lastDeskSync >= (idleInput ? 500 : 900));
         // 正在持续写入（大文件复制）时不走周期轮询，等目录事件安静下来再由稳定签名确认刷新
         if (idleInput && (dirtyReady || (!s_deskDirtyAt && pollDue))) {
@@ -10983,10 +10986,11 @@ static void Frame(float dt, bool renderFrame)
 
     // 增量补图标位图：每帧最多 ~6ms，桌面图标在启动后 1 秒内逐步浮现，
     // 期间壁纸动画 / 菜单栏 / Dock 都不卡。鼠标按住选择/拖动期间暂停提取，优先保证桌面交互流畅。
-    if (g.icons.Pending()) {
+    if (g.icons.Pending() || g.icons.HasMissingTextures()) {
         if (g_lbDown == 0 && !g.mouseDown && !AnyMouseButtonHeld())
             g.icons.TextureStep(g.renderer.Device(), 6);
-    } else {
+    }
+    if (!g.icons.Pending()) {
         static bool done = false;
         if (!done && g.icons.Count() > 0) {
             done = true;

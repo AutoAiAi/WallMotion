@@ -1623,6 +1623,15 @@ bool DesktopIcons::RefreshBegin(ID3D11Device* dev, int screenW, int screenH)
         m_appendNewLayout = true;
         LayoutFences();
         m_appendNewLayout = false;
+        if (m_style == 0) {
+            // 兜底：LayoutFences 在个别状态下（例如拖动整理框/图标期间）会提前返回，
+            // 没排到坐标的新图标绝不能留在 (0,0)——那里和「此电脑」重叠，点上去命中的是旧图标，
+            // 新文件就表现为「拖不动」。这里补一次追加布局，保证每个新项都有独立坐标。
+            bool anyUnplaced = false;
+            for (const auto& it : m_items)
+                if (!it.portal && it.group < 0 && !it.hasPos) { anyUnplaced = true; break; }
+            if (anyUnplaced) AppendNewLoose();
+        }
         if (m_style == 1) ArrangeMacAll(true);     // macOS 风格：右侧成列自动排（沿用本桌面已保存位置）
         // 上一次刷新发现、但主线程还没在真桌面摆到位的新图标：只要还在模型里就继续保留待摆放队列
         for (const auto& nm : carryNew) {
@@ -1744,16 +1753,50 @@ void DesktopIcons::ScanApps()
 // 用时间预算控制，保证每帧最多占用 budgetMs，菜单栏/Dock/动画仍然流畅。
 void DesktopIcons::TextureStep(ID3D11Device* dev, int budgetMs)
 {
-    if (!dev || !Pending()) return;
+    if (!dev) return;
     const DWORD t0 = GetTickCount();
+    // 优先补「还没有图标纹理」的项（新出现在桌面的文件 / 上次提取失败）：
+    // 以前提取失败只把游标往前推、永不重试，新文件一旦首次取图标失败就 srv=null，
+    // Draw 直接跳过 → 图标看不见也点不中，看起来像新文件「拖不动」。现在按 600ms 退避重试。
+    for (size_t i = 0; i < m_items.size(); ++i) {
+        DeskIcon& item = m_items[i];
+        if (item.srv) continue;
+        const DWORD nowR = GetTickCount();
+        if (item.texRetryAt && (LONG)(nowR - item.texRetryAt) < 0) continue;
+        const bool allowThumb = (!m_native || item.portal);
+        if (IconToTexture(dev, item.path, &item.tex, &item.srv, &item.imgW, &item.imgH, allowThumb)) {
+            item.texRetryAt = 0;
+            ++m_textured;
+            if (!item.label.srv) {
+                const int labelW = std::max(m_style == 1 ? 100 : 48, m_style == 1 ? 100 : m_cellW - 10);
+                const std::wstring cap = WrapTwoLines(item.name, 12, labelW);
+                item.label.Build(dev, cap.c_str(), 12, labelW, 0,
+                                 1.0f, 1.0f, 1.0f, false, true);
+                item.labelShadow.Build(dev, cap.c_str(), 12, labelW, 0,
+                                       0.0f, 0.0f, 0.0f, false, true);
+            }
+        } else {
+            item.texRetryAt = GetTickCount() + 600;
+        }
+        if ((int)(GetTickCount() - t0) >= budgetMs) return;
+    }
+    if (!Pending()) return;
     do {
         if (m_texCursor < (int)m_items.size()) {
             DeskIcon& item = m_items[m_texCursor];
             const bool hadTex = (item.srv != nullptr);
             // 真桌面模式普通图标由 explorer 绘制：只为搜索框保留普通图标，不再同步解大图缩略图
             const bool allowThumb = (!m_native || item.portal);
-            if (hadTex || IconToTexture(dev, item.path, &item.tex, &item.srv, &item.imgW, &item.imgH, allowThumb)) {
-                if (!hadTex) ++m_textured;
+            bool haveTex = hadTex;
+            if (!haveTex) {
+                const DWORD nowC = GetTickCount();
+                if (!(item.texRetryAt && (LONG)(nowC - item.texRetryAt) < 0)) {
+                    haveTex = IconToTexture(dev, item.path, &item.tex, &item.srv, &item.imgW, &item.imgH, allowThumb);
+                    if (haveTex) { item.texRetryAt = 0; ++m_textured; }
+                    else item.texRetryAt = GetTickCount() + 600;
+                }
+            }
+            if (haveTex) {
                 if (!item.label.srv) {
                     // RDI 风格：格宽内自动折成两行，超出第二行才省略
                     const int labelW = std::max(m_style == 1 ? 100 : 48, m_style == 1 ? 100 : m_cellW - 10);
@@ -4785,6 +4828,10 @@ int DesktopIcons::HitTest(float px, float py, bool skipDragging) const
     if (m_hidden || !m_tidyOn) return -1;
     const float cw = (m_style == 1) ? kMacCellW : (float)m_cellW;
     const float ch = (m_style == 1) ? kMacCellH : (float)m_cellH;
+    // 多个项位置重叠时（新文件追加、捣蛋偏移、整理框与散放图标交叠等），
+    // 命中必须和绘制层次一致：后画的在上、捣蛋浮层最上。以前返回第一个命中项，
+    // 会点到被压在下面的旧图标（新文件被「此电脑」等截胡 → 拖不动）。
+    int best = -1, bestScore = -1;
     for (int i = 0; i < (int)m_items.size(); ++i) {
         const DeskIcon& it = m_items[i];
         if (m_native && !it.portal) continue;
@@ -4794,9 +4841,13 @@ int DesktopIcons::HitTest(float px, float py, bool skipDragging) const
             float dx, dy, rot; PrankCur(i, dx, dy, rot);
             const float vx = it.x + dx, vy = it.y + dy;
             if (px >= vx - 4.0f && px <= vx + cw + 4.0f &&
-                py >= vy - 4.0f && py <= vy + ch + 4.0f) return i;
+                py >= vy - 4.0f && py <= vy + ch + 4.0f) {
+                const int score = 4 + (it.group < 0 ? 2 : 0);
+                if (score >= bestScore) { best = i; bestScore = score; }
+            }
             continue;
         }
+        bool hit = false, skipGeneric = false;
         if (m_style == 0 && it.group >= 0 && it.group < (int)m_fences.size()) {
             const IconFence& fn = m_fences[it.group];
             if (fn.collapsed && it.group != m_roll) continue;   // 折叠框里的图标不响应（悬停展开时除外）
@@ -4806,15 +4857,21 @@ int DesktopIcons::HitTest(float px, float py, bool skipDragging) const
             if (fn.viewMode == 1) {
                 if (it.y + 28.0f <= clipTop || it.y >= clipBot) continue;
                 if (px >= it.x - 2.0f && px <= fn.x + fn.w - m_pad + 2.0f &&
-                    py >= it.y && py <= it.y + 28.0f) return i;
-                continue;
+                    py >= it.y && py <= it.y + 28.0f) hit = true;
+                skipGeneric = true;
+            } else {
+                if (it.y + (float)m_cellH <= clipTop || it.y >= clipBot) continue;
             }
-            if (it.y + (float)m_cellH <= clipTop || it.y >= clipBot) continue;
         }
-        if (px >= it.x && px <= it.x + cw - 4 &&
-            py >= it.y && py <= it.y + ch - 4) return i;
+        if (!hit && !skipGeneric && px >= it.x && px <= it.x + cw - 4 &&
+            py >= it.y && py <= it.y + ch - 4) hit = true;
+        if (hit) {
+            // 散放图标画在整理框之上；同一层内下标越大越后画（越在上）
+            const int score = (it.group < 0 ? 2 : 0);
+            if (score >= bestScore) { best = i; bestScore = score; }
+        }
     }
-    return -1;
+    return best;
 }
 
 int DesktopIcons::HitVisualAt(float px, float py) const
@@ -4822,16 +4879,23 @@ int DesktopIcons::HitVisualAt(float px, float py) const
     if (m_hidden || !m_tidyOn) return -1;
     const float cw = (m_style == 1) ? kMacCellW : (float)m_cellW;
     const float ch = (m_style == 1) ? kMacCellH : (float)m_cellH;
+    // 与 HitTest 一样按绘制层次取最上层命中（右键也不能被压在下面的旧图标截胡）
+    int best = -1, bestScore = -1;
     for (int i = 0; i < (int)m_items.size(); ++i) {
         const DeskIcon& it = m_items[i];
         if (m_native && !it.portal) continue;   // 桌面分层：真图标归 explorer，仅抽屉映射项由本程序命中
+        bool hit = false;
         if (PrankItemMoved(it)) {
             float dx, dy, rot; PrankCur(i, dx, dy, rot);
             const float vx = it.x + dx, vy = it.y + dy;
             if (px >= vx - 4.0f && px <= vx + cw + 4.0f &&
-                py >= vy - 4.0f && py <= vy + ch + 4.0f) return i;
+                py >= vy - 4.0f && py <= vy + ch + 4.0f) {
+                const int score = 4 + (it.group < 0 ? 2 : 0);
+                if (score >= bestScore) { best = i; bestScore = score; }
+            }
             continue;
         }
+        bool skipGeneric = false;
         if (m_style == 0 && it.group >= 0 && it.group < (int)m_fences.size()) {
             const IconFence& fn = m_fences[it.group];
             if (fn.collapsed && it.group != m_roll) continue;
@@ -4842,27 +4906,34 @@ int DesktopIcons::HitVisualAt(float px, float py) const
                 const float rowX = fn.x + (float)m_pad;
                 const float rowW = fn.w - (float)(m_pad * 2);
                 if (it.y + 28.0f <= clipTop || it.y >= clipBot) continue;
-                if (px >= rowX && px <= rowX + rowW && py >= it.y && py <= it.y + 30.0f) return i;
-                continue;
+                if (px >= rowX && px <= rowX + rowW && py >= it.y && py <= it.y + 30.0f) hit = true;
+                skipGeneric = true;
+            } else {
+                if (it.y + (float)m_cellH <= clipTop || it.y >= clipBot) continue;
             }
-            if (it.y + (float)m_cellH <= clipTop || it.y >= clipBot) continue;
         }
-        // 命中区必须和真实绘制位置一致（原版桌面：整个图标图形 + 名称文字都能右键）：
-        // Windows 风格图标画在 it.y+10（顶部 10px 留白），名称在 it.y+62；macOS 风格图标在 it.y+1、名称在 it.y+68。
-        const float iconSz = (m_style == 1) ? 64.0f : 48.0f;
-        const float ix0 = it.x + (cw - iconSz) * 0.5f;
-        const float iy0 = (m_style == 1) ? (it.y + 1.0f) : (it.y + 4.0f);
-        if (px >= ix0 - 6.0f && px <= ix0 + iconSz + 6.0f && py >= iy0 - 4.0f && py <= iy0 + iconSz + 4.0f)
-            return i;
-        if (it.label.srv) {
-            const float lw = (float)it.label.w, lh = (float)it.label.h;
-            const float lx0 = it.x + (cw - lw) * 0.5f;
-            const float ly0 = iy0 + iconSz + 4.0f;
-            if (px >= lx0 - 4.0f && px <= lx0 + lw + 4.0f && py >= ly0 - 3.0f && py <= ly0 + lh + 4.0f)
-                return i;
+        if (!hit && !skipGeneric) {
+            // 命中区必须和真实绘制位置一致（原版桌面：整个图标图形 + 名称文字都能右键）：
+            // Windows 风格图标画在 it.y+10（顶部 10px 留白），名称在 it.y+62；macOS 风格图标在 it.y+1、名称在 it.y+68。
+            const float iconSz = (m_style == 1) ? 64.0f : 48.0f;
+            const float ix0 = it.x + (cw - iconSz) * 0.5f;
+            const float iy0 = (m_style == 1) ? (it.y + 1.0f) : (it.y + 4.0f);
+            if (px >= ix0 - 6.0f && px <= ix0 + iconSz + 6.0f && py >= iy0 - 4.0f && py <= iy0 + iconSz + 4.0f)
+                hit = true;
+            if (!hit && it.label.srv) {
+                const float lw = (float)it.label.w, lh = (float)it.label.h;
+                const float lx0 = it.x + (cw - lw) * 0.5f;
+                const float ly0 = iy0 + iconSz + 4.0f;
+                if (px >= lx0 - 4.0f && px <= lx0 + lw + 4.0f && py >= ly0 - 3.0f && py <= ly0 + lh + 4.0f)
+                    hit = true;
+            }
+        }
+        if (hit) {
+            const int score = (it.group < 0 ? 2 : 0);
+            if (score >= bestScore) { best = i; bestScore = score; }
         }
     }
-    return -1;
+    return best;
 }
 
 void DesktopIcons::BeginDrag(int idx, float px, float py)
@@ -5829,14 +5900,14 @@ void DesktopIcons::SyncCheck()
         return;
     }
     const DWORD now = GetTickCount();
-    // 稳定签名确认：复制大文件期间大小/修改时间会持续变化，只有签名连续稳定 500ms 才真正刷新，
-    // 避免每次写入都触发 RefreshBegin 刷新风暴把桌面卡死
+    // 稳定签名确认：复制大文件期间大小/修改时间会持续变化，只有签名连续稳定 280ms 才真正刷新，
+    // 尽快把新文件收进自绘层（减少 explorer 原生图标抢鼠标的空窗），又避免大文件写入时刷新风暴
     if (sig != m_pendingSig) {
         m_pendingSig = sig;
         m_pendingSigTick = now;
         return;
     }
-    if (now - m_pendingSigTick < 500) return;
+    if (now - m_pendingSigTick < 280) return;
     m_pendingSig = 0;
     m_deskSig = sig;
     // 轻量增量重建：枚举+布局同步完成，图标纹理交给主循环逐帧补，避免按 Delete/新建时卡一拍
