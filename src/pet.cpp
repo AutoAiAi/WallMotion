@@ -60,7 +60,7 @@ static const float kTypeLift = 21.0f;             // 敲键时爪子抬起高度
 // 布局锚点
 static const float CAT_CX = 112.0f;
 static const float HEAD_CY = 92.0f;
-// 小橘猫：桌面板底边在 y=219，整幅下移 90 让它贴住画布底边（310）——桌面以下（挡板/桌腿/椅脚）不再绘制
+// 小橘猫：整幅下移 91 让猫身底部贴住画布底边（310）；桌子已取消，不再绘制桌面及桌上物件
 static const float kCatDrop = (float)kH - 219.0f;
 
 // ---------------------------------------------------------------- 颜色 / 几何小工具
@@ -1392,7 +1392,7 @@ static void Render() {
         if (s.whaleForm) DrawWhaleForm(g);
         else DrawWhalePet(g);
     } else {
-    // 小橘猫：整幅下移 kCatDrop，桌面板底边正好落在画布底边（高 90 的逻辑像素在下方留空不再画任何东西）
+    // 小橘猫：整幅下移 kCatDrop，猫身底部落在画布底边附近（桌子已取消，不再画桌面 / 显示器 / 键盘 / 鼠标）
     g.TranslateTransform(0.0f, kCatDrop);
     const float bodyDx = -4.0f * wv + 2.5f * wt * (tapL - tapR);
     const float bodyDy = breath * 1.4f + 3.5f * sleepW - 3.5f * wt * tapPulse;
@@ -1641,116 +1641,7 @@ static void Render() {
         g.Restore(gs);
     }
 
-    // ---- 桌面：只画桌面板（用户要求：小橘猫不要桌面以下的部分——挡板、桌腿、椅脚底座全部不画）
-    {
-        SolidBrush top(Col(255, 205, 143, 78));
-        FillRound(g, &top, 4.0f, 202.0f, 332.0f, 17.0f, 4.0f);
-        SolidBrush hi(Col(255, 228, 172, 104));
-        FillRound(g, &hi, 8.0f, 203.5f, 324.0f, 5.0f, 2.5f);
-        Pen te(Col(255, 122, 76, 38), 2.0f);
-        DrawRound(g, &te, 4.0f, 202.0f, 332.0f, 17.0f, 4.0f);
-    }
-
-    // ---- 显示器
-    {
-        SolidBrush dark(Col(255, 34, 39, 50));
-        FillEllipseC(g, &dark, 264.0f, 204.0f, 33.0f, 5.5f);
-        FillRound(g, &dark, 256.0f, 188.0f, 16.0f, 16.0f, 3.0f);
-        SolidBrush shell(Col(255, 32, 37, 48));
-        FillRound(g, &shell, 202.0f, 94.0f, 128.0f, 96.0f, 10.0f);
-        Pen edge(Col(255, 16, 19, 26), 2.5f);
-        DrawRound(g, &edge, 202.0f, 94.0f, 128.0f, 96.0f, 10.0f);
-        DrawScreen(g, 208.0f, 100.0f, 116.0f, 80.0f);
-        SolidBrush led(Col(255, 96, 220, 140));
-        FillEllipseC(g, &led, 320.0f, 185.0f, 2.2f, 2.2f);
-    }
-
-    // ---- 键盘
-    {
-        SolidBrush kb(Col(255, 42, 46, 58));
-        FillRound(g, &kb, 46.0f, 197.0f, 116.0f, 16.0f, 4.0f);
-        Pen kbe(Col(255, 24, 27, 36), 1.8f);
-        DrawRound(g, &kbe, 46.0f, 197.0f, 116.0f, 16.0f, 4.0f);
-        for (int row = 0; row < 2; ++row) {
-            for (int i = 0; i < 8; ++i) {
-                const float kx = 50.0f + i * 13.6f + row * 3.0f;
-                const float ky = 200.0f + row * 6.0f;
-                bool lit = false;
-                if (s.tapPhaseL < 0.65f && row == 0 && (i == 2 || i == 3)) lit = true;
-                if (s.tapPhaseR < 0.65f && row == 0 && (i == 5 || i == 6)) lit = true;
-                SolidBrush key(lit ? Col(255, 255, 232, 156) : Col(255, 72, 78, 94));
-                FillRound(g, &key, kx, ky, 10.0f, 4.2f, 1.8f);
-            }
-        }
-        // 敲击瞬间键帽下方的暖光，让"噼里啪啦"更有冲击力
-        if (wt > 0.05f) {
-            auto keyGlow = [&](float ph, float px) {
-                if (ph >= 0.7f) return;
-                const int a = (int)(150.0f * (1.0f - ph / 0.7f) * wt);
-                SolidBrush gl(Col(a, 255, 226, 150));
-                FillEllipseC(g, &gl, px, 210.0f, 15.0f, 4.2f);
-            };
-            keyGlow(s.tapPhaseL, 78.0f);
-            keyGlow(s.tapPhaseR, 142.0f);
-            // 敲击瞬间的亮星：小尺寸下也能一眼看出"敲下去了"
-            auto tapFlash = [&](float ph, float px) {
-                if (ph >= 0.28f) return;
-                const int a = (int)(220.0f * (1.0f - ph / 0.28f) * wt);
-                SolidBrush core(Col(a, 255, 252, 220));
-                FillEllipseC(g, &core, px, 198.0f, 4.2f, 3.0f);
-                Pen ray(Col(a, 255, 226, 140), 2.2f);
-                ray.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
-                g.DrawLine(&ray, px - 9.0f, 198.0f, px - 5.0f, 198.0f);
-                g.DrawLine(&ray, px + 5.0f, 198.0f, px + 9.0f, 198.0f);
-                g.DrawLine(&ray, px, 189.0f, px, 193.0f);
-            };
-            tapFlash(s.tapPhaseL, 82.0f);
-            tapFlash(s.tapPhaseR, 146.0f);
-        }
-    }
-
-    // ---- 鼠标垫 + 鼠标
-    {
-        SolidBrush pad(Col(255, 66, 112, 172));
-        FillRound(g, &pad, 168.0f, 199.0f, 58.0f, 20.0f, 5.0f);
-        Pen pade(Col(255, 44, 78, 126), 1.6f);
-        DrawRound(g, &pade, 168.0f, 199.0f, 58.0f, 20.0f, 5.0f);
-        SolidBrush mo(Col(255, 236, 240, 246));
-        FillEllipseC(g, &mo, petMouseX, petMouseY, 6.8f, 8.8f);
-        Pen moe(Col(255, 90, 100, 118), 1.8f);
-        DrawEllipseC(g, &moe, petMouseX, petMouseY, 6.8f, 8.8f);
-        Pen wheel(Col(255, 90, 100, 118), 1.6f);
-        g.DrawLine(&wheel, petMouseX, petMouseY - 4.5f, petMouseX, petMouseY - 1.5f);
-    }
-
-    // ---- 看电视时的爆米花桶
-    if (wv > 0.02f) {
-        const int a = (int)(255 * ClampF(wv, 0.0f, 1.0f));
-        GraphicsPath bucket;
-        bucket.AddLine(PointF(131.0f, 188.0f), PointF(165.0f, 188.0f));
-        bucket.AddLine(PointF(165.0f, 188.0f), PointF(161.0f, 212.0f));
-        bucket.AddLine(PointF(161.0f, 212.0f), PointF(135.0f, 212.0f));
-        bucket.CloseFigure();
-        SolidBrush bw(Col(a, 255, 250, 244));
-        g.FillPath(&bw, &bucket);
-        g.SetClip(&bucket, CombineModeIntersect);
-        SolidBrush stripe(Col(a, 235, 70, 84));
-        for (int i = 0; i < 4; ++i)
-            g.FillRectangle(&stripe, 134.0f + i * 8.0f, 186.0f, 4.0f, 28.0f);
-        g.ResetClip();
-        Pen be(Col(a, 140, 60, 50), 1.8f);
-        be.SetLineJoin(LineJoinRound);
-        g.DrawPath(&be, &bucket);
-        SolidBrush pc(Col(a, 255, 228, 150));
-        SolidBrush pc2(Col(a, 255, 244, 200));
-        const float px[7] = { 137, 145, 153, 160, 141, 150, 158 };
-        const float py[7] = { 184, 181, 182, 185, 178, 176, 179 };
-        for (int i = 0; i < 7; ++i) {
-            Brush* b = (i % 2) ? (Brush*)&pc2 : (Brush*)&pc;
-            FillEllipseC(g, b, px[i], py[i] + std::sin(t * 6.0f + i) * 0.8f, 4.6f, 4.2f);
-        }
-    }
-
+    // ---- （按用户要求取消桌子：桌面板、显示器、键盘、鼠标垫 / 鼠标、爆米花桶和屏幕反光都不再绘制，只留小橘猫和椅背）
     // ---- 快速抬爪的残影：小尺寸下也能读出"动作很快"
     if (wt > 0.05f) {
         auto trail = [&](float px, float py, float ph) {
@@ -1796,19 +1687,6 @@ static void Render() {
         drawArm(shRx, shY, pawRx, pawRy, false);
     }
 
-    // ---- 电视光洒在猫身上（椭圆渐变光晕，边缘自然淡出）
-    if (wv > 0.01f) {
-        const float flick = 0.72f + 0.28f * std::sin(t * 10.7f) * std::sin(t * 3.9f + 1.3f);
-        GraphicsPath gpath;
-        gpath.AddEllipse(62.0f, 26.0f, 176.0f, 190.0f);
-        PathGradientBrush pgb(&gpath);
-        pgb.SetCenterPoint(PointF(168.0f, 112.0f));
-        pgb.SetCenterColor(Col((int)(72 * wv * flick), 150, 220, 255));
-        Color surround[1] = { Col(0, 150, 220, 255) };
-        int cnt = 1;
-        pgb.SetSurroundColors(surround, &cnt);
-        g.FillPath(&pgb, &gpath);
-    }
     }   // end 小橘猫场景
 
     // ---- 特效：爱心 / 打字火花 / Zzz / 音符 / 小鱼
@@ -1973,7 +1851,7 @@ static void PushChar(wchar_t ch, float x, float y, float vy, float size, float l
 static const float kPrankIdleSec = 45.0f;   // 多久没人陪她玩就开始闹别扭
 static const int   kPrankMaxKicks = 3;      // 每轮最多走到 3 个图标面前各踢飞一个，之后哼一声等你来哄
 static const float kRoamSpeed = 58.0f;      // 平时溜达速度（屏幕像素 / 秒）
-static const float kRoamToIconSpeed = 108.0f; // 去踢图标时哒哒哒小跑的速度
+static const float kRoamToIconSpeed = 120.0f; // 去踢图标时哒哒哒小跑的速度
 
 static void ShowBubbleNow(const wchar_t* txt) {
     s.bubbleText = txt;
@@ -1986,14 +1864,15 @@ static void QueuePrankRestore() {
     g_prankIconsDirty.store(false);
 }
 
-// 踢飞指定图标；槽里若已经压着「复原」就丢弃这次踢（奖励优先）
-static void QueuePrankKick(int idx, float dirX, float dirY) {
+// 踢飞指定图标；槽里若已经压着「复原」就丢弃这次踢（奖励优先）。返回是否成功入队
+static bool QueuePrankKick(int idx, float dirX, float dirY) {
     g_prankKickIdx.store(idx);
     g_prankKickDirX.store(dirX);
     g_prankKickDirY.store(dirY);
     int expect = 0;
-    if (!g_prankAction.compare_exchange_strong(expect, PRANK_KICK_AT)) return;
+    if (!g_prankAction.compare_exchange_strong(expect, PRANK_KICK_AT)) return false;
     g_prankIconsDirty.store(true);
+    return true;
 }
 
 // 陪她玩 / 奖励她（喂小鱼干、摸摸头、拖她换位置）：重置无聊计时；若她在捣蛋就立刻停下、去把图标摆回原位
@@ -2073,7 +1952,6 @@ static void TickWhaleRoamToIcon(float dt)
         pet::PrankIconInfo info;
         const bool ok = findInfo(s.roamTargetIdx, info);
         if (!s.roamKickSent && s.whaleJumpT >= 0.46f && ok) {
-            s.roamKickSent = true;
             float dirX = s.roamKickDX, dirY = s.roamKickDY;
             // 用踢出去的脚 → 图标 实时方向再校一次（图标被踢飞的方向自然远离她）
             const float footX = (float)s.winX + 242.0f * g_petScale;
@@ -2081,10 +1959,22 @@ static void TickWhaleRoamToIcon(float dt)
             const float vx = info.cx - footX, vy = info.cy - footY;
             const float vl = std::sqrt(vx * vx + vy * vy);
             if (vl > 4.0f) { dirX = vx / vl; dirY = vy / vl; }
-            QueuePrankKick(info.index, dirX, dirY);
+            if (!QueuePrankKick(info.index, dirX, dirY)) return;   // 槽里压着别的动作：下一帧再踢一次，别漏掉
+            s.roamKickSent = true;
             s.prankCount++;
             ShowBubbleNow(L"看我的飞踢！");
+            // 脚尖处炸开一圈小星星 + “啪”，让踢中的反馈更明显
             PushChar(L'啪', 268.0f + (float)(rand() % 16 - 8), 236.0f, -12.0f, 16.0f, 0.8f, 255, 196, 96);
+            for (int k = 0; k < 7; ++k) {
+                const float ang = (float)k / 7.0f * 2.0f * kPi + 0.25f;
+                SparkFx sp;
+                sp.x = 238.0f + std::cos(ang) * 9.0f;
+                sp.y = 262.0f + std::sin(ang) * 9.0f;
+                sp.vx = std::cos(ang) * 52.0f;
+                sp.vy = std::sin(ang) * 52.0f;
+                sp.life = sp.maxLife = 0.34f;
+                s.sparks.push_back(sp);
+            }
         }
         if (s.whaleJumpT >= 1.0f) {
             s.roamMode = 0;
@@ -2109,15 +1999,33 @@ static void TickWhaleRoamToIcon(float dt)
         RoamStopWalk(dt);
         s.roamWait -= dt;
         if (s.roamWait > 0.0f) return;
-        std::vector<int> fresh;                 // 只挑还没被踢过的图标
-        for (const auto& t : targets) if (!t.kicked && t.index >= 0) fresh.push_back(t.index);
+        std::vector<int> fresh;                 // 只挑还没被踢过、且在屏幕可见范围内的图标
+        for (const auto& t : targets) {
+            if (t.kicked || t.index < 0) continue;
+            if (t.cx < wa.left - 8.0f || t.cx > wa.right + 8.0f || t.cy < wa.top - 8.0f || t.cy > wa.bottom + 8.0f) continue;
+            fresh.push_back(t.index);
+        }
         if (fresh.empty()) {                    // 没有可踢的图标：气鼓鼓结束这一轮
             s.prankStage = 3;
             s.prankTimer = 9.0f;
             ShowBubbleNow(s.prankCount > 0 ? L"拿小鱼干来哄我！" : L"没图标可踢…哼");
             return;
         }
-        s.roamTargetIdx = fresh[(size_t)(rand() % fresh.size())];
+        // 优化选目标：优先「站到左侧、右腿正好够得着」的图标，再优先离她近的（少走路、不横穿整个桌面），在最近的 5 个里随机挑
+        const float charCx = s.roamX + 170.0f * g_petScale;
+        const float charCy = s.roamY + 155.0f * g_petScale;
+        const float sxMin0 = (float)wa.left - 96.0f, sxMax0 = (float)wa.right - g_outW + 96.0f;
+        const float maxStanceX = std::max(sxMin0, sxMax0);
+        auto rankOf = [&](int idx) -> float {
+            pet::PrankIconInfo ti; findInfo(idx, ti);
+            const float dist = std::sqrt((ti.cx - charCx) * (ti.cx - charCx) + (ti.cy - charCy) * (ti.cy - charCy));
+            const float effSx = ClampF(ti.cx - 242.0f * g_petScale, sxMin0, maxStanceX);
+            const bool rightKick = ti.cx >= effSx + 242.0f * g_petScale - 20.0f;   // 脚尖在她右侧、够得着
+            return (rightKick ? 0.0f : 100000.0f) + dist + (float)(rand() % 90);
+        };
+        std::sort(fresh.begin(), fresh.end(), [&](int a, int b) { return rankOf(a) < rankOf(b); });
+        const int pickN = std::min((int)fresh.size(), 5);
+        s.roamTargetIdx = fresh[(size_t)(rand() % pickN)];
         findInfo(s.roamTargetIdx, info);
         s.roamMode = 2;
         // 站到图标左侧，右腿踢出去脚尖刚好够到图标中心
@@ -2268,8 +2176,6 @@ static void StartWhaleSwim() {
     s.roamTargetIdx = -1;
     s.roamWait = 0.0f;
     s.whaleJumpT = 9.0f;
-    s.prankStage = 0;
-    s.playIdle = 0.0f;
     ShowBubbleNow(L"变身小鲸鱼～");
     for (int i = 0; i < 8; ++i) {
         PushChar(L'o', 170.0f + (float)(rand() % 160 - 80), 140.0f + (float)(rand() % 100 - 50),
@@ -2437,6 +2343,7 @@ static void Tick(float dt) {
                 TickWhaleSwim(dt);
                 if (s.dragging) EndWhaleSwim(false);
             } else if (!wa.paused && wa.roam && !s.sleeping && (s.prankStage == 0 || s.prankStage == 5) &&
+                       s.playIdle < kPrankIdleSec - 14.0f &&   // 快到她无聊闹脾气去踢图标了，先别变身打断
                        s.petTimer <= 0.0f && s.feedTimer <= 0.0f && s.whaleJumpT >= 1.0f && !s.dragging && !s.menuOpen) {
                 s.whaleNextSwim -= dt * actSpd;
                 if (s.whaleNextSwim <= 0.0f) {
@@ -2460,9 +2367,10 @@ static void Tick(float dt) {
             }
             if (!wa.paused) {
                 const bool away = s.sleeping || (g_watching.load() != 0);   // 睡着了 / 在看视频：不算“不陪她玩”
+                // 无聊计时按真实时间累计：变身小鲸鱼游一圈期间也照常计时，不再被自动变身清零（之前 20~33s 一次变身会把 45s 计时永远打断）
+                if (wa.prank && !away && s.prankStage == 0) s.playIdle += dt;
                 if (wa.prank && !away && !s.whaleForm) {
                     if (s.prankStage == 0) {
-                        s.playIdle += dt;
                         if (s.playIdle >= kPrankIdleSec) {
                             s.prankStage = 1;
                             s.prankCount = 0;
@@ -2931,13 +2839,10 @@ static bool HitScene(float x, float y) {
         // 鲸鱼娘立绘区域
         return x >= 52.0f && x <= 288.0f && y >= 12.0f && y <= 302.0f;
     }
-    // 小橘猫整幅下移了 kCatDrop，且桌面以下（挡板/桌腿/椅脚）已不绘制
+    // 小橘猫整幅下移了 kCatDrop；桌子已取消，只有猫 / 椅背 / 尾巴接收点击
     const float sy = y - kCatDrop;
     if (sy >= 30.0f && sy <= 136.0f && x >= 60.0f && x <= 164.0f) return true;     // 头 + 耳朵
     if (x >= 54.0f && x <= 176.0f && sy >= 98.0f && sy <= 219.0f) return true;     // 身体 + 椅背
-    if (x >= 2.0f && x <= 338.0f && sy >= 200.0f && sy <= 220.0f) return true;     // 桌面板
-    if (x >= 200.0f && x <= 334.0f && sy >= 92.0f && sy <= 210.0f) return true;    // 显示器
-    if (x >= 44.0f && x <= 228.0f && sy >= 194.0f && sy <= 220.0f) return true;    // 键盘 + 鼠标
     if (x >= 12.0f && x <= 70.0f && sy >= 146.0f && sy <= 210.0f) return true;     // 尾巴
     return false;
 }
