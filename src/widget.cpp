@@ -6266,7 +6266,7 @@ void LoadIni() {
         else if (!strcmp(line, "countdown")) id = kCountdown;
         else if (!strcmp(line, "nav")) { id = kNav; g_navInIni = true; }
         else if (!strcmp(line, "translate")) id = kTranslate;
-        else if (!strcmp(line, "checklist")) id = kChecklist;
+        else if (!strcmp(line, "checklist")) continue;   // 代办清单与「待办」重复，已取消该小组件
         else if (!strcmp(line, "todo") || !strcmp(line, "note")) { id = kNote; nidx = 1; }
         else if (!strncmp(line, "note", 4) && line[4] >= '1' && line[4] <= '9') { continue; }   // 旧版多便签：已合并为单个待办
         if (id < 0) continue;
@@ -9113,6 +9113,7 @@ void Init(HINSTANCE inst, const std::wstring& cfgDir) {
         DefaultPos(i, g_w[i].x, g_w[i].y);
     }
     LoadIni();
+    g_w[kChecklist].open = false;
     if (!g_navInIni) g_w[kNav].open = true;   // 新增的网址导航小组件：首次出现时默认显示在桌面
     LoadCountdown(g_w[kCountdown]);
     for (int i = 0; i < kWidgetCount; ++i) {
@@ -9153,6 +9154,7 @@ void SetDesktopMode(bool mac)
             CopyFileW(win.c_str(), g_ini.c_str(), FALSE);
     }
     LoadIni();
+    g_w[kChecklist].open = false;
     if (!g_navInIni) g_w[kNav].open = true;
     for (int i = 0; i < kWidgetCount; ++i) {
         if (g_w[i].open) {
@@ -9262,6 +9264,7 @@ void SetLevel(int id, int level) {
 
 void SetEnabled(int id, bool on) {
     if (id < 0 || id >= kWidgetCount) return;
+    if (id == kChecklist) return;   // 代办清单与「待办」重复，已取消该小组件
     if (id == kNote) {
         if (on) {
             if (!g_gdi) return;

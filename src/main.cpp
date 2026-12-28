@@ -2464,8 +2464,6 @@ static HMENU BuildWidgetSubMenu()
                 IDM_WIDGET_NAV, Tr(L"网址导航", L"Quick Links"));
     AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kTranslate) ? MF_CHECKED : 0),
                 IDM_WIDGET_TRANSLATE, Tr(L"AI 翻译", L"AI Translate"));
-    AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kChecklist) ? MF_CHECKED : 0),
-                IDM_WIDGET_CHECKLIST, Tr(L"代办清单", L"Checklist"));
     {
         // 截图项右侧显示当前生效的全局快捷键（\t 让菜单右对齐显示，如「截图    Ctrl+Alt+A」）
         const std::wstring shotItem = std::wstring(Tr(L"截图", L"Screenshot")) + L"\t" + widgets::ShotHotkey();
@@ -6820,7 +6818,6 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
         { widgets::kCountdown,  Tr(L"时", L"D"), Tr(L"倒计时", L"Countdown") },
         { widgets::kNav,        Tr(L"导", L"L"), Tr(L"网址导航", L"Quick Links") },
         { widgets::kTranslate,  Tr(L"译", L"A"), Tr(L"AI 翻译", L"AI Translate") },
-        { widgets::kChecklist,  Tr(L"单", L"✓"), Tr(L"代办清单", L"Checklist") },
     };
     const int kWCount = (int)(sizeof(kW) / sizeof(kW[0]));
     TextAt(r, Tr(L"小组件开关", L"Widget Switches"), 13, L.cx, L.cy, 0.66f, true);
@@ -6876,7 +6873,7 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
 
 static bool WidgetsHandAt(const GLayout& L, float mx, float my)
 {
-    const int kWCount = 8;   // 天气/日历/换算器/待办/倒计时/网址导航/AI翻译/代办清单
+    const int kWCount = 7;   // 天气/日历/换算器/待办/倒计时/网址导航/AI翻译
     float x = 0, y = 0, w = 0;
     for (int i = 0; i < kWCount; ++i) {
         GridCellRect(L, L.cy + kWidgetCardsOff, kWidgetCols, i, kWidgetCardH, x, y, w);
@@ -6887,11 +6884,11 @@ static bool WidgetsHandAt(const GLayout& L, float mx, float my)
 
 static void WidgetsClick(const GLayout& L, float mx, float my)
 {
-    const int kWCount = 8;
+    const int kWCount = 7;
     float x = 0, y = 0, w = 0;
-    static const int kW[] = { widgets::kWeather, widgets::kCalendar, widgets::kCalculator, widgets::kNote, widgets::kCountdown, widgets::kNav, widgets::kTranslate, widgets::kChecklist };
-    static const wchar_t* kNames[] = { L"天气", L"日历", L"换算器", L"待办", L"倒计时", L"网址导航", L"AI 翻译", L"代办清单" };
-    static const wchar_t* kNamesEn[] = { L"Weather", L"Calendar", L"Converter", L"To-Do", L"Countdown", L"Quick Links", L"AI Translate", L"Checklist" };
+    static const int kW[] = { widgets::kWeather, widgets::kCalendar, widgets::kCalculator, widgets::kNote, widgets::kCountdown, widgets::kNav, widgets::kTranslate };
+    static const wchar_t* kNames[] = { L"天气", L"日历", L"换算器", L"待办", L"倒计时", L"网址导航", L"AI 翻译" };
+    static const wchar_t* kNamesEn[] = { L"Weather", L"Calendar", L"Converter", L"To-Do", L"Countdown", L"Quick Links", L"AI Translate" };
     static const wchar_t* kLvZh[3] = { L"小尺寸", L"中尺寸", L"大尺寸" };
     static const wchar_t* kLvEn[3] = { L"Small", L"Medium", L"Large" };
     auto WidgetName = [](int i) { return Tr(kNames[i], kNamesEn[i]); };
