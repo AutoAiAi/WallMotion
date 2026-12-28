@@ -25,6 +25,7 @@ bool Init(HINSTANCE inst, Callback cb);     // 创建菜单栏窗口（默认按
 void Shutdown();                            // 销毁窗口并恢复 Windows 任务栏
 void SetVisible(bool on);
 bool Visible();
+bool PersistedVisible();                    // 启动早期读 macbar.ini 判断上次是否为 macOS 桌面
 void Refresh();                             // 屏幕尺寸变化后重新贴合顶部
 void SetTaskbarAutoHide(bool on);           // 自动隐藏 / 恢复 Windows 任务栏
 bool TaskbarHidden();                       // 当前是否把 Windows 任务栏藏起来了

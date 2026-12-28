@@ -226,20 +226,20 @@ void ApplyTaskbar(bool hide)
 
     HWND tray = FindTaskbar();
     if (tray) {
-        // Windows 桌面模式下也强制还原为「始终显示」，绝不把任务栏留在自动隐藏状态
-        //（否则点桌面刷新 / 切窗口时任务栏就会莫名缩下去一下）
+        // 始终还原为「始终显示」，绝不把任务栏设成 ABS_AUTOHIDE：
+        // 自动隐藏会让鼠标靠近屏幕底部时任务栏自己弹出来，盖住 macOS Dock 并抢走点击。
+        // 隐藏桌面任务栏只靠下面的 SW_HIDE + 看门狗维持。
         APPBARDATA abd = {};
         abd.cbSize = sizeof(abd);
         abd.hWnd   = tray;
-        abd.lParam = hide ? ABS_AUTOHIDE : ABS_ALWAYSONTOP;
+        abd.lParam = ABS_ALWAYSONTOP;
         SHAppBarMessage(ABM_SETSTATE, &abd);
     }
-    if (hide) g_touchedAutoHide = true;
-    else if (g_touchedAutoHide) { ClearAutoHideFlagInRegistry(); g_touchedAutoHide = false; }
+    if (g_touchedAutoHide) { ClearAutoHideFlagInRegistry(); g_touchedAutoHide = false; }
 
     if (hide) {
-        // macOS 桌面：只开「自动隐藏」有时要等鼠标移开才收下去，这里直接藏掉并挂看门狗维持
-        // （explorer 重启 / 按 Win 键 / Win+D 把它放出来后 150ms 内再收回去）。
+        // macOS 桌面：Windows 任务栏只做彻底隐藏（不改自动隐藏状态），由 150ms 看门狗维持
+        // （explorer 重启 / 按 Win 键 / Win+D 把它放出来后很快再收回去）。
         // Windows 桌面绝不会走到这里（上面已经提前返回）。
         RefreshTaskbarCache();
         g_tbHidByUs = GetTickCount();
@@ -3624,6 +3624,17 @@ void SetVisible(bool on)
 }
 
 bool Visible() { return g_on && g_wnd != nullptr; }
+
+// 启动早期（macbar::Init 之前）判断上次是否处于 macOS 桌面模式：读 macbar.ini 首字节，不创建窗口
+bool PersistedVisible()
+{
+    FILE* f = _wfopen(IniPath().c_str(), L"rb");
+    if (!f) return false;
+    char b = 0;
+    const size_t n = fread(&b, 1, 1, f);
+    fclose(f);
+    return n == 1 && b == '1';
+}
 
 void Refresh()
 {

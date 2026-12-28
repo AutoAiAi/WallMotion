@@ -210,6 +210,7 @@ St g_w[kWidgetCount];
 std::vector<St*> g_notes;       // 多个便签，St 指针保持稳定
 bool g_panelHidden = false;     // 全屏面板（Launchpad/壁纸选择器）打开期间：小组件整体隐藏，看门狗不得再拉起
 int g_nextNoteSeq = 1;          // 下一个便签编号
+int g_mode = 0;                 // 0 = Windows 桌面配置，1 = macOS 桌面配置（两套小组件互不干扰）
 std::wstring g_ini;
 std::wstring g_cfgDir;
 HINSTANCE g_inst = nullptr;
@@ -6513,7 +6514,14 @@ void Init(HINSTANCE inst, const std::wstring& cfgDir) {
     std::wstring dir = cfgDir;
     if (!dir.empty() && dir.back() != L'\\' && dir.back() != L'/') dir += L'\\';
     g_cfgDir = dir;
-    g_ini = dir + L"widgets.ini";
+    g_ini = dir + (g_mode ? L"widgets_mac.ini" : L"widgets.ini");
+    if (g_mode == 1) {
+        // macOS 桌面第一次使用：从 Windows 小组件配置复制一份作为初始布局，之后两边各自保存互不覆盖
+        const std::wstring win = dir + L"widgets.ini";
+        if (GetFileAttributesW(g_ini.c_str()) == INVALID_FILE_ATTRIBUTES &&
+            GetFileAttributesW(win.c_str()) != INVALID_FILE_ATTRIBUTES)
+            CopyFileW(win.c_str(), g_ini.c_str(), FALSE);
+    }
     if (!g_noteBrush) g_noteBrush = CreateSolidBrush(RGB(236, 240, 248));
     if (!g_noteFont) g_noteFont = CreateFontW(-20, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                              OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
@@ -6578,6 +6586,46 @@ void Init(HINSTANCE inst, const std::wstring& cfgDir) {
             OpenWidget(g_w[i]);
         }
     }
+}
+
+// 切换 Windows / macOS 桌面：保存当前桌面小组件配置，销毁当前窗口，再载入另一套配置并重建窗口。
+void SetDesktopMode(bool mac)
+{
+    const int m = mac ? 1 : 0;
+    if (m == g_mode) return;
+    if (g_ini.empty() || g_cfgDir.empty()) { g_mode = m; return; }   // Init 之前：只记档位
+    SaveIni();                        // 当前桌面：记住开关 / 位置 / 尺寸 / 级别 / 天气城市
+    for (int i = 0; i < kWidgetCount; ++i)
+        if (g_w[i].hwnd || g_w[i].editHost) CloseWidget(g_w[i]);
+    // 清空内存状态，避免另一个桌面没有的字段残留（尺寸 / 天气城市 / 待办缓存等）
+    for (int i = 0; i < kWidgetCount; ++i) {
+        g_w[i] = St();
+        g_w[i].id = i;
+        g_w[i].sizeLevel = 1;
+        g_w[i].open = false;
+        int nw = kBaseW, nh = BaseH(i);
+        if (HasLevels(i)) { nw = 0; nh = 0; LevelDims(i, 1, nw, nh); }
+        g_w[i].w = nw; g_w[i].h = nh;
+        DefaultPos(i, g_w[i].x, g_w[i].y);
+    }
+    g_mode = m;
+    g_navInIni = false;
+    g_ini = g_cfgDir + (g_mode ? L"widgets_mac.ini" : L"widgets.ini");
+    if (g_mode == 1) {
+        const std::wstring win = g_cfgDir + L"widgets.ini";
+        if (GetFileAttributesW(g_ini.c_str()) == INVALID_FILE_ATTRIBUTES &&
+            GetFileAttributesW(win.c_str()) != INVALID_FILE_ATTRIBUTES)
+            CopyFileW(win.c_str(), g_ini.c_str(), FALSE);
+    }
+    LoadIni();
+    if (!g_navInIni) g_w[kNav].open = true;
+    for (int i = 0; i < kWidgetCount; ++i) {
+        if (g_w[i].open) {
+            g_w[i].open = false;
+            OpenWidget(g_w[i]);
+        }
+    }
+    EnsureLayer();
 }
 
 void Shutdown() {

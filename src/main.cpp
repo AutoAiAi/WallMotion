@@ -4957,14 +4957,14 @@ static void ApplyDesktopPreset(bool mac)
         // macOS：图标靠右无框 + Dock + 顶部菜单栏（隐藏任务栏）+ 菜单栏通知区图标；默认「星云磁场」
         macbar::SetTrayIconsOn(true);
         macbar::SetVisible(true);
+        g.icons.SetStyle(1);          // 先加载 macOS 专属配置档（图标位置 / 搜索框 / Dock / 格子）
         g.icons.SetDockOn(true);
-        g.icons.SetStyle(1);
         if (!keepCustom) ApplyScene(1);
     } else {
         // Windows：保留原有桌面 + 文件整理框；显示任务栏、关掉 Dock 与顶部菜单栏；默认「海底世界」
         macbar::SetVisible(false);
+        g.icons.SetStyle(0);          // 切回 Windows 专属配置档
         g.icons.SetDockOn(false);
-        g.icons.SetStyle(0);
         if (!keepCustom) ApplyScene(0);
     }
     g.cfg.scene = g.sceneIndex;
@@ -4976,6 +4976,8 @@ static void ApplyDesktopPreset(bool mac)
     g.icons.SetNativeDesktop(g.cfg.nativeDesk && g.icons.Style() == 0);
     EnterOverlay();
     if (g.icons.NativeDesktop()) TidyRealDesktopIcons();
+    if (g.cfg.featWidgets) widgets::SetDesktopMode(mac);   // 两套桌面各自记住自己的小组件开关 / 位置 / 尺寸
+    widgets::EnsureLayer();
 }
 
 // ---------------------------------------------------------------- 视频壁纸 / 图片壁纸
@@ -8618,8 +8620,8 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_AUTOLOOSE:    g.icons.SetAutoLoose(!g.icons.AutoLoose()); break;
         case IDM_MODE_WIN:     ApplyDesktopPreset(false); break;
         case IDM_MODE_MAC:     ApplyDesktopPreset(true); break;
-        case IDM_STYLE_WIN:    g.icons.SetStyle(0); break;
-        case IDM_STYLE_MAC:    g.icons.SetStyle(1); break;
+        case IDM_STYLE_WIN:    g.icons.SetStyle(0); if (g.cfg.featWidgets) widgets::SetDesktopMode(false); break;
+        case IDM_STYLE_MAC:    g.icons.SetStyle(1); if (g.cfg.featWidgets) widgets::SetDesktopMode(true); break;
         case IDM_DOCK:         g.icons.SetDockOn(!g.icons.DockOn()); break;
         case IDM_DOCK_RESET:   g.icons.ResetDock(); break;
         case IDM_LAUNCHPAD:    if (g.icons.LaunchpadOpen()) g.icons.CloseLaunchpad();
@@ -8784,6 +8786,19 @@ static bool PointOnDesktopSurface(POINT p)
         !wcscmp(cls, L"DynamicWallpaperWnd") || !wcscmp(cls, L"WallMotionChrome"))
         return true;
     return false;
+}
+
+// macOS 桌面 Dock 兜底：万一系统任务栏短暂闪出来盖在 Dock 上，点到 Dock 区域仍按 Dock 处理
+static bool PointOnDesktopOrTaskbar(POINT p)
+{
+    if (PointOnDesktopSurface(p)) return true;
+    HWND h = WindowFromPoint(p);
+    if (!h) return false;
+    HWND root = GetAncestor(h, GA_ROOT);
+    if (!root) root = h;
+    wchar_t cls[64] = {};
+    GetClassNameW(root, cls, 64);
+    return !wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd");
 }
 
 // 光标是否真的落在壁纸/桌面上（被其它窗口挡住时不响应，避免误触发图标/格子菜单）
@@ -10966,6 +10981,10 @@ static void Frame(float dt, bool renderFrame)
             else if (wpgal::HandAt(hx, hy)) SetCursor(curHand);
         }
         else if (wpgal::IsChipAt(hx, hy)) SetCursor(curHand);
+        else if (g.icons.Style() == 1 && g.icons.DockArea(hx, hy)) {
+            POINT cp = {};
+            if (GetCursorPos(&cp) && PointOnDesktopOrTaskbar(cp)) SetCursor(curHand);
+        }
         else if (g.icons.SearchBoxResizeActive()) applyResizeCursor(g.icons.SearchBoxResizeMode());
         else if (g.icons.DockDragActive() || g.icons.SearchBoxDragActive()) SetCursor(curMove);
         else if (g.overWallpaper && g.cfg.featTidy && g.icons.FenceButtonAt(hx, hy) >= 0)  SetCursor(curHand);
@@ -11088,7 +11107,11 @@ static void Frame(float dt, bool renderFrame)
                 g.icons.SetSearchBoxFocus(false);   // 点到搜索框外面：退出编辑并清空
 
 
-            if (g.overWallpaper && g.icons.DockArea(px, py)) {
+            POINT dockCur = {};
+            if (!GetCursorPos(&dockCur)) { dockCur.x = (LONG)g.mousePos.x; dockCur.y = (LONG)g.mousePos.y; }
+            const bool overDock = g.icons.Style() == 1 && g.icons.DockArea(px, py);
+            const bool dockTopOk = g.overWallpaper || (overDock && PointOnDesktopOrTaskbar(dockCur));
+            if (dockTopOk && g.icons.DockArea(px, py)) {
                 // Dock：点图标启动；按住图标可左右拖动排序、往上拖出即从 Dock 移除
                 const int slot = g.icons.DockSlotHit(px, py);
                 if (slot == -2)      g.icons.OpenLaunchpad();
@@ -13379,6 +13402,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     // 这里只枚举 + 布局（毫秒级），图标位图交给主循环每帧增量提取，
     // 否则启动时 Shell 提取 40+ 个图标的位图会一次卡住半秒。
     // 桌面分层：只在 Windows 桌面（栅栏收纳）模式下生效；macOS 桌面是整套自绘壳，仍走原路径
+    g.icons.SetStartupStyle(macbar::PersistedVisible() ? 1 : 0);   // 启动即读对应的桌面配置档（icons.ini / icons_mac.ini）
     g.icons.SetTidyOn(g.cfg.featTidy);
     g.icons.SetNativeDesktop(g.cfg.nativeDesk && g.icons.Style() == 0);
     if (g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height)) {
@@ -13438,6 +13462,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         std::wstring wdir = g.cfgPath;
         size_t sl = wdir.find_last_of(L"\\/");
         if (sl != std::wstring::npos) wdir.resize(sl);
+        widgets::SetDesktopMode(macbar::Visible());   // 启动读取当前桌面的独立小组件配置（widgets.ini / widgets_mac.ini）
         widgets::Init(inst, wdir);
         if (!g.cfg.featWidgets) {
             // 小组件功能已关闭：不显示任何小组件（上次开启组合已记在 cfg.widgetsMask，重新开启时恢复）

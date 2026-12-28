@@ -310,6 +310,7 @@ public:
     void AutoArrangeAll();                          // 立刻按当前排序键把所有格子与散放图标排齐
     int  Style() const { return m_style; }          // 0 栅栏收纳（Windows）  1 macOS 桌面
     void SetStyle(int s);
+    void SetStartupStyle(int s) { m_style = (s == 1) ? 1 : 0; }   // 启动读配置前选定桌面配置档（不落盘）
     void ArrangeMacAll(bool useSaved = false);      // macOS 布局：贴右侧成列（useSaved 尽量沿用上次 macOS 位置）
 
     // ---- 底部 Dock 栏 / Launchpad 全屏面板
@@ -478,6 +479,7 @@ private:
     // 两套模式各自保存图标位置：Windows 栅栏/散放布局与 macOS 右侧成列互不覆盖
     mutable std::map<std::wstring, std::pair<float, float>> m_winSavedPos;
     mutable std::map<std::wstring, std::pair<float, float>> m_macSavedPos;
+    int   m_macGridVer = 0;       // macOS 图标格距版本（>=2 才沿用旧 @macpos；旧版过挤的坐标自动重排）
     void CaptureWinPositions();
     void RestoreWinPositions();
     ID3D11Device* m_dev = nullptr;   // 最近一次刷新时的 D3D 设备（改名重建标题贴图用）

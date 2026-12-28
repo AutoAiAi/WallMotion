@@ -912,7 +912,20 @@ static void DrawDeskIconFit(Renderer& r, const DeskIcon& it, float x, float y, f
 
 std::wstring DesktopIcons::IniPath() const
 {
-    return UserCfgFile(L"icons.ini");
+    // 两套桌面各自一份完整配置：Windows = icons.ini，macOS = icons_mac.ini。
+    // 图标位置、整理框、搜索框、Dock 全部各存各的，切桌面互不覆盖。
+    return UserCfgFile(m_style == 1 ? L"icons_mac.ini" : L"icons.ini");
+}
+
+// macOS 配置档第一次使用时，从 Windows 配置复制一份作为初始布局
+static void EnsureDesktopProfileFile(int style)
+{
+    if (style != 1) return;
+    const std::wstring mac = UserCfgFile(L"icons_mac.ini");
+    const std::wstring win = UserCfgFile(L"icons.ini");
+    if (GetFileAttributesW(mac.c_str()) == INVALID_FILE_ATTRIBUTES &&
+        GetFileAttributesW(win.c_str()) != INVALID_FILE_ATTRIBUTES)
+        CopyFileW(win.c_str(), mac.c_str(), FALSE);
 }
 
 static std::wstring Utf8ToWide(const char* s, int len)
@@ -1029,6 +1042,10 @@ void DesktopIcons::LoadMap(ID3D11Device* dev)
     m_dockSaved.clear();      // 重新读盘：避免多次 Refresh 累积重复项
     m_winSavedPos.clear();
     m_macSavedPos.clear();
+    m_macGridVer = 0;
+    m_dockCustom = false;
+    m_searchBox = true;
+    m_sbW = 0.0f; m_sbH = 0.0f;
     m_sbPosSet = false;       // 搜索框自定义位置：以文件为准，没有则回默认居中
     m_sbDrag = false;
     FILE* f = _wfopen(IniPath().c_str(), L"rb");
@@ -1061,9 +1078,37 @@ void DesktopIcons::LoadMap(ID3D11Device* dev)
             continue;
         }
 
-        // "@style|0/1" —— 图标显示方式（0 栅栏 / 1 macOS）
-        if (s.rfind("@style|", 0) == 0) {
-            m_style = (s.size() > 7 && s[7] == '1') ? 1 : 0;
+        // "@style|0/1" —— 旧文件里的样式字段：桌面模式由当前配置档决定，这里忽略，避免把目标档样式改回去
+        if (s.rfind("@style|", 0) == 0) continue;
+
+        // "@macgrid|2" —— macOS 图标格距版本（2 = 疏朗格距 112×116；旧版格距过挤自动重排）
+        if (s.rfind("@macgrid|", 0) == 0) {
+            int ver = 0;
+            if (sscanf_s(s.c_str() + 9, "%d", &ver) == 1) m_macGridVer = ver;
+            continue;
+        }
+
+        // "@fenceset|框1|框2..." —— 本桌面现有整理框名单（切桌面时删掉另一套桌面里不存在的旧框）
+        if (s.rfind("@fenceset|", 0) == 0) {
+            std::vector<std::wstring> keep;
+            std::string rest = s.substr(10);
+            size_t pos = 0;
+            while (pos <= rest.size()) {
+                size_t nx = rest.find('|', pos);
+                std::string one = rest.substr(pos, nx == std::string::npos ? std::string::npos : nx - pos);
+                if (!one.empty()) keep.push_back(Utf8ToWide(one.c_str(), (int)one.size()));
+                if (nx == std::string::npos) break;
+                pos = nx + 1;
+            }
+            std::vector<IconFence> out;
+            out.reserve(m_fences.size());
+            for (auto& fn : m_fences) {
+                bool has = false;
+                for (const auto& k : keep) if (k == fn.name) { has = true; break; }
+                if (has) out.push_back(std::move(fn));
+                else fn.title.Release();
+            }
+            m_fences.swap(out);
             continue;
         }
 
@@ -1213,6 +1258,14 @@ void DesktopIcons::SaveMap() const
     fprintf(f, "@auto|%d\n", m_autoLoose ? 1 : 0);
     fprintf(f, "@autoarrange|%d\n", m_autoArrange ? 1 : 0);
     fprintf(f, "@style|%d\n", m_style);
+    fprintf(f, "@macgrid|%d\n", m_macGridVer);
+    fprintf(f, "@fenceset");
+    for (const auto& fn : m_fences) {
+        char nmU[256] = {};
+        WideCharToMultiByte(CP_UTF8, 0, fn.name.c_str(), -1, nmU, sizeof(nmU), nullptr, nullptr);
+        fprintf(f, "|%s", nmU);
+    }
+    fprintf(f, "\n");
     fprintf(f, "@grid|%d|%d|%d\n", m_gridVer < 2 ? 2 : m_gridVer, m_cellW, m_cellH);
     fprintf(f, "@searchbox|%d\n", m_searchBox ? 1 : 0);
     if (m_sbPosSet && m_screenW > 0 && m_screenH > 0)
@@ -1308,6 +1361,7 @@ void DesktopIcons::SaveMap() const
 
 bool DesktopIcons::RefreshBegin(ID3D11Device* dev, int screenW, int screenH)
 {
+    EnsureDesktopProfileFile(m_style);
     // 刷新桌面（新建/删除文件等）时复用已有图标纹理：否则每来一个文件就要把全部桌面图标和开始菜单
     // 重新走一遍 Shell 图标提取，既拖慢刷新又容易在大文件/缩略图上卡主线程
     struct CachedTex { ID3D11ShaderResourceView* srv; ID3D11Texture2D* tex; int w, h; };
@@ -1569,7 +1623,7 @@ bool DesktopIcons::RefreshBegin(ID3D11Device* dev, int screenW, int screenH)
         m_appendNewLayout = true;
         LayoutFences();
         m_appendNewLayout = false;
-        if (m_style == 1) ArrangeMacAll();     // macOS 风格：右侧成列自动排（Windows 位置另存一份，互不影响）
+        if (m_style == 1) ArrangeMacAll(true);     // macOS 风格：右侧成列自动排（沿用本桌面已保存位置）
         // 上一次刷新发现、但主线程还没在真桌面摆到位的新图标：只要还在模型里就继续保留待摆放队列
         for (const auto& nm : carryNew) {
             bool present = false, dup = false;
@@ -1702,7 +1756,7 @@ void DesktopIcons::TextureStep(ID3D11Device* dev, int budgetMs)
                 if (!hadTex) ++m_textured;
                 if (!item.label.srv) {
                     // RDI 风格：格宽内自动折成两行，超出第二行才省略
-                    const int labelW = std::max(48, m_cellW - 10);
+                    const int labelW = std::max(m_style == 1 ? 100 : 48, m_style == 1 ? 100 : m_cellW - 10);
                     const std::wstring cap = WrapTwoLines(item.name, 12, labelW);
                     item.label.Build(dev, cap.c_str(), 12, labelW, 0,
                                      1.0f, 1.0f, 1.0f, false, true);
@@ -3201,6 +3255,10 @@ void DesktopIcons::RestoreWinPositions()
     }
 }
 
+// macOS 桌面图标格距：比 Windows 紧凑格网（76×90）更疏朗，64px 图标 + 100px 标签不挤
+static const float kMacCellW = 112.0f;
+static const float kMacCellH = 116.0f;
+
 void DesktopIcons::ArrangeMacAll(bool useSaved)
 {
     if (m_items.empty()) return;
@@ -3209,7 +3267,7 @@ void DesktopIcons::ArrangeMacAll(bool useSaved)
     GetWorkArea(L, T, W, H);
     T += m_topInset;
     H -= m_topInset;
-    if (m_dockOn && m_style == 1) H -= 112.0f;       // 给 Dock 让出底部空间，图标不压到托盘
+    if (m_dockOn && m_style == 1) H -= 132.0f;       // 给 Dock 让出底部空间（Dock 已上移避开任务栏区域）
     m_workL = L; m_workT = T; m_workW = W; m_workH = H;
 
     std::vector<int> order(m_items.size());
@@ -3218,7 +3276,7 @@ void DesktopIcons::ArrangeMacAll(bool useSaved)
         return _wcsicmp(m_items[a].name.c_str(), m_items[b].name.c_str()) < 0;
     });
 
-    const float cw = (float)m_cellW, ch = (float)m_cellH;
+    const float cw = kMacCellW, ch = kMacCellH;
     const int rows = std::max(1, (int)((H - m_marginY * 2) / ch));
     const int maxCols = std::max(1, (int)((W - m_marginX * 2) / cw));
 
@@ -3228,7 +3286,7 @@ void DesktopIcons::ArrangeMacAll(bool useSaved)
         float mx = L + W - m_marginX - (col + 1) * cw;
         float my = T + m_marginY + row * ch;
         int slot = col * rows + row;
-        if (useSaved) {
+        if (useSaved && m_macGridVer >= 2) {
             auto f = m_macSavedPos.find(m_items[idx].name);
             if (f != m_macSavedPos.end()) { mx = f->second.first; my = f->second.second; }
         }
@@ -3239,6 +3297,7 @@ void DesktopIcons::ArrangeMacAll(bool useSaved)
         ++row;
         if (row >= rows) { row = 0; ++col; }
     }
+    m_macGridVer = 2;
     for (const auto& it : m_items)
         if (!it.portal) m_macSavedPos[it.name] = { it.x, it.y };
 }
@@ -3246,16 +3305,18 @@ void DesktopIcons::ArrangeMacAll(bool useSaved)
 void DesktopIcons::SetStyle(int s)
 {
     const int ns = (s == 1) ? 1 : 0;
-    const int prev = m_style;
-    if (prev == 0 && ns == 1) CaptureWinPositions();   // 切到 macOS 前先保存 Windows 布局
-    m_style = ns;
-    if (m_style == 1) {
-        ArrangeMacAll(true);                            // 恢复上一次 macOS 布局（没有记录的按右侧成列排）
-    } else {
-        if (prev == 1) RestoreWinPositions();           // 切回 Windows：恢复 Windows 原有排列
-        LayoutFences();
-    }
+    if (ns == m_style) return;
+    // 先保存当前桌面的整套配置（位置 / 整理框 / 搜索框 / Dock）
     SaveMap();
+    m_style = ns;
+    EnsureDesktopProfileFile(m_style);
+    // 切换桌面 = 读取另一套完整配置档并整体重建（RefreshBegin 会用新 m_style 的 IniPath）
+    if (m_dev) {
+        RefreshBegin(m_dev, m_screenW, m_screenH);
+        while (Pending()) TextureStep(m_dev, 8);
+    } else {
+        SaveMap();
+    }
 }
 
 // ---------------------------------------------------------------- 底部 Dock 栏
@@ -3541,7 +3602,7 @@ void DesktopIcons::LayoutDock(int W, int H, std::vector<DockCell>& out)
     const float shelfH = rows * cell + (rows - 1) * gap + padY * 2.0f;
     const float contentW = cols * cell + (cols > 1 ? (cols - 1) * gap : 0.0f);
     const float dockW = rows == 1 ? rowWidth(n) : padX * 2.0f + contentW;
-    const float shelfY = T + HH - shelfH - 18.0f;
+    const float shelfY = T + HH - shelfH - 34.0f;   // 再上移一点，避开底部 Windows 任务栏窗口阴影/闪现区域
     const float x0 = L + (WW - dockW) * 0.5f;
     m_dockX = x0; m_dockY = shelfY; m_dockW = dockW; m_dockH = shelfH;
 
@@ -4722,6 +4783,8 @@ int DesktopIcons::HitTest(float px, float py, bool skipDragging) const
     // 桌面分层：真实桌面图标归 explorer；但文件夹抽屉里映射的文件不在桌面上，
     // 由本程序自绘，所以只命中门户项（portal），其余项目交给 explorer。
     if (m_hidden || !m_tidyOn) return -1;
+    const float cw = (m_style == 1) ? kMacCellW : (float)m_cellW;
+    const float ch = (m_style == 1) ? kMacCellH : (float)m_cellH;
     for (int i = 0; i < (int)m_items.size(); ++i) {
         const DeskIcon& it = m_items[i];
         if (m_native && !it.portal) continue;
@@ -4730,8 +4793,8 @@ int DesktopIcons::HitTest(float px, float py, bool skipDragging) const
             // 被捣蛋的图标画在偏移后的位置：命中区跟着视觉位置走（不按旋转，给足整个格子的范围）
             float dx, dy, rot; PrankCur(i, dx, dy, rot);
             const float vx = it.x + dx, vy = it.y + dy;
-            if (px >= vx - 4.0f && px <= vx + (float)m_cellW + 4.0f &&
-                py >= vy - 4.0f && py <= vy + (float)m_cellH + 4.0f) return i;
+            if (px >= vx - 4.0f && px <= vx + cw + 4.0f &&
+                py >= vy - 4.0f && py <= vy + ch + 4.0f) return i;
             continue;
         }
         if (m_style == 0 && it.group >= 0 && it.group < (int)m_fences.size()) {
@@ -4748,8 +4811,8 @@ int DesktopIcons::HitTest(float px, float py, bool skipDragging) const
             }
             if (it.y + (float)m_cellH <= clipTop || it.y >= clipBot) continue;
         }
-        if (px >= it.x && px <= it.x + m_cellW - 4 &&
-            py >= it.y && py <= it.y + m_cellH - 4) return i;
+        if (px >= it.x && px <= it.x + cw - 4 &&
+            py >= it.y && py <= it.y + ch - 4) return i;
     }
     return -1;
 }
@@ -4757,14 +4820,16 @@ int DesktopIcons::HitTest(float px, float py, bool skipDragging) const
 int DesktopIcons::HitVisualAt(float px, float py) const
 {
     if (m_hidden || !m_tidyOn) return -1;
+    const float cw = (m_style == 1) ? kMacCellW : (float)m_cellW;
+    const float ch = (m_style == 1) ? kMacCellH : (float)m_cellH;
     for (int i = 0; i < (int)m_items.size(); ++i) {
         const DeskIcon& it = m_items[i];
         if (m_native && !it.portal) continue;   // 桌面分层：真图标归 explorer，仅抽屉映射项由本程序命中
         if (PrankItemMoved(it)) {
             float dx, dy, rot; PrankCur(i, dx, dy, rot);
             const float vx = it.x + dx, vy = it.y + dy;
-            if (px >= vx - 4.0f && px <= vx + (float)m_cellW + 4.0f &&
-                py >= vy - 4.0f && py <= vy + (float)m_cellH + 4.0f) return i;
+            if (px >= vx - 4.0f && px <= vx + cw + 4.0f &&
+                py >= vy - 4.0f && py <= vy + ch + 4.0f) return i;
             continue;
         }
         if (m_style == 0 && it.group >= 0 && it.group < (int)m_fences.size()) {
@@ -4785,13 +4850,13 @@ int DesktopIcons::HitVisualAt(float px, float py) const
         // 命中区必须和真实绘制位置一致（原版桌面：整个图标图形 + 名称文字都能右键）：
         // Windows 风格图标画在 it.y+10（顶部 10px 留白），名称在 it.y+62；macOS 风格图标在 it.y+1、名称在 it.y+68。
         const float iconSz = (m_style == 1) ? 64.0f : 48.0f;
-        const float ix0 = it.x + ((float)m_cellW - iconSz) * 0.5f;
+        const float ix0 = it.x + (cw - iconSz) * 0.5f;
         const float iy0 = (m_style == 1) ? (it.y + 1.0f) : (it.y + 4.0f);
         if (px >= ix0 - 6.0f && px <= ix0 + iconSz + 6.0f && py >= iy0 - 4.0f && py <= iy0 + iconSz + 4.0f)
             return i;
         if (it.label.srv) {
             const float lw = (float)it.label.w, lh = (float)it.label.h;
-            const float lx0 = it.x + ((float)m_cellW - lw) * 0.5f;
+            const float lx0 = it.x + (cw - lw) * 0.5f;
             const float ly0 = iy0 + iconSz + 4.0f;
             if (px >= lx0 - 4.0f && px <= lx0 + lw + 4.0f && py >= ly0 - 3.0f && py <= ly0 + lh + 4.0f)
                 return i;
@@ -4866,27 +4931,25 @@ int DesktopIcons::EndDrag(float px, float py)
     bool changedGroup = false;
 
     if (m_style == 1) {
-        // macOS 方式：吸附到与 ArrangeMacAll 完全一致的「右侧起列」网格。
-        // 之前这里用左侧起点 L+m_marginX，和布局时的右侧起点 L+W-m_marginX 不一致，
-        // 导致每次点击（BeginDrag→EndDrag，即使没真的拖动）都会把图标重吸到错误格子而漂移。
+        // macOS 方式：吸附到与 ArrangeMacAll 一致的疏朗格位（112×116），并把位置写回本桌面配置档
         float L = 0, T = 0, W = (float)m_screenW, H = (float)m_screenH;
         GetWorkArea(L, T, W, H);
         T += m_topInset;
         H -= m_topInset;
-        if (m_dockOn) H -= 112.0f;
+        if (m_dockOn) H -= 132.0f;
         const float right = L + W - m_marginX;
         for (int i : dragged) {
             DeskIcon& it = m_items[i];
             it.dragging = false;
             it.dragLift = false;
-            const float gx = right - floorf((right - it.x) / m_cellW + 0.5f) * m_cellW;
-            const float gy = T + m_marginY + floorf((it.y - (T + m_marginY)) / m_cellH + 0.5f) * m_cellH;
-            it.x = ClampF(gx, L, L + W - m_cellW);
-            it.y = ClampF(gy, T, T + H - m_cellH);
+            const float gx = right - floorf((right - it.x) / kMacCellW + 0.5f) * kMacCellW;
+            const float gy = T + m_marginY + floorf((it.y - (T + m_marginY)) / kMacCellH + 0.5f) * kMacCellH;
+            it.x = ClampF(gx, L, L + W - kMacCellW);
+            it.y = ClampF(gy, T, T + H - kMacCellH);
             it.hasPos = true;
         }
         LayoutFences();
-        if (changedGroup) SaveMap();
+        SaveMap();
         return idx;
     }
 
@@ -5144,7 +5207,9 @@ bool DesktopIcons::LabelHitAt(int idx, float px, float py) const
 {
     if (idx < 0 || idx >= (int)m_items.size() || m_native) return false;
     const DeskIcon& it = m_items[(size_t)idx];
-    if (px < it.x || px > it.x + (float)m_cellW) return false;
+    const float cw = (m_style == 1) ? kMacCellW : (float)m_cellW;
+    const float ch = (m_style == 1) ? kMacCellH : (float)m_cellH;
+    if (px < it.x || px > it.x + cw) return false;
     if (it.group >= 0 && it.group < (int)m_fences.size() && m_fences[it.group].viewMode == 1) {
         // 紧凑列表：名称在 22px 小图标右侧
         return px >= it.x + 30.0f && px <= it.x + (float)m_cellW && py >= it.y && py <= it.y + 28.0f;
@@ -5152,13 +5217,13 @@ bool DesktopIcons::LabelHitAt(int idx, float px, float py) const
     // 和绘制一致：Windows 风格 48px 图标画在 it.y+10，名称从 it.y+62 开始；macOS 风格 64px 图标在 it.y+1，名称在 it.y+68
     const float iconSz = (m_style == 1) ? 64.0f : 48.0f;
     const float iy0 = (m_style == 1) ? (it.y + 1.0f) : (it.y + 4.0f);
-    float lx0 = it.x, lx1 = it.x + (float)m_cellW;
+    float lx0 = it.x, lx1 = it.x + cw;
     if (it.label.srv) {
-        lx0 = it.x + ((float)m_cellW - (float)it.label.w) * 0.5f;
+        lx0 = it.x + (cw - (float)it.label.w) * 0.5f;
         lx1 = lx0 + (float)it.label.w;
     }
     return px >= lx0 - 6.0f && px <= lx1 + 6.0f &&
-           py >= iy0 + iconSz + 1.0f && py <= it.y + (float)m_cellH;
+           py >= iy0 + iconSz + 1.0f && py <= it.y + ch;
 }
 
 // 图标名称文字在图层坐标系中的矩形（和实际绘制一致；标签纹理含 2px 内边距）。
@@ -5168,7 +5233,8 @@ bool DesktopIcons::ItemLabelRect(int idx, RECT& out) const
     SetRectEmpty(&out);
     if (idx < 0 || idx >= (int)m_items.size()) return false;
     const DeskIcon& it = m_items[idx];
-    const float lw = it.label.srv ? (float)it.label.w : (float)m_cellW;
+    const float cw = (m_style == 1) ? kMacCellW : (float)m_cellW;
+    const float lw = it.label.srv ? (float)it.label.w : cw;
     const float lh = it.label.srv ? (float)it.label.h : 18.0f;
     float lx, ly;
     if (m_style == 0 && it.group >= 0 && it.group < (int)m_fences.size() && m_fences[it.group].viewMode == 1) {
@@ -5179,7 +5245,7 @@ bool DesktopIcons::ItemLabelRect(int idx, RECT& out) const
         // Windows 风格：48px 图标画在 it.y+10，名称在 it.y+62；macOS 风格：64px 图标 it.y+1，名称 it.y+68
         const float iconSz = (m_style == 1) ? 64.0f : 48.0f;
         const float iy0 = (m_style == 1) ? (it.y + 1.0f) : (it.y + 4.0f);
-        lx = it.x + ((float)m_cellW - lw) * 0.5f;
+        lx = it.x + (cw - lw) * 0.5f;
         ly = iy0 + iconSz + 4.0f;
     }
     out.left   = (LONG)floorf(lx);
@@ -5224,7 +5290,7 @@ std::vector<int> DesktopIcons::BuildNavOrder() const
 {
     std::vector<int> order;
     order.reserve(m_items.size());
-    const float bandH = (float)m_cellH;
+    const float bandH = (m_style == 1) ? kMacCellH : (float)m_cellH;
     for (int i = 0; i < (int)m_items.size(); ++i) {
         const DeskIcon& it = m_items[i];
         if (it.dragging) continue;
@@ -6698,7 +6764,7 @@ float DesktopIcons::PrankIconCenterX(int idx) const
 {
     if (idx < 0 || idx >= (int)m_items.size()) return 0.0f;
     float dx, dy, rot; PrankCur(idx, dx, dy, rot);
-    return m_items[(size_t)idx].x + (float)m_cellW * 0.5f + dx;
+    return m_items[(size_t)idx].x + ((m_style == 1) ? kMacCellW : (float)m_cellW) * 0.5f + dx;
 }
 
 float DesktopIcons::PrankIconCenterY(int idx) const
@@ -6731,7 +6797,8 @@ bool DesktopIcons::PrankKickAt(int idx, float dirX, float dirY)
     const float dist = 240.0f + rnd01() * 190.0f;            // 踢飞 240~430px
     const float side = (rnd01() - 0.5f) * 120.0f;            // 一点随机偏斜
     const float perpX = -dirY, perpY = dirX;
-    const float cw = (float)m_cellW, ch = (float)m_cellH;
+    const float cw = (m_style == 1) ? kMacCellW : (float)m_cellW;
+    const float ch = (m_style == 1) ? kMacCellH : (float)m_cellH;
     float landX = it.x + cdx + dirX * dist + perpX * side;
     float landY = it.y + cdy + dirY * dist + perpY * side;
     // 落点夹在工作区内，别飞出屏幕看不见
@@ -6813,7 +6880,7 @@ void DesktopIcons::DrawPrankOverlay(Renderer& r)
         float dx, dy, deg; PrankCur(i, dx, dy, deg);
         const float rad = deg * kDeg;
         const float cs = std::cos(rad), sn = std::sin(rad);
-        const float cellCx = it.x + (float)m_cellW * 0.5f + dx;
+        const float cellCx = it.x + ((m_style == 1) ? kMacCellW : (float)m_cellW) * 0.5f + dx;
         const float iconCy = it.y + boxOffY + box * 0.5f + dy;
         float dw = box, dh = box;
         if (it.imgW > 0 && it.imgH > 0) {
@@ -7131,6 +7198,7 @@ void DesktopIcons::DrawMacIcons(Renderer& r)
 {
     if (m_native) return;
     const float iconS = 64.0f;
+    const float cw = kMacCellW, ch = kMacCellH;
 
     POINT mp = {};
     GetCursorPos(&mp);
@@ -7141,22 +7209,22 @@ void DesktopIcons::DrawMacIcons(Renderer& r)
         if (!it.srv) continue;
         if (PrankItemMoved(it)) continue;   // 被鲸鱼娘捣蛋的图标由 DrawPrankOverlay 统一画
 
-        const float ix = it.x + (m_cellW - iconS) * 0.5f;
+        const float ix = it.x + (cw - iconS) * 0.5f;
         const float iy = it.y + 1.0f;
 
-        const bool hot = mx >= it.x && mx <= it.x + m_cellW &&
-                         my >= it.y && my <= it.y + m_cellH;
+        const bool hot = mx >= it.x && mx <= it.x + cw &&
+                         my >= it.y && my <= it.y + ch;
         if (it.selected)
-            r.DrawRoundRect(it.x + 2.0f, it.y, (float)m_cellW - 4.0f, iconS + it.label.h + 12.0f,
+            r.DrawRoundRect(it.x + 2.0f, it.y, cw - 4.0f, iconS + it.label.h + 14.0f,
                             9.0f, 0.30f, 0.62f, 1.0f, 0.38f);
         if (hot || it.dragging)
-            r.DrawRoundRect(it.x + 2.0f, it.y, (float)m_cellW - 4.0f, iconS + it.label.h + 12.0f,
+            r.DrawRoundRect(it.x + 2.0f, it.y, cw - 4.0f, iconS + it.label.h + 14.0f,
                             9.0f, 1.0f, 1.0f, 1.0f, it.dragging ? 0.20f : 0.12f);
 
         r.DrawTexture(it.srv, ix, iy, iconS, iconS, 1.0f);
 
         if (it.label.srv && mi != m_renamingIdx) {
-            const float lx = it.x + (m_cellW - it.label.w) * 0.5f;
+            const float lx = it.x + (cw - it.label.w) * 0.5f;
             const float ly = it.y + iconS + 4.0f;
             // 柔和暗影：1px 下偏移 + 轻微扩散
             if (it.labelShadow.srv) {

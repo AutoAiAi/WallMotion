@@ -19,8 +19,10 @@ enum WidgetId {
     kWidgetCount = 7,
 };
 
-// 在主线程调用：注册窗口类、初始化 GDI+、读取 widgets.ini 并恢复上次开启的小组件
+// 在主线程调用：注册窗口类、初始化 GDI+、读取当前桌面配置档（Windows = widgets.ini / macOS = widgets_mac.ini）
+// 并恢复该桌面上次开启的小组件。SetDesktopMode 可在 Init 之前调用以选定启动档位。
 void Init(HINSTANCE inst, const std::wstring& cfgDir);
+void SetDesktopMode(bool mac);     // 切换桌面：保存当前桌面小组件配置，载入另一套并显示/隐藏对应小组件
 void Shutdown();
 
 bool IsEnabled(int id);
