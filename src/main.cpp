@@ -5116,7 +5116,7 @@ static const wchar_t* DynName(const wchar_t* zh) {
     return zh;
 }
 
-enum { LC_DESKTOP = 0, LC_IMAGE, LC_VIDEO, LC_COUNT };
+enum { LC_DESKTOP = 0, LC_IMAGE, LC_VIDEO, LC_IMPORT_DYN, LC_COUNT };
 
 struct GLayout {
     float px, py, pw, ph;       // 面板
@@ -5810,6 +5810,9 @@ static void LocalClick(int kind)
         } else {
             PickLocalFromTab(true);
         }
+        break;
+    case LC_IMPORT_DYN:
+        PickLocalFromTab(true);   // 导入动态壁纸：每次点击都打开文件选择框挑选本地视频
         break;
     default: break;
     }
@@ -8042,6 +8045,15 @@ void Draw(Renderer& r, int W, int H)
                 if (cur) badge = Tr(L"使用中", L"In Use");
                 else if (vidPath.empty()) badge = Tr(L"未选择", L"Not Selected");
                 break;
+            case LC_IMPORT_DYN:
+                srv = vidPath.empty() ? nullptr : VideoThumbTex(vidPath);
+                title = Tr(L"导入动态壁纸", L"Import Dynamic Wallpaper");
+                ph = Tr(L"点击选择本地视频…", L"Click to Choose Local Video…");
+                cur = (g.sceneIndex == 2 && !vidPath.empty());
+                if (cur) badge = Tr(L"使用中", L"In Use");
+                else if (vidPath.empty()) badge = Tr(L"未导入", L"Not Imported");
+                else badge = Tr(L"已导入", L"Imported");
+                break;
             default: break;
             }
             DrawCard(r, L, x, y, srv, title, ph, badge, hover == i, cur);
@@ -8072,7 +8084,7 @@ void Draw(Renderer& r, int W, int H)
         else
             TextAt(r, Tr(L"点击卡片设为壁纸 · 悬停卡片可点「▶ 预览」实时看动画 · 点右上角「—」最小化", L"Click a card to set as wallpaper · Hover and click “▶ Preview” to see it live · Click “—” at top-right to minimize"), 13, L.cx, hintY, 0.55f);
     } else if (s_tab == 2) {
-        TextAt(r, Tr(L"点击卡片直接切换 · 图片/视频壁纸首次点击选择本地文件，悬停左上角可「更换」 · 右上角可开关自动壁纸", L"Click a card to switch · For image/video wallpaper, click to pick a file; hover top-left to Replace · Toggle Auto Wallpaper at top-right"), 13, L.cx, hintY, 0.55f);
+        TextAt(r, Tr(L"点击卡片直接切换 · 图片/视频壁纸首次点击选择本地文件 · 「导入动态壁纸」可随时导入本地视频 · 悬停左上角可「更换」", L"Click a card to switch · For image/video wallpaper, click to pick a file · Use “Import Dynamic Wallpaper” to import a local video anytime · Hover top-left to Replace"), 13, L.cx, hintY, 0.55f);
     } else {
         TextAt(r, Tr(L"文字和图片可单独或同时使用，将组合显示在壁纸上 · 修改立即保存生效 · 全部留空则不显示 LOGO", L"Text and image can be used alone or together on the wallpaper · Changes save instantly · Leave both empty to hide the LOGO"), 13, L.cx, hintY, 0.55f);
     }
