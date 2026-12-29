@@ -9337,7 +9337,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             POINT cp = {};
             GetCursorPos(&cp);
             const int dx = cp.x - s.dragStartCursor.x, dy = cp.y - s.dragStartCursor.y;
-            if (!s.dragMoved && (abs(dx) > 3 || abs(dy) > 3)) s.dragMoved = true;
+            if (!s.dragMoved && (abs(dx) > 8 || abs(dy) > 8)) s.dragMoved = true;
             if (s.dragMoved) {
                 s.x = s.dragStartPos.x + dx;
                 s.y = s.dragStartPos.y + dy;
@@ -9460,6 +9460,16 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     InvalidateRect(h, nullptr, FALSE);
                 }
             } else {
+                // 松手后按网格吸附，避免点击时的轻微手抖把组件留在偏移位置
+                RECT rc = { s.x, s.y, s.x + s.w, s.y + s.h };
+                RECT wa = WidgetWorkArea(rc);
+                int nx = s.x, ny = s.y;
+                SnapWidgetPos(s.w, s.h, nx, ny, &wa);
+                if (nx != s.x || ny != s.y) {
+                    s.x = nx;
+                    s.y = ny;
+                    SetWindowPos(h, nullptr, s.x, s.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
                 SaveIni();
             }
         }

@@ -6739,60 +6739,52 @@ static void MiniCircle(Renderer& r, float cx, float cy, float rad, float cr, flo
 
 static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, float h, bool on)
 {
-    const float dim = on ? 1.0f : 0.72f;
+    // 紧凑缩略图：统一按约 76×70 设计，只保留核心信息，避免小尺寸下文字重叠
+    // 缩略图不透明度跟随「小组件透明度」滑杆：0% 时完全不透明，100% 时完全透明
+    const float dim = (on ? 1.0f : 0.70f) * ((float)widgets::Opacity() / 100.0f);
+    auto base = [&](float r1, float g1, float b1, float r2, float g2, float b2, float br, float bg, float bb, float ba) {
+        r.DrawRoundRect(x, y, w, h, 10.0f, r1, g1, b1, 1.0f * dim, r2, g2, b2, 1.0f * dim, br, bg, bb, ba * dim, 0.45f);
+    };
+    const float xr = x + w;
+    const float yb = y + h;
     if (id == widgets::kWeather) {
-        // 浅蓝白渐变卡片 + 蓝色点缀（对应桌面天气小组件）
-        r.DrawRoundRect(x, y, w, h, 12.0f,
-                        0.99f, 0.995f, 1.0f, 0.97f * dim, 0.86f, 0.92f, 1.0f, 0.97f * dim,
-                        1.0f, 1.0f, 1.0f, 0.30f, 0.45f);
+        base(0.99f, 0.995f, 1.0f, 0.86f, 0.92f, 1.0f, 1, 1, 1, 0.30f);
         widgets::Preview pv;
         widgets::GetPreview(widgets::kWeather, pv);
-        MiniCircle(r, x + 13.0f, y + 12.0f, 2.6f, 0.16f, 0.44f, 0.91f, 0.92f * dim);
-        TextAtTint(r, Tr(L"天气", L"Weather"), 10, x + 20.0f, y + 5.0f, 0.88f * dim, 36, 76, 172, false);
-        TextRightTint(r, Cut(pv.city.empty() ? Tr(L"当前位置", L"Current Location") : pv.city, 6), 10, x + w - 10.0f, y + 5.0f,
-                      0.80f * dim, 40, 56, 88, true);
+        TextAtTint(r, Tr(L"天气", L"Weather"), 8, x + 6.0f, y + 4.0f, 0.85f * dim, 36, 76, 172, true);
+        TextRightTint(r, Cut(pv.city.empty() ? Tr(L"当前位置", L"Here") : pv.city, 4), 7, xr - 6.0f, y + 5.0f, 0.72f * dim, 48, 64, 92, true);
         const std::wstring tempStr = pv.weatherOk ? (std::to_wstring(pv.temp) + L"°") : L"—°";
-        TextAtTint(r, tempStr, 24, x + 11.0f, y + 17.0f, 0.95f * dim, 24, 34, 56, true);
-        TextAtTint(r, pv.weatherOk ? Cut(pv.cond, 5) : Tr(L"实时天气", L"Live Weather"), 10, x + 12.0f, y + 51.0f,
-                   0.82f * dim, 48, 62, 92, true);
-        // 太阳 + 云朵图标
-        const float ix = x + w - 38.0f, iy = y + 46.0f;
-        MiniCircle(r, ix + 10.0f, iy - 8.0f, 8.5f, 1.0f, 0.84f, 0.48f, 0.92f * dim);
-        r.DrawRoundRect(ix - 17.0f, iy + 2.0f, 34.0f, 14.0f, 7.0f, 0.76f, 0.83f, 0.93f, 0.95f * dim);
-        MiniCircle(r, ix - 8.0f, iy + 3.0f, 8.5f, 0.82f, 0.88f, 0.96f, 0.96f * dim);
-        MiniCircle(r, ix + 3.0f, iy - 2.0f, 10.5f, 0.88f, 0.92f, 0.98f, 0.96f * dim);
-        MiniCircle(r, ix + 12.0f, iy + 4.0f, 7.0f, 0.80f, 0.87f, 0.95f, 0.95f * dim);
-        wchar_t info[64] = {};
-        if (pv.weatherOk) {
-            if (UiIsEN()) swprintf_s(info, L"Hum %d%%  ·  Wind %.0f km/h", pv.hum, pv.wind);
-            else swprintf_s(info, L"湿度 %d%%  ·  风 %.0f km/h", pv.hum, pv.wind);
-        }
-        else wcscpy_s(info, _countof(info), Tr(L"开启后显示实时天气", L"Turn on to show weather"));
-        TextAtTint(r, info, 9, x + 12.0f, y + 73.0f, 0.78f * dim, 52, 68, 100, false);
+        TextAtTint(r, tempStr, 17, x + 6.0f, y + 16.0f, 0.95f * dim, 24, 34, 56, true);
+        TextAtTint(r, pv.weatherOk ? Cut(pv.cond, 3) : Tr(L"实时天气", L"Live"), 8, x + 7.0f, y + 41.0f, 0.80f * dim, 48, 62, 92, true);
+        // 太阳 + 云朵
+        const float ix = xr - 19.0f, iy = y + 30.0f;
+        MiniCircle(r, ix + 5.0f, iy - 4.0f, 6.0f, 1.0f, 0.84f, 0.48f, 0.92f * dim);
+        r.DrawRoundRect(ix - 12.0f, iy + 4.0f, 26.0f, 9.0f, 4.5f, 0.76f, 0.83f, 0.93f, 0.95f * dim);
+        MiniCircle(r, ix - 4.0f, iy + 5.0f, 6.0f, 0.82f, 0.88f, 0.96f, 0.96f * dim);
+        MiniCircle(r, ix + 4.0f, iy + 2.0f, 7.0f, 0.88f, 0.92f, 0.98f, 0.96f * dim);
+        wchar_t info[48] = {};
+        if (pv.weatherOk) swprintf_s(info, L"%d%%", (int)pv.hum);
+        TextAtTint(r, info, 7, x + 7.0f, yb - 13.0f, 0.68f * dim, 52, 68, 100, false);
     } else if (id == widgets::kCalendar) {
-        // 米白 → 暖桃色卡片 + 月历格子
-        r.DrawRoundRect(x, y, w, h, 12.0f,
-                        1.0f, 0.995f, 0.98f, 0.97f * dim, 1.0f, 0.88f, 0.80f, 0.97f * dim,
-                        1.0f, 1.0f, 1.0f, 0.30f, 0.45f);
+        base(1.0f, 0.995f, 0.98f, 1.0f, 0.88f, 0.80f, 1, 1, 1, 0.30f);
         SYSTEMTIME st = {};
         GetLocalTime(&st);
-        wchar_t mb[24] = {};
+        wchar_t mb[20] = {};
         if (UiIsEN()) swprintf_s(mb, L"%d/%d", (int)st.wMonth, (int)st.wDay); else swprintf_s(mb, L"%d月", (int)st.wMonth);
-        TextAtTint(r, mb, 15, x + 10.0f, y + 5.0f, 0.95f * dim, 70, 42, 28, true);
-        wchar_t yb[16] = {};
-        swprintf_s(yb, L"%d", (int)st.wYear);
-        TextRightTint(r, yb, 10, x + w - 10.0f, y + 8.0f, 0.72f * dim, 120, 76, 56, true);
+        TextAtTint(r, mb, 10, x + 6.0f, y + 3.0f, 0.95f * dim, 70, 42, 28, true);
+        wchar_t yb2[16] = {};
+        swprintf_s(yb2, L"%d", (int)st.wYear);
+        TextRightTint(r, yb2, 8, xr - 6.0f, y + 5.0f, 0.68f * dim, 120, 76, 56, true);
         SYSTEMTIME f = {};
         f.wYear = st.wYear; f.wMonth = st.wMonth; f.wDay = 1;
-        FILETIME ft = {}, lf = {};
-        SystemTimeToFileTime(&f, &ft);
-        SYSTEMTIME out = {};
-        FileTimeToSystemTime(&ft, &out);
-        const int first = ((int)out.wDayOfWeek + 6) % 7;
+        FILETIME ft = {};
+        SYSTEMTIME lf = {};
+        SystemTimeToFileTime(&f, &ft); FileTimeToSystemTime(&ft, &lf);
+        const int first = ((int)lf.wDayOfWeek + 6) % 7;
         static const int md[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
         int days = md[st.wMonth - 1];
         if (st.wMonth == 2 && ((st.wYear % 4 == 0 && st.wYear % 100 != 0) || st.wYear % 400 == 0)) days = 29;
-        const float x0 = x + 8.0f, cw = (w - 16.0f) / 7.0f, rowH = 12.8f, y0 = y + 30.0f;
+        const float x0 = x + 6.0f, cw = (w - 12.0f) / 7.0f, rowH = 8.8f, y0 = y + 21.0f;
         for (int d = 1; d <= days; ++d) {
             const int idx = first + d - 1;
             const int row = idx / 7, col = idx % 7;
@@ -6800,233 +6792,157 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
             const float ccx = x0 + col * cw + cw * 0.5f;
             const float ccy = y0 + row * rowH + rowH * 0.5f;
             const bool today = (d == st.wDay);
-            if (today)
-                MiniCircle(r, ccx, ccy, 6.6f, 0.96f, 0.55f, 0.34f, 0.96f * dim);
+            if (today) MiniCircle(r, ccx, ccy, 4.6f, 0.96f, 0.55f, 0.34f, 0.96f * dim);
             wchar_t db[8] = {};
             swprintf_s(db, L"%d", d);
-            if (today) TextCenterTint(r, db, 8, ccx + 0.5f, ccy + 0.5f, 0.98f * dim, 255, 255, 255, true);
-            else TextCenterTint(r, db, 8, ccx + 0.5f, ccy + 0.5f, 0.80f * dim, 88, 62, 46, false);
+            TextCenterTint(r, db, 6, ccx, ccy, (today ? 0.98f : 0.74f) * dim, today ? 255 : 88, today ? 255 : 62, today ? 255 : 46, today);
         }
     } else if (id == widgets::kCalculator) {
-        // 深色换算器卡片 + 显示屏 + 按键网格（与展开面板的新深色风格一致）
-        r.DrawRoundRect(x, y, w, h, 12.0f,
-                        0.205f, 0.215f, 0.245f, 0.98f * dim, 0.13f, 0.14f, 0.165f, 0.98f * dim,
-                        1.0f, 1.0f, 1.0f, 0.22f, 0.45f);
-        r.DrawRoundRect(x + 10.0f, y + 8.0f, w - 20.0f, 24.0f, 7.0f,
-                        0.135f, 0.145f, 0.175f, 0.96f * dim, 0.115f, 0.125f, 0.155f, 0.96f * dim,
-                        1.0f, 1.0f, 1.0f, 0.14f, 0.5f);
-        widgets::Preview pv;
-        widgets::GetPreview(widgets::kCalculator, pv);
-        std::wstring disp = !pv.calcResult.empty() ? (L"= " + pv.calcResult) : (pv.calcExpr.empty() ? L"0" : pv.calcExpr);
-        if (disp.size() > 12) disp = disp.substr(disp.size() - 12);
-        TextRightTint(r, disp, 11, x + w - 16.0f, y + 12.0f, 0.95f * dim, 240, 242, 248, true);
-        static const wchar_t* kLab[16] = { L"C", L"←", L"%", L"÷", L"7", L"8", L"9", L"×",
-                                           L"4", L"5", L"6", L"−", L"1", L"2", L"3", L"+" };
-        const float gx = x + 8.0f, gy = y + 38.0f, gww = w - 16.0f, gch = h - 38.0f - 6.0f;
-        const float kg = 3.0f, kw = (gww - 3.0f * kg) / 4.0f, kh = (gch - 3.0f * kg) / 4.0f;
-        for (int rr = 0; rr < 4; ++rr) for (int cc = 0; cc < 4; ++cc) {
-            const int idx = rr * 4 + cc;
-            const std::wstring lbl = kLab[idx];
-            const bool isOp = (cc == 3), isFunc = (rr == 0 && !isOp);
+        base(0.205f, 0.215f, 0.245f, 0.13f, 0.14f, 0.165f, 1, 1, 1, 0.22f);
+        r.DrawRoundRect(x + 6.0f, y + 5.0f, w - 12.0f, 15.0f, 5.0f, 0.135f, 0.145f, 0.175f, 0.96f * dim, 0.115f, 0.125f, 0.155f, 0.96f * dim, 1, 1, 1, 0.14f, 0.4f);
+        TextRightTint(r, L"0", 9, xr - 10.0f, y + 7.0f, 0.95f * dim, 240, 242, 248, true);
+        static const wchar_t* kLab[12] = { L"C", L"%", L"÷", L"7", L"8", L"×", L"4", L"5", L"+", L"1", L"2", L"=" };
+        const float gx = x + 6.0f, gy = y + 24.0f, gww = w - 12.0f, gch = h - 30.0f;
+        const float kg = 2.0f, kw = (gww - 2.0f * kg) / 3.0f, kh = (gch - 3.0f * kg) / 4.0f;
+        for (int rr = 0; rr < 4; ++rr) for (int cc = 0; cc < 3; ++cc) {
+            const int idx = rr * 3 + cc;
+            const bool isOp = (cc == 2);
             float kx = gx + cc * (kw + kg), ky = gy + rr * (kh + kg);
-            if (isOp)
-                r.DrawRoundRect(kx, ky, kw, kh, 4.0f, 0.94f, 0.55f, 0.25f, 0.96f * dim, 0.86f, 0.45f, 0.17f, 0.96f * dim);
-            else if (isFunc)
-                r.DrawRoundRect(kx, ky, kw, kh, 4.0f, 0.27f, 0.28f, 0.32f, 0.95f * dim, 0.23f, 0.24f, 0.28f, 0.95f * dim,
-                                1.0f, 1.0f, 1.0f, 0.12f, 0.5f);
-            else
-                r.DrawRoundRect(kx, ky, kw, kh, 4.0f, 0.235f, 0.245f, 0.28f, 0.95f * dim, 0.19f, 0.20f, 0.235f, 0.95f * dim,
-                                1.0f, 1.0f, 1.0f, 0.10f, 0.5f);
-            const float tcx = kx + kw * 0.5f, tcy = ky + kh * 0.5f + 0.5f;
-            if (isOp) TextCenterTint(r, lbl, 8, tcx + 0.5f, tcy + 0.5f, 0.98f * dim, 255, 255, 255, true);
-            else if (isFunc) TextCenterTint(r, lbl, 8, tcx + 0.5f, tcy + 0.5f, 0.92f * dim, 255, 166, 92, true);
-            else TextCenterTint(r, lbl, 8, tcx + 0.5f, tcy + 0.5f, 0.92f * dim, 236, 238, 244, true);
+            if (isOp) r.DrawRoundRect(kx, ky, kw, kh, 3.0f, 0.94f, 0.55f, 0.25f, 0.96f * dim, 0.86f, 0.45f, 0.17f, 0.96f * dim);
+            else r.DrawRoundRect(kx, ky, kw, kh, 3.0f, 0.25f, 0.26f, 0.30f, 0.95f * dim, 0.20f, 0.21f, 0.25f, 0.95f * dim);
+            TextCenterTint(r, kLab[idx], 6, kx + kw * 0.5f, ky + kh * 0.5f, 0.92f * dim, isOp ? 255 : 236, isOp ? 196 : 238, isOp ? 120 : 244, true);
         }
     } else if (id == widgets::kNote) {
-        // 待办：白底 + 蓝色圆角图标 + To do
-        r.DrawRoundRect(x, y, w, h, 12.0f,
-                        1.0f, 1.0f, 1.0f, 0.97f * dim, 0.94f, 0.965f, 1.0f, 0.97f * dim,
-                        1.0f, 1.0f, 1.0f, 0.30f, 0.45f);
-        r.DrawRoundRect(x + 12.0f, y + 14.0f, 32.0f, 32.0f, 8.0f,
-                        0.42f, 0.59f, 0.97f, 0.96f * dim, 0.24f, 0.43f, 0.90f, 0.96f * dim,
-                        0.4f, 0.6f, 0.95f, 0.35f, 0.5f);
-        TextCenterTint(r, L"✓", 13, x + 28.5f, y + 30.5f, 0.95f * dim, 255, 255, 255, true);
-        TextAtTint(r, L"To do", 14, x + 52.0f, y + 12.0f, 0.92f * dim, 64, 108, 222, true);
-        TextAtTint(r, Tr(L"新建计划 >>", L"New List >>"), 9, x + 52.0f, y + 33.0f, 0.80f * dim, 112, 146, 236, false);
-        for (int i = 0; i < 2; ++i) {
-            const float ry = y + 60.0f + i * 18.0f;
-            r.DrawRoundRect(x + 14.0f, ry + 2.0f, 3.0f, 8.0f, 1.5f,
-                            0.96f, 0.67f, 0.25f, 0.94f * dim, 0.90f, 0.56f, 0.18f, 0.94f * dim);
-            TextAtTint(r, i == 0 ? L"1111" : Tr(L"添加新的待办事项", L"Add a new to-do"), 9,
-                       x + 24.0f, ry, (i == 0 ? 0.85f : 0.62f) * dim, i == 0 ? 70 : 130, i == 0 ? 74 : 140, i == 0 ? 84 : 152, false);
-        }
+        base(1.0f, 1.0f, 1.0f, 0.94f, 0.965f, 1.0f, 1, 1, 1, 0.30f);
+        r.DrawRoundRect(x + 7.0f, y + 9.0f, 20.0f, 20.0f, 6.0f, 0.42f, 0.59f, 0.97f, 0.96f * dim, 0.24f, 0.43f, 0.90f, 0.96f * dim);
+        TextCenterTint(r, L"✓", 9, x + 17.0f, y + 19.0f, 0.95f * dim, 255, 255, 255, true);
+        TextAtTint(r, L"To do", 10, x + 32.0f, y + 6.0f, 0.92f * dim, 64, 108, 222, true);
+        TextAtTint(r, Tr(L"待办清单", L"To-Do"), 7, x + 32.0f, y + 20.0f, 0.72f * dim, 112, 146, 236, false);
+        r.DrawRoundRect(x + 8.0f, y + 40.0f, 3.0f, 8.0f, 1.5f, 0.96f, 0.67f, 0.25f, 0.94f * dim, 0.90f, 0.56f, 0.18f, 0.94f * dim);
+        TextAtTint(r, L"1111", 8, x + 16.0f, y + 40.0f, 0.82f * dim, 70, 74, 84, false);
+        r.DrawRoundRect(x + 8.0f, y + 55.0f, 3.0f, 8.0f, 1.5f, 0.96f, 0.67f, 0.25f, 0.90f * dim, 0.90f, 0.56f, 0.18f, 0.90f * dim);
+        TextAtTint(r, Tr(L"添加待办", L"Add task"), 8, x + 16.0f, y + 55.0f, 0.62f * dim, 130, 140, 152, false);
     } else if (id == widgets::kNav) {
-        // 网址导航：蓝白渐变卡片 + 蓝色九宫格图标 + 4×2 站点色块
-        r.DrawRoundRect(x, y, w, h, 12.0f,
-                        0.98f, 0.99f, 1.0f, 0.97f * dim, 0.88f, 0.93f, 1.0f, 0.97f * dim,
-                        1.0f, 1.0f, 1.0f, 0.30f, 0.45f);
-        r.DrawRoundRect(x + 10.0f, y + 10.0f, 26.0f, 26.0f, 7.0f,
-                        0.39f, 0.57f, 0.99f, 0.96f * dim, 0.19f, 0.37f, 0.90f, 0.96f * dim,
-                        0.4f, 0.6f, 0.95f, 0.35f, 0.5f);
-        for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) {
-            if (i == 1 && j == 1) MiniCircle(r, x + 23.0f, y + 23.0f, 1.9f, 1.0f, 0.79f, 0.34f, 0.95f * dim);
-            else MiniCircle(r, x + 16.4f + j * 6.6f, y + 16.4f + i * 6.6f, 1.8f, 1.0f, 1.0f, 1.0f, 0.94f * dim);
-        }
-        TextAtTint(r, Tr(L"网址导航", L"Quick Links"), 13, x + 44.0f, y + 8.0f, 0.94f * dim, 28, 46, 86, true);
-        TextAtTint(r, Tr(L"常用网址 一键直达", L"One-click favorites"), 9, x + 44.0f, y + 26.0f, 0.74f * dim, 72, 94, 140, false);
+        base(0.98f, 0.99f, 1.0f, 0.88f, 0.93f, 1.0f, 1, 1, 1, 0.30f);
+        TextAtTint(r, Tr(L"网址导航", L"Links"), 8, x + 6.0f, y + 4.0f, 0.94f * dim, 28, 46, 86, true);
         static const float tc[8][3] = {
-            {0.31f, 0.53f, 0.98f}, {0.98f, 0.60f, 0.25f}, {0.95f, 0.35f, 0.37f}, {0.95f, 0.46f, 0.66f},
-            {0.27f, 0.58f, 0.98f}, {0.96f, 0.56f, 0.28f}, {0.20f, 0.22f, 0.28f}, {0.20f, 0.72f, 0.64f}
+            {0.31f,0.53f,0.98f},{0.98f,0.60f,0.25f},{0.95f,0.35f,0.37f},{0.95f,0.46f,0.66f},
+            {0.27f,0.58f,0.98f},{0.96f,0.56f,0.28f},{0.20f,0.72f,0.64f},{0.62f,0.42f,0.95f}
         };
-        const float tw = (w - 24.0f - 3.0f * 4.0f) / 4.0f;
+        const float tw = (w - 12.0f - 3.0f * 3.0f) / 4.0f;
         for (int i = 0; i < 8; ++i) {
             const int rr = i / 4, cc = i % 4;
-            r.DrawRoundRect(x + 12.0f + cc * (tw + 4.0f), y + 48.0f + rr * 24.0f, tw, tw, 5.0f,
+            r.DrawRoundRect(x + 6.0f + cc * (tw + 3.0f), y + 19.0f + rr * (tw + 3.0f), tw, tw, 4.0f,
                             tc[i][0], tc[i][1], tc[i][2], 0.95f * dim);
         }
     } else if (id == widgets::kTranslate) {
-        // AI 翻译：蓝紫渐变卡片 + 文/A 气泡
-        r.DrawRoundRect(x, y, w, h, 12.0f,
-                        0.995f, 0.995f, 1.0f, 0.97f * dim, 0.92f, 0.94f, 1.0f, 0.97f * dim,
-                        1.0f, 1.0f, 1.0f, 0.30f, 0.45f);
-        r.DrawRoundRect(x + 12.0f, y + 12.0f, 30.0f, 30.0f, 15.0f,
-                        0.42f, 0.49f, 1.0f, 0.96f * dim, 0.30f, 0.38f, 0.91f, 0.96f * dim,
-                        0.4f, 0.6f, 0.95f, 0.35f, 0.5f);
-        TextCenterTint(r, L"文", 12, x + 27.5f, y + 27.5f, 0.96f * dim, 255, 255, 255, true);
-        TextAtTint(r, Tr(L"AI 翻译", L"AI Translate"), 13, x + 50.0f, y + 8.0f, 0.92f * dim, 44, 52, 92, true);
-        TextAtTint(r, Tr(L"中英互译 · 自动", L"ZH ⇄ EN · Auto"), 9, x + 50.0f, y + 27.0f, 0.72f * dim, 104, 112, 150, false);
-        r.DrawRoundRect(x + 14.0f, y + 54.0f, (w - 28.0f) * 0.46f, 26.0f, 8.0f,
-                        0.89f, 0.93f, 1.0f, 0.96f * dim, 0.80f, 0.87f, 1.0f, 0.96f * dim);
-        TextCenterTint(r, L"中文", 10, x + 14.0f + (w - 28.0f) * 0.23f, y + 67.5f, 0.92f * dim, 56, 84, 218, true);
-        TextCenterTint(r, L"⇄", 10, x + w * 0.5f, y + 67.5f, 0.72f * dim, 146, 152, 180, false);
-        r.DrawRoundRect(x + 14.0f + (w - 28.0f) * 0.54f, y + 54.0f, (w - 28.0f) * 0.46f, 26.0f, 8.0f,
-                        0.96f, 0.92f, 1.0f, 0.96f * dim, 0.92f, 0.86f, 1.0f, 0.96f * dim);
-        TextCenterTint(r, L"English", 8, x + 14.0f + (w - 28.0f) * 0.77f, y + 67.5f, 0.92f * dim, 116, 78, 214, true);
+        base(0.995f, 0.995f, 1.0f, 0.92f, 0.94f, 1.0f, 1, 1, 1, 0.30f);
+        MiniCircle(r, x + 15.0f, y + 17.0f, 10.0f, 0.42f, 0.49f, 1.0f, 0.96f * dim);
+        TextCenterTint(r, L"文", 9, x + 15.0f, y + 17.0f, 0.96f * dim, 255, 255, 255, true);
+        TextAtTint(r, Tr(L"AI 翻译", L"AI Translate"), 8, x + 29.0f, y + 7.0f, 0.92f * dim, 44, 52, 92, true);
+        TextAtTint(r, Tr(L"中英互译", L"ZH-EN"), 7, x + 29.0f, y + 20.0f, 0.70f * dim, 104, 112, 150, false);
+        r.DrawRoundRect(x + 7.0f, y + 46.0f, 29.0f, 17.0f, 6.0f, 0.89f, 0.93f, 1.0f, 0.96f * dim, 0.80f, 0.87f, 1.0f, 0.96f * dim);
+        TextCenterTint(r, L"中文", 7, x + 21.5f, y + 54.5f, 0.90f * dim, 56, 84, 218, true);
+        r.DrawRoundRect(x + 40.0f, y + 46.0f, 29.0f, 17.0f, 6.0f, 0.96f, 0.92f, 1.0f, 0.96f * dim, 0.92f, 0.86f, 1.0f, 0.96f * dim);
+        TextCenterTint(r, L"EN", 7, x + 54.5f, y + 54.5f, 0.90f * dim, 116, 78, 214, true);
     } else if (id == widgets::kChecklist) {
-        // 代办清单：薄荷绿渐变卡片 + 进度条 + 勾选行
-        r.DrawRoundRect(x, y, w, h, 12.0f,
-                        0.995f, 1.0f, 0.995f, 0.97f * dim, 0.89f, 0.97f, 0.94f, 0.97f * dim,
-                        1.0f, 1.0f, 1.0f, 0.30f, 0.45f);
-        r.DrawRoundRect(x + 12.0f, y + 12.0f, 28.0f, 28.0f, 9.0f,
-                        0.38f, 0.79f, 0.60f, 0.96f * dim, 0.20f, 0.61f, 0.44f, 0.96f * dim,
-                        0.4f, 0.6f, 0.95f, 0.35f, 0.5f);
-        TextCenterTint(r, L"✓", 13, x + 27.5f, y + 27.5f, 0.96f * dim, 255, 255, 255, true);
-        TextAtTint(r, Tr(L"代办清单", L"Checklist"), 13, x + 48.0f, y + 8.0f, 0.92f * dim, 34, 72, 58, true);
-        TextAtTint(r, Tr(L"2 / 5 已完成", L"2 / 5 done"), 9, x + 48.0f, y + 27.0f, 0.72f * dim, 100, 136, 122, false);
-        r.DrawRoundRect(x + 14.0f, y + 46.0f, w - 28.0f, 5.0f, 2.5f,
-                        0.85f, 0.90f, 0.88f, 0.9f * dim, 0.82f, 0.88f, 0.86f, 0.9f * dim);
-        r.DrawRoundRect(x + 14.0f, y + 46.0f, (w - 28.0f) * 0.4f, 5.0f, 2.5f,
-                        0.30f, 0.72f, 0.54f, 0.95f * dim, 0.20f, 0.62f, 0.46f, 0.95f * dim);
+        base(0.995f, 1.0f, 0.995f, 0.89f, 0.97f, 0.94f, 1, 1, 1, 0.30f);
+        TextAtTint(r, Tr(L"清单", L"Checklist"), 8, x + 6.0f, y + 5.0f, 0.90f * dim, 34, 72, 58, true);
         for (int i = 0; i < 3; ++i) {
-            const float ry = y + 56.0f + i * 14.0f;
-            const bool done = (i < 2);
-            r.DrawRoundRect(x + 16.0f, ry, 9.0f, 9.0f, 3.0f,
-                            done ? 0.30f : 1.0f, done ? 0.72f : 1.0f, done ? 0.54f : 1.0f, 0.95f * dim,
-                            done ? 0.22f : 1.0f, done ? 0.62f : 1.0f, done ? 0.46f : 1.0f, 0.95f * dim,
-                            0.45f, 0.62f, 0.56f, done ? 0.45f : 0.35f, 0.5f);
-            TextAtTint(r, i == 0 ? Tr(L"提交周报", L"Submit weekly report") : (i == 1 ? Tr(L"回复邮件", L"Reply to emails") : Tr(L"预约会议", L"Book a meeting")),
-                       8, x + 31.0f, ry - 1.0f, (done ? 0.55f : 0.84f) * dim, 54, 78, 68, false);
+            const float ry = y + 20.0f + i * 14.0f;
+            MiniCircle(r, x + 13.0f, ry + 5.0f, 4.0f, i < 2 ? 0.30f : 0.85f, i < 2 ? 0.72f : 0.88f, i < 2 ? 0.54f : 0.86f, 0.95f * dim);
+            r.DrawRoundRect(x + 22.0f, ry + 2.0f, w - 30.0f, 5.0f, 2.5f, 0.82f, 0.88f, 0.86f, 0.85f * dim, 0.82f, 0.88f, 0.86f, 0.85f * dim);
         }
     } else if (id == widgets::kStatus) {
-        r.DrawRoundRect(x, y, w, h, 12.0f, 0.16f, 0.17f, 0.21f, 0.98f * dim, 0.10f, 0.11f, 0.14f, 0.98f * dim, 1, 1, 1, 0.22f, 0.45f);
-        r.DrawRoundRect(x + 8.0f, y + 10.0f, w * 0.40f, 54.0f, 8.0f, 0.25f, 0.26f, 0.31f, 0.95f * dim, 0.21f, 0.22f, 0.27f, 0.95f * dim, 1, 1, 1, 0.12f, 0.4f);
-        TextAtTint(r, L"CPU", 8, x + 16.0f, y + 16.0f, 0.70f * dim, 255, 255, 255, false);
-        TextAtTint(r, L"5.1%", 17, x + 16.0f, y + 27.0f, 0.98f * dim, 255, 255, 255, true);
-        r.DrawRoundRect(x + 16.0f, y + 49.0f, w * 0.40f - 16.0f, 4.0f, 2.0f, 0.20f, 0.50f, 0.98f, 0.95f * dim);
-        r.DrawRoundRect(x + w * 0.46f, y + 10.0f, w * 0.48f, 25.0f, 7.0f, 0.25f, 0.26f, 0.31f, 0.95f * dim, 0.21f, 0.22f, 0.27f, 0.95f * dim, 1, 1, 1, 0.12f, 0.4f);
-        TextAtTint(r, Tr(L"内存 43%", L"RAM 43%"), 8, x + w * 0.46f + 7.0f, y + 19.0f, 0.88f * dim, 255, 255, 255, false);
-        r.DrawRoundRect(x + w * 0.46f, y + 39.0f, w * 0.48f, 25.0f, 7.0f, 0.25f, 0.26f, 0.31f, 0.95f * dim, 0.21f, 0.22f, 0.27f, 0.95f * dim, 1, 1, 1, 0.12f, 0.4f);
-        TextAtTint(r, Tr(L"GPU 18%", L"GPU 18%"), 8, x + w * 0.46f + 7.0f, y + 48.0f, 0.88f * dim, 255, 255, 255, false);
+        base(0.16f, 0.17f, 0.21f, 0.10f, 0.11f, 0.14f, 1, 1, 1, 0.22f);
+        r.DrawRoundRect(x + 5.0f, y + 10.0f, 31.0f, 46.0f, 6.0f, 0.25f, 0.26f, 0.31f, 0.95f * dim, 0.21f, 0.22f, 0.27f, 0.95f * dim, 1, 1, 1, 0.12f, 0.4f);
+        TextAtTint(r, L"CPU", 6, x + 10.0f, y + 14.0f, 0.68f * dim, 255, 255, 255, false);
+        TextAtTint(r, L"5.1%", 11, x + 9.0f, y + 24.0f, 0.98f * dim, 255, 255, 255, true);
+        r.DrawRoundRect(x + 10.0f, y + 47.0f, 21.0f, 3.0f, 1.5f, 0.20f, 0.50f, 0.98f, 0.95f * dim);
+        r.DrawRoundRect(x + 40.0f, y + 10.0f, 31.0f, 20.0f, 5.0f, 0.25f, 0.26f, 0.31f, 0.95f * dim, 0.21f, 0.22f, 0.27f, 0.95f * dim, 1, 1, 1, 0.12f, 0.4f);
+        TextAtTint(r, L"RAM", 7, x + 44.0f, y + 12.0f, 0.86f * dim, 255, 255, 255, false);
+        TextAtTint(r, L"43%", 7, x + 44.0f, y + 21.0f, 0.92f * dim, 132, 226, 246, true);
+        r.DrawRoundRect(x + 40.0f, y + 34.0f, 31.0f, 20.0f, 5.0f, 0.25f, 0.26f, 0.31f, 0.95f * dim, 0.21f, 0.22f, 0.27f, 0.95f * dim, 1, 1, 1, 0.12f, 0.4f);
+        TextAtTint(r, L"GPU", 7, x + 44.0f, y + 36.0f, 0.86f * dim, 255, 255, 255, false);
+        TextAtTint(r, L"18%", 7, x + 44.0f, y + 45.0f, 0.92f * dim, 176, 158, 250, true);
     } else if (id == widgets::kAnni) {
-        r.DrawRoundRect(x, y, w, h, 12.0f, 1.0f, 0.97f, 0.98f, 0.97f * dim, 1.0f, 0.90f, 0.94f, 0.97f * dim, 1, 1, 1, 0.30f, 0.45f);
-        MiniCircle(r, x + 18.0f, y + 16.0f, 7.0f, 0.92f, 0.42f, 0.58f, 0.95f * dim);
-        TextAtTint(r, Tr(L"纪念日", L"Anniversary"), 11, x + 30.0f, y + 9.0f, 0.86f * dim, 70, 48, 76, true);
-        TextAtTint(r, Tr(L"相识纪念日", L"Special Day"), 10, x + 14.0f, y + 34.0f, 0.86f * dim, 58, 66, 86, true);
-        TextAtTint(r, L"12", 27, x + 13.0f, y + 46.0f, 0.96f * dim, 226, 82, 128, true);
-        TextAtTint(r, Tr(L"天后", L"days"), 9, x + 58.0f, y + 66.0f, 0.78f * dim, 120, 100, 120, false);
-        TextAtTint(r, Tr(L"每年 5 月 20 日", L"Every May 20"), 8, x + 14.0f, y + 74.0f, 0.70f * dim, 140, 128, 146, false);
+        base(1.0f, 0.97f, 0.98f, 1.0f, 0.90f, 0.94f, 1, 1, 1, 0.30f);
+        MiniCircle(r, x + 11.0f, y + 11.0f, 4.5f, 0.92f, 0.42f, 0.58f, 0.95f * dim);
+        TextAtTint(r, Tr(L"纪念日", L"Anniversary"), 8, x + 18.0f, y + 5.0f, 0.86f * dim, 70, 48, 76, true);
+        TextAtTint(r, L"12", 20, x + 6.0f, y + 22.0f, 0.96f * dim, 226, 82, 128, true);
+        TextAtTint(r, Tr(L"天", L"days"), 8, x + 34.0f, y + 34.0f, 0.78f * dim, 120, 100, 120, false);
+        TextAtTint(r, Tr(L"5 月 20 日", L"May 20"), 7, x + 6.0f, yb - 13.0f, 0.70f * dim, 140, 128, 146, false);
     } else if (id == widgets::kFestival) {
-        r.DrawRoundRect(x, y, w, h, 12.0f, 1.0f, 0.96f, 0.87f, 0.97f * dim, 1.0f, 0.90f, 0.82f, 0.97f * dim, 1, 0.65f, 0.40f, 0.25f, 0.45f);
-        TextAtTint(r, Tr(L"下一个节日", L"Next Festival"), 9, x + 12.0f, y + 10.0f, 0.68f * dim, 150, 92, 70, false);
-        TextAtTint(r, Tr(L"春节", L"Spring Festival"), 18, x + 12.0f, y + 26.0f, 0.95f * dim, 228, 75, 62, true);
-        TextAtTint(r, Tr(L"2 月 17 日", L"Feb 17"), 9, x + 13.0f, y + 56.0f, 0.72f * dim, 150, 104, 90, false);
-        TextRightTint(r, Tr(L"还有 23 天", L"in 23 days"), 10, x + w - 12.0f, y + 30.0f, 0.92f * dim, 228, 96, 72, true);
-        MiniCircle(r, x + w - 26.0f, y + 67.0f, 13.0f, 0.95f, 0.42f, 0.34f, 0.95f * dim);
-        TextCenterTint(r, L"春", 12, x + w - 26.0f, y + 67.0f, 0.98f * dim, 255, 255, 255, true);
+        base(1.0f, 0.96f, 0.87f, 1.0f, 0.90f, 0.82f, 1, 0.65f, 0.40f, 0.25f);
+        TextAtTint(r, Tr(L"春节", L"Spring Festival"), 12, x + 6.0f, y + 6.0f, 0.95f * dim, 228, 75, 62, true);
+        TextAtTint(r, Tr(L"2 月 17 日", L"Feb 17"), 7, x + 7.0f, y + 28.0f, 0.72f * dim, 150, 104, 90, false);
+        TextAtTint(r, std::wstring(Tr(L"还有 ", L"in ")) + L"23" + Tr(L" 天", L" days"), 7, x + 7.0f, yb - 18.0f, 0.86f * dim, 204, 86, 62, true);
+        MiniCircle(r, xr - 17.0f, yb - 21.0f, 11.0f, 0.95f, 0.42f, 0.34f, 0.95f * dim);
+        TextCenterTint(r, L"春", 9, xr - 17.0f, yb - 21.0f, 0.98f * dim, 255, 255, 255, true);
     } else if (id == widgets::kStock) {
-        r.DrawRoundRect(x, y, w, h, 12.0f, 1.0f, 1.0f, 1.0f, 0.97f * dim, 0.92f, 0.94f, 1.0f, 0.97f * dim, 1, 1, 1, 0.30f, 0.45f);
-        TextAtTint(r, Tr(L"股票", L"Stocks"), 11, x + 10.0f, y + 6.0f, 0.90f * dim, 44, 52, 88, true);
-        static const wchar_t* sn[3] = { L"上证指数", L"深证成指", L"贵州茅台" };
-        static const wchar_t* sp[3] = { L"3562.50", L"10317.81", L"1532.00" };
-        static const wchar_t* sj[3] = { L"+0.25%", L"+0.42%", L"-0.26%" };
+        base(1.0f, 1.0f, 1.0f, 0.92f, 0.94f, 1.0f, 1, 1, 1, 0.30f);
+        TextAtTint(r, Tr(L"股票", L"Stocks"), 8, x + 6.0f, y + 4.0f, 0.90f * dim, 44, 52, 88, true);
+        static const wchar_t* sn[3] = { L"上证", L"深证", L"茅台" };
+        static const wchar_t* sp[3] = { L"+0.25%", L"+0.42%", L"-0.26%" };
         for (int i = 0; i < 3; ++i) {
-            const float ry = y + 26.0f + i * 18.0f;
+            const float ry = y + 20.0f + i * 15.0f;
             const bool up = (i != 2);
-            MiniCircle(r, x + 13.0f, ry + 5.0f, 2.4f, up ? 0.90f : 0.16f, up ? 0.30f : 0.68f, up ? 0.30f : 0.50f, 0.95f * dim);
-            TextAtTint(r, sn[i], 8, x + 20.0f, ry, 0.86f * dim, 48, 56, 82, false);
-            TextRightTint(r, sp[i], 8, x + w - 44.0f, ry, 0.88f * dim, 48, 56, 82, true);
-            TextRightTint(r, sj[i], 8, x + w - 10.0f, ry, 0.95f * dim, up ? 226 : 32, up ? 68 : 168, up ? 68 : 120, true);
+            MiniCircle(r, x + 9.0f, ry + 4.5f, 2.0f, up ? 0.90f : 0.16f, up ? 0.30f : 0.68f, up ? 0.30f : 0.50f, 0.95f * dim);
+            TextAtTint(r, sn[i], 7, x + 14.0f, ry, 0.86f * dim, 48, 56, 82, false);
+            TextRightTint(r, sp[i], 7, xr - 6.0f, ry, 0.95f * dim, up ? 226 : 32, up ? 68 : 168, up ? 68 : 120, true);
         }
     } else if (id == widgets::kForex) {
-        r.DrawRoundRect(x, y, w, h, 12.0f, 1.0f, 1.0f, 1.0f, 0.97f * dim, 0.90f, 0.97f, 0.95f, 0.97f * dim, 1, 1, 1, 0.30f, 0.45f);
-        TextAtTint(r, Tr(L"汇率", L"Exchange Rate"), 11, x + 10.0f, y + 6.0f, 0.90f * dim, 32, 70, 70, true);
-        TextAtTint(r, L"USD / CNY", 9, x + 11.0f, y + 27.0f, 0.68f * dim, 100, 120, 124, false);
-        TextAtTint(r, L"7.2500", 20, x + 10.0f, y + 38.0f, 0.96f * dim, 32, 154, 136, true);
-        TextRightTint(r, L"EUR 7.8500", 8, x + w - 10.0f, y + 30.0f, 0.82f * dim, 48, 96, 92, false);
-        TextRightTint(r, L"GBP 9.1500", 8, x + w - 10.0f, y + 46.0f, 0.82f * dim, 48, 96, 92, false);
-        TextRightTint(r, L"HKD 0.9300", 8, x + w - 10.0f, y + 62.0f, 0.82f * dim, 48, 96, 92, false);
+        base(1.0f, 1.0f, 1.0f, 0.90f, 0.97f, 0.95f, 1, 1, 1, 0.30f);
+        TextAtTint(r, Tr(L"汇率", L"Exchange Rate"), 8, x + 6.0f, y + 4.0f, 0.90f * dim, 32, 70, 70, true);
+        TextAtTint(r, L"7.2500", 15, x + 6.0f, y + 22.0f, 0.96f * dim, 32, 154, 136, true);
+        TextAtTint(r, L"USD / CNY", 7, x + 6.0f, y + 43.0f, 0.68f * dim, 100, 120, 124, false);
+        TextAtTint(r, L"EUR 7.85  GBP 9.15", 6, x + 6.0f, yb - 13.0f, 0.74f * dim, 48, 96, 92, false);
     } else if (id == widgets::kHabit) {
-        r.DrawRoundRect(x, y, w, h, 12.0f, 0.99f, 1.0f, 0.995f, 0.97f * dim, 0.88f, 0.97f, 0.93f, 0.97f * dim, 1, 1, 1, 0.30f, 0.45f);
-        TextAtTint(r, Tr(L"习惯养成", L"Habits"), 11, x + 10.0f, y + 6.0f, 0.90f * dim, 36, 78, 60, true);
-        static const wchar_t* hn[3] = { L"早起", L"喝水 8 杯", L"阅读 30 分钟" };
-        static const wchar_t* hd[3] = { L"5 天", L"12 天", L"3 天" };
+        base(0.99f, 1.0f, 0.995f, 0.88f, 0.97f, 0.93f, 1, 1, 1, 0.30f);
+        TextAtTint(r, Tr(L"习惯养成", L"Habits"), 8, x + 6.0f, y + 4.0f, 0.90f * dim, 36, 78, 60, true);
+        static const wchar_t* hn[3] = { L"早起", L"喝水", L"阅读" };
+        static const wchar_t* hd[3] = { L"5天", L"12天", L"3天" };
         for (int i = 0; i < 3; ++i) {
-            const float ry = y + 28.0f + i * 19.0f;
-            r.DrawRoundRect(x + 11.0f, ry, w - 22.0f, 16.0f, 5.0f, 0.93f, 0.985f, 0.96f, 0.96f * dim, 0.90f, 0.97f, 0.94f, 0.96f * dim);
-            MiniCircle(r, x + 20.0f, ry + 8.0f, 4.2f, i < 2 ? 0.23f : 1.0f, i < 2 ? 0.67f : 1.0f, i < 2 ? 0.47f : 1.0f, 0.95f * dim);
-            TextAtTint(r, hn[i], 8, x + 28.0f, ry + 2.0f, 0.86f * dim, 40, 68, 60, false);
-            TextRightTint(r, hd[i], 8, x + w - 16.0f, ry + 2.0f, 0.80f * dim, 40, 140, 104, false);
+            const float ry = y + 19.0f + i * 15.0f;
+            r.DrawRoundRect(x + 6.0f, ry, w - 12.0f, 13.0f, 4.0f, 0.93f, 0.985f, 0.96f, 0.96f * dim, 0.90f, 0.97f, 0.94f, 0.96f * dim);
+            MiniCircle(r, x + 13.0f, ry + 6.5f, 3.2f, i < 2 ? 0.23f : 1.0f, i < 2 ? 0.67f : 1.0f, i < 2 ? 0.47f : 1.0f, 0.95f * dim);
+            TextAtTint(r, hn[i], 7, x + 19.0f, ry + 2.0f, 0.86f * dim, 40, 68, 60, false);
+            TextRightTint(r, hd[i], 6, xr - 10.0f, ry + 3.0f, 0.78f * dim, 40, 140, 104, false);
         }
     } else if (id == widgets::kMuyu) {
-        r.DrawRoundRect(x, y, w, h, 12.0f, 0.17f, 0.15f, 0.16f, 0.98f * dim, 0.08f, 0.075f, 0.08f, 0.98f * dim, 1.0f, 0.78f, 0.42f, 0.35f, 0.45f);
-        MiniCircle(r, x + 29.0f, y + 44.0f, 22.0f, 0.64f, 0.40f, 0.22f, 0.96f * dim);
-        MiniCircle(r, x + 29.0f, y + 44.0f, 16.0f, 0.74f, 0.50f, 0.30f, 0.95f * dim);
-        TextAtTint(r, Tr(L"赛博木鱼", L"Cyber Muyu"), 11, x + 60.0f, y + 18.0f, 0.94f * dim, 244, 202, 120, true);
-        TextAtTint(r, Tr(L"功德 12,345", L"Merit 12,345"), 12, x + 60.0f, y + 37.0f, 0.95f * dim, 255, 244, 220, true);
-        TextAtTint(r, Tr(L"点击木鱼 · 功德 +1", L"Tap the fish · +1"), 8, x + 60.0f, y + 60.0f, 0.64f * dim, 190, 176, 160, false);
+        base(0.17f, 0.15f, 0.16f, 0.08f, 0.075f, 0.08f, 1.0f, 0.78f, 0.42f, 0.35f);
+        MiniCircle(r, x + 20.0f, y + 39.0f, 16.0f, 0.64f, 0.40f, 0.22f, 0.96f * dim);
+        MiniCircle(r, x + 20.0f, y + 39.0f, 11.0f, 0.74f, 0.50f, 0.30f, 0.95f * dim);
+        TextAtTint(r, Tr(L"赛博木鱼", L"Cyber Muyu"), 8, x + 39.0f, y + 10.0f, 0.94f * dim, 244, 202, 120, true);
+        TextAtTint(r, Tr(L"功德", L"Merit"), 7, x + 39.0f, y + 26.0f, 0.66f * dim, 190, 176, 160, false);
+        TextAtTint(r, L"12,345", 10, x + 39.0f, y + 37.0f, 0.95f * dim, 255, 244, 220, true);
     } else if (id == widgets::kBook) {
-        r.DrawRoundRect(x, y, w, h, 12.0f, 1.0f, 0.98f, 0.94f, 0.97f * dim, 1.0f, 0.92f, 0.86f, 0.97f * dim, 1, 1, 1, 0.30f, 0.45f);
-        TextAtTint(r, Tr(L"家庭记账", L"Family Book"), 11, x + 10.0f, y + 6.0f, 0.90f * dim, 82, 62, 44, true);
-        TextAtTint(r, Tr(L"本月支出", L"Spent"), 9, x + 11.0f, y + 28.0f, 0.68f * dim, 140, 112, 90, false);
-        TextAtTint(r, L"¥ 3,286.50", 19, x + 10.0f, y + 40.0f, 0.96f * dim, 214, 134, 54, true);
-        TextAtTint(r, Tr(L"收入 ", L"Income ") + std::wstring(L"¥8,000"), 8, x + 11.0f, y + 68.0f, 0.72f * dim, 70, 140, 100, false);
-        TextRightTint(r, Tr(L"结余 ", L"Balance ") + std::wstring(L"¥4,713.5"), 8, x + w - 10.0f, y + 68.0f, 0.82f * dim, 60, 140, 104, true);
+        base(1.0f, 0.98f, 0.94f, 1.0f, 0.92f, 0.86f, 1, 1, 1, 0.30f);
+        TextAtTint(r, Tr(L"家庭记账", L"Family Book"), 8, x + 6.0f, y + 4.0f, 0.90f * dim, 82, 62, 44, true);
+        TextAtTint(r, Tr(L"支出", L"Spent"), 7, x + 6.0f, y + 20.0f, 0.66f * dim, 140, 112, 90, false);
+        TextAtTint(r, L"¥3,286", 12, x + 6.0f, y + 31.0f, 0.96f * dim, 214, 134, 54, true);
+        TextAtTint(r, std::wstring(Tr(L"收入 ", L"In ")) + L"¥8,000", 7, x + 6.0f, yb - 14.0f, 0.74f * dim, 70, 140, 100, false);
     } else if (id == widgets::kPomo) {
-        r.DrawRoundRect(x, y, w, h, 12.0f, 1.0f, 0.97f, 0.96f, 0.97f * dim, 1.0f, 0.91f, 0.90f, 0.97f * dim, 1, 1, 1, 0.30f, 0.45f);
-        const float cx = x + 36.0f, cy = y + 43.0f;
-        MiniCircle(r, cx, cy, 25.0f, 0.92f, 0.36f, 0.32f, 0.92f * dim);
-        MiniCircle(r, cx, cy, 20.0f, 1.0f, 0.975f, 0.97f, 0.98f * dim);
-        TextCenterTint(r, L"24:36", 11, cx, cy, 0.95f * dim, 56, 44, 48, true);
-        TextAtTint(r, Tr(L"番茄时钟", L"Pomodoro"), 11, x + 68.0f, y + 12.0f, 0.90f * dim, 82, 54, 50, true);
-        TextAtTint(r, Tr(L"专注模式", L"Focus"), 9, x + 68.0f, y + 30.0f, 0.70f * dim, 150, 104, 96, false);
-        r.DrawRoundRect(x + 68.0f, y + 48.0f, 50.0f, 20.0f, 8.0f, 0.90f, 0.34f, 0.30f, 0.95f * dim, 0.82f, 0.26f, 0.24f, 0.95f * dim);
-        TextCenterTint(r, Tr(L"开始", L"Start"), 8, x + 93.0f, y + 58.0f, 0.96f * dim, 255, 255, 255, true);
-        TextAtTint(r, Tr(L"今日 3 个番茄", L"3 today"), 8, x + 68.0f, y + 74.0f, 0.66f * dim, 140, 120, 120, false);
+        base(1.0f, 0.97f, 0.96f, 1.0f, 0.91f, 0.90f, 1, 1, 1, 0.30f);
+        const float cx = x + 21.0f, cy = y + 36.0f;
+        MiniCircle(r, cx, cy, 16.0f, 0.92f, 0.36f, 0.32f, 0.92f * dim);
+        MiniCircle(r, cx, cy, 12.0f, 1.0f, 0.975f, 0.97f, 0.98f * dim);
+        TextCenterTint(r, L"24:36", 7, cx, cy, 0.95f * dim, 56, 44, 48, true);
+        TextAtTint(r, Tr(L"番茄时钟", L"Pomodoro"), 8, x + 41.0f, y + 9.0f, 0.90f * dim, 82, 54, 50, true);
+        TextAtTint(r, Tr(L"专注", L"Focus"), 8, x + 41.0f, y + 26.0f, 0.72f * dim, 150, 104, 96, false);
+        r.DrawRoundRect(x + 41.0f, y + 43.0f, 28.0f, 14.0f, 5.0f, 0.90f, 0.34f, 0.30f, 0.95f * dim, 0.82f, 0.26f, 0.24f, 0.95f * dim);
+        TextCenterTint(r, Tr(L"开始", L"Start"), 7, x + 55.0f, y + 50.0f, 0.96f * dim, 255, 255, 255, true);
     } else {
-        // 倒计时：图片背景 + 深色遮罩
-        r.DrawRoundRect(x, y, w, h, 12.0f,
-                        0.20f, 0.26f, 0.20f, 0.98f * dim, 0.08f, 0.12f, 0.10f, 0.98f * dim,
-                        1.0f, 1.0f, 1.0f, 0.25f, 0.45f);
-        MiniCircle(r, x + w * 0.26f, y + h * 0.22f, w * 0.22f, 0.40f, 0.52f, 0.34f, 0.30f * dim);
-        MiniCircle(r, x + 22.0f, y + 24.0f, 9.0f, 0.26f, 0.77f, 0.46f, 0.96f * dim);
-        TextCenterTint(r, L"+", 13, x + 22.0f, y + 24.5f, 0.96f * dim, 255, 255, 255, true);
-        TextCenterTint(r, Tr(L"发工资", L"Payday"), 10, x + w * 0.5f, y + 24.0f, 0.95f * dim, 255, 255, 255, false);
-        TextAtTint(r, L"14", 26, x + w * 0.5f - 23.0f, y + 42.0f, 0.97f * dim, 255, 255, 255, true);
-        TextAtTint(r, Tr(L"天", L"d"), 10, x + w * 0.5f + 17.0f, y + 60.0f, 0.92f * dim, 255, 255, 255, false);
-        TextCenterTint(r, Tr(L"2027年1月10日", L"Jan 10, 2027"), 8, x + w * 0.5f, y + 86.0f, 0.82f * dim, 255, 255, 255, false);
+        // 倒计时：深色卡片
+        base(0.20f, 0.26f, 0.20f, 0.08f, 0.12f, 0.10f, 1, 1, 1, 0.25f);
+        MiniCircle(r, x + 15.0f, y + 15.0f, 7.0f, 0.26f, 0.77f, 0.46f, 0.96f * dim);
+        TextCenterTint(r, L"+", 9, x + 15.0f, y + 15.0f, 0.96f * dim, 255, 255, 255, true);
+        TextAtTint(r, Tr(L"发工资", L"Payday"), 8, x + 26.0f, y + 6.0f, 0.95f * dim, 255, 255, 255, true);
+        TextAtTint(r, L"14", 17, x + 12.0f, y + 27.0f, 0.97f * dim, 255, 255, 255, true);
+        TextAtTint(r, Tr(L"天", L"d"), 8, x + 38.0f, y + 36.0f, 0.90f * dim, 255, 255, 255, false);
+        TextAtTint(r, L"2027-01-10", 6, x + 8.0f, yb - 12.0f, 0.78f * dim, 255, 255, 255, false);
     }
 }
-
 // 小组件卡片右侧的尺寸下拉按钮（替代原来挤在一起的 小/中/大 三个按钮）
 static int s_widgetSizeOpen = -1;   // 当前展开下拉的卡片序号，-1 表示未展开
 
