@@ -1260,6 +1260,7 @@ static bool StartImport(const std::vector<std::wstring>& paths) {
 // 点击保险箱里被加密的文件/文件夹时弹出密码确认框：密码正确才允许查看或导出
 static void FillRound(Graphics& g, float x, float y, float w, float h, float r, const Color& c);
 static void StrokeRound(Graphics& g, float x, float y, float w, float h, float r, const Color& c, float sw);
+static void EnsureFonts();
 struct PwdPromptCtx {
     HWND dlg = nullptr, edit = nullptr;
     HFONT fontTitle = nullptr, fontSub = nullptr, fontEdit = nullptr, fontSmall = nullptr, fontBtn = nullptr;
@@ -1498,6 +1499,7 @@ static LRESULT CALLBACK PwdPromptProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
 static bool PromptItemPassword(const std::wstring& itemName, const wchar_t* action, std::wstring& pwdOut,
                                const std::function<bool(const std::wstring&, std::wstring&)>& validate = {}) {
     // 兼容独立弹窗模式：点击加密文件/右键单独加密时不打开保险箱主窗口，g_hwnd 可以为空
+    EnsureFonts(); // 初始化 GDI+（独立弹窗进程没有经过主窗口初始化，否则自绘卡片会全黑）
     WNDCLASSEXW wc = { sizeof(wc) };
     if (!GetClassInfoExW(GetModuleHandleW(nullptr), L"WallVaultPwdPrompt", &wc)) {
         wc.style = CS_HREDRAW | CS_VREDRAW;
@@ -1561,8 +1563,6 @@ static bool PromptItemPassword(const std::wstring& itemName, const wchar_t* acti
             setAttr(ctx.dlg, 34 /* DWMWA_BORDER_COLOR */, &borderNone, sizeof(borderNone));
             const DWORD cornerPref = 2; // DWMWCP_ROUND
             setAttr(ctx.dlg, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &cornerPref, sizeof(cornerPref));
-            const DWORD ncOff = 2; // DWMNCRP_DISABLED：不画系统非客户区边框
-            setAttr(ctx.dlg, 2 /* DWMWA_NCRENDERING_POLICY */, &ncOff, sizeof(ncOff));
         }
         FreeLibrary(dwm);
     }
