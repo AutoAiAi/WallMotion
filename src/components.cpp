@@ -15,6 +15,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -418,6 +420,10 @@ ULONGLONG g_uRefreshAt = 0;
 std::wstring g_uAppxUnResult;     // 后台 Remove-AppxPackage 结果（空 = 成功）
 std::wstring g_uForcePath;        // 右键「强制卸载」传入的文件路径（启动参数）
 std::wstring g_uMonitorPath;      // 右键「安装监视」传入的安装包路径（启动参数）
+volatile LONG g_uScanBusy = 0;    // 后台注册表/图标扫描进行中
+volatile LONG g_uScanAgain = 0;   // 扫描期间又收到刷新请求：扫完再扫一次
+volatile LONG g_uBusyTask = 0;    // 后台耗时任务（清理/强制卸载等）进行中
+std::wstring g_uBusyText;         // 后台任务进行时显示的提示
 
 struct URegion { RECT r; int id, param; };
 std::vector<URegion> g_uHot;
@@ -506,6 +512,42 @@ void UToast(const std::wstring& s) {
     g_uToast = s;
     g_uToastUntil = GetTickCount64() + 4500;
     if (g_uHwnd) InvalidateRect(g_uHwnd, nullptr, FALSE);
+}
+
+// ---------------------------------------------------------------- 卸载工具后台任务（避免清理/扫描卡死界面）
+struct UAsyncTask {
+    HWND hwnd = nullptr;
+    std::function<void()> work;
+    std::function<void()> uiDone;
+};
+
+DWORD WINAPI UAsyncTaskThread(LPVOID param) {
+    auto* t = (UAsyncTask*)param;
+    t->work();
+    if (t->hwnd && IsWindow(t->hwnd) && PostMessageW(t->hwnd, WM_APP + 31, 0, (LPARAM)t)) return 0;
+    // 窗口已关闭：结果无处展示，释放任务；进程退出时线程随之结束
+    delete t;
+    InterlockedExchange(&g_uBusyTask, 0);
+    return 0;
+}
+
+bool URunBusyTask(const std::wstring& text, std::function<void()> work, std::function<void()> uiDone) {
+    if (InterlockedCompareExchange(&g_uBusyTask, 1, 0)) {
+        UToast(L"正在处理上一个操作，请稍候…");
+        return false;
+    }
+    g_uBusyText = text;
+    if (g_uHwnd) InvalidateRect(g_uHwnd, nullptr, FALSE);
+    auto* t = new UAsyncTask();
+    t->hwnd = g_uHwnd;
+    t->work = std::move(work);
+    t->uiDone = std::move(uiDone);
+    HANDLE th = CreateThread(nullptr, 0, UAsyncTaskThread, t, 0, nullptr);
+    if (th) { CloseHandle(th); return true; }
+    delete t;
+    g_uBusyText.clear();
+    InterlockedExchange(&g_uBusyTask, 0);
+    return false;
 }
 
 // ---------------------------------------------------------------- 图标 / 命令解析辅助
@@ -684,7 +726,7 @@ std::wstring UTypeText(const UApp& a) {
 }
 
 // ---------------------------------------------------------------- 注册表扫描（分类登记）
-void ScanUninstallKey(HKEY root, const wchar_t* base, REGSAM view) {
+void ScanUninstallKey(HKEY root, const wchar_t* base, REGSAM view, std::vector<UApp>& outApps) {
     HKEY hBase = nullptr;
     if (RegOpenKeyExW(root, base, 0, KEY_READ | view, &hBase) != ERROR_SUCCESS) return;
     for (DWORD idx = 0; ; ++idx) {
@@ -734,7 +776,7 @@ void ScanUninstallKey(HKEY root, const wchar_t* base, REGSAM view) {
                            nm.rfind(L"hotfix for ", 0) == 0;
         a.isMsi = winInst == 1 || LowerStr(a.uninstall).find(L"msiexec") != std::wstring::npos;
         bool dup = false;
-        for (const auto& e : g_uApps) {
+        for (const auto& e : outApps) {
             if (lstrcmpiW(e.name.c_str(), a.name.c_str()) == 0 &&
                 lstrcmpiW(e.version.c_str(), a.version.c_str()) == 0) { dup = true; break; }
         }
@@ -752,7 +794,7 @@ void ScanUninstallKey(HKEY root, const wchar_t* base, REGSAM view) {
             else a.cat = 0;
             a.sizeText = FormatSizeKb(a.sizeKb);
             a.hIcon = UExtractIcon(a.iconPath);
-            g_uApps.push_back(a);
+            outApps.push_back(a);
         }
         RegCloseKey(h);
     }
@@ -893,27 +935,109 @@ int UCatCount(int c) {
 }
 
 // ---------------------------------------------------------------- 扫描入口
-void UninstallerScan() {
-    UDestroyIcons();
-    g_uApps.clear();
+void UninstallerScan();
+struct UScanOut { std::vector<UApp> apps; };
+
+void UApplyRegistryScan(UScanOut* out);
+
+DWORD WINAPI UScanRegThread(LPVOID param) {
+    HWND hwnd = (HWND)param;
+    const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    auto* out = new UScanOut();
+    // 注册表读取 + 图标提取都可能在慢盘 / 断开的网络图标上阻塞几秒，必须离开界面线程
+    ScanUninstallKey(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", KEY_WOW64_64KEY, out->apps);
+    ScanUninstallKey(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall", 0, out->apps);
+    ScanUninstallKey(HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", 0, out->apps);
+    if (SUCCEEDED(co)) CoUninitialize();
+    if (hwnd && IsWindow(hwnd) && PostMessageW(hwnd, WM_APP + 30, 0, (LPARAM)out)) return 0;
+    for (auto& a : out->apps) if (a.hIcon) DestroyIcon(a.hIcon);
+    delete out;
+    InterlockedExchange(&g_uScanBusy, 0);
+    return 0;
+}
+
+void UApplyRegistryScan(UScanOut* out) {
+    HWND hwnd = g_uHwnd;
+    // 记下原来选中的软件，扫描完成后尽量恢复选中/勾选状态
+    HKEY selRoot = nullptr;
+    std::wstring selSub, selAppx;
+    if (g_uSel >= 0 && g_uSel < (int)g_uApps.size()) {
+        const UApp& s = g_uApps[(size_t)g_uSel];
+        if (s.isAppx) selAppx = s.appxFull;
+        else { selRoot = s.regRoot; selSub = s.regSub; }
+    }
+    std::vector<UApp> merged;
+    merged.reserve(out->apps.size() + 8);
+    for (auto& a : out->apps) {
+        for (const auto& old : g_uApps) {
+            if (old.isAppx) continue;
+            if (old.regRoot == a.regRoot && old.regSub == a.regSub) { a.checked = old.checked; break; }
+        }
+        merged.push_back(std::move(a));
+    }
+    out->apps.clear();
+    // 保留现有商店应用项（它们的 hIcon 归本列表所有，不能销毁）
+    for (auto it = g_uApps.begin(); it != g_uApps.end(); ) {
+        if (it->isAppx) {
+            merged.push_back(std::move(*it));
+            it = g_uApps.erase(it);
+        } else {
+            if (it->hIcon) { DestroyIcon(it->hIcon); it->hIcon = nullptr; }
+            ++it;
+        }
+    }
+    g_uApps.swap(merged);
     g_uSel = -1;
-    g_uScroll = 0;
-    ScanUninstallKey(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", KEY_WOW64_64KEY);
-    ScanUninstallKey(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall", 0);
-    ScanUninstallKey(HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", 0);
-    URebuildView();
-    // 商店应用（Appx）由 PowerShell 隐藏采集，避免阻塞界面
-    const std::wstring script = TempFilePath(L"wm_uninst_appx.ps1");
-    const std::wstring out = TempFilePath(L"wm_uninst_appx.txt");
-    if (WriteUtf8Bom(script, UMakeAppxScript(out))) {
-        auto* j = new UAppxJob();
-        j->hwnd = g_uHwnd;
-        j->script = script;
-        j->out = out;
-        HANDLE th = CreateThread(nullptr, 0, UAppxThread, j, 0, nullptr);
-        if (th) CloseHandle(th);
-        else delete j;
-        g_uAppxLoading = true;
+    for (int i = 0; i < (int)g_uApps.size(); ++i) {
+        const UApp& a = g_uApps[(size_t)i];
+        if ((!selSub.empty() && !a.isAppx && a.regRoot == selRoot && a.regSub == selSub) ||
+            (!selAppx.empty() && a.isAppx && a.appxFull == selAppx)) { g_uSel = i; break; }
+    }
+    delete out;
+    URebuildView(true);
+    InterlockedExchange(&g_uScanBusy, 0);
+    if (InterlockedExchange(&g_uScanAgain, 0)) {
+        UninstallerScan();
+        return;
+    }
+    if (hwnd) {
+        if (!g_uForcePath.empty() || !g_uMonitorPath.empty()) PostMessageW(hwnd, WM_APP + 25, 0, 0);
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+}
+
+void UninstallerScan() {
+    // 注册表 / 图标 / 大小信息全部后台扫描，界面只做绘制，刷新时不再卡死
+    if (InterlockedCompareExchange(&g_uScanBusy, 0, 0)) {
+        InterlockedExchange(&g_uScanAgain, 1);
+        if (g_uHwnd) InvalidateRect(g_uHwnd, nullptr, FALSE);
+        return;
+    }
+    InterlockedExchange(&g_uScanBusy, 1);
+    HANDLE th = CreateThread(nullptr, 0, UScanRegThread, (LPVOID)g_uHwnd, 0, nullptr);
+    if (th) CloseHandle(th);
+    else {
+        // 线程创建失败时退回同步扫描，保证列表至少能用
+        auto* out = new UScanOut();
+        ScanUninstallKey(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", KEY_WOW64_64KEY, out->apps);
+        ScanUninstallKey(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall", 0, out->apps);
+        ScanUninstallKey(HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", 0, out->apps);
+        UApplyRegistryScan(out);
+    }
+    // 商店应用（Appx）由 PowerShell 隐藏采集，避免阻塞界面（同一时间只跑一批）
+    if (!g_uAppxLoading) {
+        const std::wstring script = TempFilePath(L"wm_uninst_appx.ps1");
+        const std::wstring out = TempFilePath(L"wm_uninst_appx.txt");
+        if (WriteUtf8Bom(script, UMakeAppxScript(out))) {
+            auto* j = new UAppxJob();
+            j->hwnd = g_uHwnd;
+            j->script = script;
+            j->out = out;
+            HANDLE ath = CreateThread(nullptr, 0, UAppxThread, j, 0, nullptr);
+            if (ath) CloseHandle(ath);
+            else delete j;
+            g_uAppxLoading = true;
+        }
     }
     if (g_uHwnd) InvalidateRect(g_uHwnd, nullptr, FALSE);
 }
@@ -2764,28 +2888,43 @@ void UninstallerDoJunkClean() {
         MessageBoxW(g_uHwnd, L"没有发现可清理的卸载残留。", L"垃圾清理", MB_OK | MB_ICONINFORMATION);
         return;
     }
-    std::vector<UJunkItem> all;
-    for (int ai : use) {
-        const auto junk = UScanJunk(UMakeCleanTarget(g_uApps[(size_t)ai]), true);
-        all.insert(all.end(), junk.begin(), junk.end());
-    }
-    if (all.empty()) {
-        MessageBoxW(g_uHwnd, L"没有发现这些项目对应的残留文件或注册表垃圾。", L"垃圾清理", MB_OK | MB_ICONINFORMATION);
-        return;
-    }
-    ULONGLONG total = 0;
-    std::wstring msg = L"发现 " + std::to_wstring(all.size()) + L" 项卸载残留垃圾";
-    for (const auto& it : all) total += it.bytes;
-    if (total > 0) msg += L"（约 " + UBytesText(total) + L"）";
-    msg += L"，是否立即清理？\n\n";
-    for (size_t i = 0; i < all.size() && i < 10; ++i) msg += L"· " + all[i].path + L"\n";
-    if (all.size() > 10) msg += L"… 等共 " + std::to_wstring(all.size()) + L" 项\n";
-    if (MessageBoxW(g_uHwnd, msg.c_str(), L"垃圾清理", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
-    const UCleanResult r = UDeleteJunkList(all);
-    const std::wstring rep = UFormatCleanReport(L"垃圾清理：", r);
-    UToast(r.removed > 0 ? L"垃圾清理完成" : L"没有清理到任何项目");
-    MessageBoxW(g_uHwnd, rep.c_str(), L"垃圾清理", MB_OK | (r.failed > 0 ? MB_ICONWARNING : MB_ICONINFORMATION));
-    UninstallerScan();
+    std::vector<UCleanTarget> cts;
+    cts.reserve(use.size());
+    for (int ai : use) cts.push_back(UMakeCleanTarget(g_uApps[(size_t)ai]));
+    auto all = std::make_shared<std::vector<UJunkItem>>();
+    URunBusyTask(L"正在扫描卸载残留，请稍候…",
+        [cts, all]() {
+            for (const auto& ct : cts) {
+                const auto junk = UScanJunk(ct, true);
+                all->insert(all->end(), junk.begin(), junk.end());
+            }
+        },
+        [all]() {
+            if (all->empty()) {
+                MessageBoxW(g_uHwnd, L"没有发现这些项目对应的残留文件或注册表垃圾。", L"垃圾清理", MB_OK | MB_ICONINFORMATION);
+                return;
+            }
+            ULONGLONG total = 0;
+            std::wstring msg = L"发现 " + std::to_wstring(all->size()) + L" 项卸载残留垃圾";
+            for (const auto& it : *all) total += it.bytes;
+            if (total > 0) msg += L"（约 " + UBytesText(total) + L"）";
+            msg += L"，是否立即清理？\n\n";
+            for (size_t i = 0; i < all->size() && i < 10; ++i) msg += L"· " + (*all)[i].path + L"\n";
+            if (all->size() > 10) msg += L"… 等共 " + std::to_wstring(all->size()) + L" 项\n";
+            if (MessageBoxW(g_uHwnd, msg.c_str(), L"垃圾清理", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
+                UToast(L"已取消清理");
+                return;
+            }
+            auto res = std::make_shared<UCleanResult>();
+            URunBusyTask(L"正在清理残留文件与注册表项，请稍候…",
+                [all, res]() { *res = UDeleteJunkList(*all); },
+                [res]() {
+                    const std::wstring rep = UFormatCleanReport(L"垃圾清理：", *res);
+                    UToast(res->removed > 0 ? L"垃圾清理完成" : L"没有清理到任何项目");
+                    MessageBoxW(g_uHwnd, rep.c_str(), L"垃圾清理", MB_OK | (res->failed > 0 ? MB_ICONWARNING : MB_ICONINFORMATION));
+                    UninstallerScan();
+                });
+        });
 }
 
 void UninstallerDoForceUninstall() {
@@ -2803,35 +2942,48 @@ void UninstallerDoForceUninstall() {
     msg += L"删除注册表项前会自动备份到「备份项目管理」。确定继续吗？";
     if (MessageBoxW(g_uHwnd, msg.c_str(), L"强制卸载", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) return;
 
-    UCleanResult all;
-    std::vector<std::wstring> appxFulls;
-    std::vector<UCleanTarget> appxTargets;
+    std::vector<UCleanTarget> cts;
+    cts.reserve(targets.size());
     for (int ai : targets) {
         UApp& a = g_uApps[(size_t)ai];
         a.checked = false;
-        UCleanTarget ct = UMakeCleanTarget(a);
-        if (ct.isAppx) { appxFulls.push_back(ct.appxFull); appxTargets.push_back(ct); continue; }
-        if (ct.regRoot && !ct.regSub.empty()) UBackupRegKey(ct.regRoot, ct.regSub, ct.name);
-        const auto junk = UScanJunk(ct, true);
-        const UCleanResult r = UDeleteJunkList(junk);
-        all.removed += r.removed;
-        all.failed += r.failed;
-        all.freed += r.freed;
-        all.names.insert(all.names.end(), r.names.begin(), r.names.end());
+        cts.push_back(UMakeCleanTarget(a));
     }
-    if (!appxFulls.empty()) {
-        g_uPendingAppxClean = appxTargets;
-        UStartAppxUninstall(appxFulls);
-    }
-    std::wstring rep = UFormatCleanReport(L"强制卸载：", all);
-    if (!appxFulls.empty()) {
-        if (!rep.empty()) rep += L"\n\n";
-        rep += L"已开始移除 " + std::to_wstring(appxFulls.size()) + L" 个商店应用，完成后会列出剩余项供勾选清理。";
-    }
-    if (rep.empty()) rep = L"没有找到可清理的文件或注册表项。";
-    UToast(L"强制卸载完成");
-    MessageBoxW(g_uHwnd, rep.c_str(), L"强制卸载", MB_OK | (all.failed > 0 ? MB_ICONWARNING : MB_ICONINFORMATION));
-    UninstallerScan();
+    struct UForceResult {
+        UCleanResult all;
+        std::vector<std::wstring> appxFulls;
+        std::vector<UCleanTarget> appxTargets;
+    };
+    auto res = std::make_shared<UForceResult>();
+    // 备份注册表（reg.exe 最长等 15s）、递归统计目录大小、删除文件全部放后台线程，界面保持可响应
+    URunBusyTask(L"正在强制卸载并清理残留，请稍候…",
+        [cts, res]() {
+            for (const auto& ct : cts) {
+                if (ct.isAppx) { res->appxFulls.push_back(ct.appxFull); res->appxTargets.push_back(ct); continue; }
+                if (ct.regRoot && !ct.regSub.empty()) UBackupRegKey(ct.regRoot, ct.regSub, ct.name);
+                const auto junk = UScanJunk(ct, true);
+                const UCleanResult r = UDeleteJunkList(junk);
+                res->all.removed += r.removed;
+                res->all.failed += r.failed;
+                res->all.freed += r.freed;
+                res->all.names.insert(res->all.names.end(), r.names.begin(), r.names.end());
+            }
+        },
+        [res]() {
+            if (!res->appxFulls.empty()) {
+                g_uPendingAppxClean = res->appxTargets;
+                UStartAppxUninstall(res->appxFulls);
+            }
+            std::wstring rep = UFormatCleanReport(L"强制卸载：", res->all);
+            if (!res->appxFulls.empty()) {
+                if (!rep.empty()) rep += L"\n\n";
+                rep += L"已开始移除 " + std::to_wstring(res->appxFulls.size()) + L" 个商店应用，完成后会列出剩余项供勾选清理。";
+            }
+            if (rep.empty()) rep = L"没有找到可清理的文件或注册表项。";
+            UToast(L"强制卸载完成");
+            MessageBoxW(g_uHwnd, rep.c_str(), L"强制卸载", MB_OK | (res->all.failed > 0 ? MB_ICONWARNING : MB_ICONINFORMATION));
+            UninstallerScan();
+        });
 }
 
 void UninstallerDoRegistryClean() {
@@ -2852,19 +3004,24 @@ void UninstallerDoRegistryClean() {
     for (size_t i = 0; i < items.size() && i < 10; ++i) msg += L"· " + items[i].label + L"\n";
     if (items.size() > 10) msg += L"… 等共 " + std::to_wstring(items.size()) + L" 项\n";
     if (MessageBoxW(g_uHwnd, msg.c_str(), L"注册表清理", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
-    UCleanResult r;
-    for (const auto& it : items) {
-        UBackupRegKey(it.root, it.sub, it.label);
-        UJunkItem j;
-        j.reg = true; j.root = it.root; j.sub = it.sub; j.path = L"注册表 " + it.sub;
-        if (UDeleteJunkItem(j)) { ++r.removed; r.names.push_back(j.path); }
-        else ++r.failed;
-    }
-    const std::wstring rep = UFormatCleanReport(L"注册表清理：", r);
-    UToast(L"注册表清理完成");
-    MessageBoxW(g_uHwnd, rep.c_str(), L"注册表清理",
-                MB_OK | (r.failed > 0 ? MB_ICONWARNING : MB_ICONINFORMATION));
-    UninstallerScan();
+    auto r = std::make_shared<UCleanResult>();
+    URunBusyTask(L"正在备份并清理注册表残留，请稍候…",
+        [items, r]() {
+            for (const auto& it : items) {
+                UBackupRegKey(it.root, it.sub, it.label);
+                UJunkItem j;
+                j.reg = true; j.root = it.root; j.sub = it.sub; j.path = L"注册表 " + it.sub;
+                if (UDeleteJunkItem(j)) { ++r->removed; r->names.push_back(j.path); }
+                else ++r->failed;
+            }
+        },
+        [r]() {
+            const std::wstring rep = UFormatCleanReport(L"注册表清理：", *r);
+            UToast(L"注册表清理完成");
+            MessageBoxW(g_uHwnd, rep.c_str(), L"注册表清理",
+                        MB_OK | (r->failed > 0 ? MB_ICONWARNING : MB_ICONINFORMATION));
+            UninstallerScan();
+        });
 }
 
 ULONGLONG UFileTimeVal(const FILETIME& ft) {
@@ -2904,37 +3061,47 @@ void UninstallerDoJunkFilesClean() {
     GetSystemTimeAsFileTime(&nowFt);
     const ULONGLONG now = UFileTimeVal(nowFt);
     const ULONGLONG cutoff = now > 24ULL * 3600ULL * 10000000ULL ? now - 24ULL * 3600ULL * 10000000ULL : 0;
-    std::vector<UJunkItem> files;
-    std::set<std::wstring> seen;
-    int budget = 20000;
-    const std::wstring t1 = UEnvExpand(L"%TEMP%");
-    const std::wstring t2 = UEnvExpand(L"%SystemRoot%\\Temp");
-    if (!t1.empty()) UScanOldTempFiles(t1, cutoff, 0, files, seen, budget);
-    if (!t2.empty() && LowerStr(t2) != LowerStr(t1)) UScanOldTempFiles(t2, cutoff, 0, files, seen, budget);
-    if (files.empty()) {
-        MessageBoxW(g_uHwnd, L"系统临时目录中没有发现 24 小时前的垃圾文件。", L"垃圾文件清理", MB_OK | MB_ICONINFORMATION);
-        return;
-    }
-    ULONGLONG total = 0;
-    for (const auto& f : files) total += f.bytes;
-    std::wstring msg = L"发现 " + std::to_wstring(files.size()) + L" 个临时垃圾文件";
-    if (total > 0) msg += L"（约 " + UBytesText(total) + L"）";
-    msg += L"，是否立即删除？\n\n将清理用户临时目录与 Windows\\Temp 中 24 小时前的文件（正在使用的文件会自动跳过）。";
-    if (MessageBoxW(g_uHwnd, msg.c_str(), L"垃圾文件清理", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
-    UCleanResult r;
-    for (const auto& it : files) {
-        SetFileAttributesW(it.path.c_str(), FILE_ATTRIBUTE_NORMAL);
-        if (DeleteFileW(it.path.c_str()) || GetFileAttributesW(it.path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-            ++r.removed; r.freed += it.bytes;
-        } else {
-            ++r.failed;
-        }
-    }
-    std::wstring rep = L"垃圾文件清理：已删除 " + std::to_wstring(r.removed) + L" 个文件";
-    if (r.freed > 0) rep += L"，释放约 " + UBytesText(r.freed);
-    if (r.failed > 0) rep += L"；" + std::to_wstring(r.failed) + L" 个文件正在使用或无权限，已跳过";
-    UToast(L"垃圾文件清理完成");
-    MessageBoxW(g_uHwnd, rep.c_str(), L"垃圾文件清理", MB_OK | (r.failed > 0 ? MB_ICONWARNING : MB_ICONINFORMATION));
+    auto files = std::make_shared<std::vector<UJunkItem>>();
+    auto res = std::make_shared<UCleanResult>();
+    URunBusyTask(L"正在扫描临时目录…",
+        [files, cutoff]() {
+            std::set<std::wstring> seen;
+            int budget = 20000;
+            const std::wstring t1 = UEnvExpand(L"%TEMP%");
+            const std::wstring t2 = UEnvExpand(L"%SystemRoot%\\Temp");
+            if (!t1.empty()) UScanOldTempFiles(t1, cutoff, 0, *files, seen, budget);
+            if (!t2.empty() && LowerStr(t2) != LowerStr(t1)) UScanOldTempFiles(t2, cutoff, 0, *files, seen, budget);
+        },
+        [files, res]() {
+            if (files->empty()) {
+                MessageBoxW(g_uHwnd, L"系统临时目录中没有发现 24 小时前的垃圾文件。", L"垃圾文件清理", MB_OK | MB_ICONINFORMATION);
+                return;
+            }
+            ULONGLONG total = 0;
+            for (const auto& f : *files) total += f.bytes;
+            std::wstring msg = L"发现 " + std::to_wstring(files->size()) + L" 个临时垃圾文件";
+            if (total > 0) msg += L"（约 " + UBytesText(total) + L"）";
+            msg += L"，是否立即删除？\n\n将清理用户临时目录与 Windows\\Temp 中 24 小时前的文件（正在使用的文件会自动跳过）。";
+            if (MessageBoxW(g_uHwnd, msg.c_str(), L"垃圾文件清理", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+            URunBusyTask(L"正在删除临时垃圾文件…",
+                [files, res]() {
+                    for (const auto& it : *files) {
+                        SetFileAttributesW(it.path.c_str(), FILE_ATTRIBUTE_NORMAL);
+                        if (DeleteFileW(it.path.c_str()) || GetFileAttributesW(it.path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+                            ++res->removed; res->freed += it.bytes;
+                        } else {
+                            ++res->failed;
+                        }
+                    }
+                },
+                [res]() {
+                    std::wstring rep = L"垃圾文件清理：已删除 " + std::to_wstring(res->removed) + L" 个文件";
+                    if (res->freed > 0) rep += L"，释放约 " + UBytesText(res->freed);
+                    if (res->failed > 0) rep += L"；" + std::to_wstring(res->failed) + L" 个文件正在使用或无权限，已跳过";
+                    UToast(L"垃圾文件清理完成");
+                    MessageBoxW(g_uHwnd, rep.c_str(), L"垃圾文件清理", MB_OK | (res->failed > 0 ? MB_ICONWARNING : MB_ICONINFORMATION));
+                });
+        });
 }
 
 void UCollectSubDirs(const std::wstring& dir, int depth, std::vector<std::wstring>& out) {
@@ -2950,42 +3117,52 @@ void UCollectSubDirs(const std::wstring& dir, int depth, std::vector<std::wstrin
 }
 
 void UninstallerDoEmptyDirsClean() {
-    const std::wstring user = UEnvExpand(L"%USERPROFILE%");
-    const wchar_t* sub[] = { L"Desktop", L"Documents", L"Downloads", L"Pictures", L"Music", L"Videos" };
-    std::vector<std::wstring> dirs;
-    for (const wchar_t* s : sub) {
-        const std::wstring p = user + L"\\" + s;
-        if (PathExists(p)) UCollectSubDirs(p, 0, dirs);
-    }
-    if (dirs.empty()) {
-        MessageBoxW(g_uHwnd, L"用户文件夹中没有可检查的子文件夹。", L"空文件夹清理", MB_OK | MB_ICONINFORMATION);
-        return;
-    }
-    std::vector<std::wstring> empty;
-    for (const auto& d : dirs) {
-        if (UListDir(d).empty()) empty.push_back(d);
-    }
-    if (empty.empty()) {
-        MessageBoxW(g_uHwnd, L"没有发现空文件夹。", L"空文件夹清理", MB_OK | MB_ICONINFORMATION);
-        return;
-    }
-    std::wstring msg = L"发现 " + std::to_wstring(empty.size()) + L" 个空文件夹（桌面 / 文档 / 下载 / 图片 / 音乐 / 视频），是否删除？\n\n";
-    for (size_t i = 0; i < empty.size() && i < 8; ++i) msg += L"· " + empty[i] + L"\n";
-    if (empty.size() > 8) msg += L"… 等共 " + std::to_wstring(empty.size()) + L" 个";
-    if (MessageBoxW(g_uHwnd, msg.c_str(), L"空文件夹清理", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
-    int removed = 0;
-    // 多轮删除，父目录在子目录删除后也能被清掉
-    for (int pass = 0; pass < 4; ++pass) {
-        bool changed = false;
-        for (const auto& d : dirs) {
-            if (!PathExists(d) || !UListDir(d).empty()) continue;
-            if (RemoveDirectoryW(d.c_str())) { ++removed; changed = true; }
-        }
-        if (!changed) break;
-    }
-    UToast(L"已删除 " + std::to_wstring(removed) + L" 个空文件夹");
-    MessageBoxW(g_uHwnd, (L"空文件夹清理：已删除 " + std::to_wstring(removed) + L" 个空文件夹。").c_str(),
-                L"空文件夹清理", MB_OK | MB_ICONINFORMATION);
+    auto dirs = std::make_shared<std::vector<std::wstring>>();
+    auto empty = std::make_shared<std::vector<std::wstring>>();
+    auto removed = std::make_shared<int>(0);
+    URunBusyTask(L"正在检查空文件夹…",
+        [dirs, empty]() {
+            const std::wstring user = UEnvExpand(L"%USERPROFILE%");
+            const wchar_t* sub[] = { L"Desktop", L"Documents", L"Downloads", L"Pictures", L"Music", L"Videos" };
+            for (const wchar_t* s : sub) {
+                const std::wstring p = user + L"\\" + s;
+                if (PathExists(p)) UCollectSubDirs(p, 0, *dirs);
+            }
+            for (const auto& d : *dirs) {
+                if (UListDir(d).empty()) empty->push_back(d);
+            }
+        },
+        [dirs, empty, removed]() {
+            if (dirs->empty()) {
+                MessageBoxW(g_uHwnd, L"用户文件夹中没有可检查的子文件夹。", L"空文件夹清理", MB_OK | MB_ICONINFORMATION);
+                return;
+            }
+            if (empty->empty()) {
+                MessageBoxW(g_uHwnd, L"没有发现空文件夹。", L"空文件夹清理", MB_OK | MB_ICONINFORMATION);
+                return;
+            }
+            std::wstring msg = L"发现 " + std::to_wstring(empty->size()) + L" 个空文件夹（桌面 / 文档 / 下载 / 图片 / 音乐 / 视频），是否删除？\n\n";
+            for (size_t i = 0; i < empty->size() && i < 8; ++i) msg += L"· " + (*empty)[i] + L"\n";
+            if (empty->size() > 8) msg += L"… 等共 " + std::to_wstring(empty->size()) + L" 个";
+            if (MessageBoxW(g_uHwnd, msg.c_str(), L"空文件夹清理", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+            URunBusyTask(L"正在删除空文件夹…",
+                [dirs, removed]() {
+                    // 多轮删除，父目录在子目录删除后也能被清掉
+                    for (int pass = 0; pass < 4; ++pass) {
+                        bool changed = false;
+                        for (const auto& d : *dirs) {
+                            if (!PathExists(d) || !UListDir(d).empty()) continue;
+                            if (RemoveDirectoryW(d.c_str())) { ++*removed; changed = true; }
+                        }
+                        if (!changed) break;
+                    }
+                },
+                [removed]() {
+                    UToast(L"已删除 " + std::to_wstring(*removed) + L" 个空文件夹");
+                    MessageBoxW(g_uHwnd, (L"空文件夹清理：已删除 " + std::to_wstring(*removed) + L" 个空文件夹。").c_str(),
+                                L"空文件夹清理", MB_OK | MB_ICONINFORMATION);
+                });
+        });
 }
 
 bool UResolveShortcutTarget(const std::wstring& lnk, std::wstring& target, bool& hasTarget) {
@@ -3033,27 +3210,32 @@ void UScanBrokenShortcuts(const std::wstring& dir, int depth, std::vector<std::w
 }
 
 void UninstallerDoFixShortcuts() {
-    const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    std::vector<std::wstring> broken;
-    wchar_t desk[MAX_PATH] = {}, pubDesk[MAX_PATH] = {};
-    if (SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desk) == S_OK) UScanBrokenShortcuts(desk, 0, broken);
-    if (SHGetFolderPathW(nullptr, CSIDL_COMMON_DESKTOPDIRECTORY, nullptr, 0, pubDesk) == S_OK) UScanBrokenShortcuts(pubDesk, 0, broken);
-    UScanBrokenShortcuts(UEnvExpand(L"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs"), 0, broken);
-    UScanBrokenShortcuts(UEnvExpand(L"%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs"), 0, broken);
-    if (SUCCEEDED(co)) CoUninitialize();
-    if (broken.empty()) {
-        MessageBoxW(g_uHwnd, L"没有发现目标已失效的快捷方式。", L"修复快捷方式", MB_OK | MB_ICONINFORMATION);
-        return;
-    }
-    std::wstring msg = L"发现 " + std::to_wstring(broken.size()) + L" 个失效快捷方式（指向的文件已不存在），是否删除？\n\n";
-    for (size_t i = 0; i < broken.size() && i < 10; ++i) msg += L"· " + broken[i] + L"\n";
-    if (broken.size() > 10) msg += L"… 等共 " + std::to_wstring(broken.size()) + L" 个";
-    if (MessageBoxW(g_uHwnd, msg.c_str(), L"修复快捷方式", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
-    int removed = 0;
-    for (const auto& p : broken) if (DeleteFileW(p.c_str())) ++removed;
-    UToast(L"已清理 " + std::to_wstring(removed) + L" 个失效快捷方式");
-    MessageBoxW(g_uHwnd, (L"已删除 " + std::to_wstring(removed) + L" 个失效快捷方式。").c_str(),
-                L"修复快捷方式", MB_OK | MB_ICONINFORMATION);
+    auto broken = std::make_shared<std::vector<std::wstring>>();
+    auto removed = std::make_shared<int>(0);
+    URunBusyTask(L"正在检查失效的快捷方式…",
+        [broken]() {
+            const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            wchar_t desk[MAX_PATH] = {}, pubDesk[MAX_PATH] = {};
+            if (SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desk) == S_OK) UScanBrokenShortcuts(desk, 0, *broken);
+            if (SHGetFolderPathW(nullptr, CSIDL_COMMON_DESKTOPDIRECTORY, nullptr, 0, pubDesk) == S_OK) UScanBrokenShortcuts(pubDesk, 0, *broken);
+            UScanBrokenShortcuts(UEnvExpand(L"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs"), 0, *broken);
+            UScanBrokenShortcuts(UEnvExpand(L"%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs"), 0, *broken);
+            if (SUCCEEDED(co)) CoUninitialize();
+        },
+        [broken, removed]() {
+            if (broken->empty()) {
+                MessageBoxW(g_uHwnd, L"没有发现目标已失效的快捷方式。", L"修复快捷方式", MB_OK | MB_ICONINFORMATION);
+                return;
+            }
+            std::wstring msg = L"发现 " + std::to_wstring(broken->size()) + L" 个失效快捷方式（指向的文件已不存在），是否删除？\n\n";
+            for (size_t i = 0; i < broken->size() && i < 10; ++i) msg += L"· " + (*broken)[i] + L"\n";
+            if (broken->size() > 10) msg += L"… 等共 " + std::to_wstring(broken->size()) + L" 个";
+            if (MessageBoxW(g_uHwnd, msg.c_str(), L"修复快捷方式", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+            for (const auto& p : *broken) if (DeleteFileW(p.c_str())) ++*removed;
+            UToast(L"已清理 " + std::to_wstring(*removed) + L" 个失效快捷方式");
+            MessageBoxW(g_uHwnd, (L"已删除 " + std::to_wstring(*removed) + L" 个失效快捷方式。").c_str(),
+                        L"修复快捷方式", MB_OK | MB_ICONINFORMATION);
+        });
 }
 
 void UninstallerDoShredFiles() {
@@ -3083,34 +3265,40 @@ void UninstallerDoShredFiles() {
     if (files.empty()) return;
     std::wstring msg = L"将用随机数据覆盖后永久删除选中的 " + std::to_wstring(files.size()) + L" 个文件，无法恢复。\n\n确定继续吗？";
     if (MessageBoxW(g_uHwnd, msg.c_str(), L"文件粉碎", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) return;
-    int done = 0, failed = 0;
-    unsigned char chunk[65536];
-    unsigned int seed = (unsigned int)(GetTickCount64() ^ 0x9E3779B9u);
-    for (const auto& f : files) {
-        HANDLE h = CreateFileW(f.c_str(), GENERIC_WRITE | GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h == INVALID_HANDLE_VALUE) { ++failed; continue; }
-        LARGE_INTEGER sz = {};
-        bool ok = GetFileSizeEx(h, &sz) != FALSE;
-        LONGLONG left = ok ? sz.QuadPart : 0;
-        DWORD written = 0;
-        while (ok && left > 0) {
-            const DWORD n = (DWORD)std::min<LONGLONG>(left, (LONGLONG)sizeof(chunk));
-            for (DWORD i = 0; i < n; ++i) {
-                seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
-                chunk[i] = (unsigned char)(seed & 0xFF);
+    auto filesPtr = std::make_shared<std::vector<std::wstring>>(files);
+    auto done = std::make_shared<int>(0), failed = std::make_shared<int>(0);
+    URunBusyTask(L"正在粉碎文件…",
+        [filesPtr, done, failed]() {
+            unsigned char chunk[65536];
+            unsigned int seed = (unsigned int)(GetTickCount64() ^ 0x9E3779B9u);
+            for (const auto& f : *filesPtr) {
+                HANDLE h = CreateFileW(f.c_str(), GENERIC_WRITE | GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (h == INVALID_HANDLE_VALUE) { ++*failed; continue; }
+                LARGE_INTEGER sz = {};
+                bool ok = GetFileSizeEx(h, &sz) != FALSE;
+                LONGLONG left = ok ? sz.QuadPart : 0;
+                DWORD written = 0;
+                while (ok && left > 0) {
+                    const DWORD n = (DWORD)std::min<LONGLONG>(left, (LONGLONG)sizeof(chunk));
+                    for (DWORD i = 0; i < n; ++i) {
+                        seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+                        chunk[i] = (unsigned char)(seed & 0xFF);
+                    }
+                    if (!WriteFile(h, chunk, n, &written, nullptr) || written != n) { ok = false; break; }
+                    left -= n;
+                }
+                if (ok) { FlushFileBuffers(h); ok = SetFilePointerEx(h, {}, nullptr, FILE_BEGIN) != FALSE && SetEndOfFile(h) != FALSE; }
+                CloseHandle(h);
+                if (ok && DeleteFileW(f.c_str())) ++*done;
+                else ++*failed;
             }
-            if (!WriteFile(h, chunk, n, &written, nullptr) || written != n) { ok = false; break; }
-            left -= n;
-        }
-        if (ok) { FlushFileBuffers(h); ok = SetFilePointerEx(h, {}, nullptr, FILE_BEGIN) != FALSE && SetEndOfFile(h) != FALSE; }
-        CloseHandle(h);
-        if (ok && DeleteFileW(f.c_str())) ++done;
-        else ++failed;
-    }
-    UToast(L"文件粉碎完成");
-    std::wstring rep = L"已粉碎并删除 " + std::to_wstring(done) + L" 个文件";
-    if (failed > 0) rep += L"，" + std::to_wstring(failed) + L" 个文件失败（只读/占用/无权限）";
-    MessageBoxW(g_uHwnd, rep.c_str(), L"文件粉碎", MB_OK | (failed > 0 ? MB_ICONWARNING : MB_ICONINFORMATION));
+        },
+        [done, failed]() {
+            UToast(L"文件粉碎完成");
+            std::wstring rep = L"已粉碎并删除 " + std::to_wstring(*done) + L" 个文件";
+            if (*failed > 0) rep += L"，" + std::to_wstring(*failed) + L" 个文件失败（只读/占用/无权限）";
+            MessageBoxW(g_uHwnd, rep.c_str(), L"文件粉碎", MB_OK | (*failed > 0 ? MB_ICONWARNING : MB_ICONINFORMATION));
+        });
 }
 
 void UShellOpen(const std::wstring& file, const std::wstring& args = L"") {
@@ -3889,8 +4077,9 @@ void UninstallerPaint(HWND hwnd) {
         if (!sel) UFill(dc, c.mainL + 12, y + rowH - 1, c.mainR - 12, y + rowH, kULine);
     }
     if (total == 0) {
-        const std::wstring empty = g_uAppxLoading && g_uCat == 1 ? L"正在读取商店应用列表…"
-                                  : (g_uQuery.empty() ? L"当前分类下没有软件" : L"没有找到匹配的软件");
+        const std::wstring empty = InterlockedCompareExchange(&g_uScanBusy, 0, 0) ? L"正在扫描已安装软件…"
+                                  : (g_uAppxLoading && g_uCat == 1 ? L"正在读取商店应用列表…"
+                                  : (g_uQuery.empty() ? L"当前分类下没有软件" : L"没有找到匹配的软件"));
         UTxt(dc, c.mainL, rowsTop, c.mainW, rowsBot - rowsTop, empty, g_uiFont, kUText3,
              DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
@@ -3935,6 +4124,18 @@ void UninstallerPaint(HWND hwnd) {
     }
 
     UDrawToast(dc, W, H);
+
+    // 后台任务进行中：界面仍可重绘/响应，中间显示轻量提示卡片（关闭窗口也允许）
+    if (InterlockedCompareExchange(&g_uBusyTask, 0, 0)) {
+        const std::wstring tip = g_uBusyText.empty() ? L"正在处理，请稍候…" : g_uBusyText;
+        const int tw = UTxtW(dc, tip, g_uiBold ? g_uiBold : g_uiFont);
+        const int bw = std::max(240, std::min(W - 60, tw + 56)), bh = 68;
+        RECT br = { (W - bw) / 2, (H - bh) / 2, (W + bw) / 2, (H + bh) / 2 };
+        FillRoundSolid(dc, br, 12, RGB(255, 255, 255));
+        StrokeRound(dc, br, 12, RGB(196, 205, 224));
+        UTxt(dc, br.left + 20, br.top, bw - 40, bh, tip, g_uiBold ? g_uiBold : g_uiFont, kUText,
+             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
 
     // 记录当前悬停项（供鼠标移动时判断是否需要重绘）
     g_uHoverId = 0;
@@ -4010,12 +4211,25 @@ LRESULT CALLBACK UninstallerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SetTimer(hwnd, 3, 250, nullptr);
         UninstallerScan();
         PostMessageW(hwnd, WM_APP + 20, 0, 0);
-        if (!g_uForcePath.empty() || !g_uMonitorPath.empty()) PostMessageW(hwnd, WM_APP + 25, 0, 0);
+        // --force-path / --monitor-path 需要等后台首次扫描完成后再定位软件（UApplyRegistryScan 里投递 WM_APP+25）
         return 0;
     }
     case WM_APP + 20:
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
+    case WM_APP + 30:
+        UApplyRegistryScan((UScanOut*)lp);
+        return 0;
+    case WM_APP + 31: {
+        auto* t = (UAsyncTask*)lp;
+        InterlockedExchange(&g_uBusyTask, 0);
+        g_uBusyText.clear();
+        std::function<void()> done;
+        if (t) { done = std::move(t->uiDone); delete t; }
+        if (g_uHwnd == hwnd) InvalidateRect(hwnd, nullptr, FALSE);
+        if (done) done();
+        return 0;
+    }
     case WM_APP + 21: {
         g_uAppxLoading = false;
         UApplyAppx();
@@ -4155,6 +4369,7 @@ LRESULT CALLBACK UninstallerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_LBUTTONDOWN: {
+        if (InterlockedCompareExchange(&g_uBusyTask, 0, 0)) return 0;   // 后台任务进行中，忽略重复点击
         POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
         RECT rc = {};
         GetClientRect(hwnd, &rc);
