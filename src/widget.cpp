@@ -1162,9 +1162,9 @@ void PaintWeather(Graphics& g, St& s, int w, int h) {
     if (lv == 3) {
         // ---------------- 展开详情
         DrawPanelBase(g, w, h, Color(255, 208, 231, 255), Color(255, 244, 249, 255), Color(255, 150, 196, 252), 18.0f, 246, 240);
-        // 左上角关闭按钮（橙色圆底白 ×）
+        // 右上角关闭按钮（橙色圆底白 ×）
         {
-            const float cx = 24.0f, cy = 24.0f, r = 10.0f;
+            const float cx = (float)w - 26.0f, cy = 24.0f, r = 10.0f;
             const bool hot = s.hotKey == 0, pr = s.pressKey == 0;
             LinearGradientBrush b(PointF(cx, cy - r), PointF(cx, cy + r),
                                   pr ? Color(255, 236, 120, 60) : (hot ? Color(255, 255, 158, 84) : Color(255, 255, 142, 62)),
@@ -1187,7 +1187,7 @@ void PaintWeather(Graphics& g, St& s, int w, int h) {
         if (!has) {
             TextIn(g, city, RectF(60, 150, 400, 40), 34.0f, ink, 1, 0, 0);
             TextIn(g, cond, RectF(60, 205, (float)w - 120, 30), 16.0f, sub, 0, 0, 0);
-            TextIn(g, Tr(L"右键小组件可切换城市、刷新天气 · 点击左上角 × 收起", L"Right-click the widget to change city or refresh · Click × at top-left to collapse"), RectF(60, 245, (float)w - 120, 24), 13.0f, dimc, 0, 0, 0);
+            TextIn(g, Tr(L"右键小组件可切换城市、刷新天气 · 点击右上角 × 收起", L"Right-click the widget to change city or refresh · Click × at top-right to collapse"), RectF(60, 245, (float)w - 120, 24), 13.0f, dimc, 0, 0, 0);
             return;
         }
         // 大号温度
@@ -1757,9 +1757,9 @@ void PaintCalendar(Graphics& g, St& s, int w, int h) {
         if (!UiIsEN()) { PaintCalendarCN(g, s, w, h); return; }
         // ---------------- 全年展开
         DrawPanelBase(g, w, h, Color(255, 250, 250, 252), Color(255, 242, 243, 246), Color(255, 214, 218, 228), 18.0f, 248, 244);
-        // 左上角关闭 + 农历全称
+        // 右上角关闭 + 农历全称
         {
-            const float cx = 24.0f, cy = 24.0f, r = 10.0f;
+            const float cx = (float)w - 26.0f, cy = 24.0f, r = 10.0f;
             const bool hot = s.hotKey == 0, pr = s.pressKey == 0;
             LinearGradientBrush b(PointF(cx, cy - r), PointF(cx, cy + r),
                                   pr ? Color(255, 236, 120, 60) : (hot ? Color(255, 255, 158, 84) : Color(255, 255, 142, 62)),
@@ -3828,7 +3828,7 @@ void PaintConvExpanded(Graphics& g, St& s, int w, int h) {
         FillRectF(g, &tb, 0, 0, (float)w, 48.0f);
         Separator(g, 0.0f, (float)w, 48.5f);
         TextIn(g, Tr(L"换算器", L"Converter"), RectF(0, 12.0f, (float)w, 24.0f), 16.5f, kCvText, 1, 1, 1);
-        const float cx = 24.0f, cy = 24.0f, r = 10.5f;
+        const float cx = (float)w - 24.0f, cy = 24.0f, r = 10.5f;
         const bool hot = s.hotKey == 900, pr = s.pressKey == 900;
         LinearGradientBrush b(PointF(cx, cy - r), PointF(cx, cy + r),
                               pr ? Color(255, 236, 120, 60) : (hot ? Color(255, 255, 158, 84) : Color(255, 255, 142, 62)),
@@ -4123,9 +4123,9 @@ void PaintTodo(Graphics& g, St& s, int w, int h) {
     FillRectF(g, &lb, 0, 1.0f, sw, (float)h - 2.0f);
     Pen vsep(Color(255, 230, 230, 234), 1.0f);
     g.DrawLine(&vsep, sw + 0.5f, 0.0f, sw + 0.5f, (float)h);
-    // 左上角 × 与 ✓
+    // 右上角 × 与左上角 ✓
     {
-        const float cx = 24.0f, cy = 24.0f, r = 9.5f;
+        const float cx = (float)w - 26.0f, cy = 24.0f, r = 9.5f;
         const bool hot = s.hotKey == 0, pr = s.pressKey == 0;
         LinearGradientBrush b(PointF(cx, cy - r), PointF(cx, cy + r),
                               pr ? Color(255, 236, 120, 60) : (hot ? Color(255, 255, 158, 84) : Color(255, 255, 142, 62)),
@@ -4136,7 +4136,7 @@ void PaintTodo(Graphics& g, St& s, int w, int h) {
         xp.SetEndCap(LineCapRound);
         g.DrawLine(&xp, cx - 3.6f, cy - 3.6f, cx + 3.6f, cy + 3.6f);
         g.DrawLine(&xp, cx + 3.6f, cy - 3.6f, cx - 3.6f, cy + 3.6f);
-        const float gx = 48.0f;
+        const float gx = 24.0f;
         const bool ghot = s.hotKey == 60, gpr = s.pressKey == 60;
         FillCircleGrad(g, gx, cy, r, gpr ? Color(255, 40, 184, 96) : (ghot ? Color(255, 74, 212, 126) : Color(255, 56, 198, 108)),
                        Color(255, 40, 178, 92));
@@ -4219,7 +4219,7 @@ void PaintTodo(Graphics& g, St& s, int w, int h) {
     for (const TodoItem& it : list.items) if (it.done) ++doneCnt;
     {
         // 「N 已完成 · 清理」条 + 显示按钮
-        const float bx = 652.0f, by = 18.0f, bw = 262.0f, bh = 30.0f;
+        const float bx = 612.0f, by = 18.0f, bw = 262.0f, bh = 30.0f;
         FillRound(g, bx, by, bw, bh, 6.0f, Color(255, 236, 236, 238));
         wchar_t cb[64];
         if (UiIsEN()) swprintf(cb, 64, L"%d done · ", doneCnt); else swprintf(cb, 64, L"%d 已完成 · ", doneCnt);
@@ -4228,7 +4228,7 @@ void PaintTodo(Graphics& g, St& s, int w, int h) {
         const bool clrHot = s.hotKey == 63;
         TextIn(g, Tr(L"清理", L"Clear"), RectF(bx + 10.0f + cw, by - 1.0f, 50.0f, bh), 13.0f, clrHot ? Color(255, 30, 100, 230) : Color(255, 64, 126, 232), clrHot ? 1 : 0, 0, 1);
         // 显示/隐藏已完成
-        const float dx = (float)w - 94.0f, dw = 66.0f;
+        const float dx = (float)w - 134.0f, dw = 66.0f;
         const bool dHot = s.hotKey == 64;
         FillRound(g, dx, by, dw, bh, 6.0f, dHot ? Color(255, 52, 104, 220) : Color(255, 64, 124, 232));
         TextIn(g, s.todoShowDone ? Tr(L"显示", L"Show") : Tr(L"隐藏", L"Hide"), RectF(dx, by - 1.0f, dw, bh), 13.0f, Color(255, 255, 255, 255), 1, 1, 1);
@@ -5244,7 +5244,7 @@ void PaintCountdown(Graphics& g, St& s, int w, int h) {
     DrawPanelBase(g, w, h, Color(255, 252, 252, 253), Color(255, 246, 246, 248), Color(255, 228, 230, 236), 18.0f, 250, 248);
     TextIn(g, Tr(L"倒计时", L"Countdown"), RectF(0, 13.0f, (float)w, 24.0f), 16.0f, Color(255, 48, 52, 60), 1, 1, 1);
     {
-        const float cx = 24.0f, cy = 24.0f, r = 10.0f;
+        const float cx = (float)w - 24.0f, cy = 24.0f, r = 10.0f;
         const bool hot = s.hotKey == 0, pr = s.pressKey == 0;
         LinearGradientBrush b(PointF(cx, cy - r), PointF(cx, cy + r),
                               pr ? Color(255, 236, 120, 60) : (hot ? Color(255, 255, 158, 84) : Color(255, 255, 142, 62)),
@@ -5597,7 +5597,7 @@ bool InGrip(const St& s, int x, int y) {
 int HitKeyExpanded(const St& s, int px, int py) {
     const float fx = (float)px, fy = (float)py;
     if (s.id == kWeather) {
-        if (InRect(fx, fy, 8.0f, 8.0f, 32.0f, 32.0f)) return 0;         // ×
+        if (InRect(fx, fy, (float)s.w - 44.0f, 4.0f, 40.0f, 38.0f)) return 0;   // 右上角 ×
         return -1;
     }
     if (s.id == kCalendar) {
@@ -5618,7 +5618,7 @@ int HitKeyExpanded(const St& s, int px, int py) {
             }
             return -1;
         }
-        if (InRect(fx, fy, 8.0f, 8.0f, 32.0f, 32.0f)) return 0;        // ×
+        if (InRect(fx, fy, (float)s.w - 44.0f, 4.0f, 40.0f, 38.0f)) return 0;   // 右上角 ×
         const float cx = (float)s.w * 0.5f;
         if (InRect(fx, fy, cx - 94.0f, 6.0f, 30.0f, 36.0f)) return 1;  // 上一年
         if (InRect(fx, fy, cx + 64.0f, 6.0f, 30.0f, 36.0f)) return 2;  // 下一年
@@ -5627,7 +5627,7 @@ int HitKeyExpanded(const St& s, int px, int py) {
         return -1;
     }
     if (s.id == kCalculator) {
-        if (InRect(fx, fy, 6.0f, 8.0f, 36.0f, 36.0f)) return 900;        // ×
+        if (InRect(fx, fy, (float)s.w - 42.0f, 6.0f, 38.0f, 36.0f)) return 900;   // 右上角 ×
         // 侧栏（可滚动）
         if (fx >= 0.0f && fx < kCvSideW && fy >= 49.0f) {
             for (int i = 0; i < kConvToolCount; ++i) {
@@ -5716,18 +5716,18 @@ int HitKeyExpanded(const St& s, int px, int py) {
         return -1;
     }
     if (s.id == kNote) {
-        if (InRect(fx, fy, 8.0f, 8.0f, 32.0f, 32.0f)) return 0;         // ×
-        if (InRect(fx, fy, 34.0f, 8.0f, 30.0f, 32.0f)) return 60;       // ✓
+        if (InRect(fx, fy, (float)s.w - 44.0f, 4.0f, 40.0f, 38.0f)) return 0;   // 右上角 ×
+        if (InRect(fx, fy, 10.0f, 8.0f, 30.0f, 32.0f)) return 60;       // 左上角 ✓
         if (InRect(fx, fy, 14.0f, 54.0f, 287.0f, 40.0f)) return 61;     // 搜索
         if (InRect(fx, fy, 12.0f, 102.0f, 142.0f, 66.0f)) return 66;
         if (InRect(fx, fy, 140.0f, 102.0f, 142.0f, 66.0f)) return 67;
         for (int i = 0; i < (int)s.todoLists.size() && i < 10; ++i)
             if (InRect(fx, fy, 12.0f, 210.0f + 34.0f * i, 291.0f, 32.0f)) return 70 + i;
         if (InRect(fx, fy, 12.0f, (float)s.h - 50.0f, 38.0f, 36.0f)) return 62;   // +
-        if (InRect(fx, fy, 652.0f, 14.0f, 262.0f, 38.0f)) {
-            if (fx > 760.0f) return 63;
+        if (InRect(fx, fy, 612.0f, 14.0f, 262.0f, 38.0f)) {
+            if (fx > 690.0f) return 63;
         }
-        if (InRect(fx, fy, (float)s.w - 100.0f, 14.0f, 78.0f, 38.0f)) return 64;  // 显示
+        if (InRect(fx, fy, (float)s.w - 140.0f, 14.0f, 78.0f, 38.0f)) return 64;  // 显示
         if (InRect(fx, fy, 330.0f, (float)s.h - 60.0f, (float)s.w - 350.0f, 48.0f)) return 65;   // 添加待办
         // 列表行
         const float y0 = 74.0f, rh = 46.0f;
@@ -5775,7 +5775,7 @@ int HitKeyExpanded(const St& s, int px, int py) {
         return -1;
     }
     if (s.id == kCountdown) {
-        if (InRect(fx, fy, 8.0f, 8.0f, 32.0f, 32.0f)) return 0;         // ×
+        if (InRect(fx, fy, (float)s.w - 42.0f, 6.0f, 38.0f, 36.0f)) return 0;   // 右上角 ×
         if (InRect(fx, fy, 20.0f, 60.0f, 200.0f, 48.0f)) return 1;      // 标题
         if (InRect(fx, fy, 336.0f, 60.0f, 40.0f, 48.0f)) return 2;      // 日历图标（设为今天）
         if (InRect(fx, fy, 220.0f, 60.0f, 116.0f, 48.0f)) return 3;     // 日期
