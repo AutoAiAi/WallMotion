@@ -99,7 +99,7 @@ Open from the top tray menu「文件互传」or the blue two-way arrow button in
 
 ### 7. Launchpad & Local Search
 
-- **Launchpad**: press `F8` to open a full-screen panel of popular apps; type to search all installed software (Chinese, English and pinyin aliases such as `weixin`, `wy`, `ps`); Enter launches the first result.
+- **Launchpad**: press `F10` to open a full-screen panel of popular apps; type to search all installed software (Chinese, English and pinyin aliases such as `weixin`, `wy`, `ps`); Enter launches the first result.
 - **Local Search**: `Ctrl+Alt+F` searches the whole PC across Desktop, Documents, Downloads, Pictures, Music, Videos and Start Menu with instant filtering; category pills (All / Desktop / Documents / Apps / Pictures / Media / Archives / Folders / Others); context menu for open location and copy full path.
 
 ### 8. Screenshot & Screen Recorder
@@ -118,7 +118,7 @@ Switch UI language from the tray menu **Language / 语言** submenu (with flag i
 | Key | Action |
 | --- | --- |
 | `F2` | Rename the selected desktop icon (inline edit in custom desktop mode; native in real-desktop mode) |
-| `F8` | Open / close Launchpad |
+| `F10` | Open / close Launchpad |
 | `F3` | Open local search |
 | `F4` | Increase wallpaper density |
 | `Space` | Pause / resume animation |
@@ -170,7 +170,7 @@ Third-party components keep their own licenses: `third_party/rust-desktop-icons`
 - **文件互传**：手机扫码局域网直连，双向传输文件。
 - **Launchpad 与本地搜索**、**区域截图与屏幕录像**。
 - **中英文切换**：托盘菜单「语言 / Language」（带国旗图标与选中勾），切换后全部菜单与导航内容同步切换，设置写入 `wallpaper.ini`。
-- **全局热键**：`F2` 重命名、`F8` Launchpad、`F3` 本地搜索、`F4` 壁纸密度、`空格` 暂停动画、`Ctrl+Alt+A` 截图、`Ctrl+Alt+F` 本地搜索、`Ctrl+Alt+Space` 速览、`F9` 退出。
+- **全局热键**：`F2` 重命名、`F10` Launchpad、`F3` 本地搜索、`F4` 壁纸密度、`空格` 暂停动画、`Ctrl+Alt+A` 截图、`Ctrl+Alt+F` 本地搜索、`Ctrl+Alt+Space` 速览、`F9` 退出。
 
 ---
 

@@ -1053,7 +1053,7 @@ static void ShowHelpBox()
             L"  - Widgets: Weather, Calendar, Converter, To-Do, Countdown and Quick Links.\n"
             L"  - Quick Links: click a site to open it, double-click for the full navigator.\n"
             L"  - PC Tools: sticky notes, screenshot, screen recording, uninstaller, driver installer, scheduled shutdown, safe box.\n\n"
-            L"Hotkeys: F1 skin  F2 rename  F8 Launchpad  F3 Search  F4 density  Ctrl+Alt+F Search  Ctrl+Alt+A Screenshot  Ctrl+Alt+Q Record  Space Pause  F9 Exit";
+            L"Hotkeys: F1 skin  F2 rename  F10 Launchpad  F3 Search  F4 density  Ctrl+Alt+F Search  Ctrl+Alt+A Screenshot  Ctrl+Alt+Q Record  Space Pause  F9 Exit";
         ShowHelpWindowAsync(en, L"3A Dynamic Desktop · User Guide");
         return;
     }
@@ -1107,7 +1107,7 @@ static void ShowHelpBox()
         L"  · 按住图标左右拖：调顺序；往上拖出面板松手：从 Dock 移除\n"
         L"  · 把桌面图标拖到 Dock 上松手：加进 Dock\n"
         L"  · 鼠标扫过时图标随距离柔和起伏放大，停在一格不再闪烁\n\n"
-        L"Launchpad 全屏面板（F8，或托盘菜单 / Dock 启动台按钮）\n"
+        L"Launchpad 全屏面板（F10，或托盘菜单 / Dock 启动台按钮）\n"
         L"  · 默认显示一屏热门应用；直接打字可搜索本机全部软件（支持拼音 / 英文别名）\n"
         L"  · 回车启动第一个结果，退格删字，Esc 关闭\n\n"
         L"顶部菜单栏右上角：运行中 / 托盘里的软件图标\n"
@@ -1115,7 +1115,7 @@ static void ShowHelpBox()
         L"左上或右下托盘图标右键：点 Windows 桌面 / macOS 桌面 一键切换整套界面\n"
         L"  · Windows 桌面：原有桌面 + 文件整理框 + 捕鱼达人壁纸\n"
         L"  · macOS 桌面：图标靠右 + Dock + 顶部菜单栏 + 星云磁场壁纸\n"
-        L"热键：F1 形态  F2 重命名选中图标  F8 Launchpad  F3 本地搜索  F4 加密  Ctrl+Alt+F 本地搜索  Ctrl+Alt+A 截图  Ctrl+Alt+Q 屏幕录像  Ctrl+Alt+Space 速览桌面栅栏  空格 暂停  F9 退出";
+        L"热键：F1 形态  F2 重命名选中图标  F10 Launchpad  F3 本地搜索  F4 加密  Ctrl+Alt+F 本地搜索  Ctrl+Alt+A 截图  Ctrl+Alt+Q 屏幕录像  Ctrl+Alt+Space 速览桌面栅栏  空格 暂停  F9 退出";
     ShowHelpWindowAsync(msg, L"3A动态桌面 · 使用说明");
 }
 
@@ -9827,8 +9827,8 @@ static void HandleHotkeys()
     }
     // F5：刷新桌面图标（和原版桌面一样）统一由 RefreshKeyProc 键盘钩子拦截（见 SyncRefreshHook），
     // 这里不再重复处理（PollKeys 里没有 VK_F5，原来这段其实是死代码）。
-    // F8：Launchpad（仅 macOS 桌面形态，Windows 桌面不启用全屏面板）
-    if (KeyPressed(VK_F8) && g.icons.Style() != 0) {
+    // F10：Launchpad（仅 macOS 桌面形态，Windows 桌面不启用全屏面板）
+    if (KeyPressed(VK_F10) && g.icons.Style() != 0) {
         if (g.icons.LaunchpadOpen()) g.icons.CloseLaunchpad();
         else                         g.icons.OpenLaunchpad();
     }
@@ -10044,7 +10044,7 @@ static LRESULT CALLBACK LaunchpadKeyProc(int code, WPARAM wp, LPARAM lp)
             if (ctrl) return CallNextHookEx(nullptr, code, wp, lp);
             if (k->vkCode == VK_BACK)   { g.icons.LaunchpadBackspace(); return 1; }
             if (k->vkCode == VK_RETURN) { g.icons.LaunchpadSubmit(); return 1; }
-            if (k->vkCode == VK_ESCAPE || k->vkCode == VK_F8)
+            if (k->vkCode == VK_ESCAPE || k->vkCode == VK_F10)
                 return CallNextHookEx(nullptr, code, wp, lp);   // 关闭 / 热键交给主循环
             if (k->vkCode == VK_SPACE) { g.icons.LaunchpadType(L' '); return 1; }
             if (k->vkCode == VK_SHIFT || k->vkCode == VK_LSHIFT || k->vkCode == VK_RSHIFT ||
@@ -10401,7 +10401,7 @@ static int MatchClassicMenuItems(HWND menuWnd, HMENU hm, POINT pt, bool* checked
 
 struct ClassicMenuHitCtx {
     POINT pt;
-    DWORD deskPid;
+    DWORD deskTid;
     int result;
     bool checked;
 };
@@ -10412,8 +10412,8 @@ static BOOL CALLBACK ClassicMenuHitEnumProc(HWND h, LPARAM lp) {
     wchar_t cls[32] = {};
     if (!GetClassNameW(h, cls, 32) || wcscmp(cls, L"#32768") != 0) return TRUE;
     DWORD pid = 0;
-    GetWindowThreadProcessId(h, &pid);
-    if (pid != c->deskPid) return TRUE;
+    // 必须和桌面图标列表同线程：explorer 同一进程里托盘菜单是另一个线程的 #32768，不能误认成桌面菜单
+    if (GetWindowThreadProcessId(h, &pid) != c->deskTid) return TRUE;
     RECT wr = {};
     if (!GetWindowRect(h, &wr) || !PtInRect(&wr, c->pt)) return TRUE;
     DWORD_PTR res = 0;
@@ -10435,32 +10435,32 @@ static int DesktopClassicMenuItemAt(POINT pt, bool* checkedOut) {
     HWND lv = FindDesktopListView();
     if (!lv) return DCMI_NONE;
     DWORD pid = 0;
-    GetWindowThreadProcessId(lv, &pid);
-    if (!pid) return DCMI_NONE;
+    const DWORD tid = GetWindowThreadProcessId(lv, &pid);
+    if (!tid) return DCMI_NONE;
     ClassicMenuHitCtx ctx = {};
     ctx.pt = pt;
-    ctx.deskPid = pid;
+    ctx.deskTid = tid;
     EnumWindows(ClassicMenuHitEnumProc, (LPARAM)&ctx);
     if (checkedOut) *checkedOut = ctx.checked;
     return ctx.result;
 }
 
-// 是否存在可见的经典桌面右键菜单窗（#32768，属主为 explorer 桌面进程）。
+// 是否存在可见的经典桌面右键菜单窗（#32768，属主为 explorer 桌面图标列表所在线程）。
 // 不依赖 GetForegroundWindow：经典菜单弹出时前台常是桌面列表/Progman 本身。
 static HWND FindVisibleDesktopClassicMenu() {
-    struct Ctx { DWORD pid; HWND found; } c = { 0, nullptr };
+    struct Ctx { DWORD tid; HWND found; } c = { 0, nullptr };
     HWND lv = FindDesktopListView();
     if (!lv) return nullptr;
-    GetWindowThreadProcessId(lv, &c.pid);
-    if (!c.pid) return nullptr;
+    DWORD pid = 0;
+    c.tid = GetWindowThreadProcessId(lv, &pid);
+    if (!c.tid) return nullptr;
     EnumWindows([](HWND h, LPARAM lp) -> BOOL {
         Ctx* cc = (Ctx*)lp;
         if (!IsWindowVisible(h)) return TRUE;
         wchar_t cls[32] = {};
         if (!GetClassNameW(h, cls, 32) || wcscmp(cls, L"#32768") != 0) return TRUE;
         DWORD pid = 0;
-        GetWindowThreadProcessId(h, &pid);
-        if (pid != cc->pid) return TRUE;
+        if (GetWindowThreadProcessId(h, &pid) != cc->tid) return TRUE;
         RECT wr = {};
         if (!GetWindowRect(h, &wr) || wr.right <= wr.left || wr.bottom <= wr.top) return TRUE;
         cc->found = h;
@@ -10670,9 +10670,9 @@ static LRESULT CALLBACK WakeKeyProc(int code, WPARAM wp, LPARAM lp)
             InterlockedExchange(&g_nativeIconMenuDismissReq, 1);
             WakeUi();
         }
-        // F2/F3/F4/F8/F9 等桌面热键随时唤醒；空闲时任何按键也唤醒（PollKeys 只看这一小撮键）
+        // F2/F3/F4/F9/F10 等桌面热键随时唤醒；空闲时任何按键也唤醒（PollKeys 只看这一小撮键）
         if (k->vkCode == VK_F2 || k->vkCode == VK_F3 || k->vkCode == VK_F4 ||
-            k->vkCode == VK_F8 || k->vkCode == VK_F9 || g_loopIdle) {
+            k->vkCode == VK_F9 || k->vkCode == VK_F10 || g_loopIdle) {
             InterlockedIncrement(&g_wkKey);
             WakeUi();
         }
@@ -12433,7 +12433,7 @@ static void PollKeys()
     // 只轮询真正会被读取的键（HandleHotkeys / KeyPressed）：原来每轮 256 次 GetAsyncKeyState，
     // 空闲等待被子窗口 WM_TIMER 唤醒时白调 250 多次；现在缩到热键 + 配色键 + 桌面导航键。
     static const int kPolled[] = {
-        VK_ESCAPE, VK_F2, VK_F3, VK_F4, VK_F8, VK_F9, VK_F10, VK_SPACE, VK_DELETE,
+        VK_ESCAPE, VK_F2, VK_F3, VK_F4, VK_F9, VK_F10, VK_SPACE, VK_DELETE,
         VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_HOME, VK_END, VK_RETURN, VK_TAB, VK_BACK,
         VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL,
         VK_MENU, VK_LMENU, VK_RMENU, VK_APPS
