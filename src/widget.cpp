@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <wininet.h>
+#include <pdh.h>
 #include <shlobj.h>
 #include <commdlg.h>
 #include <gdiplus.h>
@@ -149,14 +150,13 @@ struct St {
     std::wstring ckInput;
     bool ckInputFocus = false;
 
-    // 系统状态（CPU / 内存 / 电池）
+    // 系统状态（CPU / 内存 / GPU）
     bool sysInit = false;
     float sysCpu = 0.0f;
     float sysMemPct = 0.0f;
     double sysMemTotalGB = 0.0, sysMemAvailGB = 0.0;
-    bool sysBattery = false;
-    int sysBattPct = -1;
-    bool sysCharging = false, sysAcOnline = false, sysFull = false;
+    bool sysGpuOk = false;
+    float sysGpu = 0.0f;
     ULONGLONG sysLastIdle = 0, sysLastKernel = 0, sysLastUser = 0;
     float sysHist[40] = {};
     int sysHistPos = 0, sysHistCount = 0;
@@ -277,6 +277,7 @@ struct St {
     // 家庭记账
     bool bookLoaded = false;
     std::vector<BookItem> books;
+    int bookYM = 0;             // 展开面板当前查看的月份（YYYYMM，0 = 当月）
     std::wstring bookAmount;
     int bookCat = 0;
     bool bookIncome = false;
@@ -323,7 +324,7 @@ std::vector<St*> g_notes;       // 多个便签，St 指针保持稳定
 bool g_panelHidden = false;     // 全屏面板（Launchpad/壁纸选择器）打开期间：小组件整体隐藏，看门狗不得再拉起
 int g_nextNoteSeq = 1;          // 下一个便签编号
 int g_mode = 0;                 // 0 = Windows 桌面配置，1 = macOS 桌面配置（两套小组件互不干扰）
-int g_opacity = 100;            // 桌面小组件整体不透明度（20~100，100 = 完全不透明）
+int g_opacity = 100;            // 桌面小组件整体不透明度（0~100，100 = 完全不透明，0 = 完全透明）
 std::wstring g_ini;
 std::wstring g_cfgDir;
 HINSTANCE g_inst = nullptr;
@@ -5648,6 +5649,41 @@ static ULONGLONG FileTimeU64(const FILETIME& ft) {
     return u.QuadPart;
 }
 
+static HQUERY s_gpuQuery = nullptr;
+static HCOUNTER s_gpuCounter = nullptr;
+static bool s_gpuQueryInit = false;
+
+void PollGpuUsage(St& s) {
+    if (!s_gpuQueryInit) {
+        s_gpuQueryInit = true;
+        if (PdhOpenQueryW(nullptr, 0, &s_gpuQuery) == ERROR_SUCCESS &&
+            PdhAddEnglishCounterW(s_gpuQuery, L"\\GPU Engine(*)\\Utilization Percentage", 0, &s_gpuCounter) == ERROR_SUCCESS) {
+            PdhCollectQueryData(s_gpuQuery);   // 首次采样只用于建立基线
+        } else {
+            if (s_gpuQuery) { PdhCloseQuery(s_gpuQuery); s_gpuQuery = nullptr; }
+            s_gpuCounter = nullptr;
+        }
+        return;
+    }
+    if (!s_gpuQuery || !s_gpuCounter) return;
+    if (PdhCollectQueryData(s_gpuQuery) != ERROR_SUCCESS) return;
+    DWORD bufSize = 0, itemCount = 0;
+    PDH_STATUS st = PdhGetFormattedCounterArrayW(s_gpuCounter, PDH_FMT_DOUBLE, &bufSize, &itemCount, nullptr);
+    const PDH_STATUS pdhMore = (PDH_STATUS)0x800007D2L;   // PDH_MORE_DATA
+    if (st != pdhMore || bufSize == 0) return;
+    std::vector<BYTE> buf(bufSize);
+    PDH_FMT_COUNTERVALUE_ITEM_W* items = (PDH_FMT_COUNTERVALUE_ITEM_W*)buf.data();
+    if (PdhGetFormattedCounterArrayW(s_gpuCounter, PDH_FMT_DOUBLE, &bufSize, &itemCount, items) != ERROR_SUCCESS) return;
+    double sum = 0.0;
+    for (DWORD i = 0; i < itemCount; ++i) {
+        const DWORD cs = items[i].FmtValue.CStatus;
+        if (cs == 0 || cs == 1)   // PDH_CSTATUS_VALID_DATA / PDH_CSTATUS_NEW_DATA
+            sum += items[i].FmtValue.doubleValue;
+    }
+    s.sysGpu = (float)max(0.0, min(100.0, sum));
+    s.sysGpuOk = true;
+}
+
 void UpdateSystemStatus(St& s) {
     FILETIME fi = {}, fk = {}, fu = {};
     if (GetSystemTimes(&fi, &fk, &fu)) {
@@ -5677,15 +5713,7 @@ void UpdateSystemStatus(St& s) {
         float pct = (float)((1.0 - (double)ms.ullAvailPhys / (double)ms.ullTotalPhys) * 100.0);
         s.sysMemPct = max(0.0f, min(100.0f, pct));
     }
-    SYSTEM_POWER_STATUS ps = {};
-    if (GetSystemPowerStatus(&ps)) {
-        const bool unknown = ps.BatteryLifePercent == 255;
-        s.sysAcOnline = ps.ACLineStatus == 1;
-        s.sysCharging = (ps.BatteryFlag & 8) != 0;
-        s.sysBattPct = unknown ? -1 : (int)min((BYTE)100, ps.BatteryLifePercent);
-        s.sysBattery = !unknown && (ps.BatteryFlag & 128) == 0;
-        s.sysFull = s.sysBattery && s.sysAcOnline && !s.sysCharging && s.sysBattPct >= 95;
-    }
+    PollGpuUsage(s);
 }
 
 std::wstring SysGb(double v, int dec) {
@@ -5700,19 +5728,11 @@ std::wstring SysMemoryText(const St& s) {
     return b;
 }
 
-std::wstring SysBatteryText(const St& s) {
-    if (!s.sysBattery) return Tr(L"未检测到电池", L"No battery");
-    if (s.sysCharging && s.sysAcOnline) return Tr(L"充电中", L"Charging");
-    if (s.sysFull) return Tr(L"已充满电", L"Fully charged");
-    if (s.sysAcOnline) return Tr(L"已接通电源", L"Plugged in");
-    return Tr(L"使用电池", L"On battery");
-}
-
-Color SysBatteryColor(const St& s) {
-    if (!s.sysBattery) return Color(255, 150, 154, 160);
-    if (s.sysBattPct >= 0 && s.sysBattPct <= 20) return Color(255, 255, 92, 92);
-    if (s.sysBattPct >= 0 && s.sysBattPct <= 50) return Color(255, 255, 194, 74);
-    return Color(255, 126, 224, 74);
+Color SysGpuColor(const St& s) {
+    if (!s.sysGpuOk) return Color(255, 150, 154, 160);
+    if (s.sysGpu >= 85.0f) return Color(255, 255, 104, 104);
+    if (s.sysGpu >= 50.0f) return Color(255, 255, 190, 86);
+    return Color(255, 156, 132, 250);
 }
 
 void DrawSysPanel(Graphics& g, float x, float y, float w, float h, float r, bool inner) {
@@ -5758,23 +5778,27 @@ void DrawSysMemIcon(Graphics& g, float x, float y, float sz, const Color& c) {
     }
 }
 
-void DrawSysBatteryIcon(Graphics& g, float x, float y, float sz, const Color& c, float pct) {
-    const float lw = max(1.0f, sz * 0.085f);
+void DrawSysGpuIcon(Graphics& g, float x, float y, float sz, const Color& c) {
+    const float lw = max(1.0f, sz * 0.075f);
     Pen pen(c, lw);
-    const float bw = sz * 0.80f, bh = sz * 0.62f, by = y + (sz - bh) * 0.5f;
+    // 显卡外框
     GraphicsPath p;
-    RoundPath(p, x + 1.0f, by, bw, bh, sz * 0.13f);
+    RoundPath(p, x + 1.0f, y + sz * 0.18f, sz - 2.0f, sz * 0.56f, sz * 0.12f);
     g.DrawPath(&pen, &p);
-    Pen tip(c, max(1.5f, lw * 1.3f));
-    g.DrawLine(&tip, x + 1.0f + bw + 1.0f, by + bh * 0.28f, x + 1.0f + bw + 1.0f, by + bh * 0.72f);
-    const float frac = max(0.0f, min(1.0f, pct / 100.0f));
-    if (frac > 0.02f) {
-        SolidBrush b(c);
-        const float iw = (bw - sz * 0.20f) * frac;
-        GraphicsPath ip;
-        RoundPath(ip, x + 1.0f + sz * 0.10f, by + sz * 0.13f, max(1.5f, iw), bh - sz * 0.26f, sz * 0.05f);
-        g.FillPath(&b, &ip);
+    // 左侧风扇
+    const float fr = sz * 0.16f;
+    const float fx = x + sz * 0.32f, fy = y + sz * 0.46f;
+    g.DrawEllipse(&pen, fx - fr, fy - fr, fr * 2.0f, fr * 2.0f);
+    SolidBrush dot(c);
+    g.FillEllipse(&dot, fx - fr * 0.34f, fy - fr * 0.34f, fr * 0.68f, fr * 0.68f);
+    // 右侧散热鳍片
+    for (int i = 0; i < 3; ++i) {
+        const float lx = x + sz * (0.62f + 0.10f * i);
+        g.DrawLine(&pen, lx, y + sz * 0.32f, lx, y + sz * 0.58f);
     }
+    // 底部金手指
+    g.DrawLine(&pen, x + sz * 0.38f, y + sz * 0.74f, x + sz * 0.38f, y + sz * 0.90f);
+    g.DrawLine(&pen, x + sz * 0.62f, y + sz * 0.74f, x + sz * 0.62f, y + sz * 0.90f);
 }
 
 void DrawSysBar(Graphics& g, float x, float y, float w, float h, float pct, const Color& fill) {
@@ -5853,20 +5877,20 @@ void PaintSysMemCard(Graphics& g, const St& s, float x, float y, float w, float 
     }
 }
 
-void PaintSysBatteryCard(Graphics& g, const St& s, float x, float y, float w, float h, float fs) {
+void PaintSysGpuCard(Graphics& g, const St& s, float x, float y, float w, float h, float fs) {
     const Color ink(255, 246, 247, 249);
     DrawSysPanel(g, x, y, w, h, 10.0f, true);
     const float iconSz = max(13.0f, fs * 1.35f);
     const float hy = y + (h >= 54.0f ? 6.0f : 3.5f);
-    const Color bc = SysBatteryColor(s);
-    DrawSysBatteryIcon(g, x + 10.0f, hy, iconSz, ink, s.sysBattery ? (float)s.sysBattPct : 0.0f);
-    TextIn(g, SysBatteryText(s), RectF(x + 14.0f + iconSz, hy, w - iconSz - 84.0f, 20.0f), fs, ink, 1, 0, 1);
+    const Color gc = SysGpuColor(s);
+    DrawSysGpuIcon(g, x + 10.0f, hy, iconSz, ink);
+    TextIn(g, L"GPU", RectF(x + 14.0f + iconSz, hy, w - iconSz - 84.0f, 20.0f), fs, ink, 1, 0, 1);
     wchar_t pct[24] = {};
-    if (s.sysBattPct >= 0) swprintf(pct, 24, L"%d%%", s.sysBattPct);
-    else lstrcpyW(pct, L"--%");
+    if (s.sysGpuOk) swprintf(pct, 24, L"%.1f%%", s.sysGpu);
+    else lstrcpyW(pct, L"--");
     TextIn(g, pct, RectF(x + w - 76.0f, hy, 66.0f, 20.0f), fs, ink, 0, 2, 1);
     const float barY = (h >= 54.0f) ? (y + h - 17.0f) : (y + h - 10.0f);
-    DrawSysBar(g, x + 12.0f, barY, w - 24.0f, 4.0f, s.sysBattery ? (float)s.sysBattPct : 0.0f, bc);
+    DrawSysBar(g, x + 12.0f, barY, w - 24.0f, 4.0f, s.sysGpuOk ? s.sysGpu : 0.0f, gc);
 }
 
 void PaintSystemStatus(Graphics& g, St& s, int w, int h) {
@@ -5874,8 +5898,8 @@ void PaintSystemStatus(Graphics& g, St& s, int w, int h) {
     const Color ink(255, 246, 247, 249);
 
     if (s.sizeLevel == 0) {
-        // 小：210×90，深色卡片 + 三个迷你指标 + 底部标题
-        const float cardH = H - 22.0f;
+        // 小：210×90，深色卡片 + 三个迷你指标（CPU / 内存 / GPU）
+        const float cardH = H;
         DrawSysPanel(g, 0.0f, 0.0f, W, cardH, 14.0f, false);
         const float pad = 6.0f, gap = 5.0f;
         const float cw = (W - pad * 2.0f - gap * 2.0f) / 3.0f;
@@ -5897,49 +5921,43 @@ void PaintSystemStatus(Graphics& g, St& s, int w, int h) {
         swprintf(memT, 24, L"%.1f%%", s.sysMemPct);
         TextIn(g, memT, RectF(x1 + 4.0f, y0 + 20.0f, cw - 8.0f, 18.0f), 12.0f, ink, 1, 0, 0);
         DrawSysBar(g, x1 + 5.0f, y0 + ch - 15.0f, cw - 10.0f, 3.5f, s.sysMemPct, Color(255, 84, 226, 246));
-        // 电池
-        DrawSysBatteryIcon(g, x2 + 4.0f, y0 + 5.0f, 12.0f, ink, s.sysBattery ? (float)s.sysBattPct : 0.0f);
-        TextIn(g, Tr(L"电池", L"Battery"), RectF(x2 + 19.0f, y0 + 3.0f, cw - 21.0f, 16.0f), 9.5f, ink, 1, 0, 1);
-        wchar_t batT[24] = {};
-        if (s.sysBattPct >= 0) swprintf(batT, 24, L"%d%%", s.sysBattPct); else lstrcpyW(batT, L"--%");
-        TextIn(g, batT, RectF(x2 + 4.0f, y0 + 20.0f, cw - 8.0f, 18.0f), 12.0f, ink, 1, 0, 0);
-        DrawSysBar(g, x2 + 5.0f, y0 + ch - 15.0f, cw - 10.0f, 3.5f, s.sysBattery ? (float)s.sysBattPct : 0.0f, SysBatteryColor(s));
-        TextIn(g, Tr(L"系统状态", L"System Status"), RectF(0.0f, cardH, W, 22.0f), 12.0f, ink, 1, 1, 1);
+        // GPU
+        DrawSysGpuIcon(g, x2 + 4.0f, y0 + 5.0f, 12.0f, ink);
+        TextIn(g, L"GPU", RectF(x2 + 19.0f, y0 + 3.0f, cw - 21.0f, 16.0f), 9.5f, ink, 1, 0, 1);
+        wchar_t gpuT[24] = {};
+        if (s.sysGpuOk) swprintf(gpuT, 24, L"%.1f%%", s.sysGpu); else lstrcpyW(gpuT, L"--");
+        TextIn(g, gpuT, RectF(x2 + 4.0f, y0 + 20.0f, cw - 8.0f, 18.0f), 12.0f, ink, 1, 0, 0);
+        DrawSysBar(g, x2 + 5.0f, y0 + ch - 15.0f, cw - 10.0f, 3.5f, s.sysGpuOk ? s.sysGpu : 0.0f, SysGpuColor(s));
         return;
     }
 
     if (s.sizeLevel == 1) {
-        // 中：210×180，纵向堆叠 CPU / 内存 / 电池 + 底部标题
-        const float labelH = 24.0f;
-        const float cardH = H - labelH;
+        // 中：210×180，纵向堆叠 CPU / 内存 / GPU
+        const float cardH = H;
         DrawSysPanel(g, 0.0f, 0.0f, W, cardH, 16.0f, false);
         const float pad = 7.0f, gap = 6.0f;
         const float innerH = cardH - pad * 2.0f;
         const float avail = innerH - gap * 2.0f;
-        const float cpuH = avail * 0.42f, memH = avail * 0.32f, batH = avail - cpuH - memH;
+        const float cpuH = avail * 0.42f, memH = avail * 0.32f, gpuH = avail - cpuH - memH;
         PaintSysCpuCard(g, s, pad, pad, W - pad * 2.0f, cpuH, 11.5f);
         PaintSysMemCard(g, s, pad, pad + cpuH + gap, W - pad * 2.0f, memH, 11.5f);
-        PaintSysBatteryCard(g, s, pad, pad + cpuH + gap + memH + gap, W - pad * 2.0f, batH, 11.5f);
-        TextIn(g, Tr(L"系统状态", L"System Status"), RectF(0.0f, cardH, W, labelH), 13.0f, ink, 1, 1, 1);
+        PaintSysGpuCard(g, s, pad, pad + cpuH + gap + memH + gap, W - pad * 2.0f, gpuH, 11.5f);
         return;
     }
 
     if (s.sizeLevel == 2) {
-        // 大：420×180，与参考图一致：左 CPU 图表，右内存 + 电池，底部「系统状态」
-        const float labelH = 26.0f;
-        const float cardH = H - labelH;
+        // 大：420×180，左 CPU 图表，右内存 + GPU
+        const float cardH = H;
         DrawSysPanel(g, 0.0f, 0.0f, W, cardH, 16.0f, false);
         const float pad = 8.0f, gap = 8.0f;
         const float leftW = (W - pad * 2.0f - gap) * 0.455f;
         const float rx = pad + leftW + gap, rw = W - rx - pad;
         const float innerH = cardH - pad * 2.0f;
         const float memH = (innerH - gap) * 0.485f;
-        const float batH = innerH - memH - gap;
+        const float gpuH = innerH - memH - gap;
         PaintSysCpuCard(g, s, pad, pad, leftW, innerH, 13.5f);
         PaintSysMemCard(g, s, rx, pad, rw, memH, 12.5f);
-        PaintSysBatteryCard(g, s, rx, pad + memH + gap, rw, batH, 12.5f);
-        TextIn(g, Tr(L"系统状态", L"System Status"), RectF(0.0f, cardH + 1.0f, W, labelH - 2.0f), 13.0f, Color(120, 0, 0, 0), 1, 1, 1);
-        TextIn(g, Tr(L"系统状态", L"System Status"), RectF(0.0f, cardH, W, labelH - 2.0f), 13.0f, ink, 1, 1, 1);
+        PaintSysGpuCard(g, s, rx, pad + memH + gap, rw, gpuH, 12.5f);
         return;
     }
 
@@ -5988,22 +6006,21 @@ void PaintSystemStatus(Graphics& g, St& s, int w, int h) {
         const std::wstring used = std::wstring(Tr(L"已用: ", L"Used: ")) + SysGb(usedGB, 2);
         TextIn(g, used, RectF(x + 24.0f, y + 128.0f, cw - 48.0f, 24.0f), 15.0f, Color(255, 170, 174, 180), 0, 0, 0);
     }
-    // 电池大卡
+    // GPU 大卡
     {
         const float x = 520.0f, y = 352.0f, cw = 468.0f, ch = 248.0f;
         DrawSysPanel(g, x, y, cw, ch, 14.0f, true);
-        const Color bc = SysBatteryColor(s);
-        DrawSysBatteryIcon(g, x + 24.0f, y + 24.0f, 26.0f, ink, s.sysBattery ? (float)s.sysBattPct : 0.0f);
-        TextIn(g, SysBatteryText(s), RectF(x + 64.0f, y + 20.0f, cw - 230.0f, 34.0f), 21.0f, ink, 1, 0, 1);
+        const Color gc = SysGpuColor(s);
+        DrawSysGpuIcon(g, x + 24.0f, y + 24.0f, 26.0f, ink);
+        TextIn(g, L"GPU", RectF(x + 64.0f, y + 20.0f, cw - 230.0f, 34.0f), 21.0f, ink, 1, 0, 1);
         wchar_t pct[24] = {};
-        if (s.sysBattPct >= 0) swprintf(pct, 24, L"%d%%", s.sysBattPct); else lstrcpyW(pct, L"--%");
+        if (s.sysGpuOk) swprintf(pct, 24, L"%.1f%%", s.sysGpu); else lstrcpyW(pct, L"--");
         TextIn(g, pct, RectF(x + cw - 160.0f, y + 16.0f, 136.0f, 42.0f), 30.0f, ink, 1, 2, 1);
-        DrawSysBar(g, x + 24.0f, y + 86.0f, cw - 48.0f, 9.0f, s.sysBattery ? (float)s.sysBattPct : 0.0f, bc);
-        const std::wstring ac = s.sysAcOnline ? Tr(L"电源: 已接通", L"Power: plugged in") : Tr(L"电源: 使用电池", L"Power: on battery");
-        TextIn(g, ac, RectF(x + 24.0f, y + 112.0f, cw - 48.0f, 24.0f), 15.0f, Color(255, 170, 174, 180), 0, 0, 0);
-        if (s.sysBattery)
-            TextIn(g, Tr(L"电量百分比来自系统电源状态", L"Battery level from Windows power status"),
-                   RectF(x + 24.0f, y + 146.0f, cw - 48.0f, 22.0f), 12.5f, Color(255, 136, 140, 148), 0, 0, 0);
+        DrawSysBar(g, x + 24.0f, y + 86.0f, cw - 48.0f, 9.0f, s.sysGpuOk ? s.sysGpu : 0.0f, gc);
+        TextIn(g, s.sysGpuOk ? Tr(L"实时 GPU 使用率", L"Live GPU utilization") : Tr(L"正在读取 GPU 数据…", L"Reading GPU usage..."),
+               RectF(x + 24.0f, y + 112.0f, cw - 48.0f, 24.0f), 15.0f, Color(255, 170, 174, 180), 0, 0, 0);
+        TextIn(g, Tr(L"数据来自 Windows GPU 性能计数器", L"Data from Windows GPU performance counters"),
+               RectF(x + 24.0f, y + 146.0f, cw - 48.0f, 22.0f), 12.5f, Color(255, 136, 140, 148), 0, 0, 0);
     }
 }
 
@@ -6313,16 +6330,23 @@ int HitKeyExpanded(const St& s, int px, int py) {
     }
     if (s.id == kBook) {
         if (InRect(fx, fy, (float)s.w - 46.0f, 14.0f, 36.0f, 40.0f)) return 0;
+        const float nx = (float)s.w - 360.0f;
+        if (InRect(fx, fy, nx, 22.0f, 40.0f, 40.0f)) return 207;          // 上一月
+        if (InRect(fx, fy, nx + 242.0f, 22.0f, 40.0f, 40.0f)) return 208; // 下一月
+        if (InRect(fx, fy, nx + 40.0f, 22.0f, 200.0f, 40.0f)) return 209; // 回到当月
         if (InRect(fx, fy, 36.0f, 176.0f, 86.0f, 42.0f)) return 201;
         if (InRect(fx, fy, 128.0f, 176.0f, 86.0f, 42.0f)) return 202;
         if (InRect(fx, fy, 224.0f, 176.0f, 190.0f, 42.0f)) return 203;
         if (InRect(fx, fy, 424.0f, 176.0f, 96.0f, 42.0f)) return 204;
         for (int i = 0; i < 8; ++i)
             if (InRect(fx, fy, 36.0f + i * 96.0f, 232.0f, 88.0f, 36.0f)) return 210 + i;
+        const int viewYm = ExBookYm(s);
         int shown = 0;
-        for (int idx = (int)s.books.size() - 1; idx >= 0 && shown < 6; --idx, ++shown) {
+        for (int idx = (int)s.books.size() - 1; idx >= 0 && shown < 6; --idx) {
+            if (s.books[idx].dayKey / 100 != viewYm) continue;
             float ry = 316.0f + shown * 47.0f;
             if (InRect(fx, fy, (float)s.w - 88.0f, ry + 6.0f, 46.0f, 29.0f)) return 300 + idx;
+            ++shown;
         }
         return -1;
     }
@@ -6877,7 +6901,7 @@ void LoadIni() {
         if (!eq) continue;
         *eq = 0;
         if (!strcmp(line, "opacity")) {
-            g_opacity = max(20, min(100, atoi(eq + 1)));
+            g_opacity = max(0, min(100, atoi(eq + 1)));
             continue;
         }
         if (!strcmp(line, "wcity")) {
@@ -8672,6 +8696,15 @@ void OnKey(St& s, int key) {
             if (key == 0) {
                 s.bookFocus = false;
                 CollapseExpand(s);
+            } else if (key == 207) {
+                s.bookFocus = false;
+                ExBookShiftMonth(s, -1);
+            } else if (key == 208) {
+                s.bookFocus = false;
+                ExBookShiftMonth(s, 1);
+            } else if (key == 209) {
+                s.bookFocus = false;
+                s.bookYM = ExBookCurYm();
             } else if (key == 201) {
                 s.bookIncome = false;
             } else if (key == 202) {
@@ -10145,7 +10178,7 @@ void EnsureLayer() {
 int Opacity() { return g_opacity; }
 
 void SetOpacity(int percent) {
-    percent = max(20, min(100, percent));
+    percent = max(0, min(100, percent));
     if (percent == g_opacity) return;
     g_opacity = percent;
     SaveIni();

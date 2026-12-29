@@ -6204,8 +6204,8 @@ enum PetAnimCtl {
 };
 static void PetAnimRect(const GLayout& L, int ctl, float& x, float& y, float& w, float& h);
 static void PetAnimClick(const GLayout& L, float mx, float my);
-static const float kWidgetCardsOff = 24.0f, kWidgetCardH = 150.0f;
-static const int kWidgetCols = 6;   // 小组件面板：一排 6 个卡片（共 16 个卡片，3 行排布）
+static const float kWidgetCardsOff = 24.0f, kWidgetCardH = 98.0f;
+static const int kWidgetCols = 4;   // 小组件面板：一排 4 个横向卡片（共 16 个卡片，4 行排布，尺寸用下拉菜单）
 static const int kWidgetCardCount = 16;
 static const float kPauseCardsOff = 128.0f, kPauseCardH = 280.0f, kPauseCardW = 440.0f, kPauseGap = 28.0f;
 
@@ -6903,8 +6903,7 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
         r.DrawRoundRect(x + w * 0.46f, y + 10.0f, w * 0.48f, 25.0f, 7.0f, 0.25f, 0.26f, 0.31f, 0.95f * dim, 0.21f, 0.22f, 0.27f, 0.95f * dim, 1, 1, 1, 0.12f, 0.4f);
         TextAtTint(r, Tr(L"内存 43%", L"RAM 43%"), 8, x + w * 0.46f + 7.0f, y + 19.0f, 0.88f * dim, 255, 255, 255, false);
         r.DrawRoundRect(x + w * 0.46f, y + 39.0f, w * 0.48f, 25.0f, 7.0f, 0.25f, 0.26f, 0.31f, 0.95f * dim, 0.21f, 0.22f, 0.27f, 0.95f * dim, 1, 1, 1, 0.12f, 0.4f);
-        TextAtTint(r, Tr(L"电池 100%", L"Battery 100%"), 8, x + w * 0.46f + 7.0f, y + 48.0f, 0.88f * dim, 255, 255, 255, false);
-        TextCenterTint(r, Tr(L"系统状态", L"System Status"), 8, x + w * 0.5f, y + 74.0f, 0.72f * dim, 255, 255, 255, false);
+        TextAtTint(r, Tr(L"GPU 18%", L"GPU 18%"), 8, x + w * 0.46f + 7.0f, y + 48.0f, 0.88f * dim, 255, 255, 255, false);
     } else if (id == widgets::kAnni) {
         r.DrawRoundRect(x, y, w, h, 12.0f, 1.0f, 0.97f, 0.98f, 0.97f * dim, 1.0f, 0.90f, 0.94f, 0.97f * dim, 1, 1, 1, 0.30f, 0.45f);
         MiniCircle(r, x + 18.0f, y + 16.0f, 7.0f, 0.92f, 0.42f, 0.58f, 0.95f * dim);
@@ -6995,14 +6994,31 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
     }
 }
 
-static void WidgetSizeBtnRect(float x, float y, float w, int lv, float& sx, float& sy, float& sw, float& sh)
+// 小组件卡片右侧的尺寸下拉按钮（替代原来挤在一起的 小/中/大 三个按钮）
+static int s_widgetSizeOpen = -1;   // 当前展开下拉的卡片序号，-1 表示未展开
+
+static void WidgetSizeComboRect(float x, float y, float w, float& sx, float& sy, float& sw, float& sh)
 {
-    const float left = x + 70.0f, right = x + w - 8.0f, gap = 3.0f;
-    sw = (right - left - gap * 2.0f) / 3.0f;
-    if (sw < 16.0f) sw = 16.0f;
-    sx = left + (float)lv * (sw + gap);
-    sy = y + 121.0f;
-    sh = 22.0f;
+    const float rx = x + 108.0f;
+    sw = w - 108.0f - 10.0f;
+    if (sw > 104.0f) sw = 104.0f;
+    if (sw < 62.0f) sw = 62.0f;
+    sx = rx;
+    sy = y + 63.0f;
+    sh = 25.0f;
+}
+
+static void WidgetSizeMenuRect(const GLayout& L, int idx, int opt, float& ox, float& oy, float& ow, float& oh)
+{
+    float x = 0, y = 0, w = 0;
+    GridCellRect(L, L.cy + kWidgetCardsOff, kWidgetCols, idx, kWidgetCardH, x, y, w);
+    float sx = 0, sy = 0, sw = 0, sh = 0;
+    WidgetSizeComboRect(x, y, w, sx, sy, sw, sh);
+    const float ih = 26.0f;
+    const int row = idx / kWidgetCols;
+    const int rows = (kWidgetCardCount + kWidgetCols - 1) / kWidgetCols;
+    const float baseY = (row >= rows - 1) ? (sy - ih * 3.0f - 2.0f) : (sy + sh + 2.0f);
+    ox = sx; oy = baseY + ih * (float)opt; ow = sw; oh = ih;
 }
 
 // 小组件透明度设置条：位于卡片下方、提示条上方
@@ -7035,14 +7051,14 @@ static void WidgetOpacityResetRect(const GLayout& L, float& x, float& y, float& 
     y = by + (bh - h) * 0.5f;
 }
 
-static int OpacityFromX(const GLayout& L, float mx)
+static int OpacityFromX(const GLayout& L, float mx, bool transparentPct = true)
 {
     float tx = 0, ty = 0, tw = 0;
     WidgetOpacityTrackRect(L, tx, ty, tw);
     float rel = (mx - tx) / tw;
     if (rel < 0.0f) rel = 0.0f;
     if (rel > 1.0f) rel = 1.0f;
-    return 20 + (int)(rel * 80.0f + 0.5f);
+    return transparentPct ? (int)(rel * 100.0f + 0.5f) : 100 - (int)(rel * 100.0f + 0.5f);
 }
 
 static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
@@ -7074,35 +7090,33 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
         const bool on = widgets::IsEnabled(kW[i].id);
         const bool hot = InRect(mx, my, x, y, w, kWidgetCardH);
         DrawTileBg(r, x, y, w, kWidgetCardH, hot, on, true);
-        // 上半部分：真实小组件样式缩略预览
-        DrawWidgetPreview(r, kW[i].id, x + 10.0f, y + 6.0f, w - 20.0f, 90.0f, on);
-        // 名称
-        DrawGlyphSquare(r, x + 10.0f, y + 100.0f, 21.0f, kW[i].glyph, on, i % 3);
-        TextAt(r, kW[i].title, 12.5f, x + 35.0f, y + 102.0f, on ? (hot ? 1.0f : 0.92f) : 0.70f, true);
-        // 开关
-        DrawTogglePill(r, x + 10.0f, y + 119.0f, on, true);
-        // 大 / 中 / 小 尺寸直接选择（不用再右键小组件）
+        // 左侧：真实小组件样式缩略预览
+        DrawWidgetPreview(r, kW[i].id, x + 10.0f, y + 11.0f, 88.0f, 76.0f, on);
+        // 右侧：名称 / 开关 / 尺寸下拉
+        const float rx = x + 108.0f;
+        TextAt(r, kW[i].title, 12.5f, rx, y + 8.0f, on ? (hot ? 1.0f : 0.92f) : 0.70f, true);
+        DrawTogglePill(r, rx, y + 30.0f, on, true);
         const int curLv = widgets::GetLevel(kW[i].id);
         const int selLv = (curLv < 0) ? 2 : curLv;
-        static const wchar_t* kLvZh[3] = { L"小", L"中", L"大" };
-        static const wchar_t* kLvEn[3] = { L"S", L"M", L"L" };
-        for (int lv = 0; lv < 3; ++lv) {
-            float sx = 0, sy = 0, sw = 0, sh = 0;
-            WidgetSizeBtnRect(x, y, w, lv, sx, sy, sw, sh);
-            const bool sel = (lv == selLv);
-            const bool shv = InRect(mx, my, sx, sy, sw, sh);
-            if (sel)
-                r.DrawRoundRect(sx, sy, sw, sh, 6.0f,
-                                0.28f, 0.56f, 0.98f, 0.92f, 0.18f, 0.42f, 0.90f, 0.92f,
-                                1.0f, 0.55f, 0.78f, 1.0f, 0.45f);
-            else
-                r.DrawRoundRect(sx, sy, sw, sh, 6.0f,
-                                1.0f, 1.0f, 1.0f, shv ? 0.14f : 0.07f,
-                                1.0f, 1.0f, 1.0f, shv ? 0.14f : 0.05f,
-                                1.0f, 1.0f, 1.0f, 1.0f, shv ? 0.26f : 0.10f);
-            TextCenterAt(r, Tr(kLvZh[lv], kLvEn[lv]), 10, sx + sw * 0.5f, sy + sh * 0.5f,
-                         sel ? 0.98f : (shv ? 0.88f : 0.58f), sel);
+        static const wchar_t* kLvShortZh[3] = { L"小", L"中", L"大" };
+        static const wchar_t* kLvShortEn[3] = { L"S", L"M", L"L" };
+        float sx = 0, sy = 0, sw = 0, sh = 0;
+        WidgetSizeComboRect(x, y, w, sx, sy, sw, sh);
+        const bool open = (s_widgetSizeOpen == i);
+        const bool shv = InRect(mx, my, sx, sy, sw, sh);
+        if (open) {
+            r.DrawRoundRect(sx, sy, sw, sh, 7.0f,
+                            0.24f, 0.50f, 0.94f, 0.96f, 0.16f, 0.38f, 0.86f, 0.96f,
+                            0.60f, 0.78f, 1.0f, 0.80f, 0.45f);
+        } else {
+            r.DrawRoundRect(sx, sy, sw, sh, 7.0f,
+                            1.0f, 1.0f, 1.0f, shv ? 0.20f : 0.10f,
+                            1.0f, 1.0f, 1.0f, shv ? 0.16f : 0.06f,
+                            1.0f, 1.0f, 1.0f, 1.0f, shv ? 0.36f : 0.16f);
         }
+        const std::wstring comboText = std::wstring(Tr(kLvShortZh[selLv], kLvShortEn[selLv])) + L"  ▾";
+        TextCenterAt(r, comboText, 11, sx + sw * 0.5f, sy + sh * 0.5f,
+                     open ? 1.0f : (shv ? 0.95f : 0.80f), true);
     }
 
     // 透明度调节条：整组桌面小组件共用同一个不透明度
@@ -7111,7 +7125,7 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
         WidgetOpacityBarRect(L, ox, oy, ow, oh);
         DrawTileBg(r, ox, oy, ow, oh, false, false, true, 12.0f);
         TextAt(r, Tr(L"小组件透明度", L"Widget Opacity"), 14, ox + 20.0f, oy + 19.0f, 0.90f, true);
-        const int op = widgets::Opacity();
+        const int op = 100 - widgets::Opacity();   // 透明度：0% 完全不透明，100% 完全透明
         float tx = 0, ty = 0, tw = 0;
         WidgetOpacityTrackRect(L, tx, ty, tw);
         const float ky = ty + 3.0f;
@@ -7119,7 +7133,7 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
         r.DrawRoundRect(tx, ty, tw, 6.0f, 3.0f,
                         1.0f, 1.0f, 1.0f, 0.14f, 1.0f, 1.0f, 1.0f, 0.10f,
                         1.0f, 1.0f, 1.0f, 1.0f, 0.10f);
-        const float frac = (float)(op - 20) / 80.0f;
+        const float frac = (float)op / 100.0f;
         if (frac > 0.001f)
             r.DrawRoundRect(tx, ty, std::max(6.0f, tw * frac), 6.0f, 3.0f,
                             0.34f, 0.62f, 0.98f, 0.96f, 0.20f, 0.44f, 0.90f, 0.96f);
@@ -7139,7 +7153,7 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
                         1.0f, 1.0f, 1.0f, rhot ? 0.22f : 0.08f,
                         1.0f, 1.0f, 1.0f, rhot ? 0.18f : 0.05f,
                         1.0f, 1.0f, 1.0f, 1.0f, rhot ? 0.38f : 0.14f);
-        TextCenterAt(r, Tr(L"恢复 100%", L"Reset 100%"), 12, rx + rw * 0.5f, ry + rh * 0.5f,
+        TextCenterAt(r, Tr(L"恢复 0%", L"Reset 0%"), 12, rx + rw * 0.5f, ry + rh * 0.5f,
                      rhot ? 0.98f : 0.84f, true);
     }
 
@@ -7148,15 +7162,56 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
         const float ty = L.cy + kWidgetCardsOff + (float)rows * kWidgetCardH + (float)(rows - 1) * L.gap + 4.0f + 58.0f + 10.0f;
         DrawTileBg(r, L.cx, ty, L.cw, 42.0f, false, false, true);
         TextAt(r, Tr(L"提示", L"Tip"), 13, L.cx + 18.0f, ty + 12.0f, 0.70f, true);
-        TextAt(r, Tr(L"卡片上可直接选择 小 / 中 / 大 尺寸；透明度与开关会立即生效并自动保存。",
-                     L"Pick S / M / L right on a card; opacity and switches apply and save instantly."), 13,
+        TextAt(r, Tr(L"卡片右侧下拉菜单可选择 小 / 中 / 大 尺寸；透明度与开关会立即生效并自动保存。",
+                     L"Use the dropdown on each card to pick S / M / L; opacity and switches apply and save instantly."), 13,
                L.cx + 70.0f, ty + 12.0f, 0.58f);
+    }
+
+    // 尺寸下拉菜单：绘制在最上层，避免被下一行卡片遮挡
+    if (s_widgetSizeOpen >= 0 && s_widgetSizeOpen < kWCount) {
+        const int idx = s_widgetSizeOpen;
+        const int curLv = widgets::GetLevel(kW[idx].id);
+        const int selLv = (curLv < 0) ? 2 : curLv;
+        static const wchar_t* kLvFullZh[3] = { L"小尺寸", L"中尺寸", L"大尺寸" };
+        static const wchar_t* kLvFullEn[3] = { L"Small", L"Medium", L"Large" };
+        // 菜单底板
+        float o0x = 0, o0y = 0, ow = 0, oh = 0;
+        WidgetSizeMenuRect(L, idx, 0, o0x, o0y, ow, oh);
+        const float mh = oh * 3.0f + 6.0f;
+        r.DrawShadow(o0x, o0y - 3.0f, ow, mh, 10.0f, 12.0f, 0.35f);
+        r.DrawRoundRect(o0x, o0y - 3.0f, ow, mh, 10.0f,
+                        0.16f, 0.17f, 0.21f, 0.98f, 0.11f, 0.12f, 0.16f, 0.98f,
+                        1.0f, 1.0f, 1.0f, 0.24f, 0.50f);
+        for (int lv = 0; lv < 3; ++lv) {
+            float ox = 0, oy = 0, ow1 = 0, oh1 = 0;
+            WidgetSizeMenuRect(L, idx, lv, ox, oy, ow1, oh1);
+            const bool hov = InRect(mx, my, ox, oy, ow1, oh1);
+            const bool sel = (lv == selLv);
+            if (sel || hov) {
+                r.DrawRoundRect(ox + 3.0f, oy + 1.0f, ow1 - 6.0f, oh1 - 2.0f, 6.0f,
+                                0.26f, 0.50f, 0.96f, hov ? 0.95f : 0.75f,
+                                0.18f, 0.38f, 0.88f, hov ? 0.95f : 0.75f);
+            }
+            TextAt(r, Tr(kLvFullZh[lv], kLvFullEn[lv]), 12, ox + 12.0f, oy + 6.0f,
+                   hov ? 1.0f : (sel ? 0.96f : 0.82f), sel);
+            if (sel) {
+                // 右侧对勾
+                TextAt(r, L"✓", 12, ox + ow1 - 20.0f, oy + 6.0f, hov ? 1.0f : 0.90f, true);
+            }
+        }
     }
 }
 
 static bool WidgetsHandAt(const GLayout& L, float mx, float my)
 {
     const int kWCount = kWidgetCardCount;
+    if (s_widgetSizeOpen >= 0) {
+        for (int lv = 0; lv < 3; ++lv) {
+            float ox = 0, oy = 0, ow = 0, oh = 0;
+            WidgetSizeMenuRect(L, s_widgetSizeOpen, lv, ox, oy, ow, oh);
+            if (InRect(mx, my, ox, oy, ow, oh)) return true;
+        }
+    }
     float x = 0, y = 0, w = 0;
     for (int i = 0; i < kWCount; ++i) {
         GridCellRect(L, L.cy + kWidgetCardsOff, kWidgetCols, i, kWidgetCardH, x, y, w);
@@ -7190,7 +7245,27 @@ static void WidgetsClick(const GLayout& L, float mx, float my)
     static const wchar_t* kLvZh[3] = { L"小尺寸", L"中尺寸", L"大尺寸" };
     static const wchar_t* kLvEn[3] = { L"Small", L"Medium", L"Large" };
     auto WidgetName = [](int i) { return Tr(kNames[i], kNamesEn[i]); };
-    // 透明度设置条：点击滑杆/拖动实时改变所有桌面小组件的不透明度
+    // 尺寸下拉菜单已展开：先处理菜单项与关闭
+    if (s_widgetSizeOpen >= 0) {
+        const int idx = s_widgetSizeOpen;
+        for (int lv = 0; lv < 3; ++lv) {
+            float ox = 0, oy = 0, ow = 0, oh = 0;
+            WidgetSizeMenuRect(L, idx, lv, ox, oy, ow, oh);
+            if (InRect(mx, my, ox, oy, ow, oh)) {
+                s_widgetSizeOpen = -1;
+                widgets::SetLevel(kW[idx], lv);
+                SetMsg(std::wstring(WidgetName(idx)) + Tr(L" 已切换为", L" switched to ") + Tr(kLvZh[lv], kLvEn[lv]));
+                return;
+            }
+        }
+        float cx = 0, cy = 0, cw = 0;
+        GridCellRect(L, L.cy + kWidgetCardsOff, kWidgetCols, idx, kWidgetCardH, cx, cy, cw);
+        float sx = 0, sy = 0, sw = 0, sh = 0;
+        WidgetSizeComboRect(cx, cy, cw, sx, sy, sw, sh);
+        if (InRect(mx, my, sx, sy, sw, sh)) { s_widgetSizeOpen = -1; return; }
+        s_widgetSizeOpen = -1;   // 点击其他位置只收起下拉，本次点击继续按原流程处理
+    }
+    // 透明度设置条：0% = 完全不透明，100% = 完全透明
     {
         float ox = 0, oy = 0, ow = 0, oh = 0;
         WidgetOpacityBarRect(L, ox, oy, ow, oh);
@@ -7200,13 +7275,13 @@ static void WidgetsClick(const GLayout& L, float mx, float my)
             if (InRect(mx, my, rx, ry, rw, rh)) {
                 s_opacityDrag = false;
                 widgets::SetOpacity(100);
-                SetMsg(Tr(L"小组件透明度已恢复 100%", L"Widget opacity reset to 100%"));
+                SetMsg(Tr(L"小组件透明度已恢复 0%", L"Widget transparency reset to 0%"));
                 return;
             }
             s_opacityDrag = true;
-            const int v = OpacityFromX(L, mx);
-            widgets::SetOpacity(v);
-            SetMsg(Tr(L"小组件透明度 ", L"Widget opacity ") + std::to_wstring(v) + L"%");
+            const int t = OpacityFromX(L, mx);
+            widgets::SetOpacity(100 - t);
+            SetMsg(Tr(L"小组件透明度 ", L"Widget transparency ") + std::to_wstring(t) + L"%");
             return;
         }
     }
@@ -7214,13 +7289,12 @@ static void WidgetsClick(const GLayout& L, float mx, float my)
         GridCellRect(L, L.cy + kWidgetCardsOff, kWidgetCols, i, kWidgetCardH, x, y, w);
         if (!InRect(mx, my, x, y, w, kWidgetCardH)) continue;
         if (!g.cfg.featWidgets) return;
-        // 先判尺寸按钮：直接设置 小/中/大，不触发开关
-        for (int lv = 0; lv < 3; ++lv) {
+        // 先判尺寸下拉按钮：打开下拉菜单，不触发开关
+        {
             float sx = 0, sy = 0, sw = 0, sh = 0;
-            WidgetSizeBtnRect(x, y, w, lv, sx, sy, sw, sh);
+            WidgetSizeComboRect(x, y, w, sx, sy, sw, sh);
             if (InRect(mx, my, sx, sy, sw, sh)) {
-                widgets::SetLevel(kW[i], lv);
-                SetMsg(std::wstring(WidgetName(i)) + Tr(L" 已切换为", L" switched to ") + Tr(kLvZh[lv], kLvEn[lv]));
+                s_widgetSizeOpen = i;
                 return;
             }
         }
@@ -7631,10 +7705,10 @@ void UpdateFrame(float dt)
             s_opacityDrag = false;
         } else {
             const GLayout L = CalcLayout(g.width, g.height);
-            const int v = OpacityFromX(L, (float)g.mousePos.x);
-            if (v != widgets::Opacity()) {
-                widgets::SetOpacity(v);
-                SetMsg(Tr(L"小组件透明度 ", L"Widget opacity ") + std::to_wstring(v) + L"%");
+            const int t = OpacityFromX(L, (float)g.mousePos.x);
+            if (t != 100 - widgets::Opacity()) {
+                widgets::SetOpacity(100 - t);
+                SetMsg(Tr(L"小组件透明度 ", L"Widget transparency ") + std::to_wstring(t) + L"%");
             }
         }
     }

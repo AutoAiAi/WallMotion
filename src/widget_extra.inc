@@ -488,13 +488,57 @@ void ExLoadBooks(St& s) {
         }
     }
 }
-void ExBookMonthTotals(const St& s, double& exp, double& inc) {
+int ExBookCurYm() { return ExTodayKey() / 100; }
+int ExBookYm(const St& s) {
+    const int cur = ExBookCurYm();
+    if (s.bookYM < 200001 || s.bookYM > 209912) return cur;
+    return s.bookYM;
+}
+void ExBookShiftMonth(St& s, int delta) {
+    int ym = ExBookYm(s);
+    int y = ym / 100, m = ym % 100;
+    m += delta;
+    while (m < 1) { m += 12; --y; }
+    while (m > 12) { m -= 12; ++y; }
+    if (y < 2000) { y = 2000; m = 1; }
+    if (y > 2099) { y = 2099; m = 12; }
+    s.bookYM = y * 100 + m;
+}
+std::wstring ExBookYmLabel(int ym) {
+    wchar_t f[64] = {};
+    swprintf(f, 64, Tr(L"%d年%d月", L"%04d-%02d"), ym / 100, ym % 100);
+    return f;
+}
+int ExBookDaysInMonth(int y, int m) {
+    static const int dm[12] = { 31,28,31,30,31,30,31,31,30,31,30,31 };
+    if (m == 2) {
+        const bool leap = (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
+        return leap ? 29 : 28;
+    }
+    return dm[(m >= 1 && m <= 12) ? (m - 1) : 0];
+}
+int ExBookEntryDayKey(const St& s) {
+    const int ym = ExBookYm(s);
+    const int today = ExTodayKey();
+    if (ym == today / 100) return today;
+    const int y = ym / 100, m = ym % 100;
+    const int day = min(today % 100, ExBookDaysInMonth(y, m));
+    return y * 10000 + m * 100 + day;
+}
+void ExBookTotalsYm(const St& s, int ym, double& exp, double& inc) {
     exp = 0; inc = 0;
-    const int ym = ExTodayKey() / 100;
     for (const auto& it : s.books) {
         if (it.dayKey / 100 != ym) continue;
         if (it.income) inc += it.amount; else exp += it.amount;
     }
+}
+void ExBookMonthTotals(const St& s, double& exp, double& inc) {
+    ExBookTotalsYm(s, ExBookCurYm(), exp, inc);
+}
+int ExBookCountYm(const St& s, int ym) {
+    int n = 0;
+    for (const auto& it : s.books) if (it.dayKey / 100 == ym) ++n;
+    return n;
 }
 void ExAddBook(St& s) {
     if (s.bookAmount.empty()) return;
@@ -502,7 +546,7 @@ void ExAddBook(St& s) {
     double v = wcstod(s.bookAmount.c_str(), &end);
     if (end == s.bookAmount.c_str() || v <= 0 || v > 99999999.0) return;
     BookItem it; it.income = s.bookIncome; it.amount = v; it.cat = s.bookCat;
-    it.dayKey = ExTodayKey();
+    it.dayKey = ExBookEntryDayKey(s);
     s.books.push_back(it);
     s.bookAmount.clear();
     ExSaveBooks(s);
@@ -1164,30 +1208,47 @@ void PaintBook(Graphics& g, St& s, int w, int h) {
         TextIn(g, Tr(L"结余 ", L"Balance ") + ExFmtMoney(inc - exp), RectF(230, 70, (float)w - 248, 22), 11.5f, inc - exp >= 0 ? green : accent, 0, 2, 0);
         SolidBrush d(Color(255, 238, 238, 244)); g.FillRectangle(&d, 18.0f, 118.0f, (float)w - 36.0f, 1.0f);
         int shown = 0;
-        for (int i = (int)s.books.size() - 1; i >= 0 && shown < 2; --i, ++shown) {
+        const int curYm = ExBookCurYm();
+        for (int i = (int)s.books.size() - 1; i >= 0 && shown < 2; --i) {
             const auto& it = s.books[i];
+            if (it.dayKey / 100 != curYm) continue;
             float ry = 126.0f + shown * 24.0f;
             SolidBrush dot(kBookCatColors[it.cat]);
             g.FillEllipse(&dot, 20.0f, ry + 6.0f, 6.0f, 6.0f);
             TextIn(g, kBookCats[it.cat], RectF(32, ry, 80, 20), 10.5f, ink, 0, 0, 0);
             TextIn(g, std::to_wstring(it.dayKey / 100 % 100) + L"-" + std::to_wstring(it.dayKey % 100), RectF(110, ry, 70, 20), 9.5f, sub, 0, 0, 0);
             TextIn(g, (it.income ? L"+" : L"-") + ExFmtMoney(it.amount), RectF((float)w - 122.0f, ry, 104, 20), 10.5f, it.income ? green : accent, 1, 2, 0);
+            ++shown;
         }
-        if (s.books.empty()) TextIn(g, Tr(L"还没有记账 · 双击展开记一笔", L"No records yet · double-click to add"), RectF(18, 130, 384, 24), 11.0f, sub, 0, 0, 0);
+        if (shown == 0) TextIn(g, Tr(L"本月还没有记账 · 双击展开记一笔", L"No records this month · double-click to add"), RectF(18, 130, 384, 24), 11.0f, sub, 0, 0, 0);
         return;
     }
-    ExHeader(g, w, Tr(L"家庭记账", L"Family Book"), Tr(L"记录每一笔收支 · 自动汇总本月", L"Track income & expenses · monthly totals"), accent);
-    // 汇总卡
+    ExHeader(g, w, Tr(L"家庭记账", L"Family Book"), Tr(L"记录每一笔收支 · 支持按月份记录和查询", L"Track income & expenses · browse and record by month"), accent);
+    const int viewYm = ExBookYm(s);
+    double viewExp = 0, viewInc = 0;
+    ExBookTotalsYm(s, viewYm, viewExp, viewInc);
+    // 月份切换：‹ 2026年12月 ›（点月份回到当月）
+    {
+        const float nx = (float)w - 360.0f, ny = 26.0f;
+        const bool curMonth = (viewYm == ExBookCurYm());
+        FillRound(g, nx, ny, 34, 32, 9.0f, Color(255, 244, 241, 246));
+        TextIn(g, L"‹", RectF(nx, ny - 1, 34, 32), 19.0f, ink, 1, 1, 1);
+        FillRound(g, nx + 40.0f, ny, 200, 32, 9.0f, curMonth ? Color(255, 247, 244, 242) : Color(255, 255, 241, 224));
+        TextIn(g, ExBookYmLabel(viewYm), RectF(nx + 40.0f, ny, 200, 32), 13.0f, curMonth ? ink : Color(255, 160, 92, 28), 1, 1, 1);
+        FillRound(g, nx + 246.0f, ny, 34, 32, 9.0f, Color(255, 244, 241, 246));
+        TextIn(g, L"›", RectF(nx + 246.0f, ny - 1, 34, 32), 19.0f, ink, 1, 1, 1);
+    }
+    // 汇总卡（当前查看月份）
     const float sy = 86.0f, sh = 72.0f;
     FillRoundGrad(g, 36, sy, 300, sh, 14.0f, Color(255, 255, 247, 238), Color(255, 252, 238, 224));
-    TextIn(g, Tr(L"本月支出", L"Spent this month"), RectF(54, sy + 10, 160, 20), 11.5f, sub, 0, 0, 0);
-    TextIn(g, ExFmtMoney(exp), RectF(54, sy + 32, 264, 30), 21.0f, accent, 1, 0, 0);
+    TextIn(g, ExBookYmLabel(viewYm) + Tr(L" 支出", L" Spent"), RectF(54, sy + 10, 240, 20), 11.5f, sub, 0, 0, 0);
+    TextIn(g, ExFmtMoney(viewExp), RectF(54, sy + 32, 264, 30), 21.0f, accent, 1, 0, 0);
     FillRoundGrad(g, 348, sy, 300, sh, 14.0f, Color(255, 240, 252, 244), Color(255, 230, 248, 238));
-    TextIn(g, Tr(L"本月收入", L"Income this month"), RectF(366, sy + 10, 160, 20), 11.5f, sub, 0, 0, 0);
-    TextIn(g, ExFmtMoney(inc), RectF(366, sy + 32, 264, 30), 21.0f, green, 1, 0, 0);
+    TextIn(g, ExBookYmLabel(viewYm) + Tr(L" 收入", L" Income"), RectF(366, sy + 10, 240, 20), 11.5f, sub, 0, 0, 0);
+    TextIn(g, ExFmtMoney(viewInc), RectF(366, sy + 32, 264, 30), 21.0f, green, 1, 0, 0);
     FillRoundGrad(g, 660, sy, 328, sh, 14.0f, Color(255, 242, 244, 255), Color(255, 232, 236, 252));
-    TextIn(g, Tr(L"本月结余", L"Balance"), RectF(678, sy + 10, 160, 20), 11.5f, sub, 0, 0, 0);
-    TextIn(g, ExFmtMoney(inc - exp), RectF(678, sy + 32, 292, 30), 21.0f, inc - exp >= 0 ? green : accent, 1, 0, 0);
+    TextIn(g, ExBookYmLabel(viewYm) + Tr(L" 结余", L" Balance"), RectF(678, sy + 10, 260, 20), 11.5f, sub, 0, 0, 0);
+    TextIn(g, ExFmtMoney(viewInc - viewExp), RectF(678, sy + 32, 292, 30), 21.0f, viewInc - viewExp >= 0 ? green : accent, 1, 0, 0);
     // 类型 + 金额输入
     FillRound(g, 36, 176, 86, 42, 10.0f, !s.bookIncome ? accent : Color(255, 247, 244, 238));
     TextIn(g, Tr(L"支出", L"Expense"), RectF(36, 176, 86, 42), 13.0f, !s.bookIncome ? Color(255, 255, 255, 255) : sub, 1, 1, 1);
@@ -1195,7 +1256,11 @@ void PaintBook(Graphics& g, St& s, int w, int h) {
     TextIn(g, Tr(L"收入", L"Income"), RectF(128, 176, 86, 42), 13.0f, s.bookIncome ? Color(255, 255, 255, 255) : sub, 1, 1, 1);
     ExField(g, 224, 176, 190, 42, s.bookAmount.empty() ? L"" : L"¥ " + s.bookAmount, Tr(L"金额，如 35.5", L"Amount, e.g. 35.5"), s.bookFocus, accent);
     ExButton(g, 424, 176, 96, 42, Tr(L"记一笔", L"Add"), accent, Color(255, 255, 255, 255));
-    TextIn(g, Tr(L"输入金额后回车快速记账", L"Type amount then press Enter"), RectF(534, 176, 420, 42), 11.5f, sub, 0, 0, 1);
+    {
+        const int dk = ExBookEntryDayKey(s);
+        wchar_t db[32]; swprintf(db, 32, L"%04d-%02d-%02d", dk / 10000, dk / 100 % 100, dk % 100);
+        TextIn(g, Tr(L"记入 ", L"Records to ") + std::wstring(db), RectF(534, 176, 420, 42), 11.5f, sub, 0, 0, 1);
+    }
     // 分类
     for (int i = 0; i < 8; ++i) {
         float x = 36.0f + i * 96.0f;
@@ -1206,14 +1271,14 @@ void PaintBook(Graphics& g, St& s, int w, int h) {
         g.FillEllipse(&dot, x + 10.0f, 246.0f, 8.0f, 8.0f);
         TextIn(g, kBookCats[i], RectF(x + 24, 232, 60, 36), 12.0f, on ? Color(255, 170, 96, 24) : ink, on ? 1 : 0, 0, 1);
     }
-    TextIn(g, Tr(L"最近记录", L"Recent"), RectF(36, 284, 120, 22), 12.0f, sub, 1, 0, 0);
-    TextIn(g, std::to_wstring(s.books.size()) + Tr(L" 笔", L" items"), RectF((float)w - 140.0f, 284, 104, 22), 11.0f, sub, 0, 2, 0);
-    if (s.books.empty()) {
-        TextIn(g, Tr(L"还没有记录，先记一笔吧", L"No records yet. Add your first one above."), RectF(40, 340, (float)w - 80, 30), 14.0f, sub, 0, 0, 0);
-    }
-    int shown = 0;
-    for (int idx = (int)s.books.size() - 1; idx >= 0 && shown < 6; --idx, ++shown) {
+    TextIn(g, ExBookYmLabel(viewYm) + Tr(L" 记录", L" Records"), RectF(36, 284, 240, 22), 12.0f, sub, 1, 0, 0);
+    TextIn(g, std::to_wstring(ExBookCountYm(s, viewYm)) + Tr(L" 笔", L" items"), RectF((float)w - 140.0f, 284, 104, 22), 11.0f, sub, 0, 2, 0);
+    int shown = 0, monthCount = 0;
+    for (int idx = (int)s.books.size() - 1; idx >= 0; --idx) {
         const auto& it = s.books[idx];
+        if (it.dayKey / 100 != viewYm) continue;
+        ++monthCount;
+        if (shown >= 6) continue;
         float ry = 316.0f + shown * 47.0f;
         FillRound(g, 36, ry, (float)w - 72, 41, 10.0f, Color(255, 248, 249, 253));
         SolidBrush dot(kBookCatColors[it.cat]);
@@ -1224,8 +1289,13 @@ void PaintBook(Graphics& g, St& s, int w, int h) {
         TextIn(g, (it.income ? L"+" : L"-") + ExFmtMoney(it.amount), RectF((float)w - 250.0f, ry, 150, 41), 14.0f, it.income ? green : accent, 1, 2, 1);
         FillRound(g, (float)w - 88.0f, ry + 6, 46, 29, 7.0f, Color(255, 244, 236, 242));
         TextIn(g, Tr(L"删除", L"Del"), RectF((float)w - 88.0f, ry + 6, 46, 29), 10.5f, Color(255, 170, 80, 104), 1, 1, 1);
+        ++shown;
     }
-    if (s.books.size() > 6) TextIn(g, L"…", RectF(40, 604, 80, 18), 11.0f, sub, 0, 0, 0);
+    if (monthCount == 0) {
+        TextIn(g, ExBookYmLabel(viewYm) + Tr(L" 还没有记录，先记一笔吧", L" has no records yet. Add one above."),
+               RectF(40, 340, (float)w - 80, 30), 14.0f, sub, 0, 0, 0);
+    }
+    if (monthCount > 6) TextIn(g, L"…", RectF(40, 604, 80, 18), 11.0f, sub, 0, 0, 0);
 }
 
 // ---------------------------------------------------------------- 番茄时钟绘制
