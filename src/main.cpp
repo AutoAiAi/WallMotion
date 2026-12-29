@@ -10350,17 +10350,51 @@ static void FastLiftDesktopLayer() {
 // 在低级鼠标钩子里认出光标正落在「刷新」菜单项上，吞掉这次点击并改走软刷新，explorer 完全不刷新。
 static bool NameIsRefreshMenuItem(const wchar_t* s) {
     if (!s || !*s) return false;
-    if (wcsstr(s, Tr(L"刷新", L"Refresh"))) return true;
-    return _wcsicmp(s, L"Refresh") == 0;
+    // OS 桌面菜单语言跟随 Windows，不跟随本程序界面语言：中英文/繁体都要认（不能只查 Tr 当前语言）
+    if (wcsstr(s, L"刷新") || wcsstr(s, L"重新整理") || wcsstr(s, L"刷新屏幕")) return true;
+    wchar_t low[128] = {};
+    lstrcpynW(low, s, 128);
+    CharLowerBuffW(low, lstrlenW(low));
+    return wcsstr(low, L"refresh") != nullptr;
 }
 
 static bool NameIsAutoArrangeMenuItem(const wchar_t* s) {
     if (!s || !*s) return false;
-    if (wcsstr(s, L"自动排列") || wcsstr(s, L"自動排列")) return true;
+    if (wcsstr(s, L"自动排列") || wcsstr(s, L"自動排列") || wcsstr(s, L"自動整列")) return true;
     wchar_t low[128] = {};
     lstrcpynW(low, s, 128);
     CharLowerBuffW(low, lstrlenW(low));
     return wcsstr(low, L"auto arrange") || wcsstr(low, L"autoarrange") || wcsstr(low, L"auto-arrange");
+}
+
+// 判断一个经典弹出菜单窗（#32768，含子菜单窗）是不是桌面右键菜单：
+// 实测经典菜单窗 GW_OWNER 常为 0，不能靠属主窗判断；桌面右键菜单（含本程序 PostDesktopContextMenu
+// 投递给 SHELLDLL_DefView 弹出的菜单）都跑在桌面列表同一线程，所以优先认线程一致；
+// 其它窗口（Explorer 文件夹窗口、托盘等）只要是别的线程就排除，避免误吞它们的「刷新」。
+static bool MenuWindowBelongsToDesktop(HWND menuWnd, HWND lv, DWORD deskTid, DWORD /*deskPid*/) {
+    if (!menuWnd) return false;
+    DWORD mpid = 0;
+    const DWORD mtid = GetWindowThreadProcessId(menuWnd, &mpid);
+    if (mtid && mtid == deskTid) return true;
+    const HWND deskRoot = lv ? GetAncestor(lv, GA_ROOT) : nullptr;
+    HWND w = menuWnd;
+    for (int guard = 0; w && guard < 8; ++guard) {
+        wchar_t cls[64] = {};
+        if (!GetClassNameW(w, cls, 63)) break;
+        if (!wcscmp(cls, L"#32768")) {
+            HWND owner = GetWindow(w, GW_OWNER);
+            if (!owner) break;
+            w = owner;
+            continue;
+        }
+        if (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") ||
+            !wcscmp(cls, L"SHELLDLL_DefView") || !wcscmp(cls, L"SysListView32"))
+            return true;
+        if (w == lv || w == deskRoot) return true;
+        if (deskRoot && GetAncestor(w, GA_ROOT) == deskRoot) return true;
+        return false;
+    }
+    return false;
 }
 
 enum { DCMI_NONE = 0, DCMI_REFRESH = 1, DCMI_AUTOARRANGE = 2 };
@@ -10401,9 +10435,12 @@ static int MatchClassicMenuItems(HWND menuWnd, HMENU hm, POINT pt, bool* checked
 
 struct ClassicMenuHitCtx {
     POINT pt;
+    HWND lv;
     DWORD deskTid;
+    DWORD deskPid;
     int result;
     bool checked;
+    HWND menuWnd;
 };
 
 static BOOL CALLBACK ClassicMenuHitEnumProc(HWND h, LPARAM lp) {
@@ -10411,27 +10448,27 @@ static BOOL CALLBACK ClassicMenuHitEnumProc(HWND h, LPARAM lp) {
     if (!IsWindowVisible(h)) return TRUE;
     wchar_t cls[32] = {};
     if (!GetClassNameW(h, cls, 32) || wcscmp(cls, L"#32768") != 0) return TRUE;
-    DWORD pid = 0;
-    // 必须和桌面图标列表同线程：explorer 同一进程里托盘菜单是另一个线程的 #32768，不能误认成桌面菜单
-    if (GetWindowThreadProcessId(h, &pid) != c->deskTid) return TRUE;
     RECT wr = {};
     if (!GetWindowRect(h, &wr) || !PtInRect(&wr, c->pt)) return TRUE;
+    if (!MenuWindowBelongsToDesktop(h, c->lv, c->deskTid, c->deskPid)) return TRUE;
     DWORD_PTR res = 0;
     if (!SendMessageTimeoutW(h, 0x01E1 /* MN_GETHMENU */, 0, 0,
-                             SMTO_ABORTIFHUNG | SMTO_BLOCK, 40, &res) || !res)
+                             SMTO_ABORTIFHUNG | SMTO_BLOCK, 60, &res) || !res)
         return TRUE;
     bool chk = false;
     const int r = MatchClassicMenuItems(h, (HMENU)res, c->pt, &chk);
     if (r != DCMI_NONE) {
         c->result = r;
         c->checked = chk;
+        c->menuWnd = h;
         return FALSE;
     }
     return TRUE;
 }
 
-static int DesktopClassicMenuItemAt(POINT pt, bool* checkedOut) {
+static int DesktopClassicMenuItemAt(POINT pt, bool* checkedOut, HWND* menuWndOut = nullptr) {
     if (checkedOut) *checkedOut = false;
+    if (menuWndOut) *menuWndOut = nullptr;
     HWND lv = FindDesktopListView();
     if (!lv) return DCMI_NONE;
     DWORD pid = 0;
@@ -10439,35 +10476,39 @@ static int DesktopClassicMenuItemAt(POINT pt, bool* checkedOut) {
     if (!tid) return DCMI_NONE;
     ClassicMenuHitCtx ctx = {};
     ctx.pt = pt;
+    ctx.lv = lv;
     ctx.deskTid = tid;
+    ctx.deskPid = pid;
     EnumWindows(ClassicMenuHitEnumProc, (LPARAM)&ctx);
     if (checkedOut) *checkedOut = ctx.checked;
+    if (menuWndOut) *menuWndOut = ctx.menuWnd;
     return ctx.result;
 }
 
-// 是否存在可见的经典桌面右键菜单窗（#32768，属主为 explorer 桌面图标列表所在线程）。
+// 是否存在可见的经典桌面右键菜单窗（#32768，通过属主链确认属于桌面）。
 // 不依赖 GetForegroundWindow：经典菜单弹出时前台常是桌面列表/Progman 本身。
 static HWND FindVisibleDesktopClassicMenu() {
-    struct Ctx { DWORD tid; HWND found; } c = { 0, nullptr };
+    struct Ctx { HWND lv; DWORD tid; DWORD pid; HWND found; } c = { nullptr, 0, 0, nullptr };
     HWND lv = FindDesktopListView();
     if (!lv) return nullptr;
-    DWORD pid = 0;
-    c.tid = GetWindowThreadProcessId(lv, &pid);
+    c.lv = lv;
+    c.tid = GetWindowThreadProcessId(lv, &c.pid);
     if (!c.tid) return nullptr;
     EnumWindows([](HWND h, LPARAM lp) -> BOOL {
         Ctx* cc = (Ctx*)lp;
         if (!IsWindowVisible(h)) return TRUE;
         wchar_t cls[32] = {};
         if (!GetClassNameW(h, cls, 32) || wcscmp(cls, L"#32768") != 0) return TRUE;
-        DWORD pid = 0;
-        if (GetWindowThreadProcessId(h, &pid) != cc->tid) return TRUE;
         RECT wr = {};
         if (!GetWindowRect(h, &wr) || wr.right <= wr.left || wr.bottom <= wr.top) return TRUE;
+        if (!MenuWindowBelongsToDesktop(h, cc->lv, cc->tid, cc->pid)) return TRUE;
         cc->found = h;
         return FALSE;
     }, (LPARAM)&c);
     return c.found;
 }
+
+static volatile LONG g_classicRefreshMenuHwnd = 0;   // 被拦截的「刷新」经典菜单窗（Frame 用来关菜单）
 
 static volatile LONG g_desktopAutoArrangeReqAt = 0;   // 点击桌面菜单「自动排列图标」后的待应用时刻
 static volatile LONG g_desktopAutoArrangeReqOn = -1;  // 目标勾选状态：0 关 / 1 开
@@ -10800,11 +10841,21 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
             }
             // 鼠标点桌面右键菜单的「刷新」：截下来改走软刷新，别让 explorer 真的刷新（否则小组件会被桌面壳盖一下）
             bool classicAutoChecked = false;
-            const int classicItem = DesktopClassicMenuItemAt(ms->pt, &classicAutoChecked);
+            HWND classicMenuWnd = nullptr;
+            const int classicItem = DesktopClassicMenuItemAt(ms->pt, &classicAutoChecked, &classicMenuWnd);
             if (classicItem == DCMI_REFRESH) {
+                InterlockedExchange(&g_classicRefreshMenuHwnd, (LONG)(LONG_PTR)classicMenuWnd);
                 InterlockedExchange(&g_softRefreshReq, 2);
                 InterlockedExchange(&g_swallowLbUpAt, (LONG)GetTickCount());
                 LogA("desktop classic menu: refresh clicked -> soft refresh");
+                // 吞掉点击后立刻让菜单自己结束菜单循环：实测 WM_CANCELMODE 关不掉经典 #32768 菜单，
+                // 必须给菜单窗直接投递 WM_KEYDOWN(VK_ESCAPE) 才能跨进程关掉（Win10 前台常是桌面/覆盖层窗，
+                // 系统级 keybd_event ESC 会发给前台而不是 explorer 的菜单线程）
+                if (classicMenuWnd && IsWindow(classicMenuWnd)) {
+                    PostMessageW(classicMenuWnd, WM_KEYDOWN, VK_ESCAPE, 0x00010001);
+                    PostMessageW(classicMenuWnd, WM_KEYUP, VK_ESCAPE, (LPARAM)0xC0010001);
+                    PostMessageW(classicMenuWnd, WM_CANCELMODE, 0, 0);
+                }
                 // 吞掉「刷新」点击后 explorer 仍会因菜单关闭而激活桌面壳：照常走点击后的桌面层校正，
                 // 否则小组件 / 网址导航会被桌面壳盖住闪一下（等主循环软刷新完才回来）
                 FastLiftDesktopLayer();
@@ -11230,16 +11281,24 @@ static void Frame(float dt, bool renderFrame)
         SyncChromeLayer();
     }
 
-    // 刷新拦截：桌面 F5 / 右键菜单「刷新(E)」→ 软刷新（不重排框内图标）
+    // 刷新拦截：桌面 F5 / 右键菜单「刷新(E)」→ 软刷新（强制重排图标）
     {
         SyncRefreshHook();
         const LONG req = InterlockedExchange(&g_softRefreshReq, 0);
         if (req) {
             if (req == 2) {
+                HWND mh = (HWND)(LONG_PTR)InterlockedExchange(&g_classicRefreshMenuHwnd, 0);
+                if (mh && IsWindow(mh)) {
+                    // 经典菜单：直接给菜单窗投递 Esc 结束菜单循环（实测 WM_CANCELMODE 无效）
+                    PostMessageW(mh, WM_KEYDOWN, VK_ESCAPE, 0x00010001);
+                    PostMessageW(mh, WM_KEYUP, VK_ESCAPE, (LPARAM)0xC0010001);
+                    PostMessageW(mh, WM_CANCELMODE, 0, 0);
+                } else {
+                    keybd_event(VK_ESCAPE, 0, 0, 0);
+                    keybd_event(VK_ESCAPE, 0, KEYEVENTF_KEYUP, 0);
+                }
                 HWND fg = GetForegroundWindow();
-                if (fg) PostMessageW(fg, WM_CANCELMODE, 0, 0);
-                keybd_event(VK_ESCAPE, 0, 0, 0);
-                keybd_event(VK_ESCAPE, 0, KEYEVENTF_KEYUP, 0);
+                if (fg && fg != mh) PostMessageW(fg, WM_CANCELMODE, 0, 0);
             }
             // req==3（Win11 现代菜单点了刷新）：菜单已随点击关闭，不再发 ESC/CANCELMODE
             SoftDesktopRefresh(req == 1 ? "F5" : (req == 3 ? "win11 menu refresh" : "menu refresh"));
