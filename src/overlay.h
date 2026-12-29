@@ -36,6 +36,13 @@ bool TestBadge();
 // 每帧往 Chrome 层画内容（Dock / 菜单栏 / 搜索框 / 启动台）
 typedef void (*DrawHook)(Renderer& r, int screenW, int screenH);
 void SetDrawHook(DrawHook h);
+
+// 文件拖入桌面：关闭壁纸后桌面由 Chrome 透明层整屏接管，资源管理器拖放的落点在本层，
+// 由主程序注入的钩子按与壁纸窗口相同的逻辑处理（桌面目录 / 整理框 / 图标 / 回收站）。
+typedef void (*DropHook)(HWND hwnd, HDROP hd);
+void SetDropHook(DropHook h);
+// 是否接受文件拖放：只在 Chrome 层代表桌面本身时开启，弹窗 / 启动台 / 交互壁纸等叠层状态不接收
+void SetDropAccept(bool on);
 void Draw(Renderer& r, int screenW, int screenH, float time);
 
 } // namespace chrome

@@ -876,6 +876,7 @@ struct LayoutRects {
     RECT cardDrop = {}, cardEnter = {}, cardList = {}, cardStatus = {};
     RECT field1 = {}, field2 = {}, chkShow = {}, btnEnter = {};
     RECT btnAddFile = {}, btnAddFolder = {}, btnLock = {};
+    RECT btnPickDir = {}, btnEncFile = {}, btnEncFolder = {}, btnDelVault = {};
     RECT btnView = {}, btnRestore = {}, btnDelete = {};
     RECT listRows = {};
 };
@@ -884,6 +885,7 @@ using namespace Gdiplus;
 
 bool g_stateInit = false;
 bool g_inited = false;      // 空间是否已创建（存在校验文件）
+bool g_spaceChosen = false; // 是否已选定保险箱硬盘位置
 bool g_unlocked = false;
 bool g_showPwd = false;
 int g_hover = -1, g_press = -1, g_focusEdit = 0, g_scroll = 0, g_selected = -1;
@@ -910,7 +912,7 @@ std::vector<std::wstring> g_viewRoots; // 本次会话产生的临时查看目�
 
 enum HitId {
     H_NONE = -1, H_ENTER = 0, H_LOCK, H_VIEW, H_RESTORE, H_DELETE, H_ADD_FILE, H_ADD_FOLDER,
-    H_SHOW, H_CANCEL, H_DROP, H_ROW_BASE = 100
+    H_SHOW, H_CANCEL, H_DROP, H_PICKDIR, H_ENC_FILE, H_ENC_FOLDER, H_DEL_VAULT, H_ROW_BASE = 100
 };
 
 // ---------------- 基础工具
@@ -929,17 +931,46 @@ static std::wstring DesktopDir() {
         return buf;
     return JoinPath(DocsDir(), L"Desktop");
 }
-static std::wstring SpaceDir() {
-    const std::wstring root = JoinPath(DocsDir(), L"3A动态桌面");
-    std::wstring d = JoinPath(root, L"保险箱空间");
-    const std::wstring oldDir = JoinPath(root, L"密码箱空间");   // 旧版目录，首次启动自动迁移
-    if (!PathExistsW(d) && PathExistsW(oldDir)) {
-        if (!MoveFileExW(oldDir.c_str(), d.c_str(), 0)) d = oldDir;
+static const wchar_t* kVaultRegKey = L"Software\\3A Wall Motion";
+static std::wstring LoadSavedRoot() {
+    wchar_t buf[1024] = {};
+    DWORD cb = sizeof(buf) - sizeof(wchar_t);
+    if (RegGetValueW(HKEY_CURRENT_USER, kVaultRegKey, L"SafeBoxRoot", RRF_RT_REG_SZ, nullptr, buf, &cb) == ERROR_SUCCESS)
+        return buf;
+    return L"";
+}
+static void SaveRoot(const std::wstring& root) {
+    RegSetKeyValueW(HKEY_CURRENT_USER, kVaultRegKey, L"SafeBoxRoot", REG_SZ, root.c_str(),
+                    (DWORD)((root.size() + 1) * sizeof(wchar_t)));
+}
+static std::wstring DefaultRootDir() { return JoinPath(DocsDir(), L"3A动态桌面"); }
+static std::wstring SpaceDirUnder(const std::wstring& root) { return JoinPath(root, L"保险箱空间"); }
+// 打开保险箱时解析“保险箱硬盘”位置：已选位置优先；旧版默认目录自动迁移；全新用户返回空（需先选择位置）
+static std::wstring ResolveSpaceDir(bool& chosen) {
+    chosen = false;
+    std::wstring root = LoadSavedRoot();
+    if (!root.empty()) {
+        std::wstring d = SpaceDirUnder(root);
+        if (EnsureDirs(d)) {
+            SetFileAttributesW(d.c_str(), FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED);
+            chosen = true;
+            return d;
+        }
     }
-    EnsureDirs(d);
-    // 目录设为隐藏，资源管理器默认看不到；内容全部加密成 .wmlock，只能打开保险箱查看
-    SetFileAttributesW(d.c_str(), FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED);
-    return d;
+    // 旧版默认目录迁移：Documents\3A动态桌面\密码箱空间 -> 保险箱空间
+    const std::wstring defRoot = DefaultRootDir();
+    const std::wstring defDir = SpaceDirUnder(defRoot);
+    const std::wstring oldDir = JoinPath(defRoot, L"密码箱空间");
+    if (!PathExistsW(defDir) && PathExistsW(oldDir)) MoveFileExW(oldDir.c_str(), defDir.c_str(), 0);
+    if (PathExistsW(JoinPath(defDir, kCanaryName)) || PathExistsW(oldDir)) {
+        if (EnsureDirs(defDir)) {
+            SetFileAttributesW(defDir.c_str(), FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED);
+            SaveRoot(defRoot);
+            chosen = true;
+            return defDir;
+        }
+    }
+    return L"";
 }
 static bool IsCanaryFile(const std::wstring& file) {
     return LowerW(BaseName(file)) == LowerW(kCanaryName);
@@ -1214,15 +1245,8 @@ static LRESULT CALLBACK PwdPromptProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             wchar_t buf[512] = {};
             GetWindowTextW(ctx->edit, buf, 512);
             const std::wstring p = buf;
-            std::wstring err;
             if (p.empty()) {
-                SetWindowTextW(ctx->err, L"请输入保险箱密码。");
-                SetFocus(ctx->edit);
-                return 0;
-            }
-            if (!VerifyVaultPassword(JoinPath(g_spaceDir, kCanaryName), p, err)) {
-                SetWindowTextW(ctx->err, err.empty() ? L"密码错误，请重试。" : err.c_str());
-                SetWindowTextW(ctx->edit, L"");
+                SetWindowTextW(ctx->err, L"请输入密码。");
                 SetFocus(ctx->edit);
                 return 0;
             }
@@ -1240,7 +1264,7 @@ static LRESULT CALLBACK PwdPromptProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hw, msg, wp, lp);
 }
 static bool PromptItemPassword(const std::wstring& itemName, const wchar_t* action, std::wstring& pwdOut) {
-    if (!g_hwnd || !g_inited) return false;
+    if (!g_hwnd) return false;
     WNDCLASSEXW wc = { sizeof(wc) };
     if (!GetClassInfoExW(GetModuleHandleW(nullptr), L"WallVaultPwdPrompt", &wc)) {
         wc.style = CS_HREDRAW | CS_VREDRAW;
@@ -1266,7 +1290,7 @@ static bool PromptItemPassword(const std::wstring& itemName, const wchar_t* acti
                               x, y, DW, DH, g_hwnd, nullptr, GetModuleHandleW(nullptr), &ctx);
     if (!ctx.dlg) { if (ctx.font) DeleteObject(ctx.font); return false; }
     HINSTANCE hi = GetModuleHandleW(nullptr);
-    const std::wstring tip = L"要" + std::wstring(action) + L"「" + itemName + L"」需要输入保险箱密码：";
+    const std::wstring tip = action + (L"「" + itemName + L"」需要输入密码：");
     HWND lbl = CreateWindowExW(0, L"STATIC", tip.c_str(), WS_CHILD | WS_VISIBLE | SS_LEFT,
                                24, 16, DW - 48, 40, ctx.dlg, nullptr, hi, nullptr);
     ctx.edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
@@ -1298,11 +1322,10 @@ static void StartRestore() {
     if (g_busy || !g_unlocked) return;
     if (g_selected < 0 || g_selected >= (int)g_items.size()) { SetStatus(L"请先点击选择要导出的文件或文件夹。", false, true); return; }
     SpaceItem it = g_items[g_selected];
-    std::wstring pwd;
-    if (!PromptItemPassword(it.name, L"导出到桌面", pwd)) return;   // 点击被加密条目先弹密码框
     if (g_busy || !g_unlocked) return;
+    // 已经输入密码进入保险箱：导出/查看不再重复要求输入密码
     if (g_worker.joinable()) g_worker.join();
-    g_busy = true; g_cancel = false; g_taskKind = 2; g_workerPwd = pwd; g_workerFile = it.file;
+    g_busy = true; g_cancel = false; g_taskKind = 2; g_workerPwd = g_pwd; g_workerFile = it.file;
     g_taskItemName = it.name;
     {
         std::lock_guard<std::mutex> lk(g_mx);
@@ -1316,11 +1339,10 @@ static void StartView() {
     if (g_busy || !g_unlocked) return;
     if (g_selected < 0 || g_selected >= (int)g_items.size()) { SetStatus(L"请先点击要查看的文件或文件夹。", false, true); return; }
     SpaceItem it = g_items[g_selected];
-    std::wstring pwd;
-    if (!PromptItemPassword(it.name, L"查看", pwd)) return;          // 点击被加密条目先弹密码框
     if (g_busy || !g_unlocked) return;
+    // 已进入保险箱后直接查看，不再重复弹密码框
     if (g_worker.joinable()) g_worker.join();
-    g_busy = true; g_cancel = false; g_taskKind = 3; g_workerPwd = pwd; g_workerFile = it.file;
+    g_busy = true; g_cancel = false; g_taskKind = 3; g_workerPwd = g_pwd; g_workerFile = it.file;
     g_taskItemName = it.name;
     {
         std::lock_guard<std::mutex> lk(g_mx);
@@ -1367,19 +1389,22 @@ static void BuildLayout(int W, int H) {
         // 下部：密码进入区
         const int top = 246;
         g_L.cardEnter = { M, top, M + cw, H - 14 };
+        // 顶部：保险箱硬盘位置（用户可自选目录）
+        g_L.btnPickDir = { g_L.cardEnter.right - 132, top + 12, g_L.cardEnter.right - 20, top + 40 };
+        if (g_inited) g_L.btnDelVault = { g_L.cardEnter.right - 264, top + 12, g_L.cardEnter.right - 142, top + 40 };
         const int fx = g_L.cardEnter.left + 96;
         if (!g_inited) {
-            g_L.field1 = { fx, top + 26, g_L.cardEnter.right - 140, top + 64 };
-            g_L.field2 = { fx, top + 80, g_L.cardEnter.right - 140, top + 118 };
-            g_L.chkShow = { g_L.cardEnter.right - 130, top + 74, g_L.cardEnter.right - 22, top + 98 };
+            g_L.field1 = { fx, top + 58, g_L.cardEnter.right - 140, top + 96 };
+            g_L.field2 = { fx, top + 112, g_L.cardEnter.right - 140, top + 150 };
+            g_L.chkShow = { g_L.cardEnter.right - 130, top + 106, g_L.cardEnter.right - 22, top + 130 };
             const int bx = (g_L.cardEnter.left + g_L.cardEnter.right) / 2;
-            g_L.btnEnter = { bx - 130, top + 152, bx + 130, top + 196 };
+            g_L.btnEnter = { bx - 130, top + 184, bx + 130, top + 228 };
         } else {
-            g_L.field1 = { fx, top + 44, g_L.cardEnter.right - 140, top + 82 };
+            g_L.field1 = { fx, top + 66, g_L.cardEnter.right - 140, top + 104 };
             g_L.field2 = {};
-            g_L.chkShow = { g_L.cardEnter.right - 130, top + 54, g_L.cardEnter.right - 22, top + 76 };
+            g_L.chkShow = { g_L.cardEnter.right - 130, top + 76, g_L.cardEnter.right - 22, top + 98 };
             const int bx = (g_L.cardEnter.left + g_L.cardEnter.right) / 2;
-            g_L.btnEnter = { bx - 130, top + 112, bx + 130, top + 156 };
+            g_L.btnEnter = { bx - 130, top + 134, bx + 130, top + 178 };
         }
     } else {
         g_L.cardDrop = { M, 68, M + cw, 134 };
@@ -1395,6 +1420,11 @@ static void BuildLayout(int W, int H) {
         g_L.btnView = { right - 396, g_L.cardStatus.top + 14, right - 294, g_L.cardStatus.top + 50 };
         g_L.btnRestore = { right - 284, g_L.cardStatus.top + 14, right - 104, g_L.cardStatus.top + 50 };
         g_L.btnDelete = { right - 94, g_L.cardStatus.top + 14, right - 18, g_L.cardStatus.top + 50 };
+        // 列表卡片右上角：单独加密（保留在原位置，点击加密文件时输入密码）
+        const int lr = g_L.cardList.right - 16;
+        g_L.btnEncFolder = { lr - 122, g_L.cardList.top + 12, lr, g_L.cardList.top + 40 };
+        g_L.btnEncFile = { lr - 234, g_L.cardList.top + 12, lr - 132, g_L.cardList.top + 40 };
+        g_L.btnDelVault = { lr - 360, g_L.cardList.top + 12, lr - 244, g_L.cardList.top + 40 };
     }
 }
 static void UpdateEditRects() {
@@ -1489,6 +1519,8 @@ static bool InRectPt(const RECT& r, int x, int y) {
 }
 static int HitTestUI(int x, int y) {
     if (!g_unlocked) {
+        if (InRectPt(g_L.btnPickDir, x, y)) return H_PICKDIR;
+        if (g_inited && InRectPt(g_L.btnDelVault, x, y)) return H_DEL_VAULT;
         if (InRectPt(g_L.field1, x, y) || InRectPt(g_L.field2, x, y)) return H_NONE;
         if (InRectPt(g_L.chkShow, x, y)) return H_SHOW;
         if (InRectPt(g_L.btnEnter, x, y)) return H_ENTER;
@@ -1505,6 +1537,9 @@ static int HitTestUI(int x, int y) {
         if (InRectPt(cr, x, y)) return H_CANCEL;
         return H_NONE;
     }
+    if (InRectPt(g_L.btnDelVault, x, y)) return H_DEL_VAULT;
+    if (InRectPt(g_L.btnEncFile, x, y)) return H_ENC_FILE;
+    if (InRectPt(g_L.btnEncFolder, x, y)) return H_ENC_FOLDER;
     if (InRectPt(g_L.btnView, x, y)) return H_VIEW;
     if (InRectPt(g_L.btnRestore, x, y)) return H_RESTORE;
     if (InRectPt(g_L.btnDelete, x, y)) return H_DELETE;
@@ -1558,7 +1593,7 @@ static void PaintVault(HWND hwnd, HDC hdcTarget = nullptr) {
         DrawTextC(g, L"保险箱", { g_L.logo.right + 12, 14, g_L.header.right, 42 }, g_fTitle, COLORDRAW,
                   DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         const std::wstring sub = g_unlocked
-            ? L"独立加密空间 · 文件以 AES-256 加密存储，只有进入保险箱才能查看；点击条目查看/导出前需再次验证密码"
+            ? L"独立加密空间 · 进入保险箱后可直接查看/导出文件，不需要重复输入密码"
             : (g_inited ? L"独立的加密空间 · 把文件或文件夹拖入，输入密码进入后自动加密存入保险箱"
                         : L"首次使用：设置一个密码创建保险箱；也可先把文件或文件夹拖入暂存");
         DrawTextC(g, sub, { g_L.logo.right + 12, 40, g_L.header.right, 62 }, g_fSub, RGB(100, 116, 139),
@@ -1608,6 +1643,20 @@ static void PaintVault(HWND hwnd, HDC hdcTarget = nullptr) {
             StrokeRound(g, g_L.cardEnter.left + 0.8f, g_L.cardEnter.top + 0.8f,
                         (float)(g_L.cardEnter.right - g_L.cardEnter.left) - 1.6f,
                         (float)(g_L.cardEnter.bottom - g_L.cardEnter.top) - 1.6f, 16.0f, Color(255, 226, 232, 240), 1.2f);
+            // 保险箱硬盘位置（可选）
+            {
+                const std::wstring loc = g_spaceChosen
+                    ? (L"保险箱硬盘：" + ParentDir(g_spaceDir))
+                    : std::wstring(L"保险箱硬盘：尚未选择存放位置，请先点击右侧选择文件夹");
+                DrawTextC(g, loc, { g_L.cardEnter.left + 22, g_L.cardEnter.top + 12,
+                                    (g_inited ? g_L.btnDelVault.left : g_L.btnPickDir.left) - 10, g_L.cardEnter.top + 40 },
+                          g_fHint, g_spaceChosen ? RGB(51, 65, 85) : RGB(185, 28, 28),
+                          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                PaintBtn(g, g_L.btnPickDir, g_spaceChosen ? L"更改位置" : L"选择位置", 4,
+                         g_hover == H_PICKDIR, g_press == H_PICKDIR, g_fHint);
+                if (g_inited)
+                    PaintBtn(g, g_L.btnDelVault, L"删除保险箱", 3, g_hover == H_DEL_VAULT, g_press == H_DEL_VAULT, g_fHint);
+            }
             auto drawField = [&](const RECT& f, const std::wstring& label, bool focused) {
                 DrawTextC(g, label, { g_L.cardEnter.left + 20, f.top, f.left - 8, f.bottom }, g_fLabel,
                           RGB(30, 41, 59), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -1694,8 +1743,11 @@ static void PaintVault(HWND hwnd, HDC hdcTarget = nullptr) {
                         (float)(g_L.cardList.right - g_L.cardList.left) - 1.6f,
                         (float)(g_L.cardList.bottom - g_L.cardList.top) - 1.6f, 16.0f, Color(255, 226, 232, 240), 1.2f);
             DrawTextC(g, L"保险箱内容（" + std::to_wstring(g_items.size()) + L" 项）",
-                      { g_L.cardList.left + 20, g_L.cardList.top + 12, g_L.cardList.right - 20, g_L.cardList.top + 40 },
-                      g_fLabel, COLORDRAW, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                      { g_L.cardList.left + 20, g_L.cardList.top + 12, g_L.btnDelVault.left - 8, g_L.cardList.top + 40 },
+                      g_fLabel, COLORDRAW, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            PaintBtn(g, g_L.btnDelVault, L"删除保险箱", 3, g_hover == H_DEL_VAULT, g_press == H_DEL_VAULT, g_fHint);
+            PaintBtn(g, g_L.btnEncFile, L"单独加密文件", 1, g_hover == H_ENC_FILE, g_press == H_ENC_FILE, g_fHint);
+            PaintBtn(g, g_L.btnEncFolder, L"单独加密文件夹", 1, g_hover == H_ENC_FOLDER, g_press == H_ENC_FOLDER, g_fHint);
             // 表头
             const int hdrY = g_L.cardList.top + 44;
             DrawTextC(g, L"名称", { g_L.listRows.left + 8, hdrY, g_L.listRows.left + 340, hdrY + 22 }, g_fHint, RGB(148, 163, 184), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -1761,7 +1813,7 @@ static void PaintVault(HWND hwnd, HDC hdcTarget = nullptr) {
                         (float)(g_L.cardStatus.bottom - g_L.cardStatus.top) - 1.6f, 16.0f, Color(255, 226, 232, 240), 1.2f);
             {
                 const std::wstring msg = g_busy ? g_taskStatus : (g_statusMsg.empty()
-                    ? (g_items.empty() ? L"空间是空的：拖入文件或文件夹开始存入" : L"共 " + std::to_wstring(g_items.size()) + L" 项；双击加密条目直接查看，操作前需输入密码")
+                    ? (g_items.empty() ? L"空间是空的：拖入文件或文件夹开始存入" : L"共 " + std::to_wstring(g_items.size()) + L" 项；双击条目直接查看，点「导出到桌面」可还原")
                     : g_statusMsg);
                 int prog = 0;
                 { std::lock_guard<std::mutex> lk(g_mx); prog = g_progress; }
@@ -1860,6 +1912,179 @@ static void PickAndAdd(bool folder, bool toPending) {
         StartImport(paths);
     }
 }
+// 选择保险箱硬盘位置：用户可把保险箱指定到任意磁盘/文件夹；如旧位置已有保险箱则迁移全部加密文件
+static void PickStorageLocation() {
+    if (g_busy || g_unlocked) return;
+    BROWSEINFOW bi = {};
+    bi.hwndOwner = g_hwnd;
+    bi.lpszTitle = L"选择作为「保险箱硬盘」的文件夹（建议选择空间充足的磁盘）";
+    bi.ulFlags = BIF_NEWDIALOGSTYLE | BIF_RETURNONLYFSDIRS;
+    PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
+    if (!pidl) return;
+    wchar_t buf[MAX_PATH] = {};
+    const bool got = SHGetPathFromIDListW(pidl, buf) != FALSE;
+    CoTaskMemFree(pidl);
+    if (!got || !buf[0]) return;
+    const std::wstring newRoot = buf;
+    const std::wstring newDir = SpaceDirUnder(newRoot);
+    if (!EnsureDirs(newDir)) {
+        SetStatus(L"无法在该位置创建保险箱目录，请换一个可写文件夹。", false, true);
+        return;
+    }
+    const std::wstring oldDir = g_spaceDir;
+    const bool same = !oldDir.empty() && _wcsicmp(oldDir.c_str(), newDir.c_str()) == 0;
+    const bool newHasVault = PathExistsW(JoinPath(newDir, kCanaryName));
+    const bool oldHasVault = !oldDir.empty() && PathExistsW(JoinPath(oldDir, kCanaryName));
+    if (!same && newHasVault && oldHasVault) {
+        MessageBoxW(g_hwnd, L"目标位置已经有一个保险箱，请选择一个空文件夹作为新的保险箱硬盘。",
+                    L"保险箱 · 选择位置", MB_ICONWARNING);
+        return;
+    }
+    bool moved = false, failed = false;
+    if (!same && !oldDir.empty() && PathExistsW(oldDir)) {
+        WIN32_FIND_DATAW fd = {};
+        HANDLE h = FindFirstFileW(JoinPath(oldDir, L"*").c_str(), &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                const std::wstring name = fd.cFileName;
+                const std::wstring src = JoinPath(oldDir, name);
+                const std::wstring dst = JoinPath(newDir, name);
+                if (PathExistsW(dst)) {
+                    if (LowerW(name) != LowerW(kCanaryName)) failed = true;
+                    continue;
+                }
+                if (MoveFileExW(src.c_str(), dst.c_str(), MOVEFILE_COPY_ALLOWED)) moved = true;
+                else if (LowerW(name) != LowerW(kCanaryName)) failed = true;
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+        if (!failed) RemoveDirectoryW(oldDir.c_str());
+    }
+    SetFileAttributesW(newDir.c_str(), FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED);
+    g_spaceDir = newDir;
+    g_spaceChosen = true;
+    SaveRoot(newRoot);
+    g_inited = PathExistsW(JoinPath(g_spaceDir, kCanaryName));
+    RefreshItems();
+    if (failed) SetStatus(L"已切换保险箱位置，但部分旧文件未能迁移，请检查原位置。", false, true);
+    else if (!same && moved) SetStatus(L"已切换保险箱硬盘位置并迁移原保险箱内容：" + newRoot, true);
+    else SetStatus(L"已设置保险箱硬盘位置：" + newRoot, true);
+    UpdateEditRects();
+    InvalidateRect(g_hwnd, nullptr, TRUE);
+}
+
+// 单独加密：加密文件保留在原位置（生成同名 .wmlock），只有点击它输入密码才能打开
+static std::wstring InlineLockPath(const std::wstring& src) {
+    std::wstring cand = src + L".wmlock";
+    if (!PathExistsW(cand)) return cand;
+    for (int i = 1; i < 10000; ++i) {
+        cand = src + L" (" + std::to_wstring(i) + L").wmlock";
+        if (!PathExistsW(cand)) return cand;
+    }
+    return cand;
+}
+static void EncryptPathsInline(const std::vector<std::wstring>& paths, const std::wstring& pwd) {
+    if (paths.empty() || pwd.size() < 4) return;
+    int okN = 0;
+    std::wstring firstErr;
+    for (const auto& src : paths) {
+        if (!PathExistsW(src)) { if (firstErr.empty()) firstErr = L"源文件不存在或无法访问"; continue; }
+        if (!g_spaceDir.empty() && IsInsideDir(src, g_spaceDir)) { if (firstErr.empty()) firstErr = L"不能单独加密保险箱空间自身"; continue; }
+        const bool isDir = IsDirW(src);
+        const std::wstring out = InlineLockPath(src);
+        Reporter rep;
+        rep.fn = [](int, const std::wstring&) {};
+        std::atomic<bool> cancel{ false };
+        OpResult r = DoEncrypt(src, isDir, out, pwd, true, cancel, rep);
+        if (r.ok) ++okN;
+        else if (firstErr.empty()) firstErr = r.message;
+    }
+    if (okN > 0) {
+        SetStatus(L"已单独加密 " + std::to_wstring(okN) + L" 项：加密文件保留在原位置，点击加密文件输入密码即可打开。", true);
+    }
+    if (!firstErr.empty()) {
+        if (okN == 0) SetStatus(L"单独加密失败：" + firstErr, false, true);
+        else SetStatus(L"部分项目已单独加密（成功 " + std::to_wstring(okN) + L" 项），失败：" + firstErr, false, true);
+    }
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, TRUE);
+}
+static void StandaloneEncrypt(bool folder) {
+    if (g_busy) return;
+    std::vector<std::wstring> paths;
+    if (!PickFiles(paths, folder)) return;
+    const std::wstring name = paths.size() == 1 ? BaseName(paths[0]) : (std::to_wstring(paths.size()) + L" 个项目");
+    std::wstring pwd;
+    if (!PromptItemPassword(name, folder ? L"单独加密文件夹" : L"单独加密文件", pwd)) return;
+    if (pwd.size() < 4) {
+        MessageBoxW(g_hwnd, L"单独加密密码至少需要 4 位。", L"保险箱 · 单独加密", MB_ICONWARNING);
+        return;
+    }
+    SetStatus(L"正在单独加密，请稍候...", true);
+    UpdateWindow(g_hwnd);
+    EncryptPathsInline(paths, pwd);
+}
+
+// 删除保险箱：永久清空保险箱空间并清除密码，恢复为可重新设置的未创建状态
+static void DeleteVaultFilesUnder(const std::wstring& dir, bool& allOk) {
+    WIN32_FIND_DATAW fd = {};
+    HANDLE h = FindFirstFileW(JoinPath(dir, L"*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        const std::wstring name = fd.cFileName;
+        if (name == L"." || name == L"..") continue;
+        const std::wstring p = JoinPath(dir, name);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            DeleteVaultFilesUnder(p, allOk);
+            if (!RemoveDirectoryW(p.c_str())) allOk = false;
+        } else {
+            SetFileAttributesW(p.c_str(), FILE_ATTRIBUTE_NORMAL);
+            if (!DeleteFileW(p.c_str())) allOk = false;
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+static void DeleteVault() {
+    if (g_busy) return;
+    if (!g_inited || g_spaceDir.empty()) {
+        SetStatus(L"当前还没有保险箱，无需删除。", false, true);
+        return;
+    }
+    if (!g_unlocked) {
+        std::wstring pwd;
+        if (!PromptItemPassword(L"整个保险箱", L"删除保险箱", pwd)) return;
+        std::wstring err;
+        if (!VerifyVaultPassword(JoinPath(g_spaceDir, kCanaryName), pwd, err)) {
+            SetStatus(err, false, true);
+            InvalidateRect(g_hwnd, nullptr, TRUE);
+            return;
+        }
+    }
+    const std::wstring warn = L"确认删除保险箱？\n\n保险箱空间内的 " + std::to_wstring(g_items.size()) +
+        L" 项加密文件将被永久删除，无法恢复。\n单独加密后留在原位置的文件不受影响。\n\n删除后可以重新设置密码创建新的保险箱。";
+    if (MessageBoxW(g_hwnd, warn.c_str(), L"删除保险箱", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) return;
+    CleanupViewCopies();
+    bool ok = true;
+    DeleteVaultFilesUnder(g_spaceDir, ok);
+    if (!RemoveDirectoryW(g_spaceDir.c_str()) && PathExistsW(g_spaceDir)) ok = false;
+    g_unlocked = false;
+    g_inited = false;
+    g_pwd.clear();
+    g_showPwd = false;
+    g_items.clear();
+    g_selected = -1;
+    g_scroll = 0;
+    SetWindowTextW(g_editPwd, L"");
+    SetWindowTextW(g_editConfirm, L"");
+    g_statusMsg = ok ? L"保险箱已删除，可重新设置密码创建新的保险箱。"
+                     : L"保险箱已删除，但部分文件未能移除，请手动检查存放目录。";
+    g_statusErr = !ok;
+    g_statusOk = ok;
+    UpdateEditRects();
+    if (g_editPwd) SetFocus(g_editPwd);
+    InvalidateRect(g_hwnd, nullptr, TRUE);
+}
+
 static void LockVault() {
     if (!g_unlocked) return;
     if (g_busy) { g_cancel = true; if (g_worker.joinable()) g_worker.join(); g_busy = false; }
@@ -1876,6 +2101,10 @@ static void LockVault() {
 }
 static void EnterAction() {
     if (g_unlocked || g_busy) return;
+    if (!g_spaceChosen || g_spaceDir.empty()) {
+        SetStatus(L"请先选择保险箱硬盘位置（点击右上角「选择位置」选定存放文件夹）。", false, true);
+        return;
+    }
     const std::wstring pwd = GetEditText(g_editPwd);
     std::wstring err;
     if (!g_inited) {
@@ -2041,6 +2270,10 @@ static LRESULT CALLBACK VaultProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 else if (pressed == H_ADD_FILE) PickAndAdd(false, !g_unlocked);
                 else if (pressed == H_ADD_FOLDER) PickAndAdd(true, !g_unlocked);
                 else if (pressed == H_DROP) PickAndAdd(false, !g_unlocked);
+                else if (pressed == H_PICKDIR) PickStorageLocation();
+                else if (pressed == H_DEL_VAULT) DeleteVault();
+                else if (pressed == H_ENC_FILE) StandaloneEncrypt(false);
+                else if (pressed == H_ENC_FOLDER) StandaloneEncrypt(true);
                 else if (pressed == H_LOCK) LockVault();
                 else if (pressed == H_VIEW) StartView();
                 else if (pressed == H_RESTORE) StartRestore();
@@ -2160,8 +2393,8 @@ static void EnsureClass() {
 static void InitState() {
     if (g_stateInit) return;
     g_stateInit = true;
-    g_spaceDir = SpaceDir();
-    g_inited = PathExistsW(JoinPath(g_spaceDir, kCanaryName));
+    g_spaceDir = ResolveSpaceDir(g_spaceChosen);
+    g_inited = g_spaceChosen && PathExistsW(JoinPath(g_spaceDir, kCanaryName));
     RefreshItems();
 }
 static void RestoreToStandalone() {
@@ -2254,6 +2487,72 @@ void HideEmbedded() {
 
 int RunStandalone() {
     Open(nullptr);
+    auto argVal = [](const wchar_t* flag) -> std::wstring {
+        const wchar_t* cl = GetCommandLineW();
+        if (!cl || !flag) return L"";
+        const size_t fl = wcslen(flag);
+        const wchar_t* p = cl;
+        while ((p = wcsstr(p, flag)) != nullptr) {
+            if (p > cl && p[-1] != L' ' && p[-1] != L'\t') { p += fl; continue; }
+            p += fl;
+            while (*p == L' ' || *p == L'\t') ++p;
+            if (*p != L'"') {
+                const wchar_t* e = p;
+                while (*e && *e != L' ' && *e != L'\t') ++e;
+                return std::wstring(p, e - p);
+            }
+            ++p;
+            const wchar_t* e = wcschr(p, L'"');
+            if (!e) return p;
+            return std::wstring(p, e - p);
+        }
+        return L"";
+    };
+    const std::wstring encPath = argVal(L"--encrypt-path");
+    const std::wstring lockPath = argVal(L"--open-lock");
+    if (!encPath.empty() && PathExistsW(encPath)) {
+        // 资源管理器右键「使用保险箱单独加密」：弹密码框 → 原地加密生成同名 .wmlock
+        std::wstring pwd;
+        if (PromptItemPassword(BaseName(encPath), IsDirW(encPath) ? L"单独加密文件夹" : L"单独加密文件", pwd)) {
+            if (pwd.size() < 4) {
+                MessageBoxW(g_hwnd, L"单独加密密码至少需要 4 位。", L"保险箱 · 单独加密", MB_ICONWARNING);
+            } else {
+                SetStatus(L"正在单独加密，请稍候...", true);
+                UpdateWindow(g_hwnd);
+                EncryptPathsInline({ encPath }, pwd);
+            }
+        }
+        if (g_hwnd) PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
+    } else if (!lockPath.empty() && PathExistsW(lockPath)) {
+        // 双击 .wmlock 加密文件：弹出密码框，密码正确后解密查看，关闭本窗口自动清理临时副本
+        while (IsWindow(g_hwnd)) {
+            std::wstring pwd;
+            if (!PromptItemPassword(BaseName(lockPath), L"打开加密文件", pwd)) break;
+            wchar_t tmp[MAX_PATH] = {};
+            GetTempPathW(MAX_PATH, tmp);
+            const std::wstring root = JoinPath(tmp, L"WallMotionSafeView_" + std::to_wstring(GetCurrentProcessId()) +
+                                                     L"_" + std::to_wstring(GetTickCount64()));
+            EnsureDirs(root);
+            Reporter rep;
+            rep.fn = [](int, const std::wstring&) {};
+            std::atomic<bool> cancel{ false };
+            OpResult r = DoDecrypt(lockPath, pwd, cancel, rep, root);
+            if (r.ok && !r.outPath.empty()) {
+                g_viewRoots.push_back(root);
+                if (IsDirW(r.outPath)) {
+                    const std::wstring args = L"\"" + r.outPath + L"\"";
+                    ShellExecuteW(g_hwnd, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+                } else {
+                    ShellExecuteW(g_hwnd, L"open", r.outPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                }
+                SetStatus(L"已打开加密文件「" + BaseName(lockPath) + L"」；关闭本窗口后自动清理临时副本。", true);
+                break;
+            }
+            RemoveTreeQuiet(root);
+            if (r.canceled) break;
+            MessageBoxW(g_hwnd, L"密码错误，或加密文件已损坏，请重新输入。", L"保险箱", MB_ICONWARNING);
+        }
+    }
     MSG msg = {};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         TranslateMessage(&msg);

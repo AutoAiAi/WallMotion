@@ -2308,6 +2308,32 @@ static void SetAutoStart(bool on)
 }
 
 // 桌面 / 文件夹空白处右键菜单里的「打开 3A 桌面整理」
+// 保险箱文件关联：.wmlock 双击输入密码打开；文件/文件夹右键可「使用 3A 保险箱单独加密」
+static void RegisterVaultFileAssoc()
+{
+    wchar_t exe[MAX_PATH * 2] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH * 2);
+    const std::wstring exeW = exe;
+    auto setVal = [](const wchar_t* sub, const wchar_t* name, const std::wstring& val) {
+        HKEY h = nullptr;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, sub, 0, nullptr, 0, KEY_WRITE, nullptr, &h, nullptr) == ERROR_SUCCESS) {
+            RegSetValueExW(h, name, 0, REG_SZ, (const BYTE*)val.c_str(), (DWORD)((val.size() + 1) * sizeof(wchar_t)));
+            RegCloseKey(h);
+        }
+    };
+    setVal(L"Software\\Classes\\.wmlock", nullptr, L"WallMotionLockFile");
+    setVal(L"Software\\Classes\\WallMotionLockFile", nullptr, L"3A保险箱加密文件");
+    setVal(L"Software\\Classes\\WallMotionLockFile\\DefaultIcon", nullptr, exeW + L",0");
+    setVal(L"Software\\Classes\\WallMotionLockFile\\shell\\open\\command", nullptr,
+           L"\"" + exeW + L"\" --tool-vault --open-lock \"%1\"");
+    const std::wstring encCmd = L"\"" + exeW + L"\" --tool-vault --encrypt-path \"%1\"";
+    setVal(L"Software\\Classes\\*\\shell\\3AWallMotionSafeEncrypt", nullptr, L"使用 3A 保险箱单独加密");
+    setVal(L"Software\\Classes\\*\\shell\\3AWallMotionSafeEncrypt\\command", nullptr, encCmd);
+    setVal(L"Software\\Classes\\Directory\\shell\\3AWallMotionSafeEncrypt", nullptr, L"使用 3A 保险箱单独加密");
+    setVal(L"Software\\Classes\\Directory\\shell\\3AWallMotionSafeEncrypt\\command", nullptr, encCmd);
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+}
+
 static void RegisterShellContextMenu()
 {
     wchar_t exe[MAX_PATH * 2] = {};
@@ -9014,6 +9040,11 @@ static volatile LONG g_rmbFenceX = 0, g_rmbFenceY = 0;
 static void UpdateChromeHotRects()
 {
     if (!chrome::Hwnd()) return;
+    // 关闭动态壁纸后 Chrome 透明层接管整个桌面（整理框/图标都画在它上面），资源管理器把文件拖到桌面时
+    // 落点就是这层：必须让这层接收文件拖放并转交 HandleExternalDrop，否则松手会被当成无效落点。
+    // 只有 Chrome 层代表桌面本身时开启；壁纸选择面板 / 启动台 / 交互壁纸等叠层状态不误收拖放。
+    chrome::SetDropAccept(!g.cfg.featWallpaper && g.cfg.featTidy && !webwall::IsActive() &&
+                          !wpgal::IsPanelActive() && !g.icons.LaunchpadOpen());
     chrome::ClearHotRects();
     // 弹窗展开时：只有弹窗矩形接管鼠标（可拖动/缩放，像普通窗口一样），其余区域完全穿透。
     // 例外：关闭动态壁纸后的 Chrome 桌面层（桌面整理/图标全画在 Chrome 层上），弹窗打开时若只给弹窗热区，
@@ -12033,6 +12064,105 @@ static void PresentFirstWallpaperFrame()
     g.renderer.Present();
 }
 
+// 资源管理器把文件拖到桌面上松手（壁纸窗口 / 关闭壁纸后的 Chrome 桌面层共用）：
+//   拖到「回收站」图标 = 移入回收站（可还原，和原桌面一致）
+//   拖到程序/快捷方式/文件夹图标 = 用该程序打开 / 移进该文件夹
+//   拖到门户格子 = 移进格子映射的文件夹；拖到普通整理框 = 放到桌面并归进这个框
+//   拖到空白 = 同盘移动 / 跨盘复制（Ctrl 复制、Shift 移动）
+static void HandleExternalDrop(HWND hwnd, HDROP hd)
+{
+    const UINT n = DragQueryFileW(hd, 0xFFFFFFFF, nullptr, 0);
+    std::vector<std::wstring> files;
+    for (UINT i = 0; i < n; ++i) {
+        wchar_t path[MAX_PATH * 4] = {};
+        if (DragQueryFileW(hd, i, path, MAX_PATH * 4)) files.push_back(path);
+    }
+    POINT pt = {};
+    DragQueryPoint(hd, &pt);
+    ClientToScreen(hwnd, &pt);
+    bool handled = false;
+    const int hit = g.icons.HitTest((float)pt.x, (float)pt.y);
+    int dropFence = g.icons.FenceAt((float)pt.x, (float)pt.y);
+    if (dropFence >= 0 && !g.icons.FenceVisible(dropFence)) dropFence = -1;
+    {
+        char lb[512] = {};
+        char nm[160] = {};
+        if (hit >= 0) {
+            const std::wstring hn = g.icons.ItemName(hit);
+            WideCharToMultiByte(CP_UTF8, 0, hn.c_str(), -1, nm, sizeof(nm), nullptr, nullptr);
+        }
+        snprintf(lb, sizeof(lb), "external drop at (%ld,%ld) files=%d hit=%d name=%s fence=%d portal=%d ctrl=%d shift=%d",
+                 pt.x, pt.y, (int)files.size(), hit, hit >= 0 ? nm : "-", dropFence,
+                 (hit >= 0 && g.icons.ItemIsPortal(hit)) ? 1 : 0,
+                 (GetAsyncKeyState(VK_CONTROL) & 0x8000) ? 1 : 0,
+                 (GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 1 : 0);
+        LogA(lb);
+    }
+    if (!files.empty() && hit >= 0) {
+        if (g.icons.IsRecycleItem(hit)) {
+            // 拖到回收站图标：移入回收站（资源管理器原桌面行为：直接进回收站，不再弹确认）
+            const int cnt = SendFilesToRecycleBin(files);
+            LogA(cnt > 0 ? "drop -> recycle bin: moved files to Recycle Bin" : "drop -> recycle bin failed");
+            handled = true;
+            g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
+        } else {
+            handled = OpenFilesWithIcon(g.icons.ItemPath(hit), files);
+            if (handled) g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
+            if (!handled && g.icons.ItemIsNamespace(hit))
+                handled = true;      // 此电脑 / 网络等系统图标：松手不处理（不能像空白那样丢到桌面）
+        }
+    }
+    if (!handled && !files.empty() && dropFence >= 0 && g.icons.FenceIsPortal(dropFence)) {
+        // 门户格子（映射的文件夹）：直接移进/复制进它映射的目录
+        std::wstring dir = g.icons.PortalView(dropFence);
+        if (dir.empty()) dir = g.icons.PortalPath(dropFence);
+        if (!dir.empty()) {
+            DropFilesToFolder(files, dir);
+            handled = true;
+            g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
+            LogA("drop -> portal fence folder");
+        }
+    }
+    if (!handled && !files.empty()) {
+        // 普通整理框 / 空白桌面：放到桌面目录；落在整理框里则顺带归到这个框
+        wchar_t desk[MAX_PATH] = {};
+        if (SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desk) == S_OK) {
+            std::vector<std::wstring> destPaths;
+            for (const std::wstring& f : files) {
+                const size_t slash = f.find_last_of(L"\\/");
+                const std::wstring base = (slash == std::wstring::npos) ? f : f.substr(slash + 1);
+                if (!base.empty()) destPaths.push_back(std::wstring(desk) + L"\\" + base);
+            }
+            DropFilesToFolder(files, desk);
+            g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
+            if (dropFence >= 0) {
+                RECT fr = {};
+                g.icons.FenceRect(dropFence, fr);
+                const float fx = (float)(fr.left + fr.right) / 2.0f, fy = (float)(fr.top + fr.bottom) / 2.0f;
+                bool any = false;
+                for (int i = 0; i < g.icons.Count(); ++i) {
+                    const std::wstring ip = g.icons.ItemPath(i);
+                    if (ip.empty()) continue;
+                    for (const std::wstring& dp : destPaths) {
+                        if (_wcsicmp(ip.c_str(), dp.c_str()) == 0) {
+                            g.icons.SetItemFence(i, dropFence, fx, fy);
+                            any = true;
+                            break;
+                        }
+                    }
+                }
+                if (any) {
+                    g.icons.SaveMap();
+                    if (g.cfg.nativeDesk) TidyRealDesktopIcons();
+                    LogA("drop files into fence");
+                }
+            }
+        }
+    }
+    InvalidateRect(hwnd, nullptr, FALSE);
+    DragFinish(hd);
+}
+
 // ---------------------------------------------------------------- 壁纸窗口
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
@@ -12069,105 +12199,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             LogA("recorder hotkey (Ctrl+Alt+Q)");
         }
         return 0;
-    case WM_DROPFILES: {
-        // 资源管理器把文件拖到桌面上松手：
-        //   拖到「回收站」图标 = 移入回收站（可还原，和原桌面一致）
-        //   拖到程序/快捷方式/文件夹图标 = 用该程序打开 / 移进该文件夹
-        //   拖到门户格子 = 移进格子映射的文件夹；拖到普通整理框 = 放到桌面并归进这个框
-        //   拖到空白 = 同盘移动 / 跨盘复制（Ctrl 复制、Shift 移动）
-        HDROP hd = (HDROP)wp;
-        const UINT n = DragQueryFileW(hd, 0xFFFFFFFF, nullptr, 0);
-        std::vector<std::wstring> files;
-        for (UINT i = 0; i < n; ++i) {
-            wchar_t path[MAX_PATH * 4] = {};
-            if (DragQueryFileW(hd, i, path, MAX_PATH * 4)) files.push_back(path);
-        }
-        POINT pt = {};
-        DragQueryPoint(hd, &pt);
-        ClientToScreen(hwnd, &pt);
-        bool handled = false;
-        const int hit = g.icons.HitTest((float)pt.x, (float)pt.y);
-        int dropFence = g.icons.FenceAt((float)pt.x, (float)pt.y);
-        if (dropFence >= 0 && !g.icons.FenceVisible(dropFence)) dropFence = -1;
-        {
-            char lb[512] = {};
-            char nm[160] = {};
-            if (hit >= 0) {
-                const std::wstring hn = g.icons.ItemName(hit);
-                WideCharToMultiByte(CP_UTF8, 0, hn.c_str(), -1, nm, sizeof(nm), nullptr, nullptr);
-            }
-            snprintf(lb, sizeof(lb), "external drop at (%ld,%ld) files=%d hit=%d name=%s fence=%d portal=%d ctrl=%d shift=%d",
-                     pt.x, pt.y, (int)files.size(), hit, hit >= 0 ? nm : "-", dropFence,
-                     (hit >= 0 && g.icons.ItemIsPortal(hit)) ? 1 : 0,
-                     (GetAsyncKeyState(VK_CONTROL) & 0x8000) ? 1 : 0,
-                     (GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 1 : 0);
-            LogA(lb);
-        }
-        if (!files.empty() && hit >= 0) {
-            if (g.icons.IsRecycleItem(hit)) {
-                // 拖到回收站图标：移入回收站（资源管理器原桌面行为：直接进回收站，不再弹确认）
-                const int cnt = SendFilesToRecycleBin(files);
-                LogA(cnt > 0 ? "drop -> recycle bin: moved files to Recycle Bin" : "drop -> recycle bin failed");
-                handled = true;
-                g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
-            } else {
-                handled = OpenFilesWithIcon(g.icons.ItemPath(hit), files);
-                if (handled) g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
-                if (!handled && g.icons.ItemIsNamespace(hit))
-                    handled = true;      // 此电脑 / 网络等系统图标：松手不处理（不能像空白那样丢到桌面）
-            }
-        }
-        if (!handled && !files.empty() && dropFence >= 0 && g.icons.FenceIsPortal(dropFence)) {
-            // 门户格子（映射的文件夹）：直接移进/复制进它映射的目录
-            std::wstring dir = g.icons.PortalView(dropFence);
-            if (dir.empty()) dir = g.icons.PortalPath(dropFence);
-            if (!dir.empty()) {
-                DropFilesToFolder(files, dir);
-                handled = true;
-                g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
-                LogA("drop -> portal fence folder");
-            }
-        }
-        if (!handled && !files.empty()) {
-            // 普通整理框 / 空白桌面：放到桌面目录；落在整理框里则顺带归到这个框
-            wchar_t desk[MAX_PATH] = {};
-            if (SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desk) == S_OK) {
-                std::vector<std::wstring> destPaths;
-                for (const std::wstring& f : files) {
-                    const size_t slash = f.find_last_of(L"\\/");
-                    const std::wstring base = (slash == std::wstring::npos) ? f : f.substr(slash + 1);
-                    if (!base.empty()) destPaths.push_back(std::wstring(desk) + L"\\" + base);
-                }
-                DropFilesToFolder(files, desk);
-                g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
-                if (dropFence >= 0) {
-                    RECT fr = {};
-                    g.icons.FenceRect(dropFence, fr);
-                    const float fx = (float)(fr.left + fr.right) / 2.0f, fy = (float)(fr.top + fr.bottom) / 2.0f;
-                    bool any = false;
-                    for (int i = 0; i < g.icons.Count(); ++i) {
-                        const std::wstring ip = g.icons.ItemPath(i);
-                        if (ip.empty()) continue;
-                        for (const std::wstring& dp : destPaths) {
-                            if (_wcsicmp(ip.c_str(), dp.c_str()) == 0) {
-                                g.icons.SetItemFence(i, dropFence, fx, fy);
-                                any = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (any) {
-                        g.icons.SaveMap();
-                        if (g.cfg.nativeDesk) TidyRealDesktopIcons();
-                        LogA("drop files into fence");
-                    }
-                }
-            }
-        }
-        InvalidateRect(hwnd, nullptr, FALSE);
-        DragFinish(hd);
+    case WM_DROPFILES:
+        HandleExternalDrop(hwnd, (HDROP)wp);
         return 0;
-    }
     case WM_APP + 77:          // 第二实例 / 桌面右键「打开 3A 桌面整理」：弹出主菜单
         ShowTrayMenu(false);
         return 0;
@@ -13631,6 +13665,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     // 开机启动项已开启时顺便刷新为当前 exe 路径；桌面右键菜单同样每次刷新
     if (IsAutoStartEnabled()) SetAutoStart(true);
     RegisterShellContextMenu();
+    RegisterVaultFileAssoc();
 
     WNDCLASSEXW wc = {};
     wc.cbSize        = sizeof(wc);
@@ -13659,6 +13694,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         LogA("chrome layer ok");
         chrome::SetTestBadge(wcsstr(GetCommandLineW(), L"--overlay-test") != nullptr);
         chrome::SetDrawHook(ChromeLayerDraw);
+        chrome::SetDropHook(HandleExternalDrop);
         if (chrome::TestBadge()) chrome::SetVisible(true);
         if (wcsstr(GetCommandLineW(), L"--launchpad")) g.icons.OpenLaunchpad();   // 调试：开机即开启动台
     } else {

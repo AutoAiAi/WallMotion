@@ -19,6 +19,8 @@ static HINSTANCE g_inst  = nullptr;
 static Renderer* g_r     = nullptr;
 static bool      g_on    = false;
 static DrawHook  g_hook  = nullptr;
+static DropHook  g_dropHook = nullptr;
+static bool      g_accept = false;    // 是否已开启 WS_EX_ACCEPTFILES（文件拖放落点）
 static bool      g_test  = false;
 static bool      g_topmost = false;
 static bool      g_popup = false;     // 弹窗打开：放到普通窗口层最前（不置顶，点别的窗口会被盖住）
@@ -96,6 +98,11 @@ static LRESULT CALLBACK ChromeProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
+    case WM_DROPFILES:
+        // 资源管理器把文件拖到桌面（关闭壁纸后整屏由本层接管）：转交主程序按桌面拖放逻辑处理
+        if (g_dropHook) g_dropHook(h, (HDROP)wp);
+        else DragFinish((HDROP)wp);
+        return 0;
     case WM_DESTROY:
         g_wnd = nullptr;
         return 0;
@@ -129,6 +136,9 @@ bool Init(HINSTANCE inst, Renderer* r, int screenW, int screenH)
         0, 0, screenW, screenH, nullptr, nullptr, inst, nullptr);
     if (!h) return false;
     g_wnd = h;
+    // 与壁纸窗口一致：允许接收来自资源管理器（低完整性进程）的 WM_DROPFILES / 跨进程数据
+    ChangeWindowMessageFilterEx(h, WM_DROPFILES, MSGFLT_ALLOW, nullptr);
+    ChangeWindowMessageFilterEx(h, 0x0049 /* WM_COPYGLOBALDATA */, MSGFLT_ALLOW, nullptr);
 
     if (!r || !r->AttachOverlay(h, screenW, screenH)) {
         DestroyWindow(h);
@@ -172,6 +182,7 @@ void Resize(int screenW, int screenH)
 void SetVisible(bool on)
 {
     if (!g_wnd) return;
+    if (!on) SetDropAccept(false);          // 隐藏态不接收文件拖放
     g_on = on;
     ShowWindow(g_wnd, on ? SW_SHOWNOACTIVATE : SW_HIDE);
     if (on) ApplyZOrder();
@@ -264,6 +275,13 @@ bool HitTest(int x, int y)
 void SetTestBadge(bool on) { g_test = on; g_topmost = on; }
 bool TestBadge() { return g_test; }
 void SetDrawHook(DrawHook h) { g_hook = h; }
+void SetDropHook(DropHook h) { g_dropHook = h; }
+void SetDropAccept(bool on)
+{
+    if (!g_wnd || g_accept == on) return;
+    g_accept = on;
+    DragAcceptFiles(g_wnd, on ? TRUE : FALSE);
+}
 
 void Draw(Renderer& r, int screenW, int screenH, float time)
 {
