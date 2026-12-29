@@ -10508,85 +10508,6 @@ static HWND FindVisibleDesktopClassicMenu() {
     return c.found;
 }
 
-static volatile LONG g_classicRefreshMenuHwnd = 0;   // 被拦截的「刷新」经典菜单窗（Frame 用来关菜单）
-static volatile LONG g_classicMenuBypassLBtn = 0;    // 1 = 钩子放行「自动关闭经典菜单」注入的那一对左键
-
-// 判断点是否落在任意可见经典弹出菜单（#32768，含子菜单）上
-static bool PointOnAnyVisibleClassicMenu(POINT pt) {
-    struct Ctx { POINT pt; bool hit; } c = { pt, false };
-    EnumWindows([](HWND h, LPARAM lp) -> BOOL {
-        Ctx* cc = (Ctx*)lp;
-        if (!IsWindowVisible(h)) return TRUE;
-        wchar_t cls[32] = {};
-        if (!GetClassNameW(h, cls, 32) || wcscmp(cls, L"#32768")) return TRUE;
-        RECT r = {};
-        if (!GetWindowRect(h, &r)) return TRUE;
-        if (PtInRect(&r, cc->pt)) { cc->hit = true; return FALSE; }
-        return TRUE;
-    }, (LPARAM)&c);
-    return c.hit;
-}
-
-// 关闭经典桌面菜单的兜底方案：向菜单外发一次真实左键点击。
-// 经典菜单弹出时由它的菜单线程持有鼠标捕获，所以即使前台不是 explorer，这次点击也会先送到菜单循环，
-// 菜单检测到点在外面就结束（TrackPopupMenu 返回 0，这次点击被菜单吃掉）。
-// 我们自己的低级鼠标钩子必须对这次注入点击直接放行（否则又被吞掉），并把它当成菜单关闭后的
-// 普通桌面点击处理，不再触发任何拦截逻辑。
-static void DismissClassicMenuByOutsideClick(HWND mh) {
-    if (!mh || !IsWindow(mh) || !IsWindowVisible(mh)) return;
-    wchar_t cls[32] = {};
-    if (!GetClassNameW(mh, cls, 32) || wcscmp(cls, L"#32768")) return;
-    RECT mr = {};
-    if (!GetWindowRect(mh, &mr)) return;
-    POINT old = {};
-    if (!GetCursorPos(&old)) return;
-    const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-    const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-    if (vw <= 0 || vh <= 0) return;
-    auto clampX = [vx, vw](int x) { return x < vx ? vx : (x >= vx + vw ? vx + vw - 1 : x); };
-    auto clampY = [vy, vh](int y) { return y < vy ? vy : (y >= vy + vh ? vy + vh - 1 : y); };
-    POINT cands[8] = {
-        { clampX(mr.left - 24), clampY(old.y) },
-        { clampX(mr.right + 24), clampY(old.y) },
-        { clampX(old.x), clampY(mr.top - 24) },
-        { clampX(old.x), clampY(mr.bottom + 24) },
-        { vx + 8, vy + 8 }, { vx + vw - 8, vy + 8 },
-        { vx + 8, vy + vh - 8 }, { vx + vw - 8, vy + vh - 8 },
-    };
-    POINT pick = {};
-    bool found = false;
-    for (const POINT& p : cands) {
-        if (p.x < vx || p.x >= vx + vw || p.y < vy || p.y >= vy + vh) continue;
-        if (PtInRect(&mr, p)) continue;
-        if (PointOnAnyVisibleClassicMenu(p)) continue;
-        pick = p; found = true; break;
-    }
-    if (!found) return;
-    InterlockedExchange(&g_classicMenuBypassLBtn, 1);
-    SetCursorPos(pick.x, pick.y);
-    Sleep(20);
-    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
-    Sleep(40);
-    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
-    Sleep(600);
-    InterlockedExchange(&g_classicMenuBypassLBtn, 0);
-    SetCursorPos(old.x, old.y);
-    char b[160] = {};
-    sprintf(b, "desktop classic menu: outside click (%ld,%ld) to dismiss", (long)pick.x, (long)pick.y);
-    LogA(b);
-}
-
-// 吞掉「刷新」点击后等一会儿：如果投递 Esc 已经关掉菜单就什么都不做；
-// 菜单仍在屏幕上（Win10 实测只投递 Esc 有时不生效）就走外部点击兜底。
-static DWORD WINAPI ClassicMenuDismissThread(LPVOID param) {
-    HWND mh = (HWND)param;
-    Sleep(170);
-    if (!mh || !IsWindow(mh) || !IsWindowVisible(mh)) return 0;
-    DismissClassicMenuByOutsideClick(mh);
-    InterlockedExchange(&g_layerFixReq, 1);
-    WakeUi();
-    return 0;
-}
 
 static volatile LONG g_desktopAutoArrangeReqAt = 0;   // 点击桌面菜单「自动排列图标」后的待应用时刻
 static volatile LONG g_desktopAutoArrangeReqOn = -1;  // 目标勾选状态：0 关 / 1 开
@@ -10874,13 +10795,6 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
 {
     if (code == HC_ACTION) {
         MSLLHOOKSTRUCT* ms = (MSLLHOOKSTRUCT*)lp;
-        // 「关闭经典菜单」注入的左键：放行给 explorer 的菜单循环去处理，不走下面任何拦截逻辑
-        if (wp == WM_LBUTTONDOWN || wp == WM_LBUTTONUP) {
-            if (InterlockedCompareExchange(&g_classicMenuBypassLBtn, 1, 1)) {
-                if (wp == WM_LBUTTONUP) InterlockedExchange(&g_classicMenuBypassLBtn, 0);
-                return CallNextHookEx(nullptr, code, wp, lp);
-            }
-        }
         // 原版图标右键菜单（explorer 的 XAML 现代菜单）：点到菜单外面 / 滚轮 → 请求代为关掉（见 PollNativeIconMenu）
         if (InterlockedCompareExchange(&g_nativeIconMenuActive, 0, 0)) {
             if (wp == WM_LBUTTONDOWN || wp == WM_LBUTTONDBLCLK || wp == WM_RBUTTONDOWN || wp == WM_MBUTTONDOWN) {
@@ -10924,33 +10838,23 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
                     }
                 }
             }
-            // 鼠标点桌面右键菜单的「刷新」：截下来改走软刷新，别让 explorer 真的刷新（否则小组件会被桌面壳盖一下）
+            // 鼠标点桌面右键菜单的「刷新」：触发软刷新，但**不吞这次点击**。
+            // 1.3.9 在 Win10 上之所以正常，就是这种原生路径：点击交给 explorer 自己处理，
+            // 菜单会随这次真实点击正常关闭并执行刷新；我们额外再做一次软刷新把自绘图标按模型重排。
+            // 1.4.0 放宽菜单识别后把点击吞掉，导致 explorer 菜单收不到点击而一直停在屏幕上，
+            // 同时残留菜单模态循环还会让「拖文件到回收站」等桌面拖放失效。
             bool classicAutoChecked = false;
             HWND classicMenuWnd = nullptr;
             const int classicItem = DesktopClassicMenuItemAt(ms->pt, &classicAutoChecked, &classicMenuWnd);
             if (classicItem == DCMI_REFRESH) {
-                InterlockedExchange(&g_classicRefreshMenuHwnd, (LONG)(LONG_PTR)classicMenuWnd);
                 InterlockedExchange(&g_softRefreshReq, 2);
-                InterlockedExchange(&g_swallowLbUpAt, (LONG)GetTickCount());
-                LogA("desktop classic menu: refresh clicked -> soft refresh");
-                // 吞掉点击后立刻让菜单自己结束菜单循环：实测 WM_CANCELMODE 关不掉经典 #32768 菜单，
-                // 必须给菜单窗直接投递 WM_KEYDOWN(VK_ESCAPE) 才能跨进程关掉（Win10 前台常是桌面/覆盖层窗，
-                // 系统级 keybd_event ESC 会发给前台而不是 explorer 的菜单线程）
-                if (classicMenuWnd && IsWindow(classicMenuWnd)) {
-                    PostMessageW(classicMenuWnd, WM_KEYDOWN, VK_ESCAPE, 0x00010001);
-                    PostMessageW(classicMenuWnd, WM_KEYUP, VK_ESCAPE, (LPARAM)0xC0010001);
-                    PostMessageW(classicMenuWnd, WM_CANCELMODE, 0, 0);
-                    // Win10 桌面菜单实测只投递 Esc 仍可能不消失：后台等 170ms，若菜单还在就发一次菜单外真实点击兜底
-                    HANDLE dth = CreateThread(nullptr, 0, ClassicMenuDismissThread, (LPVOID)classicMenuWnd, 0, nullptr);
-                    if (dth) CloseHandle(dth);
-                }
-                // 吞掉「刷新」点击后 explorer 仍会因菜单关闭而激活桌面壳：照常走点击后的桌面层校正，
-                // 否则小组件 / 网址导航会被桌面壳盖住闪一下（等主循环软刷新完才回来）
+                LogA("desktop classic menu: refresh clicked -> soft refresh (click passed through)");
+                // 点击照常交给 explorer 菜单：菜单自己收起并执行刷新，不再吞按下/松开
                 FastLiftDesktopLayer();
                 ScheduleClickLayerLift();
                 InterlockedExchange(&g_layerFixReq, 1);
                 WakeUi();
-                return 1;
+                return CallNextHookEx(nullptr, code, wp, lp);
             }
             if (classicItem == DCMI_AUTOARRANGE) {
                 // Win10 经典桌面菜单「查看 → 自动排列图标」：不吞点击（让 explorer 同步它自己的勾选状态），
@@ -11374,20 +11278,7 @@ static void Frame(float dt, bool renderFrame)
         SyncRefreshHook();
         const LONG req = InterlockedExchange(&g_softRefreshReq, 0);
         if (req) {
-            if (req == 2) {
-                HWND mh = (HWND)(LONG_PTR)InterlockedExchange(&g_classicRefreshMenuHwnd, 0);
-                if (mh && IsWindow(mh)) {
-                    // 经典菜单：直接给菜单窗投递 Esc 结束菜单循环（实测 WM_CANCELMODE 无效）
-                    PostMessageW(mh, WM_KEYDOWN, VK_ESCAPE, 0x00010001);
-                    PostMessageW(mh, WM_KEYUP, VK_ESCAPE, (LPARAM)0xC0010001);
-                    PostMessageW(mh, WM_CANCELMODE, 0, 0);
-                } else {
-                    keybd_event(VK_ESCAPE, 0, 0, 0);
-                    keybd_event(VK_ESCAPE, 0, KEYEVENTF_KEYUP, 0);
-                }
-                HWND fg = GetForegroundWindow();
-                if (fg && fg != mh) PostMessageW(fg, WM_CANCELMODE, 0, 0);
-            }
+            // req==2 经典菜单「刷新」：点击已原样交给 explorer，菜单会自己正常关闭，这里只做软刷新；
             // req==3（Win11 现代菜单点了刷新）：菜单已随点击关闭，不再发 ESC/CANCELMODE
             SoftDesktopRefresh(req == 1 ? "F5" : (req == 3 ? "win11 menu refresh" : "menu refresh"));
         }
