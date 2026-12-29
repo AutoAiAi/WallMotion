@@ -11459,6 +11459,7 @@ static LRESULT CALLBACK RefreshKeyProc(int code, WPARAM wp, LPARAM lp)
 static HHOOK g_refreshHook = nullptr;
 static void EnsureDesktopLayerWindows()
 {
+    widgets::SyncFenceAttachments();
     widgets::EnsureLayer();
     nav::EnsureLayer();
 }
@@ -11706,6 +11707,7 @@ static void Frame(float dt, bool renderFrame)
             }
         }
         // 桌面刷新 / 点击激活 / Explorer 重启后：守住小组件和网址导航的桌面层 z 序（不重建窗口、不动位置）
+        widgets::SyncFenceAttachments();      // 每帧同步贴边小组件，拖动/缩放格子时平滑联动
         if (InterlockedExchange(&g_layerFixReq, 0)) EnsureDesktopLayerWindows();
         static DWORD lastLayerGuard = 0;
         const DWORD lgNow = GetTickCount();
@@ -14742,6 +14744,24 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (sl != std::wstring::npos) wdir.resize(sl);
         widgets::SetDesktopMode(macbar::Visible());   // 启动读取当前桌面的独立小组件配置（widgets.ini / widgets_mac.ini）
         widgets::Init(inst, wdir);
+        // 向小组件提供桌面整理「格子」实时矩形：拖动时吸附到格子边上，格子移动/缩放/折叠时一起联动
+        widgets::SetFenceSnapProvider([](std::vector<widgets::FenceSnapRect>& out) {
+            out.clear();
+            if (!g.icons.TidyOn() || g.icons.IconsHidden()) return;
+            const int n = g.icons.FenceCount();
+            out.reserve((size_t)n);
+            for (int i = 0; i < n; ++i) {
+                if (!g.icons.FenceVisible(i)) continue;
+                RECT fr = {};
+                g.icons.FenceRect(i, fr);
+                if (fr.right <= fr.left || fr.bottom <= fr.top) continue;
+                widgets::FenceSnapRect r;
+                r.id = i;
+                r.name = g.icons.FenceName(i);
+                r.left = fr.left; r.top = fr.top; r.right = fr.right; r.bottom = fr.bottom;
+                out.push_back(r);
+            }
+        });
         if (!g.cfg.featWidgets) {
             // 小组件功能已关闭：不显示任何小组件（上次开启组合已记在 cfg.widgetsMask，重新开启时恢复）
             for (int i = 0; i < widgets::kWidgetCount; ++i) if (widgets::IsEnabled(i)) widgets::SetEnabled(i, false);

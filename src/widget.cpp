@@ -308,6 +308,12 @@ struct St {
     bool dragMoved = false;
     POINT dragStartCursor = {0, 0};
     POINT dragStartPos = {0, 0};
+
+    // 桌面整理格子吸附：attachSide 0=格子右侧 1=左侧 2=下方 3=上方；attachOff 为沿边偏移
+    int attachFence = -1;
+    int attachSide = -1;
+    int attachOff = 0;
+    std::wstring attachFenceName;
 };
 
 void SaveIni();
@@ -327,6 +333,7 @@ int g_mode = 0;                 // 0 = Windows 桌面配置，1 = macOS 桌面�
 int g_opacity = 100;            // 桌面小组件整体不透明度（0~100，100 = 完全不透明，0 = 完全透明）
 std::wstring g_ini;
 std::wstring g_cfgDir;
+std::function<void(std::vector<FenceSnapRect>&)> g_fenceProvider;
 HINSTANCE g_inst = nullptr;
 ULONG_PTR g_gdiToken = 0;
 bool g_gdi = false;
@@ -6556,6 +6563,236 @@ void ClearNote(St& s) {
 // 小 = 1×1 格 (210×90)；中 = 1×2 格 (210×180，正好 2 个小尺寸)；大 = 2×2 格 (420×180，正好 2 个中尺寸)。
 const int kWGridW = 210;
 const int kWGridH = 90;
+void SnapWidgetPos(int w, int h, int& x, int& y, const RECT* area = nullptr);
+RECT WidgetWorkArea(const RECT& rc);
+const int kFenceSnapGap = 8;
+const int kFenceSnapReach = 22;
+
+void FetchFenceRects(std::vector<FenceSnapRect>& out) {
+    out.clear();
+    if (g_fenceProvider) g_fenceProvider(out);
+}
+
+int ClampInt(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+// 拖动小组件接近桌面整理格子边缘时，吸附到格子外侧 8px，并沿边自动对齐顶/底/居中
+bool TrySnapWidgetToFence(int w, int h, int x, int y, const std::vector<FenceSnapRect>& fs,
+                          int& outX, int& outY, FenceSnapRect& hit, int& hitSide, int& hitOff) {
+    RECT rc = { x, y, x + w, y + h };
+    RECT wa = WidgetWorkArea(rc);
+    auto valid = [&](int nx, int ny) {
+        return nx >= wa.left && ny >= wa.top && nx + w <= wa.right && ny + h <= wa.bottom;
+    };
+    float best = (float)kFenceSnapReach + 0.01f;
+    bool found = false;
+    for (size_t i = 0; i < fs.size(); ++i) {
+        const FenceSnapRect& f = fs[i];
+        const int fw = f.right - f.left, fh = f.bottom - f.top;
+        if (fw <= 0 || fh <= 0) continue;
+        // 左右贴边：组件与格子纵向有重叠
+        if (y + h > f.top - 4 && y < f.bottom + 4) {
+            int sy = y;
+            const int lo = f.top, hi = std::max(lo, f.bottom - h);
+            if (sy < lo) sy = lo;
+            else if (sy > hi) sy = hi;
+            else {
+                const int cand[3] = { f.top, hi, f.top + (fh - h) / 2 };
+                int bd = 13;
+                for (int c : cand) {
+                    const int d = abs(c - y);
+                    if (d < bd) { bd = d; sy = c; }
+                }
+            }
+            const int xr = f.right + kFenceSnapGap;
+            if (valid(xr, sy)) {
+                const float d = (float)abs(x - xr);
+                if (d < best) {
+                    best = d; found = true; outX = xr; outY = sy;
+                    hit = f; hitSide = 0; hitOff = sy - f.top;
+                }
+            }
+            const int xl = f.left - w - kFenceSnapGap;
+            if (valid(xl, sy)) {
+                const float d = (float)abs(x - xl);
+                if (d < best) {
+                    best = d; found = true; outX = xl; outY = sy;
+                    hit = f; hitSide = 1; hitOff = sy - f.top;
+                }
+            }
+        }
+        // 上下贴边：组件与格子横向有重叠
+        if (x + w > f.left - 4 && x < f.right + 4) {
+            int sx = x;
+            const int lo = f.left, hi = std::max(lo, f.right - w);
+            if (sx < lo) sx = lo;
+            else if (sx > hi) sx = hi;
+            else {
+                const int cand[3] = { f.left, hi, f.left + (fw - w) / 2 };
+                int bd = 13;
+                for (int c : cand) {
+                    const int d = abs(c - x);
+                    if (d < bd) { bd = d; sx = c; }
+                }
+            }
+            const int yb = f.bottom + kFenceSnapGap;
+            if (valid(sx, yb)) {
+                const float d = (float)abs(y - yb);
+                if (d < best) {
+                    best = d; found = true; outX = sx; outY = yb;
+                    hit = f; hitSide = 2; hitOff = sx - f.left;
+                }
+            }
+            const int yt = f.top - h - kFenceSnapGap;
+            if (valid(sx, yt)) {
+                const float d = (float)abs(y - yt);
+                if (d < best) {
+                    best = d; found = true; outX = sx; outY = yt;
+                    hit = f; hitSide = 3; hitOff = sx - f.left;
+                }
+            }
+        }
+    }
+    return found;
+}
+
+// 根据记录的贴边关系计算组件应处位置（格子移动/缩放/折叠后联动跟随）
+void ApplyFenceAttachmentPos(St& s, const FenceSnapRect& f, int& x, int& y) {
+    const int w = s.w, h = s.h;
+    if (s.attachSide == 0) {
+        x = f.right + kFenceSnapGap;
+        const int lo = f.top, hi = std::max(lo, f.bottom - h);
+        y = ClampInt(f.top + s.attachOff, lo, hi);
+        s.attachOff = y - f.top;
+    } else if (s.attachSide == 1) {
+        x = f.left - w - kFenceSnapGap;
+        const int lo = f.top, hi = std::max(lo, f.bottom - h);
+        y = ClampInt(f.top + s.attachOff, lo, hi);
+        s.attachOff = y - f.top;
+    } else if (s.attachSide == 2) {
+        y = f.bottom + kFenceSnapGap;
+        const int lo = f.left, hi = std::max(lo, f.right - w);
+        x = ClampInt(f.left + s.attachOff, lo, hi);
+        s.attachOff = x - f.left;
+    } else {
+        y = f.top - h - kFenceSnapGap;
+        const int lo = f.left, hi = std::max(lo, f.right - w);
+        x = ClampInt(f.left + s.attachOff, lo, hi);
+        s.attachOff = x - f.left;
+    }
+    RECT wa = WidgetWorkArea({ x, y, x + w, y + h });
+    x = ClampInt(x, (int)wa.left, std::max((int)wa.left, (int)wa.right - w));
+    y = ClampInt(y, (int)wa.top, std::max((int)wa.top, (int)wa.bottom - h));
+}
+
+bool FindFenceByIdName(const std::vector<FenceSnapRect>& fs, int id, const std::wstring& name, FenceSnapRect& out) {
+    for (const auto& f : fs) {
+        if (f.id == id && f.name == name) { out = f; return true; }
+    }
+    return false;
+}
+
+// 拖动过程中实时吸附；命中时记下将绑定的格子，松手后保持联动
+void SnapWidgetWhileDragging(St& s, int& x, int& y) {
+    std::vector<FenceSnapRect> fs;
+    FetchFenceRects(fs);
+    int tx = x, ty = y, side = 0, off = 0;
+    FenceSnapRect hit;
+    if (TrySnapWidgetToFence(s.w, s.h, x, y, fs, tx, ty, hit, side, off)) {
+        x = tx; y = ty;
+        s.attachFence = hit.id; s.attachSide = side; s.attachOff = off; s.attachFenceName = hit.name;
+    } else {
+        s.attachFence = -1; s.attachSide = -1; s.attachFenceName.clear();
+    }
+}
+
+// 松手：若吸附在格子边上则继续保持联动，否则清除绑定并吸附回 210×90 桌面格网
+void FinishWidgetDrag(St& s, int& x, int& y) {
+    std::vector<FenceSnapRect> fs;
+    FetchFenceRects(fs);
+    if (s.attachFence >= 0) {
+        FenceSnapRect f;
+        if (FindFenceByIdName(fs, s.attachFence, s.attachFenceName, f)) {
+            ApplyFenceAttachmentPos(s, f, x, y);
+            return;
+        }
+        s.attachFence = -1; s.attachSide = -1; s.attachFenceName.clear();
+    }
+    RECT rc = { x, y, x + s.w, y + s.h };
+    RECT wa = WidgetWorkArea(rc);
+    SnapWidgetPos(s.w, s.h, x, y, &wa);
+}
+
+// 首次/重启后：位置已经紧贴格子边缘则自动识别为已绑定，之后移动格子即可联动
+bool DetectFenceAttachmentAt(const St& s, int x, int y, const std::vector<FenceSnapRect>& fs,
+                             FenceSnapRect& hit, int& side, int& off) {
+    for (const auto& f : fs) {
+        const int fw = f.right - f.left, fh = f.bottom - f.top;
+        if (fw <= 0 || fh <= 0) continue;
+        // 右侧 / 左侧
+        const int yLo = f.top, yHi = std::max(yLo, f.bottom - s.h);
+        const int yc = ClampInt(y, yLo, yHi);
+        if (abs(y - yc) <= 2) {
+            if (abs(x - (f.right + kFenceSnapGap)) <= 2) {
+                hit = f; side = 0; off = yc - f.top; return true;
+            }
+            if (abs(x - (f.left - s.w - kFenceSnapGap)) <= 2) {
+                hit = f; side = 1; off = yc - f.top; return true;
+            }
+        }
+        // 下方 / 上方
+        const int xLo = f.left, xHi = std::max(xLo, f.right - s.w);
+        const int xc = ClampInt(x, xLo, xHi);
+        if (abs(x - xc) <= 2) {
+            if (abs(y - (f.bottom + kFenceSnapGap)) <= 2) {
+                hit = f; side = 2; off = xc - f.left; return true;
+            }
+            if (abs(y - (f.top - s.h - kFenceSnapGap)) <= 2) {
+                hit = f; side = 3; off = xc - f.left; return true;
+            }
+        }
+    }
+    return false;
+}
+
+void SyncFenceAttachmentsImpl() {
+    static bool inSync = false;
+    if (inSync) return;
+    inSync = true;
+    std::vector<FenceSnapRect> fs;
+    FetchFenceRects(fs);
+    auto syncOne = [&](St& s) {
+        if (!s.open || !s.hwnd || !IsWindow(s.hwnd) || !IsWindowVisible(s.hwnd)) return;
+        if (s.sizeLevel == 3) return;          // 展开面板不参与贴边联动
+        if (s.dragPending || s.resizing) return;
+        if (s.attachFence >= 0) {
+            FenceSnapRect f;
+            if (FindFenceByIdName(fs, s.attachFence, s.attachFenceName, f)) {
+                int nx = s.x, ny = s.y;
+                ApplyFenceAttachmentPos(s, f, nx, ny);
+                if (nx != s.x || ny != s.y) {
+                    s.x = nx; s.y = ny;
+                    SetWindowPos(s.hwnd, nullptr, s.x, s.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                return;
+            }
+            s.attachFence = -1; s.attachSide = -1; s.attachFenceName.clear();
+        }
+        RECT wr = {};
+        int wx = s.x, wy = s.y;
+        if (GetWindowRect(s.hwnd, &wr)) {
+            wx = wr.left; wy = wr.top;
+            s.x = wx; s.y = wy;
+        }
+        FenceSnapRect hit;
+        int side = 0, off = 0;
+        if (DetectFenceAttachmentAt(s, wx, wy, fs, hit, side, off)) {
+            s.attachFence = hit.id; s.attachSide = side; s.attachOff = off; s.attachFenceName = hit.name;
+        }
+    };
+    for (int i = 0; i < kWidgetCount; ++i) syncOne(g_w[i]);
+    for (St* n : g_notes) if (n) syncOne(*n);
+    inSync = false;
+}
 
 RECT WidgetWorkArea(const RECT& rc) {
     HMONITOR mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
@@ -6567,7 +6804,7 @@ RECT WidgetWorkArea(const RECT& rc) {
     return wa;
 }
 
-void SnapWidgetPos(int w, int h, int& x, int& y, const RECT* area = nullptr) {
+void SnapWidgetPos(int w, int h, int& x, int& y, const RECT* area) {
     RECT r = { x, y, x + w, y + h };
     RECT wa = area ? *area : WidgetWorkArea(r);
     const int maxCol = max(0, (int)((wa.right - wa.left - w) / kWGridW));
@@ -9339,8 +9576,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             const int dx = cp.x - s.dragStartCursor.x, dy = cp.y - s.dragStartCursor.y;
             if (!s.dragMoved && (abs(dx) > 8 || abs(dy) > 8)) s.dragMoved = true;
             if (s.dragMoved) {
-                s.x = s.dragStartPos.x + dx;
-                s.y = s.dragStartPos.y + dy;
+                int nx = s.dragStartPos.x + dx, ny = s.dragStartPos.y + dy;
+                SnapWidgetWhileDragging(s, nx, ny);
+                s.x = nx;
+                s.y = ny;
                 SetWindowPos(h, nullptr, s.x, s.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                 return 0;
             }
@@ -9460,11 +9699,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     InvalidateRect(h, nullptr, FALSE);
                 }
             } else {
-                // 松手后按网格吸附，避免点击时的轻微手抖把组件留在偏移位置
-                RECT rc = { s.x, s.y, s.x + s.w, s.y + s.h };
-                RECT wa = WidgetWorkArea(rc);
+                // 松手：贴格子边则保持联动；否则按桌面网格吸附，避免点击手抖把组件留在偏移位置
                 int nx = s.x, ny = s.y;
-                SnapWidgetPos(s.w, s.h, nx, ny, &wa);
+                FinishWidgetDrag(s, nx, ny);
                 if (nx != s.x || ny != s.y) {
                     s.x = nx;
                     s.y = ny;
@@ -10003,6 +10240,15 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 } // namespace
+
+void SetFenceSnapProvider(std::function<void(std::vector<FenceSnapRect>&)> fn) {
+    g_fenceProvider = std::move(fn);
+}
+
+void SyncFenceAttachments() {
+    if (!g_gdi) return;
+    SyncFenceAttachmentsImpl();
+}
 
 void Init(HINSTANCE inst, const std::wstring& cfgDir) {
     g_inst = inst;

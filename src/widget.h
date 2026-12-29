@@ -5,6 +5,8 @@
 
 #include <windows.h>
 #include <string>
+#include <vector>
+#include <functional>
 
 namespace widgets {
 
@@ -82,5 +84,15 @@ std::wstring ShotHotkey();
 void SetShotSaveDir(const std::wstring& dir);
 // 主程序注入：用户在截图「另存为」里换了目录时回调（用于记住该目录）
 void SetShotDirSaver(void (*cb)(const std::wstring&));
+
+// 桌面整理「格子」矩形（屏幕坐标）：供小组件吸附到格子边上，并在格子移动/缩放时联动跟随
+struct FenceSnapRect {
+    int id = -1;
+    std::wstring name;
+    int left = 0, top = 0, right = 0, bottom = 0;
+};
+void SetFenceSnapProvider(std::function<void(std::vector<FenceSnapRect>&)> fn);
+// 桌面层每帧调用：同步与格子贴边的小组件位置（格子移动/缩放/折叠时一起联动）
+void SyncFenceAttachments();
 
 } // namespace widgets
