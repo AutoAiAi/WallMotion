@@ -5130,7 +5130,7 @@ static const wchar_t* DynName(const wchar_t* zh) {
     return zh;
 }
 
-enum { LC_DESKTOP = 0, LC_IMAGE, LC_VIDEO, LC_IMPORT_DYN, LC_COUNT };
+enum { LC_DESKTOP = 0, LC_IMPORT, LC_COUNT };
 
 struct GLayout {
     float px, py, pw, ph;       // 面板
@@ -5176,8 +5176,7 @@ static bool ModalGuardEsc()    { return (LONG)(GetTickCount() - s_modalGuardEsc)
 
 static void Finish(bool applied);
 void Open();
-static void PickLocalFromTab(bool video);
-static void ImportDynamicFromTab();
+static void ImportWallpaperFromTab();
 
 static bool InRect(float mx, float my, float x, float y, float w, float h)
 {
@@ -5321,6 +5320,16 @@ static void PreviewBackRect(float bx, float by, float& x, float& y)
 {
     x = bx + 150.0f;
     y = by + 16.0f;
+}
+
+// 预览画面右上角的「退出预览」按钮（始终显示在预览画面上）
+static void PreviewExitRect(int W, int H, float& x, float& y, float& w, float& h)
+{
+    w = 148.0f;
+    h = 40.0f;
+    x = (float)W - w - 24.0f;
+    y = 42.0f;
+    (void)H;
 }
 
 // 面板右上角的最小化按钮（放在关闭按钮左边）
@@ -5761,37 +5770,18 @@ static std::wstring LocalVideoThumbPath()
     return L"";
 }
 
-// 卡片左上角「更换」小按钮（悬停且已选择本地文件时显示）
-static void ReplaceBtnRect(const GLayout& L, int slot, float& x, float& y, float& w, float& h)
-{
-    float cx = 0, cy = 0;
-    CardPos(L, slot, cx, cy);
-    w = 48.0f; h = 22.0f;
-    x = cx + 14.0f; y = cy + 14.0f;
-}
-
-// 点「图片壁纸 / 视频壁纸」选本地文件：先收起选择器弹系统文件框，选完回到本地页直接看缩略图
-static void PickLocalFromTab(bool video)
-{
-    Finish(false);
-    if (video) ChooseVideoAndApply();
-    else       ChooseImageAndApply();
-    Open();
-    s_tab = 2;
-}
-
-// 点「导入动态壁纸」：一个文件框同时接受视频文件和交互壁纸（本地 HTML / Wallpaper Engine Web 工程）
-static void ImportDynamicFromTab()
+// 点本地页「导入壁纸」：统一文件框同时接受图片、视频和动态壁纸（本地 HTML / Wallpaper Engine 工程）
+static void ImportWallpaperFromTab()
 {
     wchar_t file[MAX_PATH] = {};
     OPENFILENAMEW of = {};
     of.lStructSize = sizeof(of);
     of.hwndOwner = g.trayHost ? g.trayHost : g.hwnd;
     of.lpstrFilter = UiIsEN()
-        ? L"Dynamic & Interactive Wallpapers\0*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.webm;*.mpg;*.mpeg;*.ts;*.3gp;*.html;*.htm;*.json\0Video Files\0*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.webm;*.mpg;*.mpeg;*.ts;*.3gp\0Interactive Wallpapers (HTML / project.json)\0*.html;*.htm;*.json\0All Files\0*.*\0"
-        : L"动态壁纸 / 交互壁纸\0*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.webm;*.mpg;*.mpeg;*.ts;*.3gp;*.html;*.htm;*.json\0视频文件\0*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.webm;*.mpg;*.mpeg;*.ts;*.3gp\0交互壁纸（HTML / project.json）\0*.html;*.htm;*.json\0所有文件\0*.*\0";
-    of.lpstrTitle = Tr(L"导入动态壁纸（视频 或 交互壁纸 HTML / project.json）",
-                       L"Import Dynamic Wallpaper (Video or Interactive HTML / project.json)");
+        ? L"All Wallpapers (Image / Video / Interactive)\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.webm;*.mpg;*.mpeg;*.ts;*.3gp;*.html;*.htm;*.json\0Images\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff\0Videos\0*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.webm;*.mpg;*.mpeg;*.ts;*.3gp\0Interactive (HTML / project.json)\0*.html;*.htm;*.json\0All Files\0*.*\0"
+        : L"所有壁纸（图片 / 视频 / 动态壁纸）\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.webm;*.mpg;*.mpeg;*.ts;*.3gp;*.html;*.htm;*.json\0图片壁纸\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff\0视频壁纸\0*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.webm;*.mpg;*.mpeg;*.ts;*.3gp\0交互壁纸（HTML / project.json）\0*.html;*.htm;*.json\0所有文件\0*.*\0";
+    of.lpstrTitle = Tr(L"导入壁纸（图片 / 视频 / 动态壁纸）",
+                       L"Import Wallpaper (Image / Video / Dynamic Wallpaper)");
     of.lpstrFile = file;
     of.nMaxFile = MAX_PATH;
     of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
@@ -5825,9 +5815,25 @@ static void ImportDynamicFromTab()
         Finish(true);
         return;
     }
+    const bool isImage = (ext == L".png" || ext == L".jpg" || ext == L".jpeg" || ext == L".bmp" ||
+                          ext == L".gif" || ext == L".tif" || ext == L".tiff");
+    if (isImage) {
+        if (!g_imageScene || !g_imageScene->Open(g.renderer, path)) {
+            Open(); s_tab = 2;
+            SetMsg(Tr(L"无法打开这张图片，请更换 PNG / JPG / BMP 等格式", L"Cannot open this image. Try PNG / JPG / BMP."), 5000);
+            return;
+        }
+        g.cfg.image = WideToUtf8(path);
+        g.cfg.autoPhoto.clear();
+        ApplyScene(3);
+        SaveConfig(g.cfgPath, g.cfg);
+        UpdateTrayTip();
+        Finish(true);
+        return;
+    }
     if (!g_videoScene || !g_videoScene->Open(path)) {
         const std::wstring why = (g_videoScene && !g_videoScene->Error().empty())
-            ? g_videoScene->Error() : Tr(L"无法播放这个视频", L"Cannot play this video");
+            ? g_videoScene->Error() : Tr(L"不支持的壁纸格式", L"Unsupported wallpaper format");
         Open(); s_tab = 2;
         SetMsg(Tr(L"导入失败：", L"Import failed: ") + why, 5000);
         return;
@@ -5848,45 +5854,8 @@ static void LocalClick(int kind)
         UpdateTrayTip();
         Finish(true);
         break;
-    case LC_IMAGE:
-        if (g_imageScene && g_imageScene->IsOpen()) {
-            ApplyScene(3);
-            SaveConfig(g.cfgPath, g.cfg);
-            UpdateTrayTip();
-            Finish(true);
-        } else if (!g.cfg.image.empty()) {
-            const std::wstring p = Utf8ToWide(g.cfg.image);
-            if (g_imageScene && g_imageScene->Open(g.renderer, p)) {
-                ApplyScene(3);
-                SaveConfig(g.cfgPath, g.cfg);
-                UpdateTrayTip();
-                Finish(true);
-            } else {
-                Finish(false);
-                OfferKantuDownload(g.trayHost, p);
-            }
-        } else {
-            PickLocalFromTab(false);
-        }
-        break;
-    case LC_VIDEO:
-        if (g_videoScene && g_videoScene->IsOpen()) {
-            ApplyScene(2);
-            SaveConfig(g.cfgPath, g.cfg);
-            UpdateTrayTip();
-            Finish(true);
-        } else if (!g.cfg.video.empty() && g_videoScene &&
-                   g_videoScene->Open(Utf8ToWide(g.cfg.video))) {
-            ApplyScene(2);
-            SaveConfig(g.cfgPath, g.cfg);
-            UpdateTrayTip();
-            Finish(true);
-        } else {
-            PickLocalFromTab(true);
-        }
-        break;
-    case LC_IMPORT_DYN:
-        ImportDynamicFromTab();   // 导入动态壁纸：每次点击都打开文件框挑选本地视频或交互壁纸
+    case LC_IMPORT:
+        ImportWallpaperFromTab();   // 唯一导入框：图片 / 视频 / 动态壁纸（含交互壁纸）
         break;
     default: break;
     }
@@ -7419,6 +7388,9 @@ void Click(float mx, float my)
     if (ModalGuardClicks()) return;        // 刚关掉 Logo 输入弹窗 / 文件框：弹窗里那次点击不落到选择器上
 
     if (s_preview) {
+        float ex = 0, ey = 0, ew = 0, eh = 0;
+        PreviewExitRect(g.width, g.height, ex, ey, ew, eh);
+        if (InRect(mx, my, ex, ey, ew, eh)) { CancelPreview(); return; }   // 右上角「退出预览」
         float bx = 0, by = 0, bw = 0, bh = 0;
         PreviewBarRect(g.width, g.height, bx, by, bw, bh);
         if (InRect(mx, my, bx, by, bw, bh)) {
@@ -7599,14 +7571,6 @@ void Click(float mx, float my)
     }
 
     if (hover >= 0 && hover < LC_COUNT) {
-        if (s_tab == 2 && (hover == LC_IMAGE || hover == LC_VIDEO)) {
-            const std::wstring thumbPath = (hover == LC_IMAGE) ? LocalImageThumbPath() : LocalVideoThumbPath();
-            if (!thumbPath.empty()) {
-                float bx = 0, by = 0, bw = 0, bh = 0;
-                ReplaceBtnRect(L, hover, bx, by, bw, bh);
-                if (InRect(mx, my, bx, by, bw, bh)) { PickLocalFromTab(hover == LC_VIDEO); return; }
-            }
-        }
         LocalClick(hover);
     }
 }
@@ -7705,7 +7669,7 @@ static void DrawPreview(Renderer& r, int W, int H)
     Scene* sc = (s_previewScene >= 0 && s_previewScene < (int)g.scenes.size()) ? g.scenes[s_previewScene] : nullptr;
     const std::wstring name = sc ? wpgal::DynName(sc->Name()) : std::wstring();
     TextAt(r, name, 22, bx + 26.0f, by + 18.0f, 0.98f, true);
-    TextAt(r, Tr(L"实时预览中 · 点击屏幕任意处应用 · 点小图换一款 · Esc 返回列表", L"Live preview · Click anywhere to apply · Click a thumbnail to switch · Esc to go back"), 13, bx + 26.0f, by + 58.0f, 0.66f);
+    TextAt(r, Tr(L"实时预览中 · 点击屏幕任意处应用 · 点小图换一款 · 右上角「× 退出预览」或 Esc 返回列表", L"Live preview · Click anywhere to apply · Click a thumbnail to switch · “× Exit Preview” at top-right or Esc to go back"), 13, bx + 26.0f, by + 58.0f, 0.66f);
 
     // 返回列表按钮
     float rx = 0, ry = 0;
@@ -7732,6 +7696,17 @@ static void DrawPreview(Renderer& r, int W, int H)
                             cur ? 2.5f : 1.5f,
                             cur ? 0.60f : 1.0f, cur ? 0.85f : 1.0f, 1.0f,
                             cur ? 1.0f : 0.55f);
+    }
+    // 右上角「退出预览」：独立于底部预览条，始终浮在画面上
+    {
+        float ex = 0, ey = 0, ew = 0, eh = 0;
+        PreviewExitRect(W, H, ex, ey, ew, eh);
+        const bool eHot = InRect(mx, my, ex, ey, ew, eh);
+        r.DrawRoundRect(ex, ey, ew, eh, eh * 0.5f,
+                        0.06f, 0.07f, 0.11f, eHot ? 0.92f : 0.78f,
+                        0.03f, 0.04f, 0.07f, eHot ? 0.94f : 0.82f,
+                        1.5f, 1, 0.45f, 0.45f, eHot ? 0.85f : 0.42f);
+        TextCenterAt(r, Tr(L"× 退出预览", L"× Exit Preview"), 14, ex + ew * 0.5f, ey + eh * 0.5f, eHot ? 1.0f : 0.94f, true);
     }
 }
 
@@ -8083,7 +8058,7 @@ void Draw(Renderer& r, int W, int H)
         }
         TextAt(r, status, 13, L.cx + 296.0f, btnY + 7.0f, 0.62f);
     } else if (s_tab == 2) {
-        // 本地壁纸 / 图片 / 视频 / 自动壁纸（图片、视频卡片自带「选择本地文件」与缩略图）
+        // 本地壁纸：本机壁纸 + 唯一的「导入壁纸」卡片（图片 / 视频 / 动态壁纸含交互壁纸）
         const bool imgOpen = g_imageScene && g_imageScene->IsOpen();
         const bool onlineCur = imgOpen && onlinephotos::IsOnlinePath(g_imageScene->File());
         const std::wstring imgPath = LocalImageThumbPath();
@@ -8105,53 +8080,30 @@ void Draw(Renderer& r, int W, int H)
                 if (cur) badge = Tr(L"使用中", L"In Use");
                 break;
             }
-            case LC_IMAGE:
-                srv = imgPath.empty() ? nullptr : FileTex(imgPath);
-                title = Tr(L"图片壁纸", L"Image Wallpaper"); ph = Tr(L"点击选择图片…", L"Click to Choose Image…");
-                cur = (g.sceneIndex == 3 && !onlineCur);
-                if (cur) badge = Tr(L"使用中", L"In Use");
-                else if (imgPath.empty()) badge = Tr(L"未选择", L"Not Selected");
-                break;
-            case LC_VIDEO:
-                srv = vidPath.empty() ? nullptr : VideoThumbTex(vidPath);
-                title = Tr(L"视频壁纸", L"Video Wallpaper"); ph = Tr(L"点击选择视频…", L"Click to Choose Video…");
-                cur = (g.sceneIndex == 2);
-                if (cur) badge = Tr(L"使用中", L"In Use");
-                else if (vidPath.empty()) badge = Tr(L"未选择", L"Not Selected");
-                break;
-            case LC_IMPORT_DYN: {
-                const bool interCur = (g.sceneIndex == kInteractiveScene && !g.cfg.interactive.empty());
-                if (interCur) {
-                    srv = nullptr;
-                    title = Tr(L"导入动态壁纸", L"Import Dynamic Wallpaper");
+            case LC_IMPORT: {
+                title = Tr(L"导入壁纸", L"Import Wallpaper");
+                if (g.sceneIndex == 3 && !onlineCur && !imgPath.empty()) {
+                    srv = FileTex(imgPath);
+                    ph = Tr(L"图片壁纸", L"Image Wallpaper");
+                    cur = true;
+                } else if (g.sceneIndex == 2 && !vidPath.empty()) {
+                    srv = VideoThumbTex(vidPath);
+                    ph = Tr(L"视频壁纸", L"Video Wallpaper");
+                    cur = true;
+                } else if (g.sceneIndex == kInteractiveScene && !g.cfg.interactive.empty()) {
                     ph = Tr(L"交互壁纸（HTML）", L"Interactive Wallpaper (HTML)");
                     cur = true;
-                    badge = Tr(L"使用中", L"In Use");
                 } else {
-                    srv = vidPath.empty() ? nullptr : VideoThumbTex(vidPath);
-                    title = Tr(L"导入动态壁纸", L"Import Dynamic Wallpaper");
-                    ph = Tr(L"视频 / 交互壁纸", L"Video / Interactive");
-                    cur = (g.sceneIndex == 2 && !vidPath.empty());
-                    if (cur) badge = Tr(L"使用中", L"In Use");
-                    else badge = Tr(L"点击导入", L"Import");
+                    if (!imgPath.empty()) srv = FileTex(imgPath);
+                    else if (!vidPath.empty()) srv = VideoThumbTex(vidPath);
+                    ph = Tr(L"图片 / 视频 / 动态壁纸", L"Image / Video / Dynamic");
                 }
+                badge = cur ? Tr(L"使用中", L"In Use") : Tr(L"点击导入", L"Import");
                 break;
             }
             default: break;
             }
             DrawCard(r, L, x, y, srv, title, ph, badge, hover == i, cur);
-            // 已选择本地文件时，悬停卡片左上角显示「更换」按钮（再次点击卡片本身仍是应用已有文件）
-            const bool hasSel = (i == LC_IMAGE && !imgPath.empty()) || (i == LC_VIDEO && !vidPath.empty());
-            if (hover == i && hasSel) {
-                float bx = 0, by = 0, bw = 0, bh = 0;
-                ReplaceBtnRect(L, i, bx, by, bw, bh);
-                const bool bHot = InRect(mx, my, bx, by, bw, bh);
-                r.DrawRoundRect(bx, by, bw, bh, bh * 0.5f,
-                                0.04f, 0.05f, 0.08f, bHot ? 0.92f : 0.74f,
-                                0.04f, 0.05f, 0.08f, bHot ? 0.92f : 0.74f,
-                                1.0f, 1, 1, 1, bHot ? 0.60f : 0.26f);
-                TextCenterAt(r, Tr(L"更换", L"Replace"), 12, bx + bw * 0.5f, by + bh * 0.5f, 0.98f, true);
-            }
         }
     } else {
         DrawLogoTab(r, L, mx, my);
@@ -8167,7 +8119,7 @@ void Draw(Renderer& r, int W, int H)
         else
             TextAt(r, Tr(L"点击卡片设为壁纸 · 悬停卡片可点「▶ 预览」实时看动画 · 点右上角「—」最小化", L"Click a card to set as wallpaper · Hover and click “▶ Preview” to see it live · Click “—” at top-right to minimize"), 13, L.cx, hintY, 0.55f);
     } else if (s_tab == 2) {
-        TextAt(r, Tr(L"点击卡片直接切换 · 「导入动态壁纸」支持本地视频和 HTML / project.json 交互壁纸 · 图片/视频壁纸悬停左上角可「更换」", L"Click a card to switch · “Import Dynamic Wallpaper” supports local videos and interactive HTML / project.json wallpapers · Hover top-left to Replace image/video"), 13, L.cx, hintY, 0.55f);
+        TextAt(r, Tr(L"点击卡片直接切换 · 「导入壁纸」一个入口支持图片 / 视频 / 动态壁纸（含 HTML 交互壁纸） · 再次点击可随时更换", L"Click a card to switch · One “Import Wallpaper” card supports images / videos / dynamic wallpapers (including interactive HTML) · Click again to replace anytime"), 13, L.cx, hintY, 0.55f);
     } else {
         TextAt(r, Tr(L"文字和图片可单独或同时使用，将组合显示在壁纸上 · 修改立即保存生效 · 全部留空则不显示 LOGO", L"Text and image can be used alone or together on the wallpaper · Changes save instantly · Leave both empty to hide the LOGO"), 13, L.cx, hintY, 0.55f);
     }
