@@ -139,6 +139,7 @@ bool Init(HINSTANCE inst, Renderer* r, int screenW, int screenH)
     // 与壁纸窗口一致：允许接收来自资源管理器（低完整性进程）的 WM_DROPFILES / 跨进程数据
     ChangeWindowMessageFilterEx(h, WM_DROPFILES, MSGFLT_ALLOW, nullptr);
     ChangeWindowMessageFilterEx(h, 0x0049 /* WM_COPYGLOBALDATA */, MSGFLT_ALLOW, nullptr);
+    WallDropTargetRegister(h, false);
 
     if (!r || !r->AttachOverlay(h, screenW, screenH)) {
         DestroyWindow(h);
@@ -280,7 +281,7 @@ void SetDropAccept(bool on)
 {
     if (!g_wnd || g_accept == on) return;
     g_accept = on;
-    DragAcceptFiles(g_wnd, on ? TRUE : FALSE);
+    WallDropTargetSetAccept(g_wnd, on);
 }
 
 void Draw(Renderer& r, int screenW, int screenH, float time)

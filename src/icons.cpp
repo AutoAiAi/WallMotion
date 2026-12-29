@@ -2889,6 +2889,11 @@ void DesktopIcons::LayoutFences()
     bool draggingIcon = false;
     for (const auto& it : m_items) if (it.dragging && it.dragLift) { draggingIcon = true; break; }
     if (draggingIcon || m_dragFence >= 0) return;
+    // 刚松手把图标放到新位置：保留用户这次拖放的结果，不要按自动排列/排序立刻把它弹回原格。
+    if (m_dropLayout) {
+        if (m_native) m_layoutDirty = true;
+        return;
+    }
     // 桌面文件变化触发的同步刷新：不重排已有散放图标，只把新出现的追加到最后一个位置
     if (m_appendNewLayout) { AppendNewLoose(); if (m_native) m_layoutDirty = true; return; }
     // 平时只给「还没有位置」的散放图标找空位，已有图标一个都不挪（点击、拖放、进出框都不重排桌面）。
@@ -3185,7 +3190,7 @@ void DesktopIcons::ReflowLoose()
 }
 
 // 手动摆放时：吸附到最近的空格子（避开整理框和别的散放图标）
-void DesktopIcons::PlaceLooseAt(int idx, float px, float py)
+void DesktopIcons::PlaceLooseAt(int idx, float px, float py, bool allowSwap)
 {
     if (idx < 0 || idx >= (int)m_items.size()) return;
 
@@ -3197,7 +3202,7 @@ void DesktopIcons::PlaceLooseAt(int idx, float px, float py)
     int cols = 1, rows = 1;
     LooseGrid(L, T, W, H, baseX, baseY, cols, rows);
 
-    std::vector<char> used((size_t)cols * rows, 0);
+    std::vector<char> blocked((size_t)cols * rows, 0);   // 整理框占住的格子
     for (const auto& fn : m_fences) {
         if (fn.w <= 1.0f || fn.h <= 1.0f) continue;
         for (int r = 0; r < rows; ++r) {
@@ -3205,10 +3210,11 @@ void DesktopIcons::PlaceLooseAt(int idx, float px, float py)
                 const float x = baseX + c * cw, y = baseY + r * ch;
                 if (x + cw > fn.x - 2.0f && x < fn.x + fn.w + 2.0f &&
                     y + ch > fn.y - 2.0f && y < fn.y + fn.h + 2.0f)
-                    used[(size_t)r * cols + c] = 1;
+                    blocked[(size_t)r * cols + c] = 1;
             }
         }
     }
+    std::vector<char> used = blocked;
     for (int i = 0; i < (int)m_items.size(); ++i) {
         if (i == idx || m_items[i].group >= 0) continue;
         const int c = (int)floorf((m_items[i].x - baseX) / cw + 0.5f);
@@ -3217,6 +3223,49 @@ void DesktopIcons::PlaceLooseAt(int idx, float px, float py)
     }
 
     const float tx = px - cw * 0.5f, ty = py - ch * 0.5f;
+
+    // 用户拖放：先看落点最近的格子。空格直接落进去；落在别的散放图标上就交换位置，
+    // 这样图标密集（每格都占满）时拖动也能立刻看到它移到目标位置，而不是悄悄弹回原格。
+    if (allowSwap) {
+        const int tc = (int)floorf((tx - baseX) / cw + 0.5f);
+        const int tr = (int)floorf((ty - baseY) / ch + 0.5f);
+        if (tc >= 0 && tc < cols && tr >= 0 && tr < rows && !blocked[(size_t)tr * cols + tc]) {
+            if (!used[(size_t)tr * cols + tc]) {
+                m_items[idx].x = baseX + tc * cw;
+                m_items[idx].y = baseY + tr * ch;
+                m_items[idx].hasPos = true;
+                return;
+            }
+            int occIdx = -1;
+            for (int i = 0; i < (int)m_items.size(); ++i) {
+                if (i == idx) continue;
+                const DeskIcon& oi = m_items[i];
+                if (oi.group >= 0 || oi.portal || !oi.hasPos || oi.dragging) continue;
+                const int c = (int)floorf((oi.x - baseX) / cw + 0.5f);
+                const int r = (int)floorf((oi.y - baseY) / ch + 0.5f);
+                if (c == tc && r == tr) { occIdx = i; break; }
+            }
+            const DeskIcon& di = m_items[idx];
+            if (occIdx >= 0 && di.group < 0 && di.hasPos) {
+                // 注意：拖拽期间 DragTo 已经把 di.x/y 挪到光标位置了，原格坐标要用起拖前保存的 dragOrig。
+                const int dc = (int)floorf((di.dragOrigX - baseX) / cw + 0.5f);
+                const int dr = (int)floorf((di.dragOrigY - baseY) / ch + 0.5f);
+                if (dc >= 0 && dc < cols && dr >= 0 && dr < rows &&
+                    !blocked[(size_t)dr * cols + dc] && !used[(size_t)dr * cols + dc] &&
+                    (dc != tc || dr != tr)) {
+                    m_items[idx].x = baseX + tc * cw;
+                    m_items[idx].y = baseY + tr * ch;
+                    m_items[idx].hasPos = true;
+                    m_items[idx].manual = true;
+                    m_items[occIdx].x = baseX + dc * cw;
+                    m_items[occIdx].y = baseY + dr * ch;
+                    m_items[occIdx].hasPos = true;
+                    m_items[occIdx].manual = true;
+                    return;
+                }
+            }
+        }
+    }
 
     float bx = ClampF(tx, L, L + W - cw), by = ClampF(ty, T, T + H - ch);
     float bestD = 1e18f;
@@ -5042,12 +5091,15 @@ int DesktopIcons::EndDrag(float px, float py)
     }
 
     if (m_style == 0) {
-        // 和原桌面一样：松手落到桌面空白处就吸附到离落点最近的空图标格（多选则逐个找相邻空位），
+        // 和原桌面一样：松手落到桌面空白处就吸附到离落点最近的图标格（落在别的图标上则交换位置），
         // 不留在鼠标松开时的任意像素位置，也不叠到别的图标上
+        const bool single = (dragged.size() == 1);
         for (int i : dragged)
-            if (m_items[i].group < 0) PlaceLooseAt(i, px, py);
+            if (m_items[i].group < 0) PlaceLooseAt(i, px, py, single);
     }
+    m_dropLayout = true;
     LayoutFences();
+    m_dropLayout = false;
     if (changedGroup) SaveMap();
     return idx;
 }
@@ -5624,7 +5676,9 @@ bool DesktopIcons::IsRecycleAt(float px, float py)
         if (d >= 0 && d < (int)m_items.size() && DesktopIcons_IsRecycleName(m_items[d].name)) return true;
     }
     if (m_style == 0) {
-        const int hit = HitTest(px, py);
+        // 拖拽过程中被拖的图标本身正跟着光标走；命中回收站时必须跳过 dragging 项，
+        // 否则落点被自己盖住，HitTest 返回被拖的图标而不是底下的回收站图标。
+        const int hit = HitTest(px, py, true);
         if (hit >= 0 && DesktopIcons_IsRecycleName(m_items[hit].name)) return true;
         // 回收站可能被归类在某个格子里但当前不可见（滚动）——不处理
     }

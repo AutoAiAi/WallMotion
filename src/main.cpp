@@ -644,7 +644,7 @@ static void EnterOverlay()
     SetWindowLongPtrW(g.hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
     SetWindowLongPtrW(g.hwnd, GWL_EXSTYLE,
                       WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_ACCEPTFILES);
-    DragAcceptFiles(g.hwnd, TRUE);
+    WallDropTargetRegister(g.hwnd, true);
 
     POINT origin = { 0, 0 };
     HMONITOR mon = MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
@@ -8387,25 +8387,124 @@ static HRESULT DoOleFileDrag(const std::vector<std::wstring>& files, DWORD* eff)
 // 投放方式：和 Windows 原生桌面一致 —— 同盘移动、跨盘复制、按住 Ctrl 复制、按住 Shift 移动
 enum DropMode { DROP_AUTO = 0, DROP_COPY = 1, DROP_MOVE = 2 };
 
+// 回收站里的文件：底层路径形如 X:\$RECYCLE.BIN\<SID>\$Rxxxx.ext，同目录 $Ixxxx.ext 记录原路径。
+// 从回收站拖到桌面/文件夹时按 Windows 原桌面语义“还原”（恢复原文件名），而不是把 $R 文件硬搬出来。
+static std::wstring PathBaseName(const std::wstring& p)
+{
+    const size_t slash = p.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? p : p.substr(slash + 1);
+}
+
+static bool IsRecycleItemPath(const std::wstring& p)
+{
+    std::wstring low = p;
+    for (auto& ch : low) if (ch >= L'A' && ch <= L'Z') ch = (wchar_t)(ch - L'A' + L'a');
+    return low.find(L"\\$recycle.bin\\") != std::wstring::npos;
+}
+
+static bool RecycleSiblingMeta(const std::wstring& rPath, std::wstring& iPath)
+{
+    const size_t slash = rPath.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return false;
+    const std::wstring base = rPath.substr(slash + 1);
+    if (base.size() < 3 || base[0] != L'$' || (base[1] != L'R' && base[1] != L'r')) return false;
+    iPath = rPath.substr(0, slash + 1) + L"$I" + base.substr(2);
+    return true;
+}
+
+static bool ReadRecycleOriginalPath(const std::wstring& rPath, std::wstring& orig)
+{
+    std::wstring iPath;
+    if (!RecycleSiblingMeta(rPath, iPath)) return false;
+    HANDLE h = CreateFileW(iPath.c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    std::vector<unsigned char> buf(65536);
+    DWORD got = 0;
+    const BOOL ok = ReadFile(h, buf.data(), (DWORD)buf.size(), &got, nullptr);
+    CloseHandle(h);
+    if (!ok || got < 28) return false;
+    DWORD chars = 0;
+    memcpy(&chars, buf.data() + 24, 4);
+    if (chars > 0 && chars <= 32767 && 28u + chars * 2u <= got) {
+        std::wstring s((const wchar_t*)(buf.data() + 28), chars);
+        const size_t z = s.find(L'\0');
+        if (z != std::wstring::npos) s.resize(z);
+        if (!s.empty()) { orig = s; return true; }
+    }
+    // 旧版 XP 布局：没有 4 字节路径长度，24 字节后直接是 UTF-16 原路径
+    const size_t avail = (got - 24) / 2;
+    if (avail == 0) return false;
+    std::wstring s((const wchar_t*)(buf.data() + 24), avail);
+    const size_t z = s.find(L'\0');
+    if (z != std::wstring::npos) s.resize(z);
+    if (s.empty()) return false;
+    orig = s;
+    return true;
+}
+
+static std::wstring UniqueDestPath(const std::wstring& folder, const std::wstring& name)
+{
+    std::wstring dir = folder;
+    if (!dir.empty() && dir.back() != L'\\' && dir.back() != L'/') dir += L'\\';
+    const std::wstring dst = dir + name;
+    if (GetFileAttributesW(dst.c_str()) == INVALID_FILE_ATTRIBUTES) return dst;
+    const size_t dot = name.find_last_of(L'.');
+    const std::wstring stem = (dot == std::wstring::npos || dot == 0) ? name : name.substr(0, dot);
+    const std::wstring ext  = (dot == std::wstring::npos || dot == 0) ? L"" : name.substr(dot);
+    for (int n = 2; n < 10000; ++n) {
+        wchar_t suffix[32] = {};
+        swprintf(suffix, 32, L" (%d)", n);
+        const std::wstring cand = dir + stem + suffix + ext;
+        if (GetFileAttributesW(cand.c_str()) == INVALID_FILE_ATTRIBUTES) return cand;
+    }
+    return dst;
+}
+
+static bool RestoreRecyclePathToFolder(const std::wstring& rPath, const std::wstring& folder, bool copyMode)
+{
+    std::wstring orig;
+    ReadRecycleOriginalPath(rPath, orig);
+    std::wstring name = PathBaseName(orig);
+    if (name.empty()) {
+        const std::wstring b = PathBaseName(rPath);
+        name = (b.size() > 2 && b[0] == L'$' && (b[1] == L'R' || b[1] == L'r')) ? b.substr(2) : b;
+    }
+    if (name.empty()) return false;
+    const std::wstring dst = UniqueDestPath(folder, name);
+    bool ok = false;
+    if (copyMode) {
+        ok = CopyFileW(rPath.c_str(), dst.c_str(), FALSE) != 0;
+    } else {
+        ok = MoveFileExW(rPath.c_str(), dst.c_str(), MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH) != 0;
+        if (!ok) ok = CopyFileW(rPath.c_str(), dst.c_str(), FALSE) != 0 && DeleteFileW(rPath.c_str()) != 0;
+    }
+    if (ok) {
+        std::wstring iPath;
+        if (RecycleSiblingMeta(rPath, iPath)) {
+            SetFileAttributesW(iPath.c_str(), FILE_ATTRIBUTE_NORMAL);
+            DeleteFileW(iPath.c_str());
+        }
+        LogA("drop: restored recycle item -> folder");
+    } else {
+        LogA("drop: restore recycle item FAILED");
+    }
+    return ok;
+}
+
 // 把拖入的文件移动/复制到某个文件夹（可撤销；同名文件自动改名不覆盖）
 static void DropFilesToFolder(const std::vector<std::wstring>& files, const std::wstring& folder, int mode = DROP_AUTO)
 {
     if (files.empty() || folder.empty()) return;
     wchar_t dstRoot[MAX_PATH] = {};
     GetVolumePathNameW(folder.c_str(), dstRoot, MAX_PATH);
-    std::wstring from;
     bool sameDrive = true;
     for (const auto& f : files) {
         wchar_t srcRoot[MAX_PATH] = {};
         GetVolumePathNameW(f.c_str(), srcRoot, MAX_PATH);
         if (_wcsicmp(srcRoot, dstRoot) != 0) sameDrive = false;
-        from += f;
-        from.push_back(0);
     }
-    from.push_back(0);
-    std::wstring to = folder;
-    to.push_back(0);
-    to.push_back(0);
     bool copyMode = !sameDrive;
     if (mode == DROP_COPY) copyMode = true;
     else if (mode == DROP_MOVE) copyMode = false;
@@ -8414,6 +8513,26 @@ static void DropFilesToFolder(const std::vector<std::wstring>& files, const std:
         if (GetAsyncKeyState(VK_CONTROL) & 0x8000) copyMode = true;
         if (GetAsyncKeyState(VK_SHIFT) & 0x8000) copyMode = false;  // Shift 强制移动
     }
+
+    std::vector<std::wstring> normal;
+    for (const auto& f : files) {
+        if (IsRecycleItemPath(f)) {
+            RestoreRecyclePathToFolder(f, folder, copyMode);
+            continue;
+        }
+        normal.push_back(f);
+    }
+    if (normal.empty()) return;
+
+    std::wstring from;
+    for (const auto& f : normal) {
+        from += f;
+        from.push_back(0);
+    }
+    from.push_back(0);
+    std::wstring to = folder;
+    to.push_back(0);
+    to.push_back(0);
     SHFILEOPSTRUCTW op = {};
     op.hwnd = g.hwnd;
     op.wFunc = copyMode ? FO_COPY : FO_MOVE;
@@ -12063,13 +12182,15 @@ static void Frame(float dt, bool renderFrame)
                 if (dropConsumed) {
                     g.icons.CancelDrag();    // 图标回到原位（文件已移走的话马上重扫就会消失）
                     if (movedIntoFolder) g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
+                } else if (onRecycle) {
+                    // 拖进回收站：先把图标原位复位再删除，避免落点交换逻辑把回收站图标换走
+                    g.icons.CancelDrag(false);
+                    if (g.icons.IsSelected(idx) && g.icons.SelectedCount() > 1) g.icons.DeleteSelected();
+                    else g.icons.DeleteAt(idx);
+                    LogA("desktop move to recycle bin");
                 } else {
                     g.icons.EndDrag(dragX, dragY);
-                    if (onRecycle) {
-                        if (g.icons.IsSelected(idx) && g.icons.SelectedCount() > 1) g.icons.DeleteSelected();
-                        else g.icons.DeleteAt(idx);
-                        LogA("desktop move to recycle bin");
-                    } else if (onDock && g.icons.AddToDock(idx, dragX, dragY)) {
+                    if (onDock && g.icons.AddToDock(idx, dragX, dragY)) {
                         LogA("dock add");
                     }
                 }
@@ -12317,17 +12438,8 @@ static void PresentFirstWallpaperFrame()
 //   拖到程序/快捷方式/文件夹图标 = 用该程序打开 / 移进该文件夹
 //   拖到门户格子 = 移进格子映射的文件夹；拖到普通整理框 = 放到桌面并归进这个框
 //   拖到空白 = 同盘移动 / 跨盘复制（Ctrl 复制、Shift 移动）
-static void HandleExternalDrop(HWND hwnd, HDROP hd)
+static void HandleExternalDropFiles(HWND hwnd, const std::vector<std::wstring>& files, POINT pt)
 {
-    const UINT n = DragQueryFileW(hd, 0xFFFFFFFF, nullptr, 0);
-    std::vector<std::wstring> files;
-    for (UINT i = 0; i < n; ++i) {
-        wchar_t path[MAX_PATH * 4] = {};
-        if (DragQueryFileW(hd, i, path, MAX_PATH * 4)) files.push_back(path);
-    }
-    POINT pt = {};
-    DragQueryPoint(hd, &pt);
-    ClientToScreen(hwnd, &pt);
     bool handled = false;
     const int hit = g.icons.HitTest((float)pt.x, (float)pt.y);
     int dropFence = g.icons.FenceAt((float)pt.x, (float)pt.y);
@@ -12345,6 +12457,13 @@ static void HandleExternalDrop(HWND hwnd, HDROP hd)
                  (GetAsyncKeyState(VK_CONTROL) & 0x8000) ? 1 : 0,
                  (GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 1 : 0);
         LogA(lb);
+    }
+    if (!files.empty()) {
+        char fb[600] = {};
+        WideCharToMultiByte(CP_UTF8, 0, files[0].c_str(), -1, fb, sizeof(fb) - 1, nullptr, nullptr);
+        std::string fl = "external drop first path: ";
+        fl += fb;
+        LogA(fl.c_str());
     }
     if (!files.empty() && hit >= 0) {
         if (g.icons.IsRecycleItem(hit)) {
@@ -12378,7 +12497,14 @@ static void HandleExternalDrop(HWND hwnd, HDROP hd)
             std::vector<std::wstring> destPaths;
             for (const std::wstring& f : files) {
                 const size_t slash = f.find_last_of(L"\\/");
-                const std::wstring base = (slash == std::wstring::npos) ? f : f.substr(slash + 1);
+                std::wstring base = (slash == std::wstring::npos) ? f : f.substr(slash + 1);
+                if (IsRecycleItemPath(f)) {
+                    std::wstring orig;
+                    if (ReadRecycleOriginalPath(f, orig)) {
+                        const std::wstring ob = PathBaseName(orig);
+                        if (!ob.empty()) base = ob;
+                    }
+                }
                 if (!base.empty()) destPaths.push_back(std::wstring(desk) + L"\\" + base);
             }
             DropFilesToFolder(files, desk);
@@ -12408,7 +12534,240 @@ static void HandleExternalDrop(HWND hwnd, HDROP hd)
         }
     }
     InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+static void HandleExternalDrop(HWND hwnd, HDROP hd)
+{
+    const UINT n = DragQueryFileW(hd, 0xFFFFFFFF, nullptr, 0);
+    std::vector<std::wstring> files;
+    for (UINT i = 0; i < n; ++i) {
+        wchar_t path[MAX_PATH * 4] = {};
+        if (DragQueryFileW(hd, i, path, MAX_PATH * 4)) files.push_back(path);
+    }
+    POINT pt = {};
+    DragQueryPoint(hd, &pt);
+    ClientToScreen(hwnd, &pt);
+    HandleExternalDropFiles(hwnd, files, pt);
     DragFinish(hd);
+}
+
+// ---------------------------------------------------------------- 自定义 OLE 拖放目标
+// DragAcceptFiles 只接受 CF_HDROP，而「从回收站拖文件到桌面」资源管理器提供的是
+// Shell IDList Array（没有 CF_HDROP），默认拖放目标会直接拒绝，连 WM_DROPFILES 都不会来。
+// 这里注册自己的 IDropTarget，同时支持 CF_HDROP 和 Shell IDList Array，拖进来再走同一套桌面投放逻辑。
+static bool DropDataHasFormat(IDataObject* data, CLIPFORMAT cf)
+{
+    if (!data || !cf) return false;
+    FORMATETC fe = { cf, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+    return data->QueryGetData(&fe) == S_OK;
+}
+
+static void LogDropDataFormats(IDataObject* data)
+{
+    if (!data) return;
+    IEnumFORMATETC* en = nullptr;
+    if (FAILED(data->EnumFormatEtc(DATADIR_GET, &en)) || !en) return;
+    std::string names;
+    FORMATETC fe = {};
+    ULONG got = 0;
+    int guard = 0;
+    while (en->Next(1, &fe, &got) == S_OK && guard++ < 40) {
+        wchar_t wn[160] = {};
+        if (fe.cfFormat >= 0xC000) {
+            if (!GetClipboardFormatNameW(fe.cfFormat, wn, 160)) swprintf(wn, 160, L"cf_%u", (unsigned)fe.cfFormat);
+        } else {
+            swprintf(wn, 160, L"cf_%u", (unsigned)fe.cfFormat);
+        }
+        char an[200] = {};
+        WideCharToMultiByte(CP_UTF8, 0, wn, -1, an, sizeof(an) - 1, nullptr, nullptr);
+        if (!names.empty()) names += ", ";
+        names += an;
+    }
+    en->Release();
+    LogA(("ole drop unsupported formats: " + names).c_str());
+}
+
+static bool ExtractHDropFiles(IDataObject* data, std::vector<std::wstring>& out)
+{
+    if (!data) return false;
+    FORMATETC fe = { CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+    STGMEDIUM sm = {};
+    if (FAILED(data->GetData(&fe, &sm))) return false;
+    bool any = false;
+    HDROP hd = (HDROP)GlobalLock(sm.hGlobal);
+    if (hd) {
+        const UINT n = DragQueryFileW(hd, 0xFFFFFFFF, nullptr, 0);
+        for (UINT i = 0; i < n && i < 4096; ++i) {
+            wchar_t buf[MAX_PATH * 4] = {};
+            if (DragQueryFileW(hd, i, buf, MAX_PATH * 4)) {
+                out.emplace_back(buf);
+                any = true;
+            }
+        }
+        GlobalUnlock(sm.hGlobal);
+    }
+    ReleaseStgMedium(&sm);
+    return any;
+}
+
+static bool ExtractShellIdListFiles(IDataObject* data, std::vector<std::wstring>& out)
+{
+    if (!data) return false;
+    const UINT cfShellIdList = RegisterClipboardFormatW(L"Shell IDList Array");
+    const UINT cfFileGroup = RegisterClipboardFormatW(L"FileGroupDescriptorW");
+    (void)cfFileGroup;
+    if (!cfShellIdList) return false;
+    FORMATETC fe = { (CLIPFORMAT)cfShellIdList, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+    STGMEDIUM sm = {};
+    if (FAILED(data->GetData(&fe, &sm))) return false;
+    bool any = false;
+    const CIDA* cida = (const CIDA*)GlobalLock(sm.hGlobal);
+    if (cida && cida->cidl > 0 && cida->cidl < 4096) {
+        const BYTE* base = (const BYTE*)cida;
+        const ITEMIDLIST* parent = (const ITEMIDLIST*)(base + cida->aoffset[0]);
+        for (UINT i = 0; i < cida->cidl; ++i) {
+            const ITEMIDLIST* child = (const ITEMIDLIST*)(base + cida->aoffset[i + 1]);
+            PIDLIST_ABSOLUTE full = ILCombine((PCIDLIST_ABSOLUTE)parent, (PCUIDLIST_RELATIVE)child);
+            if (!full) continue;
+            wchar_t buf[MAX_PATH * 4] = {};
+            bool ok = SHGetPathFromIDListEx(full, buf, MAX_PATH * 4, GPFIDL_DEFAULT) != 0;
+            if (!ok) {
+                PWSTR name = nullptr;
+                if (SUCCEEDED(SHGetNameFromIDList(full, SIGDN_FILESYSPATH, &name)) && name) {
+                    wcsncpy(buf, name, MAX_PATH * 4 - 1);
+                    ok = true;
+                    CoTaskMemFree(name);
+                }
+            }
+            if (ok && buf[0]) {
+                out.emplace_back(buf);
+                any = true;
+            }
+            ILFree(full);
+        }
+        GlobalUnlock(sm.hGlobal);
+    }
+    ReleaseStgMedium(&sm);
+    return any;
+}
+
+static bool WallDropWindowAccept(HWND hwnd)
+{
+    return hwnd && GetPropW(hwnd, L"WallDropAccept") != nullptr;
+}
+
+class WallDropTarget : public IDropTarget
+{
+public:
+    explicit WallDropTarget(HWND hwnd) : m_hwnd(hwnd) {}
+    virtual ~WallDropTarget() = default;
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override
+    {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IDropTarget) {
+            *ppv = static_cast<IDropTarget*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&m_ref); }
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        ULONG r = (ULONG)InterlockedDecrement(&m_ref);
+        if (r == 0) delete this;
+        return r;
+    }
+
+    HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* data, DWORD keyState, POINTL pt, DWORD* effect) override
+    {
+        (void)pt;
+        if (!effect) return E_POINTER;
+        if (m_data) { m_data->Release(); m_data = nullptr; }
+        m_data = data;
+        if (m_data) m_data->AddRef();
+        const bool hasHdrop = DropDataHasFormat(data, CF_HDROP);
+        const bool hasShell = DropDataHasFormat(data, (CLIPFORMAT)RegisterClipboardFormatW(L"Shell IDList Array"));
+        if (!WallDropWindowAccept(m_hwnd) || (!hasHdrop && !hasShell)) {
+            *effect = DROPEFFECT_NONE;
+            return S_OK;
+        }
+        *effect = DropEffectForKeys(keyState);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE DragOver(DWORD keyState, POINTL pt, DWORD* effect) override
+    {
+        (void)pt;
+        if (!effect) return E_POINTER;
+        *effect = (m_data && WallDropWindowAccept(m_hwnd)) ? DropEffectForKeys(keyState) : DROPEFFECT_NONE;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE DragLeave() override
+    {
+        if (m_data) { m_data->Release(); m_data = nullptr; }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE Drop(IDataObject* data, DWORD keyState, POINTL pt, DWORD* effect) override
+    {
+        if (!effect) return E_POINTER;
+        *effect = DROPEFFECT_NONE;
+        if (!WallDropWindowAccept(m_hwnd)) return S_OK;
+        std::vector<std::wstring> files;
+        if (!ExtractHDropFiles(data, files)) ExtractShellIdListFiles(data, files);
+        if (files.empty()) {
+            LogDropDataFormats(data);
+            return S_OK;
+        }
+        DWORD eff = DropEffectForKeys(keyState);
+        // DropEffectForKeys 返回 COPY|MOVE 时给源一个明确的结果：按住 Ctrl 是复制，否则按移动/还原处理
+        if (eff & DROPEFFECT_COPY) eff = (keyState & MK_CONTROL) ? DROPEFFECT_COPY : DROPEFFECT_MOVE;
+        POINT p = { pt.x, pt.y };
+        HandleExternalDropFiles(m_hwnd, files, p);
+        *effect = eff;
+        if (m_data) { m_data->Release(); m_data = nullptr; }
+        return S_OK;
+    }
+
+private:
+    static DWORD DropEffectForKeys(DWORD keyState)
+    {
+        if (keyState & MK_CONTROL) return DROPEFFECT_COPY;
+        if (keyState & MK_SHIFT) return DROPEFFECT_MOVE;
+        return DROPEFFECT_COPY | DROPEFFECT_MOVE;
+    }
+
+    LONG m_ref = 1;
+    HWND m_hwnd = nullptr;
+    IDataObject* m_data = nullptr;
+};
+
+bool WallDropTargetRegister(HWND h, bool acceptDefault)
+{
+    if (!h) return false;
+    WallDropTargetSetAccept(h, acceptDefault);
+    if (GetPropW(h, L"WallDropRegistered")) return true;
+    RevokeDragDrop(h);
+    WallDropTarget* target = new WallDropTarget(h);
+    const HRESULT hr = RegisterDragDrop(h, target);
+    target->Release();
+    if (SUCCEEDED(hr)) {
+        SetPropW(h, L"WallDropRegistered", (HANDLE)1);
+        LogA("ole drop target registered");
+        return true;
+    }
+    LogA("ole drop target register FAILED");
+    return false;
+}
+
+void WallDropTargetSetAccept(HWND h, bool on)
+{
+    if (!h) return;
+    SetPropW(h, L"WallDropAccept", on ? (HANDLE)1 : nullptr);
 }
 
 // ---------------------------------------------------------------- 壁纸窗口
@@ -13647,7 +14006,7 @@ static bool CreateWallpaperWindow()
         mi.rcMonitor.left, mi.rcMonitor.top, g.width, g.height,
         nullptr, nullptr, g.inst, nullptr);
     if (!h) return false;
-    DragAcceptFiles(h, TRUE);
+    WallDropTargetRegister(h, true);
     MarkNotFullscreenApp(h);
     ChangeWindowMessageFilterEx(h, WM_DROPFILES, MSGFLT_ALLOW, nullptr);
     ChangeWindowMessageFilterEx(h, 0x0049 /*WM_COPYGLOBALDATA*/, MSGFLT_ALLOW, nullptr);
@@ -13823,6 +14182,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     g.newFenceAtStart = (wcsstr(GetCommandLineW(), L"--new-fence") != nullptr);
     SetProcessDPIAware();
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    // 资源管理器把文件/回收站项拖到桌面需要 OLE 拖放目标（DragAcceptFiles 内部走 RegisterDragDrop）；
+    // 只调 CoInitializeEx 不初始化 OLE，窗口虽有 WS_EX_ACCEPTFILES 也收不到 WM_DROPFILES / 外部投放。
+    HRESULT hrOleInit = OleInitialize(nullptr);
+    (void)hrOleInit;
 
     // 自动更新：新下载的 exe 被以 `--apply-update "<旧exe>" <旧pid>` 启动
     // → 等旧进程退出 → 覆盖旧 exe → 重启它（实现在 update.cpp）

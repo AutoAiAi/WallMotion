@@ -9,6 +9,10 @@
 
 class Renderer;
 
+// 主程序里注册的自定义 OLE 拖放目标（支持 CF_HDROP + Shell IDList Array / 回收站还原）
+bool WallDropTargetRegister(HWND h, bool acceptDefault);
+void WallDropTargetSetAccept(HWND h, bool on);
+
 namespace chrome {
 
 bool Init(HINSTANCE inst, Renderer* r, int screenW, int screenH);
