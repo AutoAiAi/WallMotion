@@ -147,7 +147,7 @@ void TextIn(Graphics& g, const std::wstring& s, const RectF& rc, float px, const
     g.DrawString(s.c_str(), (int)s.size(), &f, rc, &sf, &br);
 }
 
-// 深色玻璃：DWM 亚克力模糊 + 深蓝灰着色
+// 浅色玻璃：不用系统亚克力，通透度完全交给逐像素 alpha（与桌面小组件一致）
 typedef BOOL (WINAPI *SetWindowCompositionAttributeFn)(HWND, void*);
 struct WmAccentPolicy { DWORD AccentState; DWORD AccentFlags; DWORD GradientColor; DWORD AnimationId; };
 struct WmCompData { DWORD Attrib; PVOID pvData; SIZE_T cbData; };
@@ -158,9 +158,11 @@ void ApplyLightGlass(HWND h) {
     auto fn = (SetWindowCompositionAttributeFn)GetProcAddress(mod, "SetWindowCompositionAttribute");
     if (!fn) return;
     WmAccentPolicy ap = {};
-    ap.AccentState = 4;              // ACCENT_ENABLE_ACRYLICBLURBEHIND
+    // 不能开 ACRYLIC：系统会把整块矩形窗口底涂成乳白，与 GDI+ 自绘的 12px 圆角对不上，
+    // 四个圆角外会露出一圈方形残留。关闭后由 UpdateLayeredWindow 的逐像素 alpha 形成抗锯齿圆角。
+    ap.AccentState = 0;              // ACCENT_DISABLED
     ap.AccentFlags = 2;
-    ap.GradientColor = 0x66FFF8F0;   // ABGR: 乳白浅着色（与小组件一致）
+    ap.GradientColor = 0x00FFF8F0;
     ap.AnimationId = 0;
     WmCompData data = {19 /* WCA_ACCENT_POLICY */, &ap, sizeof(ap)};
     fn(h, &data);
@@ -169,7 +171,8 @@ void ApplyLightGlass(HWND h) {
         typedef HRESULT (WINAPI *DwmSetWindowAttributeFn)(HWND, DWORD, LPCVOID, DWORD);
         auto setAttr = (DwmSetWindowAttributeFn)GetProcAddress(dwm, "DwmSetWindowAttribute");
         if (setAttr) {
-            DWORD pref = 2; // DWMWCP_ROUND
+            // 圆角由逐像素 alpha 自己画，不让 DWM 再按系统 8px 圆角硬裁一刀（否则圆角四周露杂边）
+            DWORD pref = 1; // DWMWCP_DONOTROUND
             setAttr(h, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &pref, sizeof(pref));
         }
     }

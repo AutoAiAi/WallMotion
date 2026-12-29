@@ -5322,14 +5322,16 @@ static void PreviewBackRect(float bx, float by, float& x, float& y)
     y = by + 16.0f;
 }
 
-// 预览画面右上角的「退出预览」按钮（始终显示在预览画面上）
+// 预览画面右上角的「退出预览」按钮（始终浮在桌面预览画面上，显眼红色胶囊）
 static void PreviewExitRect(int W, int H, float& x, float& y, float& w, float& h)
 {
-    w = 148.0f;
-    h = 40.0f;
-    x = (float)W - w - 24.0f;
-    y = 42.0f;
-    (void)H;
+    w = 196.0f;
+    h = 50.0f;
+    x = (float)W - w - 28.0f;
+    y = 46.0f;
+    if (x < 24.0f) x = 24.0f;
+    if (y > (float)H - h - 24.0f) y = (float)H - h - 24.0f;
+    if (y < 24.0f) y = 24.0f;
 }
 
 // 面板右上角的最小化按钮（放在关闭按钮左边）
@@ -7229,7 +7231,13 @@ bool IsOpen() { return s_open; }
 // 面板当前窗口矩形（屏幕坐标）：Chrome 层只在这块区域接管鼠标，窗口外点击照常落到桌面
 bool PanelRect(RECT& out)
 {
-    if (!IsPanelActive() || s_preview || s_minimized) return false;
+    if (!IsPanelActive() || s_minimized) return false;
+    if (s_preview) {
+        // 全屏实时预览：整块桌面都归预览画面接管（点击任意处应用 / 右上角退出键），
+        // Chrome 透明层的热区必须铺满整屏，否则窗口区域被裁空，退出键和底部预览条都画不出来。
+        out.left = 0; out.top = 0; out.right = g.width; out.bottom = g.height;
+        return out.right > out.left && out.bottom > out.top;
+    }
     const GLayout L = CalcLayout(g.width, g.height);
     out.left = (LONG)L.px; out.top = (LONG)L.py;
     out.right = (LONG)(L.px + L.pw); out.bottom = (LONG)(L.py + L.ph);
@@ -7697,16 +7705,22 @@ static void DrawPreview(Renderer& r, int W, int H)
                             cur ? 0.60f : 1.0f, cur ? 0.85f : 1.0f, 1.0f,
                             cur ? 1.0f : 0.55f);
     }
-    // 右上角「退出预览」：独立于底部预览条，始终浮在画面上
+    // 右上角「退出预览」：独立于底部预览条，始终浮在桌面预览画面上（高对比红色胶囊 + 投影）
     {
         float ex = 0, ey = 0, ew = 0, eh = 0;
         PreviewExitRect(W, H, ex, ey, ew, eh);
         const bool eHot = InRect(mx, my, ex, ey, ew, eh);
+        r.DrawShadow(ex, ey + 4.0f, ew, eh, eh * 0.5f, 18.0f, 0.50f);
         r.DrawRoundRect(ex, ey, ew, eh, eh * 0.5f,
-                        0.06f, 0.07f, 0.11f, eHot ? 0.92f : 0.78f,
-                        0.03f, 0.04f, 0.07f, eHot ? 0.94f : 0.82f,
-                        1.5f, 1, 0.45f, 0.45f, eHot ? 0.85f : 0.42f);
-        TextCenterAt(r, Tr(L"× 退出预览", L"× Exit Preview"), 14, ex + ew * 0.5f, ey + eh * 0.5f, eHot ? 1.0f : 0.94f, true);
+                        eHot ? 1.00f : 0.92f, eHot ? 0.32f : 0.22f, eHot ? 0.26f : 0.20f, 0.98f,
+                        eHot ? 0.82f : 0.72f, eHot ? 0.16f : 0.11f, eHot ? 0.16f : 0.14f, 0.98f,
+                        2.5f, 1.0f, 1.0f, 1.0f, eHot ? 0.90f : 0.55f);
+        // 左侧 × 圆形图标
+        const float cx = ex + 28.0f, cy = ey + eh * 0.5f, cr = 14.0f;
+        r.DrawRoundRect(cx - cr, cy - cr, cr * 2.0f, cr * 2.0f, cr,
+                        1, 1, 1, eHot ? 0.30f : 0.22f, 1, 1, 1, eHot ? 0.30f : 0.22f);
+        TextCenterAt(r, L"×", 20, cx, cy - 1.0f, 1.0f, true);
+        TextAt(r, Tr(L"退出预览", L"Exit Preview"), 16, ex + 52.0f, cy - 11.0f, 1.0f, true);
     }
 }
 
@@ -8953,7 +8967,8 @@ static void SyncChromeLayer()
 {
     if (!chrome::Hwnd()) return;
     const bool want = (g.icons.NativeDesktop() && g.cfg.featTidy) || TidyOnChromeOverlay() ||
-                      webwall::IsActive() || chrome::TestBadge() || wpgal::IsOpen();
+                      webwall::IsActive() || chrome::TestBadge() || wpgal::IsOpen() ||
+                      g.icons.LaunchpadOpen();
     if (chrome::Visible() == want) return;
     chrome::SetVisible(want);
     if (want) MarkNotFullscreenApp(chrome::Hwnd());
@@ -8976,7 +8991,9 @@ static void UpdateChromeHotRects()
 {
     if (!chrome::Hwnd()) return;
     chrome::ClearHotRects();
-    // 弹窗展开时：只有弹窗矩形接管鼠标（可拖动/缩放，像普通窗口一样），其余区域完全穿透
+    // 弹窗展开时：只有弹窗矩形接管鼠标（可拖动/缩放，像普通窗口一样），其余区域完全穿透。
+    // 例外：关闭动态壁纸后的 Chrome 桌面层（桌面整理/图标全画在 Chrome 层上），弹窗打开时若只给弹窗热区，
+    // Chrome 窗口区域会被裁得只剩弹窗，桌面整理和图标直接消失；这种情况继续走下面的整屏热区分支。
     if (wpgal::IsPanelActive()) {
         RECT pr = {};
         if (wpgal::PanelRect(pr)) {
@@ -8984,10 +9001,16 @@ static void UpdateChromeHotRects()
             if (pr.top < 0) pr.top = 0;
             if (pr.right > g.width) pr.right = g.width;
             if (pr.bottom > g.height) pr.bottom = g.height;
-            chrome::SetHotRect(pr, true);
+            const bool fullScreenPreview = (pr.left == 0 && pr.top == 0 && pr.right == g.width && pr.bottom == g.height);
+            const bool chromeDrawsDesktop =
+                TidyOnChromeOverlay() ||
+                (!g.cfg.featWallpaper && g.cfg.featTidy && g.icons.NativeDesktop() && !g.icons.IconsHidden());
+            if (!chromeDrawsDesktop || fullScreenPreview) {
+                chrome::SetHotRect(pr, true);
+                chrome::CommitHotRects();
+                return;
+            }
         }
-        chrome::CommitHotRects();
-        return;
     }
     // 交互壁纸：WebView2 铺在桌面层，图标/Dock/搜索框/整理框画在 Chrome 透明层上，
 // 整屏由 Chrome 层接管点击，主循环再把空白区域的鼠标转发给网页。
@@ -9173,7 +9196,22 @@ static bool WebWallCursorOverInteractive(int x, int y)
 static void ChromeLayerDraw(Renderer& r, int w, int h)
 {
     // 壁纸选择器（整屏弹层）：原生桌面分层模式下真桌面图标在上层，必须画到 Chrome 层
-    if (wpgal::IsOpen()) { wpgal::Draw(r, w, h); return; }
+    if (wpgal::IsOpen()) {
+        // 关闭动态壁纸后桌面整理/图标全部由 Chrome 层绘制：弹窗（小组件/桌面整理/电脑工具等）打开时
+        // 先画桌面整理、图标、搜索框、Dock，再把弹窗叠在上面，避免弹窗一开桌面图标就消失
+        if (TidyOnChromeOverlay()) {
+            g.icons.Draw(r, w, h);
+            if (g.icons.SearchBoxOn() && !g.icons.LaunchpadOpen()) g.icons.DrawSearchBox(r, w, h);
+            g.icons.RefreshRunningApps(r.Device());
+            g.icons.DrawDock(r, w, h);
+        } else if (!g.cfg.featWallpaper && g.cfg.featTidy && g.icons.NativeDesktop() && !g.icons.IconsHidden()) {
+            // Windows 真桌面 + 动态壁纸关闭：整理框 / 搜索框也画在 Chrome 层上，弹窗打开时不能丢
+            g.icons.Draw(r, w, h);
+            if (g.icons.SearchBoxOn()) g.icons.DrawSearchBox(r, w, h);
+        }
+        wpgal::Draw(r, w, h);
+        return;
+    }
     // 交互壁纸：网页在壁纸层，桌面图标 / 搜索框 / Dock / 启动台全部画到 Chrome 透明层之上
     if (webwall::IsActive()) {
         if (g.icons.LaunchpadOpen()) {
@@ -9979,6 +10017,20 @@ static void SyncLaunchpadHook()
     // 小组件是独立的桌面层窗口，始终压在壁纸/Chrome 全屏面板之上，会把全屏面板挡住。
     // 注意：小组件面板/壁纸面板（本程序普通弹窗）打开时不能隐藏——用户要一边看面板一边看桌面小组件。
     widgets::SetPanelHidden(g.icons.LaunchpadOpen());
+    // Windows 真桌面模式下 Chrome 透明层平时位于图标宿主下方，启动台画在上面会被桌面壳/真图标压住
+    // （表现为全屏面板不显示）。打开启动台时把 Chrome 层临时抬到桌面层最上方盖住整个桌面，
+    // 关闭后恢复原来的桌面层位置（交互壁纸/壁纸选择器需要 Chrome 留在上方时不压回去）。
+    static bool s_lpRaised = false;
+    if (g.icons.LaunchpadOpen()) {
+        if (chrome::Hwnd() && chrome::Visible()) {
+            RaiseDesktopLayerWindow(chrome::Hwnd());
+            s_lpRaised = true;
+        }
+    } else if (s_lpRaised) {
+        s_lpRaised = false;
+        if (chrome::Hwnd() && chrome::Visible() && !webwall::IsActive() && !wpgal::IsOpen())
+            chrome::ReapplyZOrder();
+    }
     const bool want = g.icons.LaunchpadOpen() || g.icons.SearchBoxOn();
     if (want && !g_lpHook)
         g_lpHook = SetWindowsHookExW(WH_KEYBOARD_LL, LaunchpadKeyProc, nullptr, 0);
@@ -10221,8 +10273,9 @@ static BOOL CALLBACK LiftDesktopLayerEnumProc(HWND w, LPARAM) {
     if (wcscmp(cls, L"WmDesktopWidget") && wcscmp(cls, L"WmDesktopNav") &&
         wcscmp(cls, L"WmNoteEditHost") && wcscmp(cls, L"WallMotionChrome"))
         return TRUE;
-    // 功能弹窗/壁纸选择器展开时 Chrome 层是“普通浮动窗口”，不能被桌面点击校正重新压回桌面层
-    if (!wcscmp(cls, L"WallMotionChrome") && wpgal::IsPanelActive()) return TRUE;
+    // 功能弹窗/壁纸选择器展开时 Chrome 层是“普通浮动窗口”，不能被桌面点击校正重新压回桌面层；
+    // 启动台全屏面板打开时 Chrome 层临时抬到桌面层最上方，同样不能在这里被压回图标宿主下面（否则面板瞬间消失）
+    if (!wcscmp(cls, L"WallMotionChrome") && (wpgal::IsPanelActive() || g.icons.LaunchpadOpen())) return TRUE;
     LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
     if (ex & WS_EX_TOPMOST) return TRUE;      // 未固定的置顶导航保持置顶
     HWND a = DesktopLayerAnchor(w);
