@@ -1073,6 +1073,40 @@ static bool VerifyVaultPassword(const std::wstring& container, const std::wstrin
     }
     return true;
 }
+// 校验任意 .wmlock 文件密码（只验 HMAC，不落盘解密），用于点击加密文件时的密码框即时校验
+static bool VerifyLockFilePassword(const std::wstring& container, const std::wstring& pwd, std::wstring& err) {
+    CryptoAlg alg;
+    if (!alg.Init()) { err = L"加密组件初始化失败（BCrypt 不可用）"; return false; }
+    HANDLE hf = CreateFileW(container.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) { err = L"无法打开加密文件。"; return false; }
+    struct Closer { HANDLE h; ~Closer() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); } } closer{ hf };
+    LARGE_INTEGER fsz = {}; GetFileSizeEx(hf, &fsz);
+    const uint64_t fileSize = (uint64_t)fsz.QuadPart;
+    VaultHeader hdr = {};
+    if (fileSize < sizeof(VaultHeader) + 32 || !ReadExact(hf, &hdr, sizeof(hdr)) ||
+        memcmp(hdr.magic, kVaultMagic, 8) != 0 || hdr.version != kVaultVersion ||
+        (hdr.type != 1 && hdr.type != 2) || hdr.nameLen == 0 || hdr.nameLen > 2048 ||
+        hdr.iterations < 1000 || hdr.iterations > 2000000) {
+        err = L"加密文件格式无效或已损坏。"; return false;
+    }
+    std::string nu(hdr.nameLen, '\0');
+    if (fileSize < sizeof(VaultHeader) + hdr.nameLen + 32 || !ReadExact(hf, &nu[0], hdr.nameLen)) {
+        err = L"加密文件不完整或已损坏。"; return false;
+    }
+    const uint64_t cipherOffset = sizeof(VaultHeader) + hdr.nameLen;
+    const uint64_t cipherLen = fileSize - cipherOffset - 32;
+    if (cipherLen < 16 || (cipherLen % 16) != 0) { err = L"加密文件长度异常，可能已损坏。"; return false; }
+    uint8_t keys[64] = {};
+    if (!DeriveKeys(alg.hmac, pwd, hdr.salt, hdr.iterations, keys)) { err = L"派生密钥失败。"; return false; }
+    std::vector<uint8_t> hdrBytes(sizeof(VaultHeader) + hdr.nameLen);
+    memcpy(hdrBytes.data(), &hdr, sizeof(VaultHeader));
+    memcpy(hdrBytes.data() + sizeof(VaultHeader), nu.data(), hdr.nameLen);
+    if (!VerifyHmacStream(hf, cipherOffset, cipherLen, &alg, keys + 32, hdrBytes.data(), hdrBytes.size(), nullptr)) {
+        err = L"密码错误，请重新输入。"; return false;
+    }
+    return true;
+}
 static bool InitVaultSpace(const std::wstring& pwd, std::wstring& err) {
     if (!EnsureDirs(g_spaceDir)) { err = L"无法创建保险箱空间目录：权限不足或磁盘不可写。"; return false; }
     const std::wstring canary = JoinPath(g_spaceDir, kCanaryName);
@@ -1224,12 +1258,128 @@ static bool StartImport(const std::vector<std::wstring>& paths) {
 }
 
 // 点击保险箱里被加密的文件/文件夹时弹出密码确认框：密码正确才允许查看或导出
+static void FillRound(Graphics& g, float x, float y, float w, float h, float r, const Color& c);
+static void StrokeRound(Graphics& g, float x, float y, float w, float h, float r, const Color& c, float sw);
 struct PwdPromptCtx {
-    HWND dlg = nullptr, edit = nullptr, err = nullptr;
-    HFONT font = nullptr;
-    std::wstring pwd;
+    HWND dlg = nullptr, edit = nullptr;
+    HFONT fontTitle = nullptr, fontSub = nullptr, fontEdit = nullptr, fontSmall = nullptr, fontBtn = nullptr;
+    HBRUSH editBrush = nullptr;
+    WNDPROC editOrig = nullptr;
+    std::wstring tip, errText, pwd;
     bool ok = false;
+    bool hovOk = false, hovCancel = false, hovClose = false, tracking = false;
+    RECT rcOk = {}, rcCancel = {}, rcClose = {}, rcEditFrame = {};
+    int W = 0, H = 0, dpi = 96;
+    std::function<bool(const std::wstring&, std::wstring&)> validate;
 };
+static bool PromptPtIn(const RECT& r, int x, int y) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; }
+static void PromptPaintCard(HWND hw, PwdPromptCtx* ctx) {
+    PAINTSTRUCT ps = {};
+    HDC dc = BeginPaint(hw, &ps);
+    const int W = ctx->W, H = ctx->H;
+    const float sc = (float)ctx->dpi / 96.0f;
+    auto S = [&](int v) { return MulDiv(v, ctx->dpi, 96); };
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP bmp = CreateCompatibleBitmap(dc, W, H);
+    HGDIOBJ oldBmp = SelectObject(mem, bmp);
+    {
+        Graphics g(mem);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
+        SolidBrush bg(Color(255, 255, 255, 255));
+        g.FillRectangle(&bg, 0, 0, W, H);
+        StrokeRound(g, 0.8f, 0.8f, (float)W - 1.6f, (float)H - 1.6f, 16.0f, Color(255, 226, 232, 240), 1.2f);
+        // 左上角蓝色圆角挂锁图标
+        const float ix = (float)S(24), iy = (float)S(22), is = (float)S(38);
+        FillRound(g, ix, iy, is, is, is * 0.28f, Color(255, 59, 130, 246));
+        {
+            Pen wp(Color(255, 255, 255, 255), 2.6f * sc);
+            wp.SetStartCap(LineCapRound); wp.SetEndCap(LineCapRound); wp.SetLineJoin(LineJoinRound);
+            const float mx = ix + is * 0.5f;
+            g.DrawArc(&wp, mx - is * 0.21f, iy + is * 0.22f, is * 0.42f, is * 0.48f, 180.0f, 180.0f);
+            g.DrawLine(&wp, mx - is * 0.21f, iy + is * 0.44f, mx - is * 0.21f, iy + is * 0.50f);
+            g.DrawLine(&wp, mx + is * 0.21f, iy + is * 0.44f, mx + is * 0.21f, iy + is * 0.50f);
+            FillRound(g, mx - is * 0.30f, iy + is * 0.48f, is * 0.60f, is * 0.34f, is * 0.10f, Color(255, 255, 255, 255));
+            SolidBrush kb(Color(255, 59, 130, 246));
+            g.FillEllipse(&kb, mx - is * 0.06f, iy + is * 0.56f, is * 0.12f, is * 0.12f);
+            g.FillRectangle(&kb, mx - is * 0.025f, iy + is * 0.63f, is * 0.05f, is * 0.11f);
+        }
+        auto drawText = [&](const std::wstring& s, RECT r, HFONT f, COLORREF col, UINT flags) {
+            HDC tdc = g.GetHDC();
+            SetBkMode(tdc, TRANSPARENT);
+            SetTextColor(tdc, col);
+            HGDIOBJ old = SelectObject(tdc, f);
+            DrawTextW(tdc, s.c_str(), (int)s.size(), &r, flags | DT_NOPREFIX);
+            SelectObject(tdc, old);
+            g.ReleaseHDC(tdc);
+        };
+        drawText(L"需要输入密码", { S(74), S(16), W - S(46), S(44) }, ctx->fontTitle, RGB(15, 23, 42),
+                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        drawText(ctx->tip, { S(74), S(43), W - S(44), S(88) }, ctx->fontSub, RGB(100, 116, 139),
+                 DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS);
+        // 密码输入框外框
+        {
+            const float ex = (float)ctx->rcEditFrame.left, ey = (float)ctx->rcEditFrame.top;
+            const float ew = (float)(ctx->rcEditFrame.right - ctx->rcEditFrame.left);
+            const float eh = (float)(ctx->rcEditFrame.bottom - ctx->rcEditFrame.top);
+            FillRound(g, ex, ey, ew, eh, S(10), Color(255, 255, 255, 255));
+            StrokeRound(g, ex + 0.8f, ey + 0.8f, ew - 1.6f, eh - 1.6f, S(10), Color(255, 59, 130, 246), 1.6f);
+        }
+        // 错误提示 / 操作提示
+        if (!ctx->errText.empty())
+            drawText(ctx->errText, { S(26), S(142), W - S(26), S(166) }, ctx->fontSmall, RGB(220, 38, 38),
+                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        else
+            drawText(L"输入密码后按 Enter 确认", { S(26), S(142), W - S(26), S(166) }, ctx->fontSmall, RGB(148, 163, 184),
+                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        // 按钮：取消 / 确定
+        auto drawBtn = [&](const RECT& r, const std::wstring& label, bool primary, bool hot) {
+            const float x = (float)r.left, y = (float)r.top, w = (float)(r.right - r.left), h = (float)(r.bottom - r.top);
+            if (primary) {
+                FillRound(g, x, y, w, h, S(10), hot ? Color(255, 37, 99, 235) : Color(255, 59, 130, 246));
+                drawText(label, r, ctx->fontBtn, RGB(255, 255, 255), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            } else {
+                FillRound(g, x, y, w, h, S(10), hot ? Color(255, 241, 245, 249) : Color(255, 255, 255, 255));
+                StrokeRound(g, x + 0.8f, y + 0.8f, w - 1.6f, h - 1.6f, S(10), Color(255, 203, 213, 225), 1.2f);
+                drawText(label, r, ctx->fontBtn, RGB(51, 65, 85), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
+        };
+        drawBtn(ctx->rcCancel, L"取消", false, ctx->hovCancel);
+        drawBtn(ctx->rcOk, L"确定", true, ctx->hovOk);
+        // 关闭 X
+        if (ctx->hovClose) {
+            FillRound(g, (float)ctx->rcClose.left, (float)ctx->rcClose.top,
+                      (float)(ctx->rcClose.right - ctx->rcClose.left), (float)(ctx->rcClose.bottom - ctx->rcClose.top),
+                      S(7), Color(255, 241, 245, 249));
+        }
+        {
+            const float cx = ((float)ctx->rcClose.left + (float)ctx->rcClose.right) * 0.5f;
+            const float cy = ((float)ctx->rcClose.top + (float)ctx->rcClose.bottom) * 0.5f;
+            const float d = 4.6f * sc;
+            Pen xp(ctx->hovClose ? Color(255, 15, 23, 42) : Color(255, 100, 116, 139), 1.6f * sc);
+            xp.SetStartCap(LineCapRound); xp.SetEndCap(LineCapRound);
+            g.DrawLine(&xp, cx - d, cy - d, cx + d, cy + d);
+            g.DrawLine(&xp, cx + d, cy - d, cx - d, cy + d);
+        }
+    }
+    BitBlt(dc, 0, 0, W, H, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    EndPaint(hw, &ps);
+}
+static LRESULT CALLBACK PromptEditProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
+    PwdPromptCtx* ctx = (PwdPromptCtx*)GetWindowLongPtrW(hw, GWLP_USERDATA);
+    if (ctx) {
+        if (msg == WM_KEYDOWN) {
+            if (wp == VK_RETURN) { PostMessageW(GetParent(hw), WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0); return 0; }
+            if (wp == VK_ESCAPE) { PostMessageW(GetParent(hw), WM_COMMAND, MAKEWPARAM(IDCANCEL, BN_CLICKED), 0); return 0; }
+        }
+        if (msg == WM_CHAR && (wp == L'\r' || wp == L'\n' || wp == 27)) return 0;
+        if (ctx->editOrig) return CallWindowProcW(ctx->editOrig, hw, msg, wp, lp);
+    }
+    return DefWindowProcW(hw, msg, wp, lp);
+}
 static LRESULT CALLBACK PwdPromptProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
     PwdPromptCtx* ctx = (PwdPromptCtx*)GetWindowLongPtrW(hw, GWLP_USERDATA);
     switch (msg) {
@@ -1238,17 +1388,99 @@ static LRESULT CALLBACK PwdPromptProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         SetWindowLongPtrW(hw, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
         return TRUE;
     }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+        if (ctx) { PromptPaintCard(hw, ctx); return 0; }
+        break;
+    case WM_CTLCOLOREDIT:
+        if (ctx && (HWND)lp == ctx->edit && ctx->editBrush) {
+            SetTextColor((HDC)wp, RGB(15, 23, 42));
+            SetBkColor((HDC)wp, RGB(255, 255, 255));
+            return (LRESULT)ctx->editBrush;
+        }
+        break;
+    case WM_NCHITTEST: {
+        if (!ctx) break;
+        POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+        ScreenToClient(hw, &pt);
+        if (PromptPtIn(ctx->rcClose, pt.x, pt.y)) return HTCLIENT;
+        const int titleLimit = MulDiv(88, ctx->dpi, 96);
+        if (pt.y < titleLimit) return HTCAPTION;
+        return HTCLIENT;
+    }
+    case WM_SETCURSOR:
+        if (ctx && LOWORD(lp) == HTCLIENT) {
+            POINT pt = {};
+            GetCursorPos(&pt); ScreenToClient(hw, &pt);
+            const bool hand = PromptPtIn(ctx->rcOk, pt.x, pt.y) || PromptPtIn(ctx->rcCancel, pt.x, pt.y) ||
+                              PromptPtIn(ctx->rcClose, pt.x, pt.y);
+            SetCursor(LoadCursorW(nullptr, hand ? IDC_HAND : IDC_ARROW));
+            return TRUE;
+        }
+        break;
+    case WM_MOUSEMOVE: {
+        if (!ctx) break;
+        const int mx = (short)LOWORD(lp), my = (short)HIWORD(lp);
+        const bool hOk = PromptPtIn(ctx->rcOk, mx, my), hCancel = PromptPtIn(ctx->rcCancel, mx, my),
+                   hClose = PromptPtIn(ctx->rcClose, mx, my);
+        if (hOk != ctx->hovOk || hCancel != ctx->hovCancel || hClose != ctx->hovClose) {
+            ctx->hovOk = hOk; ctx->hovCancel = hCancel; ctx->hovClose = hClose;
+            InvalidateRect(hw, nullptr, FALSE);
+        }
+        if (!ctx->tracking) {
+            TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hw, 0 };
+            TrackMouseEvent(&tme);
+            ctx->tracking = true;
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        if (ctx) {
+            ctx->tracking = false;
+            if (ctx->hovOk || ctx->hovCancel || ctx->hovClose) {
+                ctx->hovOk = ctx->hovCancel = ctx->hovClose = false;
+                InvalidateRect(hw, nullptr, FALSE);
+            }
+        }
+        return 0;
+    case WM_LBUTTONUP: {
+        if (!ctx) break;
+        const int mx = (short)LOWORD(lp), my = (short)HIWORD(lp);
+        if (PromptPtIn(ctx->rcOk, mx, my)) SendMessageW(hw, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+        else if (PromptPtIn(ctx->rcCancel, mx, my) || PromptPtIn(ctx->rcClose, mx, my))
+            SendMessageW(hw, WM_COMMAND, MAKEWPARAM(IDCANCEL, BN_CLICKED), 0);
+        return 0;
+    }
     case WM_COMMAND: {
         if (!ctx) break;
         const int id = LOWORD(wp);
+        if (id == 3001 && HIWORD(wp) == EN_CHANGE) {
+            if (!ctx->errText.empty()) { ctx->errText.clear(); InvalidateRect(hw, nullptr, FALSE); }
+            return 0;
+        }
         if (id == IDOK) {
             wchar_t buf[512] = {};
             GetWindowTextW(ctx->edit, buf, 512);
             const std::wstring p = buf;
             if (p.empty()) {
-                SetWindowTextW(ctx->err, L"请输入密码。");
+                ctx->errText = L"请输入密码。";
+                InvalidateRect(hw, nullptr, FALSE);
                 SetFocus(ctx->edit);
                 return 0;
+            }
+            if (ctx->validate) {
+                HCURSOR oldCur = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+                std::wstring err;
+                const bool good = ctx->validate(p, err);
+                SetCursor(oldCur);
+                if (!good) {
+                    ctx->errText = err.empty() ? L"密码错误，请重新输入。" : err;
+                    SendMessageW(ctx->edit, EM_SETSEL, 0, -1);
+                    InvalidateRect(hw, nullptr, FALSE);
+                    SetFocus(ctx->edit);
+                    return 0;
+                }
             }
             ctx->pwd = p; ctx->ok = true;
             DestroyWindow(hw);
@@ -1263,7 +1495,8 @@ static LRESULT CALLBACK PwdPromptProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
     }
     return DefWindowProcW(hw, msg, wp, lp);
 }
-static bool PromptItemPassword(const std::wstring& itemName, const wchar_t* action, std::wstring& pwdOut) {
+static bool PromptItemPassword(const std::wstring& itemName, const wchar_t* action, std::wstring& pwdOut,
+                               const std::function<bool(const std::wstring&, std::wstring&)>& validate = {}) {
     if (!g_hwnd) return false;
     WNDCLASSEXW wc = { sizeof(wc) };
     if (!GetClassInfoExW(GetModuleHandleW(nullptr), L"WallVaultPwdPrompt", &wc)) {
@@ -1271,50 +1504,77 @@ static bool PromptItemPassword(const std::wstring& itemName, const wchar_t* acti
         wc.lpfnWndProc = PwdPromptProc;
         wc.hInstance = GetModuleHandleW(nullptr);
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.hbrBackground = nullptr;
         wc.lpszClassName = L"WallVaultPwdPrompt";
         RegisterClassExW(&wc);
     }
     PwdPromptCtx ctx;
-    ctx.font = CreateFontW(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                           DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
-    const int DW = 440, DH = 206;
+    UINT dpi = 96;
+    if (IsWindow(g_hwnd)) { dpi = GetDpiForWindow(g_hwnd); if (!dpi) dpi = 96; }
+    ctx.dpi = (int)dpi;
+    auto S = [&](int v) { return MulDiv(v, (int)dpi, 96); };
+    ctx.W = S(420); ctx.H = S(232);
+    ctx.validate = validate;
+    // 文案：删除「保险箱」需要输入密码 / 打开加密文件「xxx」需要输入密码
+    ctx.tip = std::wstring(action) + L"「" + itemName + L"」需要输入密码";
+    ctx.rcClose = { ctx.W - S(38), S(12), ctx.W - S(12), S(38) };
+    ctx.rcEditFrame = { S(24), S(96), ctx.W - S(24), S(138) };
+    const int bh = S(38);
+    ctx.rcCancel = { ctx.W - S(24) - S(92), ctx.H - S(18) - bh, ctx.W - S(24), ctx.H - S(18) };
+    ctx.rcOk = { ctx.rcCancel.left - S(10) - S(96), ctx.rcCancel.top, ctx.rcCancel.left - S(10), ctx.rcCancel.bottom };
+    auto mkFont = [&](int px, int weight) {
+        return CreateFontW(-S(px), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                           CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+    };
+    ctx.fontTitle = mkFont(17, FW_BOLD);
+    ctx.fontSub = mkFont(13, FW_NORMAL);
+    ctx.fontEdit = mkFont(15, FW_NORMAL);
+    ctx.fontSmall = mkFont(12, FW_NORMAL);
+    ctx.fontBtn = mkFont(14, FW_SEMIBOLD);
+    ctx.editBrush = CreateSolidBrush(RGB(255, 255, 255));
     RECT orc = {};
     if (IsWindow(g_hwnd)) GetWindowRect(g_hwnd, &orc);
-    int x = orc.left + ((orc.right - orc.left) - DW) / 2;
-    int y = orc.top + ((orc.bottom - orc.top) - DH) / 2;
+    int x = orc.left + ((orc.right - orc.left) - ctx.W) / 2;
+    int y = orc.top + ((orc.bottom - orc.top) - ctx.H) / 2;
+    const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
     if (x < 0) x = 0; if (y < 0) y = 0;
-    ctx.dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WallVaultPwdPrompt", L"保险箱 · 需要输入密码",
-                              WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-                              x, y, DW, DH, g_hwnd, nullptr, GetModuleHandleW(nullptr), &ctx);
-    if (!ctx.dlg) { if (ctx.font) DeleteObject(ctx.font); return false; }
-    HINSTANCE hi = GetModuleHandleW(nullptr);
-    const std::wstring tip = action + (L"「" + itemName + L"」需要输入密码：");
-    HWND lbl = CreateWindowExW(0, L"STATIC", tip.c_str(), WS_CHILD | WS_VISIBLE | SS_LEFT,
-                               24, 16, DW - 48, 40, ctx.dlg, nullptr, hi, nullptr);
-    ctx.edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
-                               24, 62, DW - 48, 28, ctx.dlg, (HMENU)3001, hi, nullptr);
-    ctx.err = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT,
-                              24, 96, DW - 48, 38, ctx.dlg, (HMENU)3002, hi, nullptr);
-    HWND okBtn = CreateWindowExW(0, L"BUTTON", L"确定", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-                                 DW - 210, 150, 86, 30, ctx.dlg, (HMENU)IDOK, hi, nullptr);
-    HWND cancelBtn = CreateWindowExW(0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                                     DW - 114, 150, 86, 30, ctx.dlg, (HMENU)IDCANCEL, hi, nullptr);
-    SendMessageW(lbl, WM_SETFONT, (WPARAM)ctx.font, TRUE);
-    SendMessageW(ctx.edit, WM_SETFONT, (WPARAM)ctx.font, TRUE);
-    SendMessageW(ctx.err, WM_SETFONT, (WPARAM)ctx.font, TRUE);
-    SendMessageW(okBtn, WM_SETFONT, (WPARAM)ctx.font, TRUE);
-    SendMessageW(cancelBtn, WM_SETFONT, (WPARAM)ctx.font, TRUE);
+    if (x + ctx.W > sw) x = std::max(0, sw - ctx.W);
+    if (y + ctx.H > sh) y = std::max(0, sh - ctx.H);
+    ctx.dlg = CreateWindowExW(0, L"WallVaultPwdPrompt", L"需要输入密码",
+                              WS_POPUP | WS_VISIBLE, x, y, ctx.W, ctx.H, g_hwnd, nullptr, GetModuleHandleW(nullptr), &ctx);
+    if (!ctx.dlg) {
+        if (ctx.fontTitle) DeleteObject(ctx.fontTitle); if (ctx.fontSub) DeleteObject(ctx.fontSub);
+        if (ctx.fontEdit) DeleteObject(ctx.fontEdit); if (ctx.fontSmall) DeleteObject(ctx.fontSmall);
+        if (ctx.fontBtn) DeleteObject(ctx.fontBtn); if (ctx.editBrush) DeleteObject(ctx.editBrush);
+        return false;
+    }
+    if (HRGN rgn = CreateRoundRectRgn(0, 0, ctx.W + 1, ctx.H + 1, S(20), S(20))) SetWindowRgn(ctx.dlg, rgn, TRUE);
+    const RECT ef = ctx.rcEditFrame;
+    ctx.edit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
+                               ef.left + S(12), ef.top + S(9), (ef.right - ef.left) - S(24), S(24),
+                               ctx.dlg, (HMENU)3001, GetModuleHandleW(nullptr), nullptr);
+    if (ctx.edit) {
+        SendMessageW(ctx.edit, WM_SETFONT, (WPARAM)ctx.fontEdit, TRUE);
+        SendMessageW(ctx.edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(0, 0));
+        SendMessageW(ctx.edit, EM_SETCUEBANNER, TRUE, (LPARAM)L"请输入密码");
+        ctx.editOrig = (WNDPROC)SetWindowLongPtrW(ctx.edit, GWLP_WNDPROC, (LONG_PTR)PromptEditProc);
+        SetWindowLongPtrW(ctx.edit, GWLP_USERDATA, (LONG_PTR)&ctx);
+    }
     if (IsWindow(g_hwnd)) EnableWindow(g_hwnd, FALSE);
     SetForegroundWindow(ctx.dlg);
     SetFocus(ctx.edit);
     MSG msg = {};
     while (IsWindow(ctx.dlg) && GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        if (!IsDialogMessageW(ctx.dlg, &msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
     }
     if (IsWindow(g_hwnd)) { EnableWindow(g_hwnd, TRUE); SetForegroundWindow(g_hwnd); }
-    if (ctx.font) DeleteObject(ctx.font);
+    if (ctx.fontTitle) DeleteObject(ctx.fontTitle);
+    if (ctx.fontSub) DeleteObject(ctx.fontSub);
+    if (ctx.fontEdit) DeleteObject(ctx.fontEdit);
+    if (ctx.fontSmall) DeleteObject(ctx.fontSmall);
+    if (ctx.fontBtn) DeleteObject(ctx.fontBtn);
+    if (ctx.editBrush) DeleteObject(ctx.editBrush);
     if (ctx.ok) { pwdOut = ctx.pwd; return true; }
     return false;
 }
@@ -2015,11 +2275,11 @@ static void StandaloneEncrypt(bool folder) {
     if (!PickFiles(paths, folder)) return;
     const std::wstring name = paths.size() == 1 ? BaseName(paths[0]) : (std::to_wstring(paths.size()) + L" 个项目");
     std::wstring pwd;
-    if (!PromptItemPassword(name, folder ? L"单独加密文件夹" : L"单独加密文件", pwd)) return;
-    if (pwd.size() < 4) {
-        MessageBoxW(g_hwnd, L"单独加密密码至少需要 4 位。", L"保险箱 · 单独加密", MB_ICONWARNING);
-        return;
-    }
+    if (!PromptItemPassword(name, folder ? L"单独加密文件夹" : L"单独加密文件", pwd,
+                            [](const std::wstring& p, std::wstring& e) {
+                                if (p.size() < 4) { e = L"单独加密密码至少需要 4 位。"; return false; }
+                                return true;
+                            })) return;
     SetStatus(L"正在单独加密，请稍候...", true);
     UpdateWindow(g_hwnd);
     EncryptPathsInline(paths, pwd);
@@ -2052,13 +2312,11 @@ static void DeleteVault() {
     }
     if (!g_unlocked) {
         std::wstring pwd;
-        if (!PromptItemPassword(L"整个保险箱", L"删除保险箱", pwd)) return;
-        std::wstring err;
-        if (!VerifyVaultPassword(JoinPath(g_spaceDir, kCanaryName), pwd, err)) {
-            SetStatus(err, false, true);
-            InvalidateRect(g_hwnd, nullptr, TRUE);
-            return;
-        }
+        const std::wstring canary = JoinPath(g_spaceDir, kCanaryName);
+        if (!PromptItemPassword(L"保险箱", L"删除", pwd,
+                                [canary](const std::wstring& p, std::wstring& e) {
+                                    return VerifyVaultPassword(canary, p, e);
+                                })) return;
     }
     const std::wstring warn = L"确认删除保险箱？\n\n保险箱空间内的 " + std::to_wstring(g_items.size()) +
         L" 项加密文件将被永久删除，无法恢复。\n单独加密后留在原位置的文件不受影响。\n\n删除后可以重新设置密码创建新的保险箱。";
@@ -2513,21 +2771,24 @@ int RunStandalone() {
     if (!encPath.empty() && PathExistsW(encPath)) {
         // 资源管理器右键「使用保险箱单独加密」：弹密码框 → 原地加密生成同名 .wmlock
         std::wstring pwd;
-        if (PromptItemPassword(BaseName(encPath), IsDirW(encPath) ? L"单独加密文件夹" : L"单独加密文件", pwd)) {
-            if (pwd.size() < 4) {
-                MessageBoxW(g_hwnd, L"单独加密密码至少需要 4 位。", L"保险箱 · 单独加密", MB_ICONWARNING);
-            } else {
-                SetStatus(L"正在单独加密，请稍候...", true);
-                UpdateWindow(g_hwnd);
-                EncryptPathsInline({ encPath }, pwd);
-            }
+        if (PromptItemPassword(BaseName(encPath), IsDirW(encPath) ? L"单独加密文件夹" : L"单独加密文件", pwd,
+                               [](const std::wstring& p, std::wstring& e) {
+                                   if (p.size() < 4) { e = L"单独加密密码至少需要 4 位。"; return false; }
+                                   return true;
+                               })) {
+            SetStatus(L"正在单独加密，请稍候...", true);
+            UpdateWindow(g_hwnd);
+            EncryptPathsInline({ encPath }, pwd);
         }
         if (g_hwnd) PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
     } else if (!lockPath.empty() && PathExistsW(lockPath)) {
         // 双击 .wmlock 加密文件：弹出密码框，密码正确后解密查看，关闭本窗口自动清理临时副本
         while (IsWindow(g_hwnd)) {
             std::wstring pwd;
-            if (!PromptItemPassword(BaseName(lockPath), L"打开加密文件", pwd)) break;
+            if (!PromptItemPassword(BaseName(lockPath), L"打开加密文件", pwd,
+                                    [lockPath](const std::wstring& p, std::wstring& e) {
+                                        return VerifyLockFilePassword(lockPath, p, e);
+                                    })) break;
             wchar_t tmp[MAX_PATH] = {};
             GetTempPathW(MAX_PATH, tmp);
             const std::wstring root = JoinPath(tmp, L"WallMotionSafeView_" + std::to_wstring(GetCurrentProcessId()) +

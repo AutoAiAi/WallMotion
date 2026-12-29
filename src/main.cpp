@@ -2323,7 +2323,7 @@ static void RegisterVaultFileAssoc()
     };
     setVal(L"Software\\Classes\\.wmlock", nullptr, L"WallMotionLockFile");
     setVal(L"Software\\Classes\\WallMotionLockFile", nullptr, L"3A保险箱加密文件");
-    setVal(L"Software\\Classes\\WallMotionLockFile\\DefaultIcon", nullptr, exeW + L",0");
+    setVal(L"Software\\Classes\\WallMotionLockFile\\DefaultIcon", nullptr, L"\"" + exeW + L"\",-3");
     setVal(L"Software\\Classes\\WallMotionLockFile\\shell\\open\\command", nullptr,
            L"\"" + exeW + L"\" --tool-vault --open-lock \"%1\"");
     const std::wstring encCmd = L"\"" + exeW + L"\" --tool-vault --encrypt-path \"%1\"";
@@ -3138,17 +3138,13 @@ static void DrawRowIcon(HDC dc, int kind, const RECT& r, COLORREF col)
                 g.FillEllipse(&wd, cx - 8.2f + c * 1.9f, cy - 5.4f + r * 1.9f, 1.1f, 1.1f);
         g.ResetClip();
     } else if (kind == 31) {
-        // 保险箱：挂锁（锁梁 + 锁体 + 锁孔）
-        Gdiplus::Pen shackle(Gdiplus::Color(255, 58, 92, 176), 2.4f);
-        shackle.SetStartCap(Gdiplus::LineCapRound);
-        shackle.SetEndCap(Gdiplus::LineCapRound);
-        g.DrawArc(&shackle, cx - 5.2f, cy - 9.0f, 10.4f, 12.0f, 180.0f, 180.0f);
-        g.DrawLine(&shackle, cx - 5.2f, cy - 3.0f, cx - 5.2f, cy - 1.4f);
-        g.DrawLine(&shackle, cx + 5.2f, cy - 3.0f, cx + 5.2f, cy - 1.4f);
-        mdraw::FillRound(g, cx - 8.0f, cy - 1.6f, 16.0f, 11.2f, 3.0f, Gdiplus::Color(255, 58, 92, 176));
-        Gdiplus::SolidBrush kb(Gdiplus::Color(255, 246, 248, 255));
-        g.FillEllipse(&kb, cx - 1.9f, cy + 1.4f, 3.8f, 3.8f);
-        g.FillRectangle(&kb, cx - 0.8f, cy + 3.8f, 1.6f, 3.2f);
+        // 保险箱：挂锁（锁梁 + 圆角锁体 + 锁孔）—— 与其他电脑工具图标统一为细线描边风格
+        g.DrawArc(&pen, cx - 4.6f, cy - 8.0f, 9.2f, 10.4f, 180.0f, 180.0f);
+        g.DrawLine(&pen, cx - 4.6f, cy - 2.8f, cx - 4.6f, cy - 1.0f);
+        g.DrawLine(&pen, cx + 4.6f, cy - 2.8f, cx + 4.6f, cy - 1.0f);
+        mdraw::StrokeRound(g, cx - 7.2f, cy - 1.0f, 14.4f, 10.0f, 2.8f, c, 1.5f);
+        g.FillEllipse(&br, cx - 1.3f, cy + 2.2f, 2.6f, 2.6f);
+        g.DrawLine(&pen, cx, cy + 4.6f, cx, cy + 6.4f);
     }
 }
 static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
