@@ -4478,7 +4478,7 @@ DWORD WINAPI TranslateThreadProc(LPVOID param) {
                        L"&langpair=" + Utf8ToWide(pair);
     std::string body;
     bool ok = false;
-    HINTERNET net = InternetOpenW(L"WallMotion/1.3.9", INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
+    HINTERNET net = InternetOpenW(L"WallMotion/1.4.0", INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
     if (net) {
         DWORD connTimeout = 6000, recvTimeout = 9000;
         InternetSetOptionW(net, INTERNET_OPTION_CONNECT_TIMEOUT, &connTimeout, sizeof(connTimeout));
