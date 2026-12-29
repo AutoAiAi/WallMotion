@@ -1019,9 +1019,9 @@ void UStartAppxUninstall(const std::vector<std::wstring>& fulls) {
 }
 
 // ================================================================ 卸载残留 / 垃圾清理引擎
-// 支持：卸载完成后自动扫描清理、手动「垃圾清理」、强制卸载、注册表残留清理。
+// 支持：卸载完成后扫描并列出示意用户勾选清理的「剩余项」、手动「垃圾清理」、强制卸载、注册表残留清理。
 struct UCleanTarget {
-    std::wstring name, publisher, installLoc, regSub, uninstall, quietUninstall, appxFull;
+    std::wstring name, publisher, installLoc, regSub, uninstall, quietUninstall, appxFull, iconPath;
     HKEY regRoot = nullptr;
     int bits = 64;
     int cat = 0;
@@ -1034,6 +1034,7 @@ struct UJunkItem {
     HKEY root = nullptr;
     std::wstring sub;       // 注册表相对路径
     bool reg = false;
+    bool dir = false;
     ULONGLONG bytes = 0;
 };
 
@@ -1043,8 +1044,6 @@ struct UCleanResult {
     std::vector<std::wstring> names;
 };
 
-std::mutex g_uCleanMutex;
-std::wstring g_uCleanPendingReport;
 std::vector<UCleanTarget> g_uPendingAppxClean;
 
 UCleanTarget UMakeCleanTarget(const UApp& a) {
@@ -1053,6 +1052,7 @@ UCleanTarget UMakeCleanTarget(const UApp& a) {
     t.regSub = a.regSub; t.regRoot = a.regRoot; t.bits = a.bits; t.cat = a.cat;
     t.isAppx = a.isAppx; t.appxFull = a.appxFull;
     t.uninstall = a.uninstall; t.quietUninstall = a.quietUninstall;
+    t.iconPath = a.iconPath;
     return t;
 }
 
@@ -1103,34 +1103,120 @@ bool UGenericToken(const std::wstring& t) {
     return false;
 }
 
-struct UCleanKeys {
-    std::wstring full;
-    std::vector<std::wstring> appKeys;
-    std::vector<std::wstring> pubKeys;
-};
-
-UCleanKeys UMakeCleanKeys(const UCleanTarget& t) {
-    UCleanKeys k;
-    k.full = UNormKey(t.name);
-    if (!k.full.empty() && !UGenericToken(k.full)) k.appKeys.push_back(k.full);
-    std::vector<std::wstring> toks;
-    USplitKeyTokens(t.name, toks);
-    for (const auto& tok : toks) {
-        if (tok == k.full || UGenericToken(tok)) continue;
-        if (std::find(k.appKeys.begin(), k.appKeys.end(), tok) == k.appKeys.end()) k.appKeys.push_back(tok);
-    }
-    std::vector<std::wstring> ptoks;
-    USplitKeyTokens(t.publisher, ptoks);
-    for (const auto& tok : ptoks) {
-        if (std::find(k.pubKeys.begin(), k.pubKeys.end(), tok) == k.pubKeys.end()) k.pubKeys.push_back(tok);
-    }
-    return k;
+bool UPathNoiseToken(const std::wstring& n, const std::wstring& userNorm) {
+    if (n.empty() || UGenericToken(n)) return true;
+    if (!userNorm.empty() && n == userNorm) return true;
+    static const wchar_t* kw[] = {
+        L"programfiles", L"programfilesx86", L"programw6432", L"commonfiles", L"wow6432node",
+        L"users", L"appdata", L"locallow", L"packages", L"windowsapps", L"microsoft", L"windows",
+        L"programs", L"x86", L"x64", L"program", L"files", L"application", L"applications",
+        L"bin", L"uninstall", L"icon", L"icons", L"temp", L"cache", L"system", L"startup",
+        L"start", L"menu", L"desktop", L"documents", L"downloads", L"pictures", L"music", L"videos"
+    };
+    for (const wchar_t* k : kw) if (n == k) return true;
+    return false;
 }
 
 bool UKeyHit(const std::wstring& norm, const std::vector<std::wstring>& keys) {
     if (norm.empty()) return false;
     for (const auto& k : keys) if (!k.empty() && norm == k) return true;
     return false;
+}
+
+struct UCleanKeys {
+    std::wstring full;
+    std::vector<std::wstring> strong;   // 可用于「整个目录/键属于该应用」的强标识（显示名、登记键名、安装路径末级目录）
+    std::vector<std::wstring> appKeys;  // 包含拆词，可用于厂商目录下的子目录匹配
+    std::vector<std::wstring> pubKeys;  // 发行商拆词
+};
+
+void UAddStrongKey(UCleanKeys& k, const std::wstring& raw) {
+    const std::wstring norm = UNormKey(raw);
+    if (norm.empty() || UGenericToken(norm)) return;
+    const size_t minLen = (norm[0] >= 0x80) ? 2 : 3;
+    if (norm.size() < minLen) return;
+    if (UKeyHit(norm, k.pubKeys)) return;   // 发行商目录不当作可整目录删除的应用标识
+    if (!UKeyHit(norm, k.strong)) k.strong.push_back(norm);
+    if (!UKeyHit(norm, k.appKeys)) k.appKeys.push_back(norm);
+}
+
+// 从卸载程序 / 安装目录 / 图标路径推导应用目录名：只取路径末尾第一个有意义的目录（最多再往前看一级），
+// 避免把发行商目录（如 Adobe、Google）当作可整目录删除的强标识。
+void UAddStrongFromPath(UCleanKeys& k, const std::wstring& rawPath, bool isFile) {
+    std::wstring p = UEnvExpand(Trim(rawPath));
+    if (p.empty()) return;
+    if (p.front() == L'"') p.erase(p.begin());
+    while (!p.empty() && p.back() == L'"') p.pop_back();
+    if (p.empty()) return;
+    std::vector<std::wstring> parts;
+    size_t st = 0;
+    while (st < p.size()) {
+        size_t sl = p.find_first_of(L"\\/", st);
+        if (sl == std::wstring::npos) {
+            parts.push_back(p.substr(st));
+            break;
+        }
+        if (sl > st) parts.push_back(p.substr(st, sl - st));
+        st = sl + 1;
+    }
+    if (!parts.empty() && parts[0].size() == 2 && parts[0][1] == L':') parts.erase(parts.begin());
+    if (isFile && !parts.empty()) parts.pop_back();
+    if (parts.empty()) return;
+    const std::wstring userNorm = UNormKey(FileBaseName(UEnvExpand(L"%USERPROFILE%")));
+    int taken = 0;
+    for (int i = (int)parts.size() - 1; i >= 0 && taken < 1; --i) {
+        const std::wstring norm = UNormKey(parts[(size_t)i]);
+        if (UPathNoiseToken(norm, userNorm)) continue;
+        const size_t minLen = (norm[0] >= 0x80) ? 2 : 3;
+        if (norm.size() < minLen) continue;
+        UAddStrongKey(k, parts[(size_t)i]);
+        ++taken;
+    }
+}
+
+UCleanKeys UMakeCleanKeys(const UCleanTarget& t) {
+    UCleanKeys k;
+    k.full = UNormKey(t.name);
+    if (!k.full.empty() && !UGenericToken(k.full)) {
+        k.strong.push_back(k.full);
+        k.appKeys.push_back(k.full);
+    }
+    std::vector<std::wstring> ptoks;
+    USplitKeyTokens(t.publisher, ptoks);
+    for (const auto& tok : ptoks) {
+        if (UGenericToken(tok)) continue;
+        if (std::find(k.pubKeys.begin(), k.pubKeys.end(), tok) == k.pubKeys.end()) k.pubKeys.push_back(tok);
+    }
+    // 显示名常是中文（如「豆包」），但程序目录/注册表键名可能是英文（Doubao）：
+    // 从卸载登记键名、卸载程序与图标路径推导强匹配标识。
+    {
+        std::wstring leaf = FileBaseName(t.regSub);
+        const std::wstring low = LowerStr(leaf);
+        if (low.size() > 4 && low.compare(low.size() - 4, 4, L"_is1") == 0) leaf = leaf.substr(0, leaf.size() - 4);
+        if (!leaf.empty() && leaf.find(L'{') == std::wstring::npos && leaf.find(L'}') == std::wstring::npos &&
+            leaf.size() <= 64) {
+            UAddStrongKey(k, leaf);
+        }
+    }
+    for (const auto& cmd : { t.uninstall, t.quietUninstall }) {
+        if (cmd.empty()) continue;
+        std::wstring exe, args;
+        UParseUninstallCmd(cmd, t.bits, exe, args);
+        if (!exe.empty()) UAddStrongFromPath(k, exe, true);
+    }
+    if (!t.installLoc.empty()) UAddStrongFromPath(k, UEnvExpand(t.installLoc), false);
+    if (!t.iconPath.empty()) {
+        int idx = 0;
+        std::wstring ip = UStripCommaPath(t.iconPath, idx);
+        if (!ip.empty()) UAddStrongFromPath(k, UEnvExpand(ip), true);
+    }
+    std::vector<std::wstring> toks;
+    USplitKeyTokens(t.name, toks);
+    for (const auto& tok : toks) {
+        if (UGenericToken(tok)) continue;
+        if (std::find(k.appKeys.begin(), k.appKeys.end(), tok) == k.appKeys.end()) k.appKeys.push_back(tok);
+    }
+    return k;
 }
 
 struct UDirEnt { std::wstring name, path; bool dir = false; };
@@ -1265,6 +1351,7 @@ void UAddJunkDir(std::vector<UJunkItem>& out, std::set<std::wstring>& seen, cons
     UJunkItem it;
     it.path = path;
     it.key = key;
+    it.dir = true;
     it.bytes = UDirSize(path);
     out.push_back(it);
 }
@@ -1306,16 +1393,18 @@ void UScanDirBaseForApp(const std::wstring& base, const UCleanKeys& k,
         if (!e.dir) continue;
         const std::wstring norm = UNormKey(e.name);
         if (norm.empty()) continue;
-        const bool exact = !k.full.empty() && norm == k.full && !UGenericToken(norm);
+        // 强标识（完整显示名 / 登记键名 / 安装目录名）命中时，整个目录都属于该应用；
+        // 只有厂商/拆词命中时才进入下一层找应用子目录（避免把 Google、Adobe 等整体误删）。
+        if (UKeyHit(norm, k.strong) && !UGenericToken(norm)) { UAddJunkDir(out, seen, e.path); continue; }
         const bool appHit = UKeyHit(norm, k.appKeys);
         const bool pubHit = UKeyHit(norm, k.pubKeys);
-        if (exact) { UAddJunkDir(out, seen, e.path); continue; }
         if (appHit || pubHit) {
             const auto subs = UListDir(e.path);
             for (const auto& s : subs) {
                 if (!s.dir) continue;
                 const std::wstring sn = UNormKey(s.name);
-                if (!UKeyHit(sn, k.appKeys) || UGenericToken(sn)) continue;
+                if (UGenericToken(sn)) continue;
+                if (!UKeyHit(sn, k.strong) && !UKeyHit(sn, k.appKeys)) continue;
                 UAddJunkDir(out, seen, s.path);
             }
         }
@@ -1333,13 +1422,13 @@ void UScanRegSoftwareForApp(HKEY root, const std::wstring& base, const UCleanKey
         if (r == ERROR_NO_MORE_ITEMS || r != ERROR_SUCCESS) break;
         const std::wstring norm = UNormKey(nm);
         if (norm.empty()) continue;
-        const bool exact = !k.full.empty() && norm == k.full && !UGenericToken(norm);
-        const bool appHit = UKeyHit(norm, k.appKeys);
-        const bool pubHit = UKeyHit(norm, k.pubKeys);
-        if (exact || (appHit && !pubHit && !UGenericToken(norm))) {
+        // 只对强标识直接删除整键；拆词命中的（如 Google）只向下找一层应用键（如 Chrome）。
+        if (UKeyHit(norm, k.strong) && !UGenericToken(norm)) {
             UScanRegKeyAdd(out, seen, root, base + L"\\" + nm);
             continue;
         }
+        const bool appHit = UKeyHit(norm, k.appKeys);
+        const bool pubHit = UKeyHit(norm, k.pubKeys);
         if (!(appHit || pubHit)) continue;
         HKEY ch = nullptr;
         if (RegOpenKeyExW(h, nm, 0, KEY_READ, &ch) != ERROR_SUCCESS) continue;
@@ -1349,7 +1438,8 @@ void UScanRegSoftwareForApp(HKEY root, const std::wstring& base, const UCleanKey
             const LONG cr = RegEnumKeyExW(ch, ci, cn, &cl, nullptr, nullptr, nullptr, nullptr);
             if (cr == ERROR_NO_MORE_ITEMS || cr != ERROR_SUCCESS) break;
             const std::wstring cnorm = UNormKey(cn);
-            if (!UKeyHit(cnorm, k.appKeys) || UGenericToken(cnorm)) continue;
+            if (UGenericToken(cnorm)) continue;
+            if (!UKeyHit(cnorm, k.strong) && !UKeyHit(cnorm, k.appKeys)) continue;
             UScanRegKeyAdd(out, seen, root, base + L"\\" + nm + L"\\" + cn);
         }
         RegCloseKey(ch);
@@ -1365,7 +1455,7 @@ void UScanLnkDirForApp(const std::wstring& dir, const UCleanKeys& k, int depth, 
         if (e.dir) {
             if (!allowFolders || depth > 1) continue;
             const std::wstring norm = UNormKey(e.name);
-            const bool exact = !k.full.empty() && norm == k.full && !UGenericToken(norm);
+            const bool exact = UKeyHit(norm, k.strong) && !UGenericToken(norm);
             const bool appHit = UKeyHit(norm, k.appKeys) && !UKeyHit(norm, k.pubKeys) && !UGenericToken(norm);
             if (exact || appHit) UAddJunkDir(out, seen, e.path);
             else UScanLnkDirForApp(e.path, k, depth + 1, false, out, seen);
@@ -1375,8 +1465,89 @@ void UScanLnkDirForApp(const std::wstring& dir, const UCleanKeys& k, int depth, 
         if (low.size() <= 4 || low.compare(low.size() - 4, 4, L".lnk") != 0) continue;
         const std::wstring norm = UNormKey(e.name.substr(0, e.name.size() - 4));
         if (UGenericToken(norm)) continue;
-        if ((!k.full.empty() && norm == k.full) || UKeyHit(norm, k.appKeys))
+        if (UKeyHit(norm, k.strong) || UKeyHit(norm, k.appKeys))
             UAddJunkFile(out, seen, e.path);
+    }
+}
+
+// 用户主目录顶层的应用数据目录（如 C:\Users\Administrator\Doubao）：只按强标识精确匹配，
+// 并跳过桌面/文档/下载等系统个人文件夹，防止误删。
+void UScanProfileForApp(const UCleanKeys& k, std::vector<UJunkItem>& out, std::set<std::wstring>& seen) {
+    if (k.strong.empty()) return;
+    const std::wstring base = UEnvExpand(L"%USERPROFILE%");
+    if (base.empty()) return;
+    static const wchar_t* kProtected[] = {
+        L"appdata", L"desktop", L"documents", L"downloads", L"music", L"pictures", L"videos",
+        L"favorites", L"links", L"contacts", L"searches", L"savedgames", L"onedrive", L"3dobjects",
+        L"ntuserdat", L"localsettings", L"sendto", L"templates", L"cookies", L"netcache",
+        L"startmenu", L"recent", L"applicationdata", L"mydocuments", L"mypictures", L"mymusic", L"myvideos"
+    };
+    for (const auto& e : UListDir(base)) {
+        if (!e.dir) continue;
+        const std::wstring norm = UNormKey(e.name);
+        if (norm.empty() || UGenericToken(norm)) continue;
+        bool prot = false;
+        for (const wchar_t* p : kProtected) if (norm == p) { prot = true; break; }
+        if (prot) continue;
+        if (UKeyHit(norm, k.strong)) UAddJunkDir(out, seen, e.path);
+    }
+}
+
+// 去重：如果父目录/父注册表键已经在清单里，子项不重复列出（删除父项会一并清理）。
+void UPruneNestedJunk(std::vector<UJunkItem>& items) {
+    auto normPath = [](std::wstring s) {
+        for (auto& c : s) if (c == L'/') c = L'\\';
+        while (s.size() > 3 && s.back() == L'\\') s.pop_back();
+        return LowerStr(s);
+    };
+    std::vector<size_t> dirs;
+    for (size_t i = 0; i < items.size(); ++i) if (!items[i].reg && items[i].dir) dirs.push_back(i);
+    std::sort(dirs.begin(), dirs.end(), [&](size_t a, size_t b) { return items[a].path.size() < items[b].path.size(); });
+    std::set<size_t> drop;
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (items[i].reg || items[i].dir) continue;
+        const std::wstring p = normPath(items[i].path);
+        for (size_t di : dirs) {
+            const std::wstring d = normPath(items[di].path);
+            if (p.size() > d.size() && p.compare(0, d.size(), d) == 0 && p[d.size()] == L'\\') {
+                drop.insert(i);
+                break;
+            }
+        }
+    }
+    for (size_t a = 0; a < dirs.size(); ++a) {
+        const size_t ci = dirs[a];
+        if (drop.count(ci)) continue;
+        const std::wstring p = normPath(items[ci].path);
+        for (size_t b = 0; b < a; ++b) {
+            const size_t pi = dirs[b];
+            if (drop.count(pi)) continue;
+            const std::wstring d = normPath(items[pi].path);
+            if (p.size() > d.size() && p.compare(0, d.size(), d) == 0 && p[d.size()] == L'\\') {
+                drop.insert(ci);
+                break;
+            }
+        }
+    }
+    std::vector<size_t> regs;
+    for (size_t i = 0; i < items.size(); ++i) if (items[i].reg) regs.push_back(i);
+    std::sort(regs.begin(), regs.end(), [&](size_t a, size_t b) { return items[a].sub.size() < items[b].sub.size(); });
+    for (size_t a = 0; a < regs.size(); ++a) {
+        const size_t ai = regs[a];
+        if (drop.count(ai)) continue;
+        const std::wstring p = LowerStr(items[ai].sub);
+        for (size_t b = a + 1; b < regs.size(); ++b) {
+            const size_t bi = regs[b];
+            if (items[ai].root != items[bi].root) continue;
+            const std::wstring c = LowerStr(items[bi].sub);
+            if (c.size() > p.size() && c.compare(0, p.size(), p) == 0 && c[p.size()] == L'\\') drop.insert(bi);
+        }
+    }
+    if (!drop.empty()) {
+        std::vector<UJunkItem> keep;
+        keep.reserve(items.size() - drop.size());
+        for (size_t i = 0; i < items.size(); ++i) if (!drop.count(i)) keep.push_back(std::move(items[i]));
+        items.swap(keep);
     }
 }
 
@@ -1408,19 +1579,21 @@ std::vector<UJunkItem> UScanJunk(const UCleanTarget& t, bool includeInstall) {
     if (!t.isAppx) {
         UScanDirBaseForApp(UEnvExpand(L"%LOCALAPPDATA%"), k, out, seen);
         UScanDirBaseForApp(UEnvExpand(L"%APPDATA%"), k, out, seen);
-        UScanDirBaseForApp(UEnvExpand(L"%ProgramData%"), k, out, seen);
         UScanDirBaseForApp(UEnvExpand(L"%LOCALAPPDATA%\\Programs"), k, out, seen);
+        UScanDirBaseForApp(UEnvExpand(L"%USERPROFILE%\\AppData\\LocalLow"), k, out, seen);
+        UScanDirBaseForApp(UEnvExpand(L"%ProgramData%"), k, out, seen);
+        UScanProfileForApp(k, out, seen);
     }
 
     // 3) 注册表 Software 下与软件名匹配的键（不碰 Software\Microsoft 整体）
-    if (!k.full.empty() || !k.appKeys.empty()) {
+    if (!k.strong.empty() || !k.appKeys.empty()) {
         UScanRegSoftwareForApp(HKEY_CURRENT_USER, L"Software", k, out, seen);
         UScanRegSoftwareForApp(HKEY_LOCAL_MACHINE, L"Software", k, out, seen);
         UScanRegSoftwareForApp(HKEY_LOCAL_MACHINE, L"Software\\WOW6432Node", k, out, seen);
     }
 
     // 4) 桌面 / 开始菜单快捷方式与目录
-    if (!k.full.empty() || !k.appKeys.empty()) {
+    if (!k.strong.empty() || !k.appKeys.empty()) {
         wchar_t desk[MAX_PATH] = {}, pubDesk[MAX_PATH] = {};
         if (SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desk) == S_OK)
             UScanLnkDirForApp(desk, k, 0, false, out, seen);
@@ -1429,6 +1602,7 @@ std::vector<UJunkItem> UScanJunk(const UCleanTarget& t, bool includeInstall) {
         UScanLnkDirForApp(UEnvExpand(L"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs"), k, 0, true, out, seen);
         UScanLnkDirForApp(UEnvExpand(L"%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs"), k, 0, true, out, seen);
     }
+    UPruneNestedJunk(out);
     return out;
 }
 
@@ -1521,14 +1695,612 @@ bool UAppStillInstalled(const UCleanTarget& t) {
     return PathExists(exe);
 }
 
-struct UCleanJob {
-    HWND hwnd = nullptr;
-    std::vector<UCleanTarget> targets;
-    std::vector<HANDLE> waits;
+// ================================================================ 卸载完成后的「剩余项」清单
+// 流程：卸载器退出 → 后台扫描残留（文件/文件夹 + 注册表项）→ 弹出可勾选清单 → 用户选择后清理。
+// UI 参考 HiBit Uninstaller 的「剩余项」窗口，保持与 WallMotion 卸载工具一致的蓝白配色。
+const wchar_t* kULeftoverClass = L"WmUninstallerLeftoverWnd";
+const wchar_t* kUResidualSinkClass = L"WmResidualSinkWnd";
+enum { UIDL_GROUP = 200, UIDL_ITEM, UIDL_CANCEL, UIDL_CLEAN };
+
+struct ULeftRow { int kind = 0; int idx = -1; bool regGroup = false; int y = 0, h = 0; };
+
+struct ULeftoverState {
+    std::vector<UJunkItem> items;
+    std::vector<bool> chk;
+    std::vector<std::wstring> apps;
+    int scroll = 0, maxScroll = 0;
+    bool busy = false;
+    bool attempted = false;
+    int lastRemoved = 0, lastFailed = 0;
+    ULONGLONG lastFreed = 0;
+    std::wstring status;
+    bool mouseOn = false;
+    POINT mouse = {};
+    int hoverId = 0, hoverParam = 0;
+    bool dragThumb = false;
+    int dragY = 0, dragScroll = 0;
+    std::vector<ULeftRow> rows;
+    int viewTop = 0, viewBottom = 0;
+    int trackTop = 0, trackBot = 0, thumbTop = 0, thumbH = 0;
+    int cardRight = 0;
 };
 
-DWORD WINAPI UCleanThread(LPVOID param) {
-    auto* j = (UCleanJob*)param;
+ULeftoverState g_ul;
+HWND g_ulHwnd = nullptr;
+std::vector<URegion> g_ulHot;
+HWND g_uResidualSink = nullptr;
+
+struct UResidualJob { HWND sink = nullptr; std::vector<UCleanTarget> targets; std::vector<HANDLE> waits; };
+struct UResidualScanResult { std::vector<std::wstring> doneNames; std::vector<UJunkItem> items; int skipped = 0; };
+struct ULeftCleanJob { HWND sink = nullptr; std::vector<UJunkItem> items; };
+struct ULeftCleanResult {
+    int removed = 0, failed = 0;
+    ULONGLONG freed = 0;
+    std::set<std::wstring> removedKeys, failedKeys;
+};
+
+bool EnsureWindowClass(const wchar_t* cls, WNDPROC proc, int bg);
+LRESULT CALLBACK ULeftoverProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+LRESULT CALLBACK UResidualSinkProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+HWND UEnsureResidualSink();
+void UStartResidualScan(std::vector<UCleanTarget> targets, std::vector<HANDLE> waits);
+
+bool ULeftGroupHas(bool reg) {
+    for (const auto& it : g_ul.items) if (it.reg == reg) return true;
+    return false;
+}
+bool ULeftGroupAll(bool reg) {
+    bool any = false;
+    for (size_t i = 0; i < g_ul.items.size(); ++i) {
+        if (g_ul.items[i].reg != reg) continue;
+        any = true;
+        if (i >= g_ul.chk.size() || !g_ul.chk[i]) return false;
+    }
+    return any;
+}
+void ULeftToggleGroup(bool reg) {
+    const bool target = !ULeftGroupAll(reg);
+    for (size_t i = 0; i < g_ul.items.size(); ++i) {
+        if (g_ul.items[i].reg == reg && i < g_ul.chk.size()) g_ul.chk[i] = target;
+    }
+}
+void ULeftGroupStat(bool reg, int& cnt, ULONGLONG& bytes) {
+    cnt = 0; bytes = 0;
+    for (const auto& it : g_ul.items) {
+        if (it.reg != reg) continue;
+        ++cnt;
+        bytes += it.bytes;
+    }
+}
+void ULeftSelectedStat(int& cnt, ULONGLONG& bytes) {
+    cnt = 0; bytes = 0;
+    for (size_t i = 0; i < g_ul.items.size(); ++i) {
+        if (i < g_ul.chk.size() && g_ul.chk[i]) { ++cnt; bytes += g_ul.items[i].bytes; }
+    }
+}
+
+void ULeftBuildRows(int W, int H) {
+    g_ul.rows.clear();
+    const int cardTop = 82, cardBot = std::max(cardTop + 120, H - 76);
+    g_ul.viewTop = cardTop + 6;
+    g_ul.viewBottom = cardBot - 6;
+    g_ul.cardRight = W - 18;
+    int y = 0;
+    const bool hasFile = ULeftGroupHas(false);
+    const bool hasReg = ULeftGroupHas(true);
+    if (hasFile) {
+        ULeftRow g; g.kind = 0; g.regGroup = false; g.y = y; g.h = 38; g_ul.rows.push_back(g); y += 38;
+        for (size_t i = 0; i < g_ul.items.size(); ++i) {
+            if (g_ul.items[i].reg) continue;
+            ULeftRow r; r.kind = 1; r.idx = (int)i; r.y = y; r.h = 32; g_ul.rows.push_back(r); y += 32;
+        }
+        if (hasReg) y += 8;
+    }
+    if (hasReg) {
+        ULeftRow g; g.kind = 0; g.regGroup = true; g.y = y; g.h = 38; g_ul.rows.push_back(g); y += 38;
+        for (size_t i = 0; i < g_ul.items.size(); ++i) {
+            if (!g_ul.items[i].reg) continue;
+            ULeftRow r; r.kind = 1; r.idx = (int)i; r.y = y; r.h = 32; g_ul.rows.push_back(r); y += 32;
+        }
+    }
+    const int contentH = y;
+    const int viewH = std::max(1, g_ul.viewBottom - g_ul.viewTop);
+    g_ul.maxScroll = std::max(0, contentH - viewH);
+    g_ul.scroll = std::max(0, std::min(g_ul.scroll, g_ul.maxScroll));
+    const int trackTop = g_ul.viewTop + 4, trackBot = g_ul.viewBottom - 4;
+    g_ul.trackTop = trackTop; g_ul.trackBot = trackBot;
+    if (g_ul.maxScroll > 0 && trackBot > trackTop) {
+        const int trackH = trackBot - trackTop;
+        int th = (int)((long long)trackH * viewH / std::max(1, contentH));
+        th = std::max(28, std::min(trackH, th));
+        g_ul.thumbH = th;
+        g_ul.thumbTop = trackTop + (int)((long long)(trackH - th) * g_ul.scroll / g_ul.maxScroll);
+    } else {
+        g_ul.thumbH = 0;
+        g_ul.thumbTop = trackTop;
+    }
+}
+
+void ULeftDrawCheck(HDC dc, int x, int y, bool on, bool enabled, bool hot) {
+    RECT r = { x, y, x + 18, y + 18 };
+    if (!enabled) {
+        FillRoundSolid(dc, r, 4, RGB(243, 245, 249));
+        StrokeRound(dc, r, 4, RGB(222, 226, 234));
+        if (on) FillRoundSolid(dc, { x + 4, y + 4, x + 14, y + 14 }, 2, RGB(176, 184, 202));
+        return;
+    }
+    if (on) {
+        FillRoundSolid(dc, r, 4, hot ? RGB(68, 82, 218) : kUAccent);
+        if (DGpReady()) {
+            Gdiplus::Graphics g(dc);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+            Gdiplus::Pen pen(Gdiplus::Color(255, 255, 255, 255), 2.0f);
+            pen.SetStartCap(Gdiplus::LineCapRound);
+            pen.SetEndCap(Gdiplus::LineCapRound);
+            pen.SetLineJoin(Gdiplus::LineJoinRound);
+            const Gdiplus::PointF ck[] = { { (float)x + 4.5f, (float)y + 9.0f },
+                                           { (float)x + 7.8f, (float)y + 12.4f },
+                                           { (float)x + 13.4f, (float)y + 5.6f } };
+            g.DrawLines(&pen, ck, 3);
+        } else {
+            HPEN pen = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
+            HGDIOBJ op = SelectObject(dc, pen);
+            MoveToEx(dc, x + 4, y + 9, nullptr); LineTo(dc, x + 8, y + 13); LineTo(dc, x + 14, y + 6);
+            SelectObject(dc, op);
+            DeleteObject(pen);
+        }
+    } else {
+        FillRoundSolid(dc, r, 4, RGB(255, 255, 255));
+        StrokeRound(dc, r, 4, hot ? kUAccent : RGB(196, 201, 210));
+    }
+}
+
+void ULeftDrawIcon(HDC dc, int kind, int cx, int cy, COLORREF col) {
+    if (!DGpReady()) return;
+    Gdiplus::Graphics g(dc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    Gdiplus::Pen pen(GpColor(col), 1.5f);
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    pen.SetLineJoin(Gdiplus::LineJoinRound);
+    const float fx = (float)cx, fy = (float)cy;
+    if (kind == 0) { // 文件夹
+        const Gdiplus::PointF pts[] = {
+            { fx - 7.0f, fy - 5.2f }, { fx - 2.2f, fy - 5.2f }, { fx - 0.8f, fy - 3.4f },
+            { fx + 7.0f, fy - 3.4f }, { fx + 7.0f, fy + 5.4f }, { fx - 7.0f, fy + 5.4f }
+        };
+        g.DrawPolygon(&pen, pts, 6);
+    } else if (kind == 1) { // 文件
+        const Gdiplus::PointF pts[] = {
+            { fx - 5.0f, fy - 6.4f }, { fx + 1.8f, fy - 6.4f }, { fx + 5.4f, fy - 3.0f },
+            { fx + 5.4f, fy + 6.4f }, { fx - 5.0f, fy + 6.4f }
+        };
+        g.DrawPolygon(&pen, pts, 5);
+        g.DrawLine(&pen, fx + 1.8f, fy - 6.4f, fx + 1.8f, fy - 3.0f);
+        g.DrawLine(&pen, fx + 1.8f, fy - 3.0f, fx + 5.4f, fy - 3.0f);
+        g.DrawLine(&pen, fx - 2.2f, fy + 0.8f, fx + 2.8f, fy + 0.8f);
+        g.DrawLine(&pen, fx - 2.2f, fy + 3.4f, fx + 2.8f, fy + 3.4f);
+    } else { // 注册表项：数据库圆柱
+        g.DrawEllipse(&pen, fx - 5.4f, fy - 6.2f, 10.8f, 4.2f);
+        g.DrawLine(&pen, fx - 5.4f, fy - 4.1f, fx - 5.4f, fy + 4.1f);
+        g.DrawLine(&pen, fx + 5.4f, fy - 4.1f, fx + 5.4f, fy + 4.1f);
+        g.DrawArc(&pen, fx - 5.4f, fy + 0.0f, 10.8f, 8.2f, 0.0f, 180.0f);
+        g.DrawArc(&pen, fx - 5.4f, fy - 4.1f, 10.8f, 8.2f, 0.0f, 180.0f);
+    }
+}
+
+void ULeftDrawButton(HDC dc, int x, int y, int w, int h, const std::wstring& label, bool primary,
+                     bool enabled, bool hot) {
+    RECT r = { x, y, x + w, y + h };
+    if (primary) {
+        const COLORREF fill = !enabled ? RGB(184, 194, 240) : (hot ? RGB(66, 80, 214) : kUAccent);
+        FillRoundSolid(dc, r, 6, fill);
+        UTxt(dc, x, y, w, h, label, g_uiBold ? g_uiBold : g_uiFont, RGB(255, 255, 255),
+             DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    } else {
+        FillRoundSolid(dc, r, 6, enabled && hot ? RGB(240, 243, 255) : RGB(255, 255, 255));
+        StrokeRound(dc, r, 6, enabled && hot ? kUAccent : RGB(214, 220, 234));
+        UTxt(dc, x, y, w, h, label, g_uiBold ? g_uiBold : g_uiFont, enabled ? kUText : kUText3,
+             DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+}
+
+void ULeftoverPaint(HWND hwnd) {
+    PAINTSTRUCT ps = {};
+    MemPaint mp;
+    mp.Begin(hwnd, ps);
+    HDC dc = mp.dc;
+    const int W = mp.w, H = mp.h;
+    EnsureUiFonts();
+    g_ulHot.clear();
+    ULeftBuildRows(W, H);
+    UFill(dc, 0, 0, W, H, kUBg);
+
+    const int left = 18, right = W - 18;
+    const int cardTop = 82, cardBot = std::max(cardTop + 120, H - 76);
+
+    // 顶部标题 / 说明
+    UTxt(dc, 24, 14, 260, 32, L"剩余项", g_uiH2 ? g_uiH2 : g_uiTitle, kUText,
+         DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    std::wstring appsLabel;
+    if (g_ul.apps.size() == 1) appsLabel = L"「" + g_ul.apps[0] + L"」已卸载";
+    else if (g_ul.apps.size() > 1) appsLabel = L"已卸载 " + std::to_wstring(g_ul.apps.size()) + L" 个应用";
+    else appsLabel = L"卸载完成";
+    const std::wstring sub = appsLabel + L"，勾选需要清理的残留项目；取消勾选可保留。";
+    int sumCnt = 0; ULONGLONG sumBytes = 0;
+    for (const auto& it : g_ul.items) { ++sumCnt; sumBytes += it.bytes; }
+    UTxt(dc, 24, 44, std::max(120, W - 48 - 250), 24, sub, g_uiBody ? g_uiBody : g_uiFont, kUText2,
+         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    std::wstring sumTxt = L"共 " + std::to_wstring(sumCnt) + L" 项";
+    if (sumBytes > 0) sumTxt += L" · " + UBytesText(sumBytes);
+    UTxt(dc, W - 24 - 240, 16, 240, 28, sumTxt, g_uiBody ? g_uiBody : g_uiFont, kUText2,
+         DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+    // 清单卡片
+    const RECT card = { left, cardTop, right, cardBot };
+    FillRoundSolid(dc, card, 10, RGB(255, 255, 255));
+    StrokeRound(dc, card, 10, kUCardEdge);
+
+    const int oldClip = SaveDC(dc);
+    IntersectClipRect(dc, left + 2, cardTop + 2, right - 2, cardBot - 2);
+    if (g_ul.items.empty()) {
+        UTxt(dc, left + 20, cardTop + (cardBot - cardTop) / 2 - 16, right - left - 40, 32,
+             L"没有需要清理的剩余项", g_uiBody ? g_uiBody : g_uiFont, kUText2,
+             DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    } else {
+        const int padX = left + 16;
+        for (const auto& row : g_ul.rows) {
+            const int ry = g_ul.viewTop + row.y - g_ul.scroll;
+            if (ry + row.h < cardTop || ry > cardBot) continue;
+            if (row.kind == 0) {
+                const bool reg = row.regGroup;
+                RECT hr = { padX - 4, ry + 2, right - 30, ry + row.h - 2 };
+                URegion rg = { hr, UIDL_GROUP, reg ? 1 : 0 };
+                g_ulHot.push_back(rg);
+                const bool hot = g_ul.mouseOn && PtInRect(&hr, g_ul.mouse);
+                if (hot && !g_ul.busy) FillRoundSolid(dc, hr, 6, RGB(247, 248, 255));
+                const bool all = ULeftGroupAll(reg);
+                ULeftDrawCheck(dc, padX + 6, ry + (row.h - 18) / 2, all, !g_ul.busy, hot);
+                const std::wstring ttl = reg ? L"注册表项" : L"文件 / 文件夹";
+                UTxt(dc, padX + 34, ry + 2, 220, row.h - 4, ttl, g_uiBold ? g_uiBold : g_uiFont, kUText,
+                     DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                const int tw = UTxtW(dc, ttl, g_uiBold ? g_uiBold : g_uiFont);
+                int cnt = 0; ULONGLONG bytes = 0;
+                ULeftGroupStat(reg, cnt, bytes);
+                wchar_t info[128] = {};
+                if (!reg && bytes > 0) swprintf_s(info, L"(%d 项，%s)", cnt, UBytesText(bytes).c_str());
+                else swprintf_s(info, L"(%d 项)", cnt);
+                UTxt(dc, padX + 34 + tw + 10, ry + 2, right - padX - 34 - tw - 50, row.h - 4, info,
+                     g_uiFont, kUText2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            } else {
+                if (row.idx < 0 || row.idx >= (int)g_ul.items.size()) continue;
+                const size_t idx = (size_t)row.idx;
+                const UJunkItem& it = g_ul.items[idx];
+                RECT hr = { padX - 4, ry + 1, right - 24, ry + row.h - 1 };
+                URegion rg = { hr, UIDL_ITEM, row.idx };
+                g_ulHot.push_back(rg);
+                const bool hot = g_ul.mouseOn && PtInRect(&hr, g_ul.mouse) && !g_ul.busy;
+                if (hot) FillRoundSolid(dc, hr, 6, RGB(247, 249, 255));
+                const bool on = idx < g_ul.chk.size() && g_ul.chk[idx];
+                ULeftDrawCheck(dc, padX + 24, ry + (row.h - 18) / 2, on, !g_ul.busy, hot);
+                ULeftDrawIcon(dc, it.reg ? 2 : (it.dir ? 0 : 1), padX + 62, ry + row.h / 2,
+                              on ? kUAccent : RGB(122, 132, 152));
+                const int sizeW = it.reg ? 0 : 90;
+                const int tx = padX + 80;
+                const int tw = std::max(40, right - 30 - sizeW - tx);
+                std::wstring disp = it.path;
+                if (it.reg && disp.rfind(L"注册表 ", 0) == 0) disp = disp.substr(4);
+                UTxt(dc, tx, ry, tw, row.h, disp, g_uiFont, on ? kUText : RGB(92, 102, 120),
+                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+                if (!it.reg) {
+                    const std::wstring sz = it.bytes > 0 ? UBytesText(it.bytes) : L"0 B";
+                    UTxt(dc, right - 28 - sizeW, ry, sizeW, row.h, sz, g_uiFont, kUText3,
+                         DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                }
+            }
+        }
+    }
+    RestoreDC(dc, oldClip);
+
+    // 细滚动条
+    if (g_ul.maxScroll > 0 && g_ul.thumbH > 0) {
+        const int sx = right - 16;
+        FillRoundSolid(dc, { sx, g_ul.trackTop, sx + 6, g_ul.trackBot }, 3, RGB(243, 245, 249));
+        RECT tr = { sx, g_ul.thumbTop, sx + 6, g_ul.thumbTop + g_ul.thumbH };
+        const bool hot = g_ul.dragThumb || (g_ul.mouseOn && PtInRect(&tr, g_ul.mouse));
+        FillRoundSolid(dc, tr, 3, hot ? RGB(146, 156, 208) : RGB(196, 202, 222));
+    }
+
+    // 底部状态与按钮
+    const int btnH = 34, btnY = H - 52;
+    int selCnt = 0; ULONGLONG selBytes = 0;
+    ULeftSelectedStat(selCnt, selBytes);
+    std::wstring leftTxt;
+    if (g_ul.busy) leftTxt = L"正在清理选中的残留项…";
+    else if (!g_ul.status.empty()) leftTxt = g_ul.status;
+    else if (selCnt > 0) {
+        leftTxt = L"已选 " + std::to_wstring(selCnt) + L" / " + std::to_wstring(g_ul.items.size()) + L" 项";
+        if (selBytes > 0) leftTxt += L"，可释放约 " + UBytesText(selBytes);
+    } else if (!g_ul.items.empty()) leftTxt = L"未勾选任何项目";
+    else leftTxt = L"";
+    const int primW = 140, secW = 84;
+    const int primX = W - 24 - primW, secX = primX - 12 - secW;
+    const int textW = std::max(120, secX - 24 - 16);
+    UTxt(dc, 24, btnY, textW, btnH, leftTxt, g_uiFont,
+         (!g_ul.busy && g_ul.lastFailed > 0) ? RGB(196, 84, 64) : kUText2,
+         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    {
+        URegion rg = { { secX, btnY, secX + secW, btnY + btnH }, UIDL_CANCEL, 0 };
+        g_ulHot.push_back(rg);
+        const bool hot = !g_ul.busy && g_ul.mouseOn && PtInRect(&rg.r, g_ul.mouse);
+        ULeftDrawButton(dc, secX, btnY, secW, btnH, g_ul.attempted ? L"关闭" : L"取消", false, !g_ul.busy, hot);
+    }
+    {
+        const bool enabled = selCnt > 0 && !g_ul.busy;
+        if (enabled) {
+            URegion rg = { { primX, btnY, primX + primW, btnY + btnH }, UIDL_CLEAN, 0 };
+            g_ulHot.push_back(rg);
+        }
+        const bool hot = enabled && g_ul.mouseOn && g_ul.mouse.x >= primX && g_ul.mouse.x < primX + primW &&
+                         g_ul.mouse.y >= btnY && g_ul.mouse.y < btnY + btnH;
+        std::wstring label;
+        if (g_ul.busy) label = L"正在清理…";
+        else if (selCnt > 0) label = L"清理选中项 (" + std::to_wstring(selCnt) + L")";
+        else label = L"清理选中项";
+        ULeftDrawButton(dc, primX, btnY, primW, btnH, label, true, enabled, hot);
+    }
+    mp.End();
+}
+
+void ULeftoverOpenWindow() {
+    EnsureUiFonts();
+    if (!g_ulHwnd || !IsWindow(g_ulHwnd)) {
+        EnsureWindowClass(kULeftoverClass, ULeftoverProc, COLOR_WINDOW);
+        RECT wa = { 0, 0, 1280, 800 };
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+        const int w = std::min(900, std::max(760, (int)(wa.right - wa.left) - 40));
+        const int h = std::min(620, std::max(520, (int)(wa.bottom - wa.top) - 40));
+        HWND owner = (g_uHwnd && IsWindow(g_uHwnd)) ? g_uHwnd : nullptr;
+        g_ulHwnd = CreateWindowExW(WS_EX_APPWINDOW, kULeftoverClass, L"剩余项 - 卸载残留清理",
+                                   WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                                   CW_USEDEFAULT, CW_USEDEFAULT, w, h, owner, nullptr,
+                                   GetModuleHandleW(nullptr), nullptr);
+        if (g_ulHwnd) CenterOnWorkArea(g_ulHwnd, w, h);
+    }
+    if (g_ulHwnd) {
+        ShowWindow(g_ulHwnd, SW_SHOWNORMAL);
+        SetWindowPos(g_ulHwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetForegroundWindow(g_ulHwnd);
+        BringWindowToTop(g_ulHwnd);
+        InvalidateRect(g_ulHwnd, nullptr, FALSE);
+    }
+}
+
+DWORD WINAPI ULeftCleanThread(LPVOID param) {
+    auto* j = (ULeftCleanJob*)param;
+    auto* r = new ULeftCleanResult();
+    for (const auto& it : j->items) {
+        if (it.reg) {
+            // 删除注册表项前先备份到 uninstall_backups，便于恢复（带根键前缀避免同秒同名覆盖）
+            std::wstring leaf = FileBaseName(it.sub);
+            if (!leaf.empty()) {
+                const std::wstring label = std::wstring(it.root == HKEY_LOCAL_MACHINE ? L"HKLM_" : L"HKCU_") + leaf;
+                UBackupRegKey(it.root, it.sub, label);
+            }
+        }
+        if (UDeleteJunkItem(it)) {
+            ++r->removed;
+            r->freed += it.bytes;
+            r->removedKeys.insert(it.key);
+        } else {
+            ++r->failed;
+            r->failedKeys.insert(it.key);
+        }
+    }
+    if (j->sink && IsWindow(j->sink)) {
+        if (!PostMessageW(j->sink, WM_APP + 28, 0, (LPARAM)r)) delete r;
+    } else {
+        delete r;
+    }
+    delete j;
+    return 0;
+}
+
+void ULeftStartClean(HWND hwnd) {
+    if (g_ul.busy) return;
+    std::vector<UJunkItem> sel;
+    for (size_t i = 0; i < g_ul.items.size(); ++i) {
+        if (i < g_ul.chk.size() && g_ul.chk[i]) sel.push_back(g_ul.items[i]);
+    }
+    if (sel.empty()) return;
+    HWND sink = UEnsureResidualSink();
+    if (!sink) return;
+    g_ul.busy = true;
+    g_ul.status.clear();
+    g_ul.attempted = false;
+    InvalidateRect(hwnd, nullptr, FALSE);
+    auto* j = new ULeftCleanJob();
+    j->sink = sink;
+    j->items = std::move(sel);
+    HANDLE th = CreateThread(nullptr, 0, ULeftCleanThread, j, 0, nullptr);
+    if (th) CloseHandle(th);
+    else {
+        delete j;
+        g_ul.busy = false;
+        UToast(L"无法启动残留清理");
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+}
+
+LRESULT CALLBACK ULeftoverProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_CREATE:
+        g_ulHwnd = hwnd;
+        EnsureUiFonts();
+        g_ulHot.clear();
+        g_ul.dragThumb = false;
+        return 0;
+    case WM_DESTROY:
+        if (g_ulHwnd == hwnd) {
+            g_ulHwnd = nullptr;
+            g_ul = ULeftoverState();
+            g_ulHot.clear();
+        }
+        if (g_uHwnd && IsWindow(g_uHwnd)) {
+            g_uRefreshAt = GetTickCount64() + 300;
+            InvalidateRect(g_uHwnd, nullptr, FALSE);
+        }
+        return 0;
+    case WM_CLOSE:
+        if (g_ul.busy) return 0;
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_SIZE:
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    case WM_GETMINMAXINFO: {
+        auto* mmi = (MINMAXINFO*)lp;
+        mmi->ptMinTrackSize.x = 760;
+        mmi->ptMinTrackSize.y = 520;
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+        ULeftoverPaint(hwnd);
+        return 0;
+    case WM_MOUSEMOVE: {
+        const POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        g_ul.mouse = p;
+        g_ul.mouseOn = true;
+        TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hwnd, 0 };
+        TrackMouseEvent(&tme);
+        if (g_ul.dragThumb) {
+            const int span = g_ul.trackBot - g_ul.trackTop - g_ul.thumbH;
+            if (span > 0 && g_ul.maxScroll > 0) {
+                const int ns = g_ul.dragScroll + (p.y - g_ul.dragY) * g_ul.maxScroll / span;
+                const int clamped = std::max(0, std::min(ns, g_ul.maxScroll));
+                if (clamped != g_ul.scroll) { g_ul.scroll = clamped; InvalidateRect(hwnd, nullptr, FALSE); }
+            }
+            return 0;
+        }
+        int nid = 0, npar = 0;
+        for (auto it = g_ulHot.rbegin(); it != g_ulHot.rend(); ++it) {
+            if (PtInRect(&it->r, p)) { nid = it->id; npar = it->param; break; }
+        }
+        if (nid != g_ul.hoverId || npar != g_ul.hoverParam) {
+            g_ul.hoverId = nid; g_ul.hoverParam = npar;
+            InvalidateRect(hwnd, nullptr, FALSE);
+        } else {
+            // 复选框/滚动条悬停高亮可能变化
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        g_ul.mouseOn = false;
+        g_ul.hoverId = 0;
+        g_ul.hoverParam = 0;
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) {
+            POINT p = {};
+            GetCursorPos(&p);
+            ScreenToClient(hwnd, &p);
+            bool hand = false;
+            if (g_ul.maxScroll > 0 && g_ul.trackBot > g_ul.trackTop) {
+                RECT sr = { g_ul.cardRight - 24, g_ul.trackTop - 4, g_ul.cardRight - 2, g_ul.trackBot + 4 };
+                if (PtInRect(&sr, p)) hand = true;
+            }
+            if (!hand) {
+                for (auto it = g_ulHot.rbegin(); it != g_ulHot.rend(); ++it) {
+                    if (PtInRect(&it->r, p)) { hand = true; break; }
+                }
+            }
+            if (hand) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
+        }
+        break;
+    case WM_LBUTTONDOWN: {
+        const POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        if (g_ul.maxScroll > 0 && g_ul.thumbH > 0) {
+            RECT sr = { g_ul.cardRight - 24, g_ul.trackTop - 4, g_ul.cardRight - 2, g_ul.trackBot + 4 };
+            if (PtInRect(&sr, p)) {
+                if (p.y >= g_ul.thumbTop && p.y <= g_ul.thumbTop + g_ul.thumbH) {
+                    g_ul.dragThumb = true;
+                    g_ul.dragY = p.y;
+                    g_ul.dragScroll = g_ul.scroll;
+                    SetCapture(hwnd);
+                } else {
+                    const int span = g_ul.trackBot - g_ul.trackTop - g_ul.thumbH;
+                    if (span > 0) {
+                        const int ns = (p.y - g_ul.trackTop - g_ul.thumbH / 2) * g_ul.maxScroll / span;
+                        g_ul.scroll = std::max(0, std::min(ns, g_ul.maxScroll));
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                    }
+                }
+                return 0;
+            }
+        }
+        if (g_ul.busy) return 0;
+        URegion* hit = nullptr;
+        for (auto it = g_ulHot.rbegin(); it != g_ulHot.rend(); ++it) {
+            if (PtInRect(&it->r, p)) { hit = &(*it); break; }
+        }
+        if (!hit) return 0;
+        if (hit->id == UIDL_GROUP) {
+            ULeftToggleGroup(hit->param == 1);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        } else if (hit->id == UIDL_ITEM) {
+            const int idx = hit->param;
+            if (idx >= 0 && idx < (int)g_ul.items.size() && idx < (int)g_ul.chk.size()) {
+                g_ul.chk[(size_t)idx] = !g_ul.chk[(size_t)idx];
+                g_ul.status.clear();
+                g_ul.lastFailed = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+        } else if (hit->id == UIDL_CANCEL) {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        } else if (hit->id == UIDL_CLEAN) {
+            ULeftStartClean(hwnd);
+        }
+        return 0;
+    }
+    case WM_LBUTTONUP:
+        if (g_ul.dragThumb) {
+            g_ul.dragThumb = false;
+            if (GetCapture() == hwnd) ReleaseCapture();
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+    case WM_MOUSEWHEEL: {
+        if (g_ul.busy || g_ul.maxScroll <= 0) return 0;
+        const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        const int ns = g_ul.scroll - (delta / 120) * 96;
+        const int clamped = std::max(0, std::min(ns, g_ul.maxScroll));
+        if (clamped != g_ul.scroll) {
+            g_ul.scroll = clamped;
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+    }
+    case WM_KEYDOWN:
+        if (wp == VK_ESCAPE) {
+            if (!g_ul.busy) PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            return 0;
+        }
+        break;
+    default:
+        break;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+DWORD WINAPI UResidualScanThread(LPVOID param) {
+    auto* j = (UResidualJob*)param;
     if (!j->waits.empty()) {
         if (j->waits.size() <= MAXIMUM_WAIT_OBJECTS) {
             WaitForMultipleObjects((DWORD)j->waits.size(), j->waits.data(), TRUE, 10 * 60 * 1000);
@@ -1538,53 +2310,165 @@ DWORD WINAPI UCleanThread(LPVOID param) {
     }
     for (HANDLE h : j->waits) if (h) CloseHandle(h);
     Sleep(1200);   // 给卸载程序收尾与文件句柄释放留一点时间
-    UCleanResult all;
+
+    auto* res = new UResidualScanResult();
+    std::set<std::wstring> seen;
     for (const auto& t : j->targets) {
-        if (UAppStillInstalled(t)) continue;
+        if (UAppStillInstalled(t)) { ++res->skipped; continue; }
+        res->doneNames.push_back(t.name);
         const auto junk = UScanJunk(t, true);
-        if (junk.empty()) continue;
-        const UCleanResult r = UDeleteJunkList(junk);
-        all.removed += r.removed;
-        all.failed += r.failed;
-        all.freed += r.freed;
-        all.names.insert(all.names.end(), r.names.begin(), r.names.end());
-    }
-    const std::wstring rep = UFormatCleanReport(L"卸载后垃圾清理：", all);
-    if (!rep.empty()) {
-        {
-            std::lock_guard<std::mutex> lk(g_uCleanMutex);
-            if (!g_uCleanPendingReport.empty()) g_uCleanPendingReport += L"\n\n";
-            g_uCleanPendingReport += rep;
+        for (const auto& it : junk) {
+            if (seen.insert(it.key).second) res->items.push_back(it);
         }
-        if (j->hwnd && IsWindow(j->hwnd)) PostMessageW(j->hwnd, WM_APP + 23, 0, 0);
+    }
+    if (j->sink && IsWindow(j->sink)) {
+        if (!PostMessageW(j->sink, WM_APP + 27, 0, (LPARAM)res)) delete res;
+    } else {
+        delete res;
     }
     delete j;
     return 0;
 }
 
-void UStartCleanThread(std::vector<UCleanTarget> targets, std::vector<HANDLE> waits) {
+void UStartResidualScan(std::vector<UCleanTarget> targets, std::vector<HANDLE> waits) {
     if (targets.empty()) {
         for (HANDLE h : waits) if (h) CloseHandle(h);
         return;
     }
-    auto* j = new UCleanJob();
-    j->hwnd = g_uHwnd;
+    HWND sink = UEnsureResidualSink();
+    if (!sink) {
+        for (HANDLE h : waits) if (h) CloseHandle(h);
+        UToast(L"无法创建残留扫描窗口");
+        return;
+    }
+    auto* j = new UResidualJob();
+    j->sink = sink;
     j->targets = std::move(targets);
     j->waits = std::move(waits);
-    HANDLE th = CreateThread(nullptr, 0, UCleanThread, j, 0, nullptr);
+    HANDLE th = CreateThread(nullptr, 0, UResidualScanThread, j, 0, nullptr);
     if (th) CloseHandle(th);
-    else delete j;
+    else {
+        delete j;
+        UToast(L"无法启动残留扫描");
+    }
 }
 
-void UManualDumpPendingCleanReport(HWND hwnd) {
-    std::wstring rep;
-    {
-        std::lock_guard<std::mutex> lk(g_uCleanMutex);
-        rep.swap(g_uCleanPendingReport);
+void ULeftoverHandleScan(UResidualScanResult& r) {
+    if (r.items.empty()) {
+        if (r.doneNames.empty()) {
+            if (r.skipped > 0) UToast(L"卸载尚未完成或已取消，未扫描残留项");
+        } else if (r.doneNames.size() == 1) {
+            UToast(L"「" + r.doneNames[0] + L"」卸载完成，未发现残留项");
+        } else {
+            UToast(L"已卸载 " + std::to_wstring(r.doneNames.size()) + L" 个应用，未发现残留项");
+        }
+        if (g_uHwnd && IsWindow(g_uHwnd)) {
+            g_uRefreshAt = GetTickCount64() + 400;
+            InvalidateRect(g_uHwnd, nullptr, FALSE);
+        }
+        return;
     }
-    if (rep.empty()) return;
-    UToast(L"垃圾清理完成");
-    MessageBoxW(hwnd, rep.c_str(), L"垃圾清理", MB_OK | MB_ICONINFORMATION);
+    std::set<std::wstring> have;
+    for (const auto& it : g_ul.items) have.insert(it.key);
+    bool added = false;
+    for (const auto& it : r.items) {
+        if (!have.insert(it.key).second) continue;
+        g_ul.items.push_back(it);
+        g_ul.chk.push_back(true);
+        added = true;
+    }
+    for (const auto& nm : r.doneNames) {
+        if (nm.empty()) continue;
+        bool dup = false;
+        for (const auto& a : g_ul.apps) if (a == nm) { dup = true; break; }
+        if (!dup) g_ul.apps.push_back(nm);
+    }
+    if (added) {
+        g_ul.attempted = false;
+        g_ul.status.clear();
+        g_ul.lastFailed = 0;
+    }
+    ULeftoverOpenWindow();
+    if (g_uHwnd && IsWindow(g_uHwnd)) {
+        g_uRefreshAt = GetTickCount64() + 300;
+        InvalidateRect(g_uHwnd, nullptr, FALSE);
+    }
+}
+
+void ULeftoverHandleClean(ULeftCleanResult& r) {
+    g_ul.busy = false;
+    g_ul.attempted = true;
+    g_ul.lastRemoved = r.removed;
+    g_ul.lastFailed = r.failed;
+    g_ul.lastFreed = r.freed;
+    std::vector<UJunkItem> keepItems;
+    std::vector<bool> keepChk;
+    keepItems.reserve(g_ul.items.size());
+    keepChk.reserve(g_ul.items.size());
+    for (size_t i = 0; i < g_ul.items.size(); ++i) {
+        if (r.removedKeys.count(g_ul.items[i].key)) continue;
+        keepItems.push_back(g_ul.items[i]);
+        bool c = i < g_ul.chk.size() ? g_ul.chk[i] : true;
+        if (r.failedKeys.count(g_ul.items[i].key)) c = true;
+        keepChk.push_back(c);
+    }
+    g_ul.items.swap(keepItems);
+    g_ul.chk.swap(keepChk);
+
+    std::wstring msg;
+    if (r.removed > 0) msg = L"已清理 " + std::to_wstring(r.removed) + L" 项残留";
+    if (r.freed > 0) msg += L"，释放约 " + UBytesText(r.freed);
+    if (r.failed > 0) {
+        if (!msg.empty()) msg += L"；";
+        msg += std::to_wstring(r.failed) + L" 项无法删除（可能正在使用或需要管理员权限）";
+    }
+    if (r.failed == 0) {
+        if (g_ulHwnd && IsWindow(g_ulHwnd)) DestroyWindow(g_ulHwnd);
+        if (!msg.empty()) {
+            if (g_uHwnd && IsWindow(g_uHwnd) && IsWindowVisible(g_uHwnd)) {
+                UToast(msg);
+            } else {
+                MessageBoxW(g_uHwnd && IsWindow(g_uHwnd) ? g_uHwnd : nullptr, msg.c_str(),
+                            L"卸载残留清理", MB_OK | MB_ICONINFORMATION);
+            }
+        }
+        if (g_uHwnd && IsWindow(g_uHwnd)) {
+            g_uRefreshAt = GetTickCount64() + 300;
+            InvalidateRect(g_uHwnd, nullptr, FALSE);
+        }
+        return;
+    }
+    g_ul.status = msg;
+    if (g_ulHwnd && IsWindow(g_ulHwnd)) {
+        InvalidateRect(g_ulHwnd, nullptr, FALSE);
+        SetForegroundWindow(g_ulHwnd);
+    }
+    if (g_uHwnd && IsWindow(g_uHwnd)) {
+        g_uRefreshAt = GetTickCount64() + 300;
+        InvalidateRect(g_uHwnd, nullptr, FALSE);
+    }
+}
+
+LRESULT CALLBACK UResidualSinkProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_APP + 27) {
+        auto* r = (UResidualScanResult*)lp;
+        if (r) { ULeftoverHandleScan(*r); delete r; }
+        return 0;
+    }
+    if (msg == WM_APP + 28) {
+        auto* r = (ULeftCleanResult*)lp;
+        if (r) { ULeftoverHandleClean(*r); delete r; }
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+HWND UEnsureResidualSink() {
+    if (g_uResidualSink && IsWindow(g_uResidualSink)) return g_uResidualSink;
+    EnsureWindowClass(kUResidualSinkClass, UResidualSinkProc, 0);
+    g_uResidualSink = CreateWindowExW(0, kUResidualSinkClass, L"", 0, 0, 0, 0, 0,
+                                      HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    return g_uResidualSink;
 }
 
 std::vector<int> UTargets() {
@@ -1614,7 +2498,7 @@ void UninstallerDoUninstall() {
         if (a.isAppx)
             msg = L"确定要移除商店应用「" + a.name + L"」吗？\n\n将调用系统移除该应用包（Remove-AppxPackage）。";
         else if (a.cat == 3)
-            msg = L"确定要清理残留项「" + a.name + L"」吗？\n\n该软件没有可用的卸载程序，将删除它在控制面板中的注册表登记。";
+            msg = L"确定要清理残留项「" + a.name + L"」吗？\n\n该软件没有可用的卸载程序，将删除它在控制面板中的注册表登记，并扫描其余文件与注册表残余供你勾选清理。";
         else
             msg = L"确定要卸载「" + a.name + L"」吗？\n\n将启动软件自带的卸载程序，请按提示完成卸载。";
     } else {
@@ -1660,14 +2544,14 @@ void UninstallerDoUninstall() {
         g_uPendingAppxClean = appxTargets;
         UStartAppxUninstall(appxFulls);
     }
-    if (!waitTargets.empty()) UStartCleanThread(std::move(waitTargets), std::move(waitHandles));
-    if (!immediateTargets.empty()) UStartCleanThread(std::move(immediateTargets), {});
+    if (!waitTargets.empty()) UStartResidualScan(std::move(waitTargets), std::move(waitHandles));
+    if (!immediateTargets.empty()) UStartResidualScan(std::move(immediateTargets), {});
     if (launched > 0 || regCleaned > 0 || !appxFulls.empty()) {
         std::wstring m;
         if (launched > 0) m = L"已启动 " + std::to_wstring(launched) + L" 个卸载程序";
         if (regCleaned > 0) m += (m.empty() ? L"" : L"，") + std::wstring(L"已清理 ") + std::to_wstring(regCleaned) + L" 项注册表登记";
         if (!appxFulls.empty()) m += (m.empty() ? L"" : L"，") + std::wstring(L"正在移除 ") + std::to_wstring(appxFulls.size()) + L" 个商店应用";
-        UToast(m + L"，完成后会自动清理残留");
+        UToast(m + L"，完成后将扫描残留项");
         g_uRefreshAt = GetTickCount64() + 2500;
     }
     if (!failed.empty()) {
@@ -1870,7 +2754,7 @@ void UninstallerDoJunkClean() {
         if (use.empty() && active) {
             MessageBoxW(g_uHwnd,
                 L"选中的软件仍在已安装列表中，不能当作卸载残留清理。\n\n"
-                L"请先点击「卸载」；卸载程序退出后会自动扫描并清理残留垃圾。\n"
+                L"请先点击「卸载」；卸载程序退出后会列出剩余项，可勾选清理。\n"
                 L"如果列表中有「残留项」，也可以勾选残留项后再点「垃圾清理」。",
                 L"垃圾清理", MB_OK | MB_ICONINFORMATION);
             return;
@@ -1942,7 +2826,7 @@ void UninstallerDoForceUninstall() {
     std::wstring rep = UFormatCleanReport(L"强制卸载：", all);
     if (!appxFulls.empty()) {
         if (!rep.empty()) rep += L"\n\n";
-        rep += L"已开始移除 " + std::to_wstring(appxFulls.size()) + L" 个商店应用，完成后会自动清理残留数据。";
+        rep += L"已开始移除 " + std::to_wstring(appxFulls.size()) + L" 个商店应用，完成后会列出剩余项供勾选清理。";
     }
     if (rep.empty()) rep = L"没有找到可清理的文件或注册表项。";
     UToast(L"强制卸载完成");
@@ -2920,8 +3804,8 @@ void UninstallerPaint(HWND hwnd) {
         const int dy = cardTop + 8 + 6 * 36 + 10;
         UTxt(dc, 24, dy, 130, 22, L"说明", g_uiBold, RGB(104, 114, 132));
         UFill(dc, 22, dy + 28, 160, dy + 29, kULine);
-        const std::wstring note = g_uAppxLoading ? L"正在读取商店应用列表…\n数据来自于注册表与 Appx 包，卸载由软件自带的程序完成；卸载后会自动清理残留垃圾。"
-                                                 : L"数据来自于注册表与 Appx 包，卸载由软件自带的程序完成；卸载后会自动清理残留垃圾。";
+        const std::wstring note = g_uAppxLoading ? L"正在读取商店应用列表…\n数据来自于注册表与 Appx 包，卸载由软件自带的程序完成；卸载完成后会列出剩余项，可勾选清理。"
+                                                 : L"数据来自于注册表与 Appx 包，卸载由软件自带的程序完成；卸载完成后会列出剩余项，可勾选清理。";
         RECT nr = { 22, dy + 36, 160, cardBot - 12 };
         HGDIOBJ of = SelectObject(dc, g_uiSmall ? g_uiSmall : g_uiFont);
         SetBkMode(dc, TRANSPARENT);
@@ -3111,10 +3995,6 @@ LRESULT CALLBACK UninstallerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_uRefreshAt = 0;
         g_uPendingAppxClean.clear();
         {
-            std::lock_guard<std::mutex> lk(g_uCleanMutex);
-            g_uCleanPendingReport.clear();
-        }
-        {
             std::lock_guard<std::mutex> lk(g_uMonMutex);
             g_uMonPendingReport.clear();
         }
@@ -3146,11 +4026,12 @@ LRESULT CALLBACK UninstallerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP + 22: {
         const bool appxOk = g_uAppxUnResult.empty();
         if (appxOk) {
-            UToast(L"商店应用移除完成");
             if (!g_uPendingAppxClean.empty()) {
                 auto targets = std::move(g_uPendingAppxClean);
                 g_uPendingAppxClean.clear();
-                UStartCleanThread(std::move(targets), {});
+                UStartResidualScan(std::move(targets), {});
+            } else {
+                UToast(L"商店应用移除完成");
             }
         } else {
             g_uPendingAppxClean.clear();
@@ -3160,10 +4041,6 @@ LRESULT CALLBACK UninstallerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_uRefreshAt = GetTickCount64() + 600;
         return 0;
     }
-    case WM_APP + 23:
-        UManualDumpPendingCleanReport(hwnd);
-        g_uRefreshAt = GetTickCount64() + 600;
-        return 0;
     case WM_APP + 25: {
         if (!g_uMonitorPath.empty()) {
             const std::wstring p = g_uMonitorPath;
