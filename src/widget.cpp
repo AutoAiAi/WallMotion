@@ -42,6 +42,12 @@ const UINT_PTR kTimerSave = 4;
 const UINT_PTR kTimerSavePos = 5;
 const UINT_PTR kTimerShotMsg = 6;
 const UINT_PTR kTimerWatch = 7;     // 小组件看门狗（40ms）：防止被桌面壳/壁纸瞬盖或误隐藏时“跳一下/闪一下”
+const UINT_PTR kTimerStatus = 8;    // 系统状态：每 1 秒刷新 CPU / 内存 / 电池
+const UINT_PTR kTimerMuyu = 9;      // 赛博木鱼：敲击动效
+const UINT_PTR kTimerPomo = 10;     // 番茄时钟：倒计时
+const UINT_PTR kTimerStock = 11;    // 股票：定时刷新行情
+const UINT_PTR kTimerForex = 12;    // 汇率：定时刷新
+const UINT kMsgQuoteDone = WM_APP + 60;   // 股票/汇率后台拉取完成
 const int kNoteEditId = 101;
 const float kRadius = 8.0f;  // 与 Win11 DWM 圆角一致，避免亚克力底在四角露出方角
 const int kBaseW = 300;      // 所有小组件的基准宽度（缩放时按 w/300 等比缩放绘制）
@@ -95,6 +101,11 @@ struct WeatherData {
 
 struct TodoItem { std::wstring text; bool done = false; };
 struct TodoList { std::wstring name; std::vector<TodoItem> items; };
+struct AnniItem { std::wstring name; int year = 2026, month = 1, day = 1; bool annual = true; };
+struct StockItem { std::wstring code, name; double price = 0.0, prevClose = 0.0, pct = 0.0; bool ok = false; };
+struct ForexItem { std::wstring code, name; double cny = 0.0; };
+struct HabitItem { std::wstring name; int streak = 0; int lastDay = 0; };
+struct BookItem { bool income = false; double amount = 0.0; int cat = 0; int dayKey = 0; };
 
 struct St {
     int id = -1;
@@ -137,6 +148,18 @@ struct St {
     std::vector<TodoItem> ckItems;
     std::wstring ckInput;
     bool ckInputFocus = false;
+
+    // 系统状态（CPU / 内存 / 电池）
+    bool sysInit = false;
+    float sysCpu = 0.0f;
+    float sysMemPct = 0.0f;
+    double sysMemTotalGB = 0.0, sysMemAvailGB = 0.0;
+    bool sysBattery = false;
+    int sysBattPct = -1;
+    bool sysCharging = false, sysAcOnline = false, sysFull = false;
+    ULONGLONG sysLastIdle = 0, sysLastKernel = 0, sysLastUser = 0;
+    float sysHist[40] = {};
+    int sysHistPos = 0, sysHistCount = 0;
 
     // 计算器
     std::wstring expr;
@@ -215,6 +238,59 @@ struct St {
     std::wstring cdDateBuf;
     bool cdDraggingMask = false;
 
+    // 纪念日
+    bool anniLoaded = false;
+    std::vector<AnniItem> annis;
+    std::wstring anniName, anniDate;
+    int anniFocus = 0;          // 0 无 / 1 名称 / 2 日期
+    bool anniAnnual = true;
+
+    // 股票
+    bool stockLoaded = false;
+    bool stockBusy = false;
+    int stockGen = 0;
+    DWORD stockLastTry = 0;
+    bool stockFailed = false;
+    std::vector<StockItem> stocks;
+    std::wstring stockInput;
+
+    // 汇率
+    bool forexLoaded = false;
+    bool forexBusy = false;
+    int forexGen = 0;
+    DWORD forexLastTry = 0;
+    bool forexOffline = true;
+    std::vector<ForexItem> forex;
+
+    // 习惯养成
+    bool habitLoaded = false;
+    std::vector<HabitItem> habits;
+    std::wstring habitInput;
+    bool habitFocus = false;
+
+    // 赛博木鱼
+    bool muyuLoaded = false;
+    long long muyuCount = 0;
+    float muyuAnim = 0.0f;
+    bool muyuSound = true;
+
+    // 家庭记账
+    bool bookLoaded = false;
+    std::vector<BookItem> books;
+    std::wstring bookAmount;
+    int bookCat = 0;
+    bool bookIncome = false;
+    bool bookFocus = false;
+
+    // 番茄时钟
+    bool pomoLoaded = false;
+    int pomoMode = 0;           // 0 专注 / 1 短休息 / 2 长休息
+    int pomoRemain = 25 * 60;
+    bool pomoRunning = false;
+    DWORD pomoEnd = 0;
+    int pomoDone = 0;
+    int pomoDate = 0;
+
     // 缩放
     bool hotGrip = false;
     bool resizing = false;
@@ -247,6 +323,7 @@ std::vector<St*> g_notes;       // 多个便签，St 指针保持稳定
 bool g_panelHidden = false;     // 全屏面板（Launchpad/壁纸选择器）打开期间：小组件整体隐藏，看门狗不得再拉起
 int g_nextNoteSeq = 1;          // 下一个便签编号
 int g_mode = 0;                 // 0 = Windows 桌面配置，1 = macOS 桌面配置（两套小组件互不干扰）
+int g_opacity = 100;            // 桌面小组件整体不透明度（20~100，100 = 完全不透明）
 std::wstring g_ini;
 std::wstring g_cfgDir;
 HINSTANCE g_inst = nullptr;
@@ -265,7 +342,7 @@ const wchar_t* kCalcKeys[20] = {
 };
 
 // 支持「小/中/大/展开」四级视图的小组件（截图保持原样；网址导航的「展开」= 弹出网址导航面板）
-inline bool HasLevels(int id) { return id == kWeather || id == kCalendar || id == kCalculator || id == kNote || id == kCountdown || id == kNav || id == kTranslate || id == kChecklist; }
+inline bool HasLevels(int id) { return id == kWeather || id == kCalendar || id == kCalculator || id == kNote || id == kCountdown || id == kNav || id == kTranslate || id == kChecklist || id == kStatus || id == kAnni || id == kFestival || id == kStock || id == kForex || id == kHabit || id == kMuyu || id == kBook || id == kPomo; }
 
 // ---------------------------------------------------------------- 绘制基础
 void RoundPath(GraphicsPath& p, float x, float y, float w, float h, float r) {
@@ -1252,8 +1329,8 @@ void PaintWeather(Graphics& g, St& s, int w, int h) {
 
     if (!has) {
         if (lv == 0) {
-            TextIn(g, city, RectF(14, 8, 120, 22), 15.0f, ink, 1, 0, 0);
-            TextIn(g, cond, RectF(14, 31, (float)w - 28.0f, 20.0f), 11.5f, sub, 0, 0, 0);
+            TextIn(g, city, RectF(29, 23, 140, 22), 15.0f, ink, 1, 0, 0);
+            TextIn(g, cond, RectF(29, 46, (float)w - 58.0f, 20.0f), 11.5f, sub, 0, 0, 0);
         } else if (lv == 1) {
             TextIn(g, city, RectF(16, 24, 140, 24), 16.0f, ink, 1, 0, 0);
             TextIn(g, cond, RectF(16, 70, (float)w - 32.0f, 44.0f), 13.0f, sub, 0, 0, 0);
@@ -1265,27 +1342,27 @@ void PaintWeather(Graphics& g, St& s, int w, int h) {
     }
 
     if (lv == 0) {
-        // 小：180×60 胶囊
+        // 小：210×90 胶囊（内容在 180×60 设计尺寸基础上居中偏移 15,15）
         const std::wstring ts = TempNum(wd.temp);
-        DrawTempWithDeg(g, ts, 13.0f, 6.0f, 32.0f, ink, Color(255, 96, 108, 128));
+        DrawTempWithDeg(g, ts, 28.0f, 21.0f, 32.0f, ink, Color(255, 96, 108, 128));
         // 温度槽按「-88°」预留固定宽度：刷新后温度从一位变两位（如 9°→10°、-9°→-10°）时，
         // 右侧的城市 / 天气文字和图标位置保持不动，卡片不再左右跳动。
         const float tempSlot = MeasureW(g, L"-88", 32.0f, 0) + 32.0f * 0.46f * 0.55f;
-        const float x0 = max(66.0f, 13.0f + tempSlot + 8.0f);
-        TextIn(g, city, RectF(x0, 7.0f, 84.0f, 22.0f), 15.0f, ink, 1, 0, 0);
+        const float x0 = 15.0f + max(66.0f, 13.0f + tempSlot + 8.0f);
+        TextIn(g, city, RectF(x0, 22.0f, 94.0f, 22.0f), 15.0f, ink, 1, 0, 0);
         const float cw = MeasureW(g, city, 15.0f, 1);
-        DrawWeatherGlyph(g, min((float)w - 14.0f, x0 + min(cw, 78.0f) + 12.0f), 18.5f, 18.0f, wd.code, !wd.isDay);
-        TextIn(g, WeatherRangeStr(wd), RectF(x0, 29.0f, (float)w - x0 - 6.0f, 20.0f), 12.5f, Color(255, 62, 72, 92), 0, 0, 0);
+        DrawWeatherGlyph(g, min((float)w - 14.0f, x0 + min(cw, 90.0f) + 12.0f), 33.5f, 18.0f, wd.code, !wd.isDay);
+        TextIn(g, WeatherRangeStr(wd), RectF(x0, 44.0f, (float)w - x0 - 6.0f, 20.0f), 12.5f, Color(255, 62, 72, 92), 0, 0, 0);
         return;
     }
 
     if (lv == 1) {
-        // 中：180×180 方形
+        // 中：210×180 方形
         const std::wstring ts = TempNum(wd.temp);
         DrawTempWithDeg(g, ts, 14.0f, 18.0f, 56.0f, ink, Color(255, 96, 108, 128));
-        DrawWeatherGlyph(g, 142.0f, 42.0f, 42.0f, wd.code, !wd.isDay);
+        DrawWeatherGlyph(g, (float)w - 56.0f, 42.0f, 42.0f, wd.code, !wd.isDay);
         // 城市 + 天气
-        TextIn(g, city, RectF(14.0f, 84.0f, 150.0f, 22.0f), 15.0f, ink, 1, 0, 0);
+        TextIn(g, city, RectF(14.0f, 84.0f, (float)w - 60.0f, 22.0f), 15.0f, ink, 1, 0, 0);
         TextIn(g, WeatherRangeStr(wd), RectF(14.0f, 107.0f, (float)w - 26.0f, 20.0f), 13.0f, Color(255, 62, 72, 92), 0, 0, 0);
         // 底部白色信息条（3 列）
         FillRound(g, 8.0f, 138.0f, (float)w - 16.0f, 36.0f, 12.0f, Color(150, 255, 255, 255));
@@ -1844,17 +1921,17 @@ void PaintCalendar(Graphics& g, St& s, int w, int h) {
     DrawCardBase(g, w, h, Color(255, 255, 255, 255), Color(255, 250, 244, 240), warm, lv == 0 ? 16.0f : 16.0f);
 
     if (lv == 0) {
-        // 小：今天胶囊
+        // 小：210×90 今天胶囊（内容居中偏移 15,15）
         wchar_t db[8];
         swprintf(db, 8, L"%d", (int)lt.wDay);
-        TextIn(g, db, RectF(11.0f, 1.0f, 80.0f, 38.0f), 31.0f, kCalRed, 1, 0, 0);
-        TextIn(g, WeekdayCN((lt.wDayOfWeek + 6) % 7, false), RectF(11.0f, 36.0f, 72.0f, 18.0f), 12.5f, kCalRed, 0, 0, 0);
+        TextIn(g, db, RectF(26.0f, 16.0f, 80.0f, 38.0f), 31.0f, kCalRed, 1, 0, 0);
+        TextIn(g, WeekdayCN((lt.wDayOfWeek + 6) % 7, false), RectF(26.0f, 51.0f, 72.0f, 18.0f), 12.5f, kCalRed, 0, 0, 0);
         Pen sep(Color(60, 120, 128, 140), 1.0f);
-        g.DrawLine(&sep, 70.5f, 12.0f, 70.5f, (float)h - 12.0f);
+        g.DrawLine(&sep, 85.5f, 27.0f, 85.5f, (float)h - 27.0f);
         wchar_t ymb[32];
         if (UiIsEN()) swprintf(ymb, 32, L"%s %d", (const wchar_t*[]){L"Jan",L"Feb",L"Mar",L"Apr",L"May",L"Jun",L"Jul",L"Aug",L"Sep",L"Oct",L"Nov",L"Dec"}[(int)lt.wMonth-1], (int)lt.wYear); else swprintf(ymb, 32, L"%d年%d月", (int)lt.wYear, (int)lt.wMonth);
-        TextIn(g, ymb, RectF(80.0f, 10.0f, (float)w - 88.0f, 22.0f), 14.5f, kCalInk, 0, 0, 0);
-        TextIn(g, todayLunar, RectF(80.0f, 31.0f, (float)w - 88.0f, 20.0f), 13.0f, kCalGray, 0, 0, 0);
+        TextIn(g, ymb, RectF(95.0f, 25.0f, (float)w - 103.0f, 22.0f), 14.5f, kCalInk, 0, 0, 0);
+        TextIn(g, todayLunar, RectF(95.0f, 46.0f, (float)w - 103.0f, 20.0f), 13.0f, kCalGray, 0, 0, 0);
         return;
     }
 
@@ -2619,21 +2696,21 @@ void DarkRoundRect(Graphics& g, float x, float y, float w, float h, float r, con
 void PaintConvCards(Graphics& g, St& s, int w, int h) {
     const int lv = s.sizeLevel;
     if (lv == 0) {
-        // 小：换算器胶囊
+        // 小：210×90 换算器胶囊（内容居中偏移 15,15）
         FillBox(g, 0, 0, (float)w, (float)h, 16.0f, Color(255, 80, 82, 88), Color(255, 58, 60, 66), Color(110, 130, 132, 140));
         // 彩色四宫格图标
-        FillBox(g, 10.0f, 10.0f, 40.0f, 40.0f, 10.0f, Color(255, 236, 224, 200), Color(255, 208, 192, 160), Color(90, 255, 255, 255));
+        FillBox(g, 25.0f, 25.0f, 40.0f, 40.0f, 10.0f, Color(255, 236, 224, 200), Color(255, 208, 192, 160), Color(90, 255, 255, 255));
         const Color tileA(255, 226, 214, 188), tileB(255, 240, 166, 46), tileC(255, 240, 150, 56);
-        FillRound(g, 14.5f, 14.5f, 14.5f, 14.5f, 4.0f, tileA);
-        FillRound(g, 31.0f, 14.5f, 14.5f, 14.5f, 4.0f, tileB);
-        FillRound(g, 14.5f, 31.0f, 14.5f, 14.5f, 4.0f, tileA);
-        FillRound(g, 31.0f, 31.0f, 14.5f, 14.5f, 4.0f, tileC);
-        TextIn(g, L"÷", RectF(14.5f, 13.0f, 14.5f, 16.5f), 12.0f, Color(255, 150, 130, 100), 1, 1, 1);
-        TextIn(g, L"+", RectF(31.0f, 13.0f, 14.5f, 16.5f), 12.0f, Color(255, 255, 255, 255), 1, 1, 1);
-        TextIn(g, L"±", RectF(14.5f, 29.5f, 14.5f, 16.5f), 11.0f, Color(255, 150, 130, 100), 1, 1, 1);
-        TextIn(g, L"−", RectF(31.0f, 29.5f, 14.5f, 16.5f), 13.0f, Color(255, 255, 255, 255), 1, 1, 1);
-        TextIn(g, Tr(L"换算器", L"Converter"), RectF(58.0f, 8.0f, 116.0f, 24.0f), 16.0f, kDarkTxt, 1, 0, 0);
-        TextIn(g, Tr(L"便捷换算工具", L"Handy conversion tools"), RectF(58.0f, 31.0f, 116.0f, 20.0f), 11.5f, kDarkDim, 0, 0, 0);
+        FillRound(g, 29.5f, 29.5f, 14.5f, 14.5f, 4.0f, tileA);
+        FillRound(g, 46.0f, 29.5f, 14.5f, 14.5f, 4.0f, tileB);
+        FillRound(g, 29.5f, 46.0f, 14.5f, 14.5f, 4.0f, tileA);
+        FillRound(g, 46.0f, 46.0f, 14.5f, 14.5f, 4.0f, tileC);
+        TextIn(g, L"÷", RectF(29.5f, 28.0f, 14.5f, 16.5f), 12.0f, Color(255, 150, 130, 100), 1, 1, 1);
+        TextIn(g, L"+", RectF(46.0f, 28.0f, 14.5f, 16.5f), 12.0f, Color(255, 255, 255, 255), 1, 1, 1);
+        TextIn(g, L"±", RectF(29.5f, 44.5f, 14.5f, 16.5f), 11.0f, Color(255, 150, 130, 100), 1, 1, 1);
+        TextIn(g, L"−", RectF(46.0f, 44.5f, 14.5f, 16.5f), 13.0f, Color(255, 255, 255, 255), 1, 1, 1);
+        TextIn(g, Tr(L"换算器", L"Converter"), RectF(73.0f, 23.0f, (float)w - 83.0f, 24.0f), 16.0f, kDarkTxt, 1, 0, 0);
+        TextIn(g, Tr(L"便捷换算工具", L"Handy conversion tools"), RectF(73.0f, 46.0f, (float)w - 83.0f, 20.0f), 11.5f, kDarkDim, 0, 0, 0);
         return;
     }
     if (lv == 1) {
@@ -4037,15 +4114,15 @@ void PaintTodo(Graphics& g, St& s, int w, int h) {
     const int totalItems = (int)list.items.size();
 
     if (lv == 0) {
-        // 小：180×60 胶囊
+        // 小：210×90 胶囊（内容居中偏移 15,15）
         DrawCardBase(g, w, h, Color(255, 255, 255, 255), Color(255, 244, 248, 255), Color(255, 130, 168, 250), 16.0f);
         // 装饰淡蓝圆
-        FillCircle(g, 146.0f, 20.0f, 15.0f, Color(40, 120, 160, 250));
-        FillCircle(g, 168.0f, 14.0f, 3.0f, Color(46, 120, 160, 250));
-        FillCircle(g, 124.0f, 44.0f, 5.0f, Color(36, 120, 160, 250));
-        DrawTodoBlueIcon(g, 10.0f, 11.0f, 38.0f, 10.0f, Color(255, 106, 150, 246), Color(255, 62, 110, 228));
-        TextIn(g, L"To do", RectF(57.0f, 8.0f, 100.0f, 24.0f), 17.0f, Color(255, 64, 108, 222), 1, 0, 0);
-        TextIn(g, Tr(L"新建计划 >>", L"New List >>"), RectF(57.0f, 31.0f, 110.0f, 20.0f), 12.0f, Color(255, 112, 146, 236), 0, 0, 0);
+        FillCircle(g, 161.0f, 35.0f, 15.0f, Color(40, 120, 160, 250));
+        FillCircle(g, 183.0f, 29.0f, 3.0f, Color(46, 120, 160, 250));
+        FillCircle(g, 139.0f, 59.0f, 5.0f, Color(36, 120, 160, 250));
+        DrawTodoBlueIcon(g, 25.0f, 26.0f, 38.0f, 10.0f, Color(255, 106, 150, 246), Color(255, 62, 110, 228));
+        TextIn(g, L"To do", RectF(72.0f, 23.0f, 100.0f, 24.0f), 17.0f, Color(255, 64, 108, 222), 1, 0, 0);
+        TextIn(g, Tr(L"新建计划 >>", L"New List >>"), RectF(72.0f, 46.0f, 110.0f, 20.0f), 12.0f, Color(255, 112, 146, 236), 0, 0, 0);
         return;
     }
     if (lv == 1) {
@@ -4557,9 +4634,9 @@ void PaintTranslate(Graphics& g, St& s, int w, int h) {
     const Color acc(255, 96, 110, 246);
     if (s.sizeLevel == 0) {
         DrawCardBase(g, w, h, Color(255, 255, 255, 255), Color(255, 236, 240, 255), Color(255, 140, 156, 252), kRadius);
-        DrawTranslateIcon(g, 30.0f, 30.0f, 14.0f);
-        TextIn(g, Tr(L"AI 翻译", L"AI Translate"), RectF(52.0f, 13.0f, 110.0f, 22.0f), 14.0f, Color(255, 42, 48, 76), 1, 0, 0);
-        TextIn(g, Tr(L"点一下开始翻译", L"Tap to translate"), RectF(52.0f, 34.0f, 120.0f, 18.0f), 11.0f, Color(255, 130, 136, 160), 0, 0, 0);
+        DrawTranslateIcon(g, 45.0f, 45.0f, 14.0f);
+        TextIn(g, Tr(L"AI 翻译", L"AI Translate"), RectF(67.0f, 28.0f, 120.0f, 22.0f), 14.0f, Color(255, 42, 48, 76), 1, 0, 0);
+        TextIn(g, Tr(L"点一下开始翻译", L"Tap to translate"), RectF(67.0f, 49.0f, 130.0f, 18.0f), 11.0f, Color(255, 130, 136, 160), 0, 0, 0);
         return;
     }
     if (s.sizeLevel == 1) {
@@ -4567,15 +4644,15 @@ void PaintTranslate(Graphics& g, St& s, int w, int h) {
         DrawTranslateIcon(g, 36.0f, 36.0f, 16.0f);
         TextIn(g, Tr(L"AI 翻译", L"AI Translate"), RectF(58.0f, 18.0f, 100.0f, 22.0f), 15.0f, Color(255, 42, 48, 76), 1, 0, 0);
         TextIn(g, Tr(L"中英互译 · 自动识别", L"ZH ⇄ EN · Auto detect"), RectF(58.0f, 40.0f, 114.0f, 18.0f), 10.5f, Color(255, 130, 136, 160), 0, 0, 0);
-        // 中间两个语言气泡
-        FillRound(g, 18.0f, 76.0f, 66.0f, 38.0f, 10.0f, Color(255, 236, 242, 255));
-        TextIn(g, L"中文", RectF(18.0f, 75.0f, 66.0f, 38.0f), 14.0f, Color(255, 66, 92, 232), 1, 1, 1);
-        TextIn(g, L"⇄", RectF(84.0f, 75.0f, 14.0f, 38.0f), 13.0f, Color(255, 150, 156, 180), 0, 1, 1);
-        FillRound(g, 98.0f, 76.0f, 64.0f, 38.0f, 10.0f, Color(255, 243, 238, 255));
-        TextIn(g, L"English", RectF(98.0f, 75.0f, 64.0f, 38.0f), 12.5f, Color(255, 126, 86, 226), 1, 1, 1);
-        TextIn(g, Tr(L"双击展开输入翻译", L"Double-click to translate"), RectF(18.0f, 138.0f, 144.0f, 18.0f), 10.5f, Color(255, 148, 152, 172), 0, 1, 1);
-        FillRound(g, 18.0f, 160.0f, 144.0f, 4.0f, 2.0f, Color(255, 232, 234, 246));
-        FillRound(g, 18.0f, 160.0f, 56.0f, 4.0f, 2.0f, acc);
+        // 中间两个语言气泡（210 宽居中偏移 15）
+        FillRound(g, 33.0f, 76.0f, 66.0f, 38.0f, 10.0f, Color(255, 236, 242, 255));
+        TextIn(g, L"中文", RectF(33.0f, 75.0f, 66.0f, 38.0f), 14.0f, Color(255, 66, 92, 232), 1, 1, 1);
+        TextIn(g, L"⇄", RectF(99.0f, 75.0f, 14.0f, 38.0f), 13.0f, Color(255, 150, 156, 180), 0, 1, 1);
+        FillRound(g, 113.0f, 76.0f, 64.0f, 38.0f, 10.0f, Color(255, 243, 238, 255));
+        TextIn(g, L"English", RectF(113.0f, 75.0f, 64.0f, 38.0f), 12.5f, Color(255, 126, 86, 226), 1, 1, 1);
+        TextIn(g, Tr(L"双击展开输入翻译", L"Double-click to translate"), RectF(33.0f, 138.0f, 144.0f, 18.0f), 10.5f, Color(255, 148, 152, 172), 0, 1, 1);
+        FillRound(g, 33.0f, 160.0f, 144.0f, 4.0f, 2.0f, Color(255, 232, 234, 246));
+        FillRound(g, 33.0f, 160.0f, 56.0f, 4.0f, 2.0f, acc);
         return;
     }
     if (s.sizeLevel == 2) {
@@ -4759,11 +4836,11 @@ void PaintChecklist(Graphics& g, St& s, int w, int h) {
     const int total = (int)s.ckItems.size();
     if (s.sizeLevel == 0) {
         DrawCardBase(g, w, h, Color(255, 255, 255, 255), Color(255, 230, 248, 240), Color(255, 120, 218, 176), kRadius);
-        DrawCheckListIcon(g, 30.0f, 30.0f, 14.0f);
-        TextIn(g, Tr(L"代办清单", L"Checklist"), RectF(52.0f, 13.0f, 100.0f, 22.0f), 14.0f, Color(255, 34, 62, 52), 1, 0, 0);
+        DrawCheckListIcon(g, 45.0f, 45.0f, 14.0f);
+        TextIn(g, Tr(L"代办清单", L"Checklist"), RectF(67.0f, 28.0f, 110.0f, 22.0f), 14.0f, Color(255, 34, 62, 52), 1, 0, 0);
         wchar_t pr[48];
         swprintf(pr, 48, L"%d / %d %s", done, total, UiIsEN() ? L"done" : L"已完成");
-        TextIn(g, pr, RectF(52.0f, 34.0f, 118.0f, 18.0f), 11.0f, Color(255, 118, 150, 138), 0, 0, 0);
+        TextIn(g, pr, RectF(67.0f, 49.0f, 130.0f, 18.0f), 11.0f, Color(255, 118, 150, 138), 0, 0, 0);
         return;
     }
     if (s.sizeLevel == 1) {
@@ -5168,13 +5245,13 @@ void PaintCountdownView(Graphics& g, St& s, int lv, int w, int h, bool preview) 
     DrawCountdownRoundBg(g, s, w, h, lv == 0 ? 16.0f : 16.0f);
 
     if (lv == 0) {
-        // 小：180×60
+        // 小：210×90（内容垂直居中偏移 15）
         std::wstring title = s.cdTitle;
         if (MeasureW(g, title, 10.5f, 0) > (float)w - 40.0f) {
             while (title.size() > 1 && MeasureW(g, title + L"…", 10.5f, 0) > (float)w - 40.0f) title.pop_back();
             title += L"…";
         }
-        TextIn(g, title, RectF(10.0f, 4.0f, (float)w - 20.0f, 16.0f), 10.5f, Color(235, 255, 255, 255), 0, 1, 0);
+        TextIn(g, title, RectF(10.0f, 19.0f, (float)w - 20.0f, 16.0f), 10.5f, Color(235, 255, 255, 255), 0, 1, 0);
         // 还有 [N] 天
         const float preW = MeasureW(g, L"还有 ", 11.5f, 0);
         const float numW = MeasureW(g, num, 13.5f, 1);
@@ -5182,12 +5259,12 @@ void PaintCountdownView(Graphics& g, St& s, int lv, int w, int h, bool preview) 
         const float badgeW = max(19.0f, numW + 8.0f), badgeH = 19.0f;
         const float total = preW + badgeW + sufW;
         const float x = ((float)w - total) * 0.5f;
-        TextIn(g, Tr(L"还有", L"in"), RectF(x, 20.0f, preW, 19.0f), 11.5f, Color(245, 255, 255, 255), 0, 0, 1);
+        TextIn(g, Tr(L"还有", L"in"), RectF(x, 35.0f, preW, 19.0f), 11.5f, Color(245, 255, 255, 255), 0, 0, 1);
         const float bx = x + preW;
-        FillRoundGrad(g, bx, 20.0f, badgeW, badgeH, 5.0f, Color(255, 228, 96, 34), Color(255, 190, 70, 22));
-        TextIn(g, num, RectF(bx, 19.0f, badgeW, badgeH), 13.5f, Color(255, 255, 255, 255), 1, 1, 1);
-        TextIn(g, Tr(L"天", L"days"), RectF(bx + badgeW, 20.0f, sufW + 4.0f, 19.0f), 11.5f, Color(245, 255, 255, 255), 0, 0, 1);
-        TextIn(g, dateStr, RectF(8.0f, 41.0f, (float)w - 16.0f, 16.0f), 11.5f, Color(240, 255, 255, 255), 0, 1, 0);
+        FillRoundGrad(g, bx, 35.0f, badgeW, badgeH, 5.0f, Color(255, 228, 96, 34), Color(255, 190, 70, 22));
+        TextIn(g, num, RectF(bx, 34.0f, badgeW, badgeH), 13.5f, Color(255, 255, 255, 255), 1, 1, 1);
+        TextIn(g, Tr(L"天", L"days"), RectF(bx + badgeW, 35.0f, sufW + 4.0f, 19.0f), 11.5f, Color(245, 255, 255, 255), 0, 0, 1);
+        TextIn(g, dateStr, RectF(8.0f, 56.0f, (float)w - 16.0f, 16.0f), 11.5f, Color(240, 255, 255, 255), 0, 1, 0);
         if (!preview) {
             // 悬停提示可忽略
         }
@@ -5504,10 +5581,10 @@ void PaintNavWidget(Graphics& g, St& s, int w, int h) {
     };
 
     if (lv == 0) {
-        // 小：180×60 胶囊
-        DrawNavAppIcon(g, 11.0f, 12.0f, 36.0f, 10.0f);
-        TextIn(g, Tr(L"网址导航", L"Quick Links"), RectF(56.0f, 6.0f, 116.0f, 24.0f), 15.5f, ink, 1, 0, 0);
-        TextIn(g, Tr(L"常用网址 一键直达", L"Your favorite sites"), RectF(56.0f, 29.0f, 120.0f, 20.0f), 11.5f, sub, 0, 0, 0);
+        // 小：210×90 胶囊（内容居中偏移 15,15）
+        DrawNavAppIcon(g, 26.0f, 27.0f, 36.0f, 10.0f);
+        TextIn(g, Tr(L"网址导航", L"Quick Links"), RectF(71.0f, 21.0f, 130.0f, 24.0f), 15.5f, ink, 1, 0, 0);
+        TextIn(g, Tr(L"常用网址 一键直达", L"Your favorite sites"), RectF(71.0f, 44.0f, 130.0f, 20.0f), 11.5f, sub, 0, 0, 0);
         return;
     }
 
@@ -5563,6 +5640,375 @@ void PaintNavWidget(Graphics& g, St& s, int w, int h) {
     }
 }
 
+// ---------------------------------------------------------------- 系统状态（CPU / 内存 / 电池）
+static ULONGLONG FileTimeU64(const FILETIME& ft) {
+    ULARGE_INTEGER u;
+    u.LowPart = ft.dwLowDateTime;
+    u.HighPart = ft.dwHighDateTime;
+    return u.QuadPart;
+}
+
+void UpdateSystemStatus(St& s) {
+    FILETIME fi = {}, fk = {}, fu = {};
+    if (GetSystemTimes(&fi, &fk, &fu)) {
+        const ULONGLONG idle = FileTimeU64(fi), kern = FileTimeU64(fk), user = FileTimeU64(fu);
+        if (s.sysInit && kern > s.sysLastKernel && user > s.sysLastUser) {
+            const double dIdle = (double)(idle - s.sysLastIdle);
+            const double dKern = (double)(kern - s.sysLastKernel);
+            const double dUser = (double)(user - s.sysLastUser);
+            const double total = dKern + dUser;   // kernel 时间包含 idle
+            if (total > 0.0) {
+                float cpu = (float)((1.0 - dIdle / total) * 100.0);
+                cpu = max(0.0f, min(100.0f, cpu));
+                s.sysCpu = (s.sysHistCount == 0) ? cpu : (s.sysCpu * 0.55f + cpu * 0.45f);
+                s.sysHist[s.sysHistPos] = s.sysCpu;
+                s.sysHistPos = (s.sysHistPos + 1) % 40;
+                if (s.sysHistCount < 40) ++s.sysHistCount;
+            }
+        }
+        s.sysLastIdle = idle; s.sysLastKernel = kern; s.sysLastUser = user;
+        s.sysInit = true;
+    }
+    MEMORYSTATUSEX ms = {};
+    ms.dwLength = sizeof(ms);
+    if (GlobalMemoryStatusEx(&ms) && ms.ullTotalPhys > 0) {
+        s.sysMemTotalGB = (double)ms.ullTotalPhys / (1024.0 * 1024.0 * 1024.0);
+        s.sysMemAvailGB = (double)ms.ullAvailPhys / (1024.0 * 1024.0 * 1024.0);
+        float pct = (float)((1.0 - (double)ms.ullAvailPhys / (double)ms.ullTotalPhys) * 100.0);
+        s.sysMemPct = max(0.0f, min(100.0f, pct));
+    }
+    SYSTEM_POWER_STATUS ps = {};
+    if (GetSystemPowerStatus(&ps)) {
+        const bool unknown = ps.BatteryLifePercent == 255;
+        s.sysAcOnline = ps.ACLineStatus == 1;
+        s.sysCharging = (ps.BatteryFlag & 8) != 0;
+        s.sysBattPct = unknown ? -1 : (int)min((BYTE)100, ps.BatteryLifePercent);
+        s.sysBattery = !unknown && (ps.BatteryFlag & 128) == 0;
+        s.sysFull = s.sysBattery && s.sysAcOnline && !s.sysCharging && s.sysBattPct >= 95;
+    }
+}
+
+std::wstring SysGb(double v, int dec) {
+    wchar_t b[32] = {};
+    swprintf(b, 32, L"%.*fGB", dec, v);
+    return b;
+}
+
+std::wstring SysMemoryText(const St& s) {
+    wchar_t b[64] = {};
+    swprintf(b, 64, L"%ls: %ls", Tr(L"内存", L"RAM"), SysGb(s.sysMemTotalGB, s.sysMemTotalGB >= 9.5 ? 0 : 1).c_str());
+    return b;
+}
+
+std::wstring SysBatteryText(const St& s) {
+    if (!s.sysBattery) return Tr(L"未检测到电池", L"No battery");
+    if (s.sysCharging && s.sysAcOnline) return Tr(L"充电中", L"Charging");
+    if (s.sysFull) return Tr(L"已充满电", L"Fully charged");
+    if (s.sysAcOnline) return Tr(L"已接通电源", L"Plugged in");
+    return Tr(L"使用电池", L"On battery");
+}
+
+Color SysBatteryColor(const St& s) {
+    if (!s.sysBattery) return Color(255, 150, 154, 160);
+    if (s.sysBattPct >= 0 && s.sysBattPct <= 20) return Color(255, 255, 92, 92);
+    if (s.sysBattPct >= 0 && s.sysBattPct <= 50) return Color(255, 255, 194, 74);
+    return Color(255, 126, 224, 74);
+}
+
+void DrawSysPanel(Graphics& g, float x, float y, float w, float h, float r, bool inner) {
+    LinearGradientBrush b(PointF(x, y), PointF(x, y + h),
+                          inner ? Color(255, 62, 64, 68) : Color(244, 38, 40, 44),
+                          inner ? Color(255, 49, 51, 55) : Color(244, 27, 29, 33));
+    GraphicsPath p;
+    RoundPath(p, x, y, w, h, r);
+    g.FillPath(&b, &p);
+    Pen pen(inner ? Color(46, 255, 255, 255) : Color(74, 255, 255, 255), 1.0f);
+    g.DrawPath(&pen, &p);
+}
+
+void DrawSysCpuIcon(Graphics& g, float x, float y, float sz, const Color& c) {
+    const float lw = max(1.0f, sz * 0.075f);
+    Pen pen(c, lw);
+    const float pad = sz * 0.24f;
+    GraphicsPath p;
+    RoundPath(p, x + pad, y + pad, sz - pad * 2.0f, sz - pad * 2.0f, sz * 0.12f);
+    g.DrawPath(&pen, &p);
+    GraphicsPath p2;
+    RoundPath(p2, x + sz * 0.39f, y + sz * 0.39f, sz * 0.22f, sz * 0.22f, sz * 0.04f);
+    g.DrawPath(&pen, &p2);
+    for (int i = 0; i < 3; ++i) {
+        const float o = x + sz * (0.30f + 0.20f * i);
+        g.DrawLine(&pen, o, y + sz * 0.05f, o, y + pad);
+        g.DrawLine(&pen, o, y + sz - pad, o, y + sz * 0.95f);
+        const float v = y + sz * (0.30f + 0.20f * i);
+        g.DrawLine(&pen, x + sz * 0.05f, v, x + pad, v);
+        g.DrawLine(&pen, x + sz - pad, v, x + sz * 0.95f, v);
+    }
+}
+
+void DrawSysMemIcon(Graphics& g, float x, float y, float sz, const Color& c) {
+    const float lw = max(1.0f, sz * 0.085f);
+    Pen pen(c, lw);
+    GraphicsPath p;
+    RoundPath(p, x + 1.0f, y + sz * 0.18f, sz - 2.0f, sz * 0.56f, sz * 0.10f);
+    g.DrawPath(&pen, &p);
+    for (int i = 0; i < 4; ++i) {
+        const float o = x + sz * (0.22f + 0.19f * i);
+        g.DrawLine(&pen, o, y + sz * 0.74f, o, y + sz * 0.92f);
+    }
+}
+
+void DrawSysBatteryIcon(Graphics& g, float x, float y, float sz, const Color& c, float pct) {
+    const float lw = max(1.0f, sz * 0.085f);
+    Pen pen(c, lw);
+    const float bw = sz * 0.80f, bh = sz * 0.62f, by = y + (sz - bh) * 0.5f;
+    GraphicsPath p;
+    RoundPath(p, x + 1.0f, by, bw, bh, sz * 0.13f);
+    g.DrawPath(&pen, &p);
+    Pen tip(c, max(1.5f, lw * 1.3f));
+    g.DrawLine(&tip, x + 1.0f + bw + 1.0f, by + bh * 0.28f, x + 1.0f + bw + 1.0f, by + bh * 0.72f);
+    const float frac = max(0.0f, min(1.0f, pct / 100.0f));
+    if (frac > 0.02f) {
+        SolidBrush b(c);
+        const float iw = (bw - sz * 0.20f) * frac;
+        GraphicsPath ip;
+        RoundPath(ip, x + 1.0f + sz * 0.10f, by + sz * 0.13f, max(1.5f, iw), bh - sz * 0.26f, sz * 0.05f);
+        g.FillPath(&b, &ip);
+    }
+}
+
+void DrawSysBar(Graphics& g, float x, float y, float w, float h, float pct, const Color& fill) {
+    FillRound(g, x, y, w, h, h * 0.5f, Color(255, 24, 26, 30));
+    const float frac = max(0.0f, min(1.0f, pct / 100.0f));
+    if (frac > 0.005f) {
+        float fw = w * frac;
+        fw = max(fw, min(w, h * 2.2f));
+        FillRound(g, x, y, fw, h, h * 0.5f, fill);
+    }
+}
+
+void DrawSysSpark(Graphics& g, const St& s, float x, float y, float w, float h, const Color& col) {
+    if (s.sysHistCount <= 0 || h <= 2.0f) return;
+    float maxV = 0.0f;
+    for (int i = 0; i < s.sysHistCount; ++i) maxV = max(maxV, s.sysHist[i]);
+    const float range = max(20.0f, maxV * 1.15f);
+    const int start = (s.sysHistPos - s.sysHistCount + 40) % 40;
+    std::vector<PointF> pts;
+    pts.reserve(s.sysHistCount);
+    for (int i = 0; i < s.sysHistCount; ++i) {
+        const float v = s.sysHist[(start + i) % 40];
+        const float px = x + (s.sysHistCount <= 1 ? 0.0f : w * (float)i / (float)(s.sysHistCount - 1));
+        float py = y + h - (max(0.0f, min(100.0f, v)) / range) * h;
+        py = max(y, min(y + h, py));
+        pts.push_back(PointF(px, py));
+    }
+    Pen pen(col, 1.8f);
+    pen.SetStartCap(LineCapRound);
+    pen.SetEndCap(LineCapRound);
+    pen.SetLineJoin(LineJoinRound);
+    if (pts.size() == 1) {
+        SolidBrush b(col);
+        g.FillEllipse(&b, pts[0].X - 1.3f, pts[0].Y - 1.3f, 2.6f, 2.6f);
+    } else if (pts.size() == 2) {
+        g.DrawLine(&pen, pts[0], pts[1]);
+    } else {
+        g.DrawCurve(&pen, pts.data(), (INT)pts.size(), 0.5f);
+    }
+}
+
+void PaintSysCpuCard(Graphics& g, const St& s, float x, float y, float w, float h, float fs) {
+    const Color ink(255, 246, 247, 249);
+    DrawSysPanel(g, x, y, w, h, 10.0f, true);
+    const float iconSz = max(11.0f, fs * 1.12f);
+    const float hy = y + 6.0f;
+    DrawSysCpuIcon(g, x + 10.0f, hy, iconSz, ink);
+    TextIn(g, L"CPU", RectF(x + 12.0f + iconSz, hy, w - iconSz - 84.0f, 20.0f), fs, ink, 1, 0, 1);
+    wchar_t pct[24] = {};
+    swprintf(pct, 24, L"%.1f%%", s.sysCpu);
+    TextIn(g, pct, RectF(x + w - 78.0f, hy, 68.0f, 20.0f), fs, ink, 0, 2, 1);
+    const float barY = hy + max(18.0f, fs + 7.0f);
+    DrawSysBar(g, x + 12.0f, barY, w - 24.0f, 4.0f, s.sysCpu, Color(255, 248, 249, 250));
+    const float chartY = barY + 10.0f;
+    const float chartBottom = y + h - 9.0f;
+    if (chartBottom - chartY > 6.0f)
+        DrawSysSpark(g, s, x + 12.0f, chartY, w - 24.0f, chartBottom - chartY, Color(255, 86, 182, 240));
+}
+
+void PaintSysMemCard(Graphics& g, const St& s, float x, float y, float w, float h, float fs) {
+    const Color ink(255, 246, 247, 249);
+    DrawSysPanel(g, x, y, w, h, 10.0f, true);
+    const float iconSz = max(11.0f, fs * 1.05f);
+    const float hy = y + 5.5f;
+    DrawSysMemIcon(g, x + 10.0f, hy, iconSz, ink);
+    TextIn(g, SysMemoryText(s), RectF(x + 12.0f + iconSz, hy, w - iconSz - 82.0f, 20.0f), fs, ink, 1, 0, 1);
+    wchar_t pct[24] = {};
+    swprintf(pct, 24, L"%.1f%%", s.sysMemPct);
+    TextIn(g, pct, RectF(x + w - 76.0f, hy, 66.0f, 20.0f), fs, ink, 0, 2, 1);
+    const float barY = hy + max(18.0f, fs + 6.5f);
+    DrawSysBar(g, x + 12.0f, barY, w - 24.0f, 4.0f, s.sysMemPct, Color(255, 84, 226, 246));
+    if (h >= 40.0f) {
+        const std::wstring avail = std::wstring(Tr(L"可用: ", L"Available: ")) + SysGb(s.sysMemAvailGB, 2);
+        TextIn(g, avail, RectF(x + 12.0f, barY + 5.0f, w - 24.0f, 17.0f), max(9.0f, fs - 1.5f),
+               Color(255, 168, 172, 178), 0, 0, 0);
+    }
+}
+
+void PaintSysBatteryCard(Graphics& g, const St& s, float x, float y, float w, float h, float fs) {
+    const Color ink(255, 246, 247, 249);
+    DrawSysPanel(g, x, y, w, h, 10.0f, true);
+    const float iconSz = max(13.0f, fs * 1.35f);
+    const float hy = y + (h >= 54.0f ? 6.0f : 3.5f);
+    const Color bc = SysBatteryColor(s);
+    DrawSysBatteryIcon(g, x + 10.0f, hy, iconSz, ink, s.sysBattery ? (float)s.sysBattPct : 0.0f);
+    TextIn(g, SysBatteryText(s), RectF(x + 14.0f + iconSz, hy, w - iconSz - 84.0f, 20.0f), fs, ink, 1, 0, 1);
+    wchar_t pct[24] = {};
+    if (s.sysBattPct >= 0) swprintf(pct, 24, L"%d%%", s.sysBattPct);
+    else lstrcpyW(pct, L"--%");
+    TextIn(g, pct, RectF(x + w - 76.0f, hy, 66.0f, 20.0f), fs, ink, 0, 2, 1);
+    const float barY = (h >= 54.0f) ? (y + h - 17.0f) : (y + h - 10.0f);
+    DrawSysBar(g, x + 12.0f, barY, w - 24.0f, 4.0f, s.sysBattery ? (float)s.sysBattPct : 0.0f, bc);
+}
+
+void PaintSystemStatus(Graphics& g, St& s, int w, int h) {
+    const float W = (float)w, H = (float)h;
+    const Color ink(255, 246, 247, 249);
+
+    if (s.sizeLevel == 0) {
+        // 小：210×90，深色卡片 + 三个迷你指标 + 底部标题
+        const float cardH = H - 22.0f;
+        DrawSysPanel(g, 0.0f, 0.0f, W, cardH, 14.0f, false);
+        const float pad = 6.0f, gap = 5.0f;
+        const float cw = (W - pad * 2.0f - gap * 2.0f) / 3.0f;
+        const float ch = cardH - pad * 2.0f;
+        for (int i = 0; i < 3; ++i) DrawSysPanel(g, pad + i * (cw + gap), pad, cw, ch, 8.0f, true);
+        const float x0 = pad, x1 = pad + cw + gap, x2 = pad + 2.0f * (cw + gap);
+        const float y0 = pad;
+        // CPU
+        DrawSysCpuIcon(g, x0 + 5.0f, y0 + 6.0f, 11.0f, ink);
+        TextIn(g, L"CPU", RectF(x0 + 19.0f, y0 + 3.0f, cw - 22.0f, 16.0f), 9.5f, ink, 1, 0, 1);
+        wchar_t cpuT[24] = {};
+        swprintf(cpuT, 24, L"%.1f%%", s.sysCpu);
+        TextIn(g, cpuT, RectF(x0 + 4.0f, y0 + 20.0f, cw - 8.0f, 18.0f), 12.0f, ink, 1, 0, 0);
+        DrawSysSpark(g, s, x0 + 5.0f, y0 + 39.0f, cw - 10.0f, max(4.0f, ch - 42.0f), Color(255, 86, 182, 240));
+        // 内存
+        DrawSysMemIcon(g, x1 + 5.0f, y0 + 6.0f, 11.0f, ink);
+        TextIn(g, Tr(L"内存", L"RAM"), RectF(x1 + 19.0f, y0 + 3.0f, cw - 21.0f, 16.0f), 9.5f, ink, 1, 0, 1);
+        wchar_t memT[24] = {};
+        swprintf(memT, 24, L"%.1f%%", s.sysMemPct);
+        TextIn(g, memT, RectF(x1 + 4.0f, y0 + 20.0f, cw - 8.0f, 18.0f), 12.0f, ink, 1, 0, 0);
+        DrawSysBar(g, x1 + 5.0f, y0 + ch - 15.0f, cw - 10.0f, 3.5f, s.sysMemPct, Color(255, 84, 226, 246));
+        // 电池
+        DrawSysBatteryIcon(g, x2 + 4.0f, y0 + 5.0f, 12.0f, ink, s.sysBattery ? (float)s.sysBattPct : 0.0f);
+        TextIn(g, Tr(L"电池", L"Battery"), RectF(x2 + 19.0f, y0 + 3.0f, cw - 21.0f, 16.0f), 9.5f, ink, 1, 0, 1);
+        wchar_t batT[24] = {};
+        if (s.sysBattPct >= 0) swprintf(batT, 24, L"%d%%", s.sysBattPct); else lstrcpyW(batT, L"--%");
+        TextIn(g, batT, RectF(x2 + 4.0f, y0 + 20.0f, cw - 8.0f, 18.0f), 12.0f, ink, 1, 0, 0);
+        DrawSysBar(g, x2 + 5.0f, y0 + ch - 15.0f, cw - 10.0f, 3.5f, s.sysBattery ? (float)s.sysBattPct : 0.0f, SysBatteryColor(s));
+        TextIn(g, Tr(L"系统状态", L"System Status"), RectF(0.0f, cardH, W, 22.0f), 12.0f, ink, 1, 1, 1);
+        return;
+    }
+
+    if (s.sizeLevel == 1) {
+        // 中：210×180，纵向堆叠 CPU / 内存 / 电池 + 底部标题
+        const float labelH = 24.0f;
+        const float cardH = H - labelH;
+        DrawSysPanel(g, 0.0f, 0.0f, W, cardH, 16.0f, false);
+        const float pad = 7.0f, gap = 6.0f;
+        const float innerH = cardH - pad * 2.0f;
+        const float avail = innerH - gap * 2.0f;
+        const float cpuH = avail * 0.42f, memH = avail * 0.32f, batH = avail - cpuH - memH;
+        PaintSysCpuCard(g, s, pad, pad, W - pad * 2.0f, cpuH, 11.5f);
+        PaintSysMemCard(g, s, pad, pad + cpuH + gap, W - pad * 2.0f, memH, 11.5f);
+        PaintSysBatteryCard(g, s, pad, pad + cpuH + gap + memH + gap, W - pad * 2.0f, batH, 11.5f);
+        TextIn(g, Tr(L"系统状态", L"System Status"), RectF(0.0f, cardH, W, labelH), 13.0f, ink, 1, 1, 1);
+        return;
+    }
+
+    if (s.sizeLevel == 2) {
+        // 大：420×180，与参考图一致：左 CPU 图表，右内存 + 电池，底部「系统状态」
+        const float labelH = 26.0f;
+        const float cardH = H - labelH;
+        DrawSysPanel(g, 0.0f, 0.0f, W, cardH, 16.0f, false);
+        const float pad = 8.0f, gap = 8.0f;
+        const float leftW = (W - pad * 2.0f - gap) * 0.455f;
+        const float rx = pad + leftW + gap, rw = W - rx - pad;
+        const float innerH = cardH - pad * 2.0f;
+        const float memH = (innerH - gap) * 0.485f;
+        const float batH = innerH - memH - gap;
+        PaintSysCpuCard(g, s, pad, pad, leftW, innerH, 13.5f);
+        PaintSysMemCard(g, s, rx, pad, rw, memH, 12.5f);
+        PaintSysBatteryCard(g, s, rx, pad + memH + gap, rw, batH, 12.5f);
+        TextIn(g, Tr(L"系统状态", L"System Status"), RectF(0.0f, cardH + 1.0f, W, labelH - 2.0f), 13.0f, Color(120, 0, 0, 0), 1, 1, 1);
+        TextIn(g, Tr(L"系统状态", L"System Status"), RectF(0.0f, cardH, W, labelH - 2.0f), 13.0f, ink, 1, 1, 1);
+        return;
+    }
+
+    // 展开：1024×640 监控面板
+    DrawSysPanel(g, 0.0f, 0.0f, W, H, 18.0f, false);
+    TextIn(g, Tr(L"系统状态", L"System Status"), RectF(36.0f, 24.0f, 360.0f, 40.0f), 26.0f, ink, 1, 0, 1);
+    TextIn(g, Tr(L"实时监控 · 每秒自动刷新", L"Live monitor · updates every second"),
+           RectF(38.0f, 62.0f, 420.0f, 22.0f), 13.0f, Color(255, 164, 168, 176), 0, 0, 0);
+    // 关闭按钮
+    {
+        const float cx = W - 40.0f, cy = 36.0f;
+        FillCircle(g, cx, cy, 16.0f, Color(60, 255, 255, 255));
+        Pen xp(Color(230, 244, 246, 250), 2.0f);
+        xp.SetStartCap(LineCapRound);
+        xp.SetEndCap(LineCapRound);
+        g.DrawLine(&xp, cx - 5.5f, cy - 5.5f, cx + 5.5f, cy + 5.5f);
+        g.DrawLine(&xp, cx + 5.5f, cy - 5.5f, cx - 5.5f, cy + 5.5f);
+    }
+    // CPU 大卡
+    {
+        const float x = 36.0f, y = 100.0f, cw = 460.0f, ch = 500.0f;
+        DrawSysPanel(g, x, y, cw, ch, 14.0f, true);
+        DrawSysCpuIcon(g, x + 24.0f, y + 22.0f, 26.0f, ink);
+        TextIn(g, L"CPU", RectF(x + 62.0f, y + 18.0f, 200.0f, 36.0f), 22.0f, ink, 1, 0, 1);
+        wchar_t pct[24] = {};
+        swprintf(pct, 24, L"%.1f%%", s.sysCpu);
+        TextIn(g, pct, RectF(x + cw - 190.0f, y + 14.0f, 164.0f, 44.0f), 32.0f, ink, 1, 2, 1);
+        DrawSysBar(g, x + 24.0f, y + 74.0f, cw - 48.0f, 8.0f, s.sysCpu, Color(255, 248, 249, 250));
+        DrawSysSpark(g, s, x + 28.0f, y + 112.0f, cw - 56.0f, 300.0f, Color(255, 86, 182, 240));
+        TextIn(g, Tr(L"最近 40 秒 CPU 占用", L"CPU usage · last 40 seconds"),
+               RectF(x + 26.0f, y + ch - 42.0f, cw - 52.0f, 22.0f), 12.5f, Color(255, 154, 158, 166), 0, 0, 0);
+    }
+    // 内存大卡
+    {
+        const float x = 520.0f, y = 100.0f, cw = 468.0f, ch = 232.0f;
+        DrawSysPanel(g, x, y, cw, ch, 14.0f, true);
+        DrawSysMemIcon(g, x + 24.0f, y + 24.0f, 22.0f, ink);
+        TextIn(g, SysMemoryText(s), RectF(x + 58.0f, y + 20.0f, cw - 220.0f, 32.0f), 20.0f, ink, 1, 0, 1);
+        wchar_t pct[24] = {};
+        swprintf(pct, 24, L"%.1f%%", s.sysMemPct);
+        TextIn(g, pct, RectF(x + cw - 160.0f, y + 16.0f, 136.0f, 40.0f), 28.0f, ink, 1, 2, 1);
+        DrawSysBar(g, x + 24.0f, y + 76.0f, cw - 48.0f, 8.0f, s.sysMemPct, Color(255, 84, 226, 246));
+        const std::wstring avail = std::wstring(Tr(L"可用: ", L"Available: ")) + SysGb(s.sysMemAvailGB, 2);
+        TextIn(g, avail, RectF(x + 24.0f, y + 98.0f, cw - 48.0f, 24.0f), 15.0f, Color(255, 170, 174, 180), 0, 0, 0);
+        const double usedGB = max(0.0, s.sysMemTotalGB - s.sysMemAvailGB);
+        const std::wstring used = std::wstring(Tr(L"已用: ", L"Used: ")) + SysGb(usedGB, 2);
+        TextIn(g, used, RectF(x + 24.0f, y + 128.0f, cw - 48.0f, 24.0f), 15.0f, Color(255, 170, 174, 180), 0, 0, 0);
+    }
+    // 电池大卡
+    {
+        const float x = 520.0f, y = 352.0f, cw = 468.0f, ch = 248.0f;
+        DrawSysPanel(g, x, y, cw, ch, 14.0f, true);
+        const Color bc = SysBatteryColor(s);
+        DrawSysBatteryIcon(g, x + 24.0f, y + 24.0f, 26.0f, ink, s.sysBattery ? (float)s.sysBattPct : 0.0f);
+        TextIn(g, SysBatteryText(s), RectF(x + 64.0f, y + 20.0f, cw - 230.0f, 34.0f), 21.0f, ink, 1, 0, 1);
+        wchar_t pct[24] = {};
+        if (s.sysBattPct >= 0) swprintf(pct, 24, L"%d%%", s.sysBattPct); else lstrcpyW(pct, L"--%");
+        TextIn(g, pct, RectF(x + cw - 160.0f, y + 16.0f, 136.0f, 42.0f), 30.0f, ink, 1, 2, 1);
+        DrawSysBar(g, x + 24.0f, y + 86.0f, cw - 48.0f, 9.0f, s.sysBattery ? (float)s.sysBattPct : 0.0f, bc);
+        const std::wstring ac = s.sysAcOnline ? Tr(L"电源: 已接通", L"Power: plugged in") : Tr(L"电源: 使用电池", L"Power: on battery");
+        TextIn(g, ac, RectF(x + 24.0f, y + 112.0f, cw - 48.0f, 24.0f), 15.0f, Color(255, 170, 174, 180), 0, 0, 0);
+        if (s.sysBattery)
+            TextIn(g, Tr(L"电量百分比来自系统电源状态", L"Battery level from Windows power status"),
+                   RectF(x + 24.0f, y + 146.0f, cw - 48.0f, 22.0f), 12.5f, Color(255, 136, 140, 148), 0, 0, 0);
+    }
+}
+
+#include "widget_extra.inc"
+
 void PaintWidget(Graphics& g, St& s, int lw, int lh) {
     if (s.id == kWeather) PaintWeather(g, s, lw, lh);
     else if (s.id == kCalendar) PaintCalendar(g, s, lw, lh);
@@ -5572,6 +6018,15 @@ void PaintWidget(Graphics& g, St& s, int lw, int lh) {
     else if (s.id == kNav) PaintNavWidget(g, s, lw, lh);
     else if (s.id == kTranslate) PaintTranslate(g, s, lw, lh);
     else if (s.id == kChecklist) PaintChecklist(g, s, lw, lh);
+    else if (s.id == kStatus) PaintSystemStatus(g, s, lw, lh);
+    else if (s.id == kAnni) PaintAnni(g, s, lw, lh);
+    else if (s.id == kFestival) PaintFestival(g, s, lw, lh);
+    else if (s.id == kStock) PaintStock(g, s, lw, lh);
+    else if (s.id == kForex) PaintForex(g, s, lw, lh);
+    else if (s.id == kHabit) PaintHabit(g, s, lw, lh);
+    else if (s.id == kMuyu) PaintMuyu(g, s, lw, lh);
+    else if (s.id == kBook) PaintBook(g, s, lw, lh);
+    else if (s.id == kPomo) PaintPomo(g, s, lw, lh);
     else PaintCalc(g, s, lw, lh);
 }
 
@@ -5800,6 +6255,87 @@ int HitKeyExpanded(const St& s, int px, int py) {
         (void)fx; (void)fy;
         return -1;
     }
+    if (s.id == kStatus) {
+        if (InRect(fx, fy, (float)s.w - 46.0f, 14.0f, 36.0f, 40.0f)) return 0;
+        return -1;
+    }
+    if (s.id == kAnni) {
+        if (InRect(fx, fy, 36.0f, 14.0f, 36.0f, 40.0f) || InRect(fx, fy, (float)s.w - 46.0f, 14.0f, 36.0f, 40.0f)) return 0;
+        if (InRect(fx, fy, 36.0f, 92.0f, 250.0f, 42.0f)) return 201;
+        if (InRect(fx, fy, 296.0f, 92.0f, 160.0f, 42.0f)) return 202;
+        if (InRect(fx, fy, 466.0f, 92.0f, 106.0f, 42.0f)) return 203;
+        if (InRect(fx, fy, 584.0f, 92.0f, 96.0f, 42.0f)) return 204;
+        auto ord = ExAnniOrder(s);
+        for (size_t r = 0; r < ord.size() && r < 7; ++r) {
+            float ry = 176.0f + r * 58.0f;
+            if (InRect(fx, fy, (float)s.w - 104.0f, ry + 9.0f, 56.0f, 32.0f)) return 300 + ord[r];
+        }
+        return -1;
+    }
+    if (s.id == kFestival) {
+        if (InRect(fx, fy, (float)s.w - 46.0f, 14.0f, 36.0f, 40.0f)) return 0;
+        return -1;
+    }
+    if (s.id == kStock) {
+        if (InRect(fx, fy, (float)s.w - 46.0f, 14.0f, 36.0f, 40.0f)) return 0;
+        if (InRect(fx, fy, (float)s.w - 166.0f, 20.0f, 104.0f, 34.0f)) return 206;
+        int shown = min((int)s.stocks.size(), 7);
+        for (int i = 0; i < shown; ++i) {
+            float ry = 94.0f + i * 60.0f;
+            if (InRect(fx, fy, (float)s.w - 100.0f, ry + 10.0f, 52.0f, 32.0f)) return 300 + i;
+        }
+        if (InRect(fx, fy, 36.0f, 548.0f, 300.0f, 46.0f)) return 205;
+        if (InRect(fx, fy, 348.0f, 548.0f, 96.0f, 46.0f)) return 204;
+        return -1;
+    }
+    if (s.id == kForex) {
+        if (InRect(fx, fy, (float)s.w - 46.0f, 14.0f, 36.0f, 40.0f)) return 0;
+        if (InRect(fx, fy, (float)s.w - 166.0f, 20.0f, 104.0f, 34.0f)) return 204;
+        return -1;
+    }
+    if (s.id == kHabit) {
+        if (InRect(fx, fy, (float)s.w - 46.0f, 14.0f, 36.0f, 40.0f)) return 0;
+        if (InRect(fx, fy, 36.0f, 84.0f, 500.0f, 44.0f)) return 205;
+        if (InRect(fx, fy, 548.0f, 84.0f, 96.0f, 44.0f)) return 204;
+        for (size_t i = 0; i < s.habits.size() && i < 7; ++i) {
+            float ry = 150.0f + i * 58.0f;
+            if (InRect(fx, fy, (float)s.w - 100.0f, ry + 9.0f, 54.0f, 32.0f)) return 300 + (int)i;
+            if (InRect(fx, fy, 36.0f, ry, (float)s.w - 72.0f, 50.0f)) return 100 + (int)i;
+        }
+        return -1;
+    }
+    if (s.id == kMuyu) {
+        if (InRect(fx, fy, (float)s.w - 46.0f, 14.0f, 36.0f, 40.0f)) return 0;
+        float cx, cy, r; ExMuyuGeom(3, s.w, s.h, cx, cy, r);
+        float dx = fx - cx, dy = fy - cy;
+        if (dx * dx + dy * dy <= (r * 1.15f) * (r * 1.15f)) return 500;
+        return -1;
+    }
+    if (s.id == kBook) {
+        if (InRect(fx, fy, (float)s.w - 46.0f, 14.0f, 36.0f, 40.0f)) return 0;
+        if (InRect(fx, fy, 36.0f, 176.0f, 86.0f, 42.0f)) return 201;
+        if (InRect(fx, fy, 128.0f, 176.0f, 86.0f, 42.0f)) return 202;
+        if (InRect(fx, fy, 224.0f, 176.0f, 190.0f, 42.0f)) return 203;
+        if (InRect(fx, fy, 424.0f, 176.0f, 96.0f, 42.0f)) return 204;
+        for (int i = 0; i < 8; ++i)
+            if (InRect(fx, fy, 36.0f + i * 96.0f, 232.0f, 88.0f, 36.0f)) return 210 + i;
+        int shown = 0;
+        for (int idx = (int)s.books.size() - 1; idx >= 0 && shown < 6; --idx, ++shown) {
+            float ry = 316.0f + shown * 47.0f;
+            if (InRect(fx, fy, (float)s.w - 88.0f, ry + 6.0f, 46.0f, 29.0f)) return 300 + idx;
+        }
+        return -1;
+    }
+    if (s.id == kPomo) {
+        if (InRect(fx, fy, (float)s.w - 46.0f, 14.0f, 36.0f, 40.0f)) return 0;
+        for (int i = 0; i < 3; ++i) {
+            float x = (float)s.w * 0.5f - 186.0f + i * 128.0f;
+            if (InRect(fx, fy, x, 94.0f, 116.0f, 36.0f)) return 3 + i;
+        }
+        if (InRect(fx, fy, (float)s.w * 0.5f - 178.0f, 512.0f, 170.0f, 50.0f)) return 1;
+        if (InRect(fx, fy, (float)s.w * 0.5f + 8.0f, 512.0f, 130.0f, 50.0f)) return 2;
+        return -1;
+    }
     return -1;
 }
 
@@ -5888,6 +6424,35 @@ int HitKey(const St& s, int px, int py) {
         if (s.sizeLevel >= 1 && InRect(fx, fy, 4.0f, 4.0f, 28.0f, 28.0f)) return 0;   // 绿色 +
         return -1;
     }
+    if (s.id == kHabit) {
+        if (s.sizeLevel == 1) {
+            for (size_t i = 0; i < s.habits.size() && i < 3; ++i)
+                if (InRect(fx, fy, 12.0f, 48.0f + 42.0f * i, (float)s.w - 24.0f, 36.0f)) return 100 + (int)i;
+        } else if (s.sizeLevel == 2) {
+            for (size_t i = 0; i < s.habits.size() && i < 3; ++i)
+                if (InRect(fx, fy, 14.0f, 46.0f + 41.0f * i, (float)s.w - 28.0f, 35.0f)) return 100 + (int)i;
+        }
+        return -1;
+    }
+    if (s.id == kMuyu) {
+        float cx, cy, r; ExMuyuGeom(s.sizeLevel, s.w, s.h, cx, cy, r);
+        float dx = fx - cx, dy = fy - cy;
+        if (dx * dx + dy * dy <= (r + 10.0f) * (r + 10.0f)) return 500;
+        return -1;
+    }
+    if (s.id == kPomo) {
+        if (s.sizeLevel == 1) {
+            if (InRect(fx, fy, (float)s.w - 78.0f, 12.0f, 62.0f, 22.0f)) return 3;
+            if (InRect(fx, fy, 40.0f, 140.0f, 96.0f, 30.0f)) return 1;
+            if (InRect(fx, fy, 146.0f, 140.0f, 34.0f, 30.0f)) return 2;
+        } else if (s.sizeLevel == 2) {
+            for (int i = 0; i < 3; ++i)
+                if (InRect(fx, fy, 168.0f + i * 76.0f, 24.0f, 68.0f, 30.0f)) return 3 + i;
+            if (InRect(fx, fy, 168.0f, 78.0f, 132.0f, 42.0f)) return 1;
+            if (InRect(fx, fy, 312.0f, 78.0f, 82.0f, 42.0f)) return 2;
+        }
+        return -1;
+    }
     return -1;
 }
 
@@ -5963,10 +6528,60 @@ void ClearNote(St& s) {
 }
 
 // ---------------------------------------------------------------- 尺寸 / 缩放
-// 四级视图尺寸：0 小(180×60) / 1 中(180×180) / 2 大(420×180) / 3 展开(1024×640)
+// 桌面小组件统一网格：单元格 210×90。
+// 小 = 1×1 格 (210×90)；中 = 1×2 格 (210×180，正好 2 个小尺寸)；大 = 2×2 格 (420×180，正好 2 个中尺寸)。
+const int kWGridW = 210;
+const int kWGridH = 90;
+
+RECT WidgetWorkArea(const RECT& rc) {
+    HMONITOR mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof(mi);
+    if (mon && GetMonitorInfoW(mon, &mi)) return mi.rcWork;
+    RECT wa = {};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    return wa;
+}
+
+void SnapWidgetPos(int w, int h, int& x, int& y, const RECT* area = nullptr) {
+    RECT r = { x, y, x + w, y + h };
+    RECT wa = area ? *area : WidgetWorkArea(r);
+    const int maxCol = max(0, (int)((wa.right - wa.left - w) / kWGridW));
+    const int maxRow = max(0, (int)((wa.bottom - wa.top - h) / kWGridH));
+    const int rx = x - wa.left, ry = y - wa.top;
+    auto RoundCell = [](int v, int cell) {
+        return v >= 0 ? (v + cell / 2) / cell : -((-v + cell / 2) / cell);
+    };
+    int col = RoundCell(rx, kWGridW);
+    int row = RoundCell(ry, kWGridH);
+    col = max(0, min(maxCol, col));
+    row = max(0, min(maxRow, row));
+    x = wa.left + col * kWGridW;
+    y = wa.top + row * kWGridH;
+}
+
+// 把已经显示在桌面上的小组件贴到最近网格（展开面板除外）
+void SnapWidgetToGrid(St& s) {
+    if (s.sizeLevel == 3) return;
+    RECT rc = { s.x, s.y, s.x + s.w, s.y + s.h };
+    if (s.hwnd) {
+        RECT wr = {};
+        if (GetWindowRect(s.hwnd, &wr)) rc = wr;
+    }
+    RECT wa = WidgetWorkArea(rc);
+    int nx = rc.left, ny = rc.top;
+    SnapWidgetPos(s.w, s.h, nx, ny, &wa);
+    if (s.hwnd && (nx != rc.left || ny != rc.top)) {
+        SetWindowPos(s.hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    s.x = nx;
+    s.y = ny;
+}
+
+// 四级视图尺寸（统一网格 210×90）：小=1×1(210×90) / 中=1×2(210×180)=2小 / 大=2×2(420×180)=2中 / 展开
 void LevelDims(int id, int lv, int& w, int& h) {
-    if (lv <= 0) { w = 180; h = 60; }
-    else if (lv == 1) { w = 180; h = 180; }
+    if (lv <= 0) { w = 210; h = 90; }
+    else if (lv == 1) { w = 210; h = 180; }
     else if (lv == 2) { w = 420; h = 180; }
     else { w = 1024; h = (id == kNote || id == kShot) ? 648 : 640; }
 }
@@ -6008,8 +6623,15 @@ void ApplyLevel(St& s, int lv) {
     s.hotGrip = false;
     s.resizing = false;
     if (!s.hwnd) return;
-    s.x = max((int)wa.left, min(s.x, (int)wa.right - s.w));
-    s.y = max((int)wa.top, min(s.y, (int)wa.bottom - s.h));
+    if (s.sizeLevel == 3) {
+        s.x = max((int)wa.left, min(s.x, (int)wa.right - s.w));
+        s.y = max((int)wa.top, min(s.y, (int)wa.bottom - s.h));
+    } else {
+        int nx = s.x, ny = s.y;
+        SnapWidgetPos(s.w, s.h, nx, ny);
+        s.x = nx;
+        s.y = ny;
+    }
     SetWindowPos(s.hwnd, nullptr, s.x, s.y, s.w, s.h, SWP_NOZORDER | SWP_NOACTIVATE);
     ApplyWindowRegion(s.hwnd, s.w, s.h);
     if (lv == 3) RaiseDesktopLayerWindow(s.hwnd);   // 展开面板置于其他桌面小组件上层
@@ -6139,17 +6761,32 @@ void ApplySize(St& s, int nw, int nh) {
 
 // ---------------------------------------------------------------- 位置 / 配置
 void DefaultPos(int id, int& x, int& y, int noteIdx = 0) {
+    // 按统一网格给默认位置（右侧三列，从下往上排），保证新放入桌面时自动对齐
     RECT wa = {};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
-    if (id == kWeather)       { x = wa.right - 232; y = wa.bottom - 280; }
-    else if (id == kCalendar) { x = wa.right - 232; y = wa.bottom - 480; }
-    else if (id == kNote)     { x = wa.right - 440; y = wa.bottom - 240; }
-    else if (id == kCountdown){ x = wa.right - 232; y = wa.bottom - 680; }
-    else if (id == kNav)      { x = wa.right - 232; y = wa.bottom - 860; }
-    else if (id == kTranslate) { x = wa.right - 440; y = wa.bottom - 650; }
-    else if (id == kChecklist) { x = wa.right - 440; y = wa.bottom - 470; }
-    else if (id == kShot)    { x = wa.right - 328; y = wa.bottom - 820; }
-    else                      { x = wa.right - 520; y = wa.bottom - 460; }
+    const int cols = max(1, (int)((wa.right - wa.left) / kWGridW));
+    const int rows = max(1, (int)((wa.bottom - wa.top) / kWGridH));
+    const int c1 = cols - 1, c2 = max(0, cols - 2), c3 = max(0, cols - 3);
+    auto gx = [&](int col) { return (int)wa.left + max(0, col) * kWGridW; };
+    auto gy = [&](int row) { return (int)wa.top + max(0, row) * kWGridH; };
+    if (id == kWeather)       { x = gx(c1); y = gy(rows - 2); }
+    else if (id == kCalendar) { x = gx(c1); y = gy(rows - 4); }
+    else if (id == kCountdown){ x = gx(c1); y = gy(rows - 6); }
+    else if (id == kTranslate) { x = gx(c2); y = gy(rows - 2); }
+    else if (id == kChecklist) { x = gx(c2); y = gy(rows - 4); }
+    else if (id == kNav)      { x = gx(c2); y = gy(rows - 8); }
+    else if (id == kNote)     { x = gx(c3); y = gy(rows - 4); }
+    else if (id == kShot)     { x = gx(c3); y = gy(rows - 6); }
+    else if (id == kStatus)   { x = gx(c2); y = gy(rows - 6); }
+    else if (id == kAnni)     { x = gx(c2); y = gy(rows - 8); }
+    else if (id == kFestival) { x = gx(c2); y = gy(rows - 10); }
+    else if (id == kStock)    { x = gx(c3); y = gy(rows - 8); }
+    else if (id == kForex)    { x = gx(c3); y = gy(rows - 10); }
+    else if (id == kHabit)    { x = gx(c1); y = gy(rows - 10); }
+    else if (id == kMuyu)     { x = gx(c1); y = gy(rows - 12); }
+    else if (id == kBook)     { x = gx(c2); y = gy(rows - 12); }
+    else if (id == kPomo)     { x = gx(c3); y = gy(rows - 12); }
+    else                      { x = gx(c3); y = gy(rows - 2); }
 }
 
 void ClampToWork(St& s) {
@@ -6210,6 +6847,16 @@ void SaveIni() {
     line("nav", g_w[kNav]);
     line("translate", g_w[kTranslate]);
     line("checklist", g_w[kChecklist]);
+    line("status", g_w[kStatus]);
+    line("anni", g_w[kAnni]);
+    line("festival", g_w[kFestival]);
+    line("stock", g_w[kStock]);
+    line("forex", g_w[kForex]);
+    line("habit", g_w[kHabit]);
+    line("muyu", g_w[kMuyu]);
+    line("book", g_w[kBook]);
+    line("pomo", g_w[kPomo]);
+    fprintf(f, "opacity=%d\n", g_opacity);
     fclose(f);
     SaveTodoData(g_w[kNote]);
 }
@@ -6229,6 +6876,10 @@ void LoadIni() {
         char* eq = strchr(line, '=');
         if (!eq) continue;
         *eq = 0;
+        if (!strcmp(line, "opacity")) {
+            g_opacity = max(20, min(100, atoi(eq + 1)));
+            continue;
+        }
         if (!strcmp(line, "wcity")) {
             // wcity=0（自动定位） 或 wcity=1|lat|lon|城市名(UTF-8)
             const char* v = eq + 1;
@@ -6267,6 +6918,15 @@ void LoadIni() {
         else if (!strcmp(line, "nav")) { id = kNav; g_navInIni = true; }
         else if (!strcmp(line, "translate")) id = kTranslate;
         else if (!strcmp(line, "checklist")) continue;   // 代办清单与「待办」重复，已取消该小组件
+        else if (!strcmp(line, "status")) id = kStatus;
+        else if (!strcmp(line, "anni")) id = kAnni;
+        else if (!strcmp(line, "festival")) id = kFestival;
+        else if (!strcmp(line, "stock")) id = kStock;
+        else if (!strcmp(line, "forex")) id = kForex;
+        else if (!strcmp(line, "habit")) id = kHabit;
+        else if (!strcmp(line, "muyu")) id = kMuyu;
+        else if (!strcmp(line, "book")) id = kBook;
+        else if (!strcmp(line, "pomo")) id = kPomo;
         else if (!strcmp(line, "todo") || !strcmp(line, "note")) { id = kNote; nidx = 1; }
         else if (!strncmp(line, "note", 4) && line[4] >= '1' && line[4] <= '9') { continue; }   // 旧版多便签：已合并为单个待办
         if (id < 0) continue;
@@ -7956,6 +8616,80 @@ void OnKey(St& s, int key) {
                 SaveCountdown(s);
                 CollapseExpand(s);
             }
+        } else if (s.id == kStatus) {
+            if (key == 0) CollapseExpand(s);
+        } else if (s.id == kAnni) {
+            if (key == 0) {
+                s.anniFocus = 0;
+                CollapseExpand(s);
+            } else if (key == 201) {
+                s.anniFocus = 1;
+            } else if (key == 202) {
+                s.anniFocus = 2;
+            } else if (key == 203) {
+                s.anniAnnual = !s.anniAnnual;
+            } else if (key == 204) {
+                ExAddAnni(s);
+            } else if (key >= 300 && key < 400) {
+                ExDelAnni(s, key - 300);
+            }
+        } else if (s.id == kFestival) {
+            if (key == 0) CollapseExpand(s);
+        } else if (s.id == kStock) {
+            if (key == 0) {
+                CollapseExpand(s);
+            } else if (key == 204) {
+                ExAddStock(s);
+            } else if (key == 206) {
+                s.stockLastTry = GetTickCount();
+                ExStartStockFetch(s);
+            } else if (key >= 300 && key < 400) {
+                ExDelStock(s, key - 300);
+            }
+        } else if (s.id == kForex) {
+            if (key == 0) CollapseExpand(s);
+            else if (key == 204) {
+                s.forexLastTry = GetTickCount();
+                ExStartForexFetch(s);
+            }
+        } else if (s.id == kHabit) {
+            if (key == 0) {
+                s.habitFocus = false;
+                CollapseExpand(s);
+            } else if (key == 204) {
+                ExAddHabit(s);
+            } else if (key == 205) {
+                s.habitFocus = true;
+            } else if (key >= 100 && key < 200) {
+                ExToggleHabit(s, key - 100);
+            } else if (key >= 300 && key < 400) {
+                ExDelHabit(s, key - 300);
+            }
+        } else if (s.id == kMuyu) {
+            if (key == 0) CollapseExpand(s);
+            else if (key == 500) ExMuyuHit(s);
+        } else if (s.id == kBook) {
+            if (key == 0) {
+                s.bookFocus = false;
+                CollapseExpand(s);
+            } else if (key == 201) {
+                s.bookIncome = false;
+            } else if (key == 202) {
+                s.bookIncome = true;
+            } else if (key == 203) {
+                s.bookFocus = true;
+            } else if (key == 204) {
+                ExAddBook(s);
+            } else if (key >= 210 && key < 218) {
+                s.bookCat = key - 210;
+            } else if (key >= 300 && key < 400) {
+                ExDelBook(s, key - 300);
+            }
+        } else if (s.id == kPomo) {
+            if (key == 0) CollapseExpand(s);
+            else if (key == 1) ExPomoToggle(s);
+            else if (key == 2) ExPomoReset(s);
+            else if (key >= 3 && key <= 5) ExPomoSetMode(s, key - 3);
         }
         return;
     }
@@ -8028,6 +8762,21 @@ void OnKey(St& s, int key) {
         }
         return;
     }
+    if (s.id == kHabit) {
+        if (key >= 100 && key < 120) ExToggleHabit(s, key - 100);
+        return;
+    }
+    if (s.id == kMuyu) {
+        if (key == 500) ExMuyuHit(s);
+        return;
+    }
+    if (s.id == kPomo) {
+        if (key == 1) ExPomoToggle(s);
+        else if (key == 2) ExPomoReset(s);
+        else if (s.sizeLevel == 1 && key == 3) ExPomoSetMode(s, (s.pomoMode + 1) % 3);
+        else if (s.sizeLevel == 2 && key >= 3 && key <= 5) ExPomoSetMode(s, key - 3);
+        return;
+    }
 }
 
 // ---------------------------------------------------------------- 窗口
@@ -8055,6 +8804,7 @@ void OpenNoteEditor(St& s) {
 void OpenWidget(St& s) {
     if (s.hwnd) return;
     ClampToWork(s);
+    if (s.sizeLevel != 3) SnapWidgetToGrid(s);   // 放入桌面时按网格对齐
     wchar_t title[64] = {};
     if (s.id == kWeather) lstrcpyW(title, Tr(L"桌面小组件 · 天气", L"Desktop Widget · Weather"));
     else if (s.id == kCalendar) lstrcpyW(title, Tr(L"桌面小组件 · 日历", L"Desktop Widget · Calendar"));
@@ -8064,6 +8814,15 @@ void OpenWidget(St& s) {
     else if (s.id == kNav) lstrcpyW(title, Tr(L"桌面小组件 · 网址导航", L"Desktop Widget · Quick Links"));
     else if (s.id == kTranslate) lstrcpyW(title, Tr(L"桌面小组件 · AI 翻译", L"Desktop Widget · AI Translate"));
     else if (s.id == kChecklist) lstrcpyW(title, Tr(L"桌面小组件 · 代办清单", L"Desktop Widget · Checklist"));
+    else if (s.id == kStatus) lstrcpyW(title, Tr(L"桌面小组件 · 系统状态", L"Desktop Widget · System Status"));
+    else if (s.id == kAnni) lstrcpyW(title, Tr(L"桌面小组件 · 纪念日", L"Desktop Widget · Anniversary"));
+    else if (s.id == kFestival) lstrcpyW(title, Tr(L"桌面小组件 · 节日", L"Desktop Widget · Festivals"));
+    else if (s.id == kStock) lstrcpyW(title, Tr(L"桌面小组件 · 股票", L"Desktop Widget · Stocks"));
+    else if (s.id == kForex) lstrcpyW(title, Tr(L"桌面小组件 · 汇率", L"Desktop Widget · Exchange Rate"));
+    else if (s.id == kHabit) lstrcpyW(title, Tr(L"桌面小组件 · 习惯养成", L"Desktop Widget · Habits"));
+    else if (s.id == kMuyu) lstrcpyW(title, Tr(L"桌面小组件 · 赛博木鱼", L"Desktop Widget · Cyber Muyu"));
+    else if (s.id == kBook) lstrcpyW(title, Tr(L"桌面小组件 · 家庭记账", L"Desktop Widget · Family Book"));
+    else if (s.id == kPomo) lstrcpyW(title, Tr(L"桌面小组件 · 番茄时钟", L"Desktop Widget · Pomodoro"));
     else lstrcpyW(title, Tr(L"桌面小组件 · 换算器", L"Desktop Widget · Converter"));
 
     HWND h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, kClass, title, WS_POPUP | WS_CLIPCHILDREN,
@@ -8099,6 +8858,38 @@ void OpenWidget(St& s) {
     } else if (s.id == kShot) {
         s.shotMsg.clear();
         s.shotMsgUntil = 0;
+    } else if (s.id == kStatus) {
+        s.sysInit = false;
+        UpdateSystemStatus(s);
+        SetTimer(h, kTimerStatus, 1000, nullptr);
+    } else if (s.id == kAnni) {
+        ExLoadAnniv(s);
+        s.anniFocus = 0;
+    } else if (s.id == kFestival) {
+        // 无需初始化，按当前日期实时计算
+    } else if (s.id == kStock) {
+        ExLoadStocks(s);
+        s.stockInput.clear();
+        s.stockFailed = false;
+        s.stockLastTry = GetTickCount();
+        ExStartStockFetch(s);
+        SetTimer(h, kTimerStock, 15000, nullptr);
+    } else if (s.id == kForex) {
+        ExLoadForex(s);
+        s.forexLastTry = GetTickCount();
+        ExStartForexFetch(s);
+        SetTimer(h, kTimerForex, 1800000, nullptr);
+    } else if (s.id == kHabit) {
+        ExLoadHabits(s);
+        s.habitFocus = false;
+    } else if (s.id == kMuyu) {
+        ExLoadMuyu(s);
+        s.muyuAnim = 0.0f;
+    } else if (s.id == kBook) {
+        ExLoadBooks(s);
+        s.bookFocus = false;
+    } else if (s.id == kPomo) {
+        ExLoadPomo(s);
     } else {
         s.expr.clear();
         s.result.clear();
@@ -8121,6 +8912,12 @@ void CloseWidget(St& s) {
     if (s.id == kNote && s.hwnd && s.todoLoaded) SaveTodoData(s);
     if (s.id == kCountdown && s.cdLoaded) SaveCountdown(s);
     if (s.id == kChecklist && s.ckLoaded) SaveChecklist(s);
+    if (s.id == kAnni && s.anniLoaded) ExSaveAnniv(s);
+    if (s.id == kHabit && s.habitLoaded) ExSaveHabits(s);
+    if (s.id == kMuyu && s.muyuLoaded) ExSaveMuyu(s);
+    if (s.id == kBook && s.bookLoaded) ExSaveBooks(s);
+    if (s.id == kPomo && s.pomoLoaded) ExSavePomo(s);
+    if (s.id == kStock && s.stockLoaded) ExSaveStocks(s);
     if (s.editHost) {
         HWND eh = s.editHost;
         s.editHost = nullptr;
@@ -8182,6 +8979,9 @@ void ShowWidgetMenu(St& s, POINT pt) {
     if (s.id == kCalendar) AppendMenuW(m, MF_STRING, 7, Tr(L"回到今天", L"Go to Today"));
     if (s.id == kNote) AppendMenuW(m, MF_STRING, 8, Tr(L"清理已完成待办", L"Clear Completed To-Dos"));
     if (s.id == kChecklist) AppendMenuW(m, MF_STRING, 9, Tr(L"清空已完成事项", L"Clear Completed Items"));
+    if (s.id == kStock || s.id == kForex) AppendMenuW(m, MF_STRING, 15, Tr(L"立即刷新数据", L"Refresh Data Now"));
+    if (s.id == kMuyu) AppendMenuW(m, MF_STRING | (s.muyuSound ? MF_CHECKED : 0), 16, Tr(L"木鱼音效", L"Wooden Fish Sound"));
+    if (s.id == kPomo) AppendMenuW(m, MF_STRING, 17, Tr(L"重置番茄计时", L"Reset Pomodoro Timer"));
     AppendMenuW(m, MF_STRING, 1, Tr(L"移到默认位置", L"Move to Default Position"));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, 2, Tr(L"移除小组件", L"Remove Widget"));
@@ -8194,6 +8994,7 @@ void ShowWidgetMenu(St& s, POINT pt) {
         s.x = nx;
         s.y = ny;
         ClampToWork(s);
+        if (s.sizeLevel != 3) SnapWidgetToGrid(s);
         SetWindowPos(s.hwnd, nullptr, s.x, s.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         SaveIni();
     } else if (cmd >= 11 && cmd <= 14 && lv) {
@@ -8223,6 +9024,14 @@ void ShowWidgetMenu(St& s, POINT pt) {
         }
     } else if (cmd == 2) {
         SetEnabled(s.id, false);
+    } else if (cmd == 15) {
+        if (s.id == kStock) { s.stockLastTry = GetTickCount(); ExStartStockFetch(s); }
+        else if (s.id == kForex) { s.forexLastTry = GetTickCount(); ExStartForexFetch(s); }
+    } else if (cmd == 16) {
+        s.muyuSound = !s.muyuSound;
+    } else if (cmd == 17) {
+        ExPomoReset(s);
+        if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
     }
 }
 
@@ -8333,6 +9142,15 @@ void ApplyRoundedAlphaMask(void* bits, int w, int h, float rad) {
     }
 }
 
+// 整窗透明度：ULW 使用预乘 alpha，按比例同时缩放 B/G/R/A 四个通道即可整体变通透。
+void ApplyWindowOpacity(void* bits, int w, int h, int opacityPct) {
+    if (!bits || w <= 0 || h <= 0 || opacityPct >= 100) return;
+    const int pct = max(0, min(100, opacityPct));
+    BYTE* p = (BYTE*)bits;
+    const size_t n = (size_t)w * (size_t)h * 4u;
+    for (size_t i = 0; i < n; ++i) p[i] = (BYTE)((p[i] * pct + 50) / 100);
+}
+
 void PaintToWindow(HWND h, St& s) {
     const int w = s.w, hh = s.h;
     HDC screen = GetDC(nullptr);
@@ -8371,6 +9189,7 @@ void PaintToWindow(HWND h, St& s) {
         if (HasLevels(s.id)) maskRad = (s.sizeLevel == 3) ? 18.0f : 16.0f;
         else if (s.id == kShot) maskRad = 8.0f;
         ApplyRoundedAlphaMask(bits, w, hh, maskRad);
+        ApplyWindowOpacity(bits, w, hh, g_opacity);
         POINT ptSrc = {0, 0};
         SIZE sz = {w, hh};
         BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
@@ -8544,6 +9363,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (s.id == kTranslate && k != 10) s.trFocus = false;
         if (s.id == kChecklist && k != 65) s.ckInputFocus = false;
         if (s.id == kCountdown && k != 1 && k != 3) s.cdFocus = 0;
+        if (s.id == kAnni && k != 201 && k != 202) s.anniFocus = 0;
+        if (s.id == kHabit && k != 205) s.habitFocus = false;
+        if (s.id == kBook && k != 203) s.bookFocus = false;
         if (k >= 0) {
             s.pressKey = k;
             s.pressPt.x = mx;
@@ -8741,6 +9563,16 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             InvalidateRect(h, nullptr, FALSE);
             return 0;
         }
+        if (s.id == kAnni && s.sizeLevel == 3 && s.anniFocus == 1 && c >= 32) {
+            if (s.anniName.size() < 20) s.anniName.push_back(c);
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
+        if (s.id == kHabit && s.sizeLevel == 3 && s.habitFocus && c >= 32) {
+            if (s.habitInput.size() < 24) s.habitInput.push_back(c);
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
         break;
     }
     case WM_CHAR: {
@@ -8888,6 +9720,44 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     InvalidateRect(h, nullptr, FALSE);
                 }
             }
+        } else if (s.id == kAnni && s.sizeLevel == 3) {
+            if (s.anniFocus == 1) {
+                if (c == '\r') { s.anniFocus = 2; InvalidateRect(h, nullptr, FALSE); }
+                else if (c == 27) { s.anniFocus = 0; InvalidateRect(h, nullptr, FALSE); }
+                else if (c == 8) { if (!s.anniName.empty()) s.anniName.pop_back(); InvalidateRect(h, nullptr, FALSE); }
+                else if (c >= 32 && s.anniName.size() < 20) { s.anniName.push_back(c); InvalidateRect(h, nullptr, FALSE); }
+            } else if (s.anniFocus == 2) {
+                if (c == '\r') { ExAddAnni(s); InvalidateRect(h, nullptr, FALSE); }
+                else if (c == 27) { s.anniFocus = 0; InvalidateRect(h, nullptr, FALSE); }
+                else if (c == 8) { if (!s.anniDate.empty()) s.anniDate.pop_back(); InvalidateRect(h, nullptr, FALSE); }
+                else if (((c >= L'0' && c <= L'9') || c == L'-' || c == L'/') && s.anniDate.size() < 10) {
+                    s.anniDate.push_back(c); InvalidateRect(h, nullptr, FALSE);
+                }
+            }
+        } else if (s.id == kStock && s.sizeLevel == 3) {
+            if (c == '\r') { ExAddStock(s); InvalidateRect(h, nullptr, FALSE); }
+            else if (c == 27) { s.stockInput.clear(); InvalidateRect(h, nullptr, FALSE); }
+            else if (c == 8) { if (!s.stockInput.empty()) s.stockInput.pop_back(); InvalidateRect(h, nullptr, FALSE); }
+            else if (((c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z')) && s.stockInput.size() < 10) {
+                s.stockInput.push_back((wchar_t)towlower(c)); InvalidateRect(h, nullptr, FALSE);
+            }
+        } else if (s.id == kHabit && s.sizeLevel == 3) {
+            if (s.habitFocus) {
+                if (c == '\r') { ExAddHabit(s); InvalidateRect(h, nullptr, FALSE); }
+                else if (c == 27) { s.habitFocus = false; InvalidateRect(h, nullptr, FALSE); }
+                else if (c == 8) { if (!s.habitInput.empty()) s.habitInput.pop_back(); InvalidateRect(h, nullptr, FALSE); }
+                else if (c >= 32 && s.habitInput.size() < 24) { s.habitInput.push_back(c); InvalidateRect(h, nullptr, FALSE); }
+            }
+        } else if (s.id == kBook && s.sizeLevel == 3) {
+            if (s.bookFocus) {
+                if (c == '\r') { ExAddBook(s); InvalidateRect(h, nullptr, FALSE); }
+                else if (c == 27) { s.bookFocus = false; InvalidateRect(h, nullptr, FALSE); }
+                else if (c == 8) { if (!s.bookAmount.empty()) s.bookAmount.pop_back(); InvalidateRect(h, nullptr, FALSE); }
+                else if ((c >= L'0' && c <= L'9') && s.bookAmount.size() < 10) { s.bookAmount.push_back(c); InvalidateRect(h, nullptr, FALSE); }
+                else if (c == L'.' && s.bookAmount.find(L'.') == std::wstring::npos && !s.bookAmount.empty() && s.bookAmount.size() < 10) {
+                    s.bookAmount.push_back(c); InvalidateRect(h, nullptr, FALSE);
+                }
+            }
         }
         break;
     }
@@ -8944,6 +9814,25 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 if (!s.userNavigated) { s.calY = lt.wYear; s.calM = lt.wMonth; }
                 InvalidateRect(h, nullptr, FALSE);
             }
+        } else if (s.id == kStatus && wp == kTimerStatus) {
+            UpdateSystemStatus(s);
+            InvalidateRect(h, nullptr, FALSE);
+        } else if (s.id == kMuyu && wp == kTimerMuyu) {
+            s.muyuAnim = max(0.0f, s.muyuAnim - 0.075f);
+            if (s.muyuAnim <= 0.001f) KillTimer(h, kTimerMuyu);
+            InvalidateRect(h, nullptr, FALSE);
+        } else if (s.id == kPomo && wp == kTimerPomo) {
+            ExPomoTick(s);
+        } else if (s.id == kStock && wp == kTimerStock) {
+            if (!s.stockBusy && GetTickCount() - s.stockLastTry >= 14000) {
+                s.stockLastTry = GetTickCount();
+                ExStartStockFetch(s);
+            }
+        } else if (s.id == kForex && wp == kTimerForex) {
+            if (!s.forexBusy && GetTickCount() - s.forexLastTry >= 1800000) {
+                s.forexLastTry = GetTickCount();
+                ExStartForexFetch(s);
+            }
         }
         break;
     case WM_MOVE:
@@ -8954,6 +9843,20 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             break;
         }
         return DefWindowProcW(h, msg, wp, lp);
+    case WM_MOVING: {
+        // 拖动过程中实时按网格吸附，松手即对齐
+        if (s.sizeLevel != 3) {
+            RECT* pr = (RECT*)lp;
+            if (pr) {
+                RECT wa = WidgetWorkArea(*pr);
+                int nx = pr->left, ny = pr->top;
+                SnapWidgetPos(s.w, s.h, nx, ny, &wa);
+                if (nx != pr->left || ny != pr->top) OffsetRect(pr, nx - pr->left, ny - pr->top);
+            }
+            return TRUE;
+        }
+        break;
+    }
     case WM_ENTERSIZEMOVE:
         // 系统移动/缩放循环开始（点住小组件本体或拖拽缩放角）：记下原始矩形
         s.mvActive = GetWindowRect(h, &s.mvStart) != 0;
@@ -8971,6 +9874,16 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 SetWindowPos(h, nullptr, s.mvStart.left, s.mvStart.top, 0, 0,
                              SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                 KillTimer(h, kTimerSavePos);      // 弹回触发的 WM_MOVE 会重设保存定时器，立刻清掉
+            } else if (dw == 0 && dh == 0 && s.sizeLevel != 3) {
+                // 松手时再兜底吸附一次（WM_MOVING 被系统外部拖动绕过时仍保证对齐网格）
+                RECT wr = {};
+                if (GetWindowRect(h, &wr)) {
+                    RECT wa = WidgetWorkArea(wr);
+                    int nx = wr.left, ny = wr.top;
+                    SnapWidgetPos(s.w, s.h, nx, ny, &wa);
+                    if (nx != wr.left || ny != wr.top)
+                        SetWindowPos(h, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
             }
         }
         SavePos(s);
@@ -9035,6 +9948,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             }
             delete wd;
             InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
+        if (msg == kMsgQuoteDone) {
+            ExHandleQuoteDone(s, lp);
             return 0;
         }
         break;
@@ -9146,6 +10063,7 @@ void SetDesktopMode(bool mac)
     }
     g_mode = m;
     g_navInIni = false;
+    g_opacity = 100;
     g_ini = g_cfgDir + (g_mode ? L"widgets_mac.ini" : L"widgets.ini");
     if (g_mode == 1) {
         const std::wstring win = g_cfgDir + L"widgets.ini";
@@ -9202,6 +10120,15 @@ void OnLanguageChanged() {
         else if (s.id == kNav) title = Tr(L"桌面小组件 · 网址导航", L"Desktop Widget · Quick Links");
         else if (s.id == kTranslate) title = Tr(L"桌面小组件 · AI 翻译", L"Desktop Widget · AI Translate");
         else if (s.id == kChecklist) title = Tr(L"桌面小组件 · 代办清单", L"Desktop Widget · Checklist");
+        else if (s.id == kStatus) title = Tr(L"桌面小组件 · 系统状态", L"Desktop Widget · System Status");
+        else if (s.id == kAnni) title = Tr(L"桌面小组件 · 纪念日", L"Desktop Widget · Anniversary");
+        else if (s.id == kFestival) title = Tr(L"桌面小组件 · 节日", L"Desktop Widget · Festivals");
+        else if (s.id == kStock) title = Tr(L"桌面小组件 · 股票", L"Desktop Widget · Stocks");
+        else if (s.id == kForex) title = Tr(L"桌面小组件 · 汇率", L"Desktop Widget · Exchange Rate");
+        else if (s.id == kHabit) title = Tr(L"桌面小组件 · 习惯养成", L"Desktop Widget · Habits");
+        else if (s.id == kMuyu) title = Tr(L"桌面小组件 · 赛博木鱼", L"Desktop Widget · Cyber Muyu");
+        else if (s.id == kBook) title = Tr(L"桌面小组件 · 家庭记账", L"Desktop Widget · Family Book");
+        else if (s.id == kPomo) title = Tr(L"桌面小组件 · 番茄时钟", L"Desktop Widget · Pomodoro");
         else title = Tr(L"桌面小组件 · 换算器", L"Desktop Widget · Converter");
         SetWindowTextW(s.hwnd, title);
         InvalidateRect(s.hwnd, nullptr, FALSE);
@@ -9213,6 +10140,20 @@ void EnsureLayer() {
     // 桌面刷新 / Explorer 重建 / 点击激活后，把打开着的小组件拉回「桌面壳之上、普通窗口之下」
     for (int i = 0; i < kWidgetCount; ++i)
         if (g_w[i].open && g_w[i].hwnd && IsWindowVisible(g_w[i].hwnd)) PlaceDesktopLayerWindow(g_w[i].hwnd);
+}
+
+int Opacity() { return g_opacity; }
+
+void SetOpacity(int percent) {
+    percent = max(20, min(100, percent));
+    if (percent == g_opacity) return;
+    g_opacity = percent;
+    SaveIni();
+    auto repaint = [](St& s) {
+        if (s.open && s.hwnd && IsWindow(s.hwnd)) InvalidateRect(s.hwnd, nullptr, FALSE);
+    };
+    for (int i = 0; i < kWidgetCount; ++i) repaint(g_w[i]);
+    for (St* n : g_notes) if (n) repaint(*n);
 }
 
 void SetPanelHidden(bool hidden) {

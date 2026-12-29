@@ -18,7 +18,16 @@ enum WidgetId {
     kNav        = 6,   // 网址导航（展开 = 弹出主程序的网址导航面板）
     kTranslate  = 7,   // AI 翻译
     kChecklist  = 8,   // 代办清单
-    kWidgetCount = 9,
+    kStatus     = 9,   // 系统状态（CPU / 内存 / 电池）
+    kAnni       = 10,  // 纪念日
+    kFestival   = 11,  // 节日
+    kStock      = 12,  // 股票
+    kForex      = 13,  // 汇率
+    kHabit      = 14,  // 习惯养成
+    kMuyu       = 15,  // 赛博木鱼
+    kBook       = 16,  // 家庭记账
+    kPomo       = 17,  // 番茄时钟
+    kWidgetCount = 18,
 };
 
 // 在主线程调用：注册窗口类、初始化 GDI+、读取当前桌面配置档（Windows = widgets.ini / macOS = widgets_mac.ini）
@@ -60,6 +69,9 @@ void SetPanelHidden(bool hidden);
 // 主程序切换界面语言（中文 / English）后调用：刷新网址导航小组件的站点推荐与文案
 void OnLanguageChanged();
 
+// 桌面小组件整体不透明度（20~100，100 = 完全不透明）；修改后立即重绘并保存到当前桌面配置
+int Opacity();
+void SetOpacity(int percent);
 // 触发区域截图（供全局快捷键调用；不要求截图小组件处于开启状态）
 void TriggerScreenshot();
 // 更新截图卡片上显示的快捷键文案（主程序注册热键后调用）

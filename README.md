@@ -69,7 +69,7 @@ Switch the whole desktop setup from the tray menu — icon layout, taskbar behav
 
 ### 3. Desktop Widgets (Small / Medium / Large / Expanded)
 
-Seven independent borderless desktop widgets, each with four size levels and a right-click menu. The widget panel shows **5 cards per row**, and every card has a direct **Small / Medium / Large (S / M / L)** selector — no need to right-click the widget on the desktop; desktop widgets stay visible while the panel is open:
+Sixteen independent borderless desktop widgets, each with four size levels and a right-click menu. The widget panel shows **6 cards per row**, and every card has a direct **Small / Medium / Large (S / M / L)** selector — no need to right-click the widget on the desktop; desktop widgets stay visible while the panel is open:
 
 - **Weather**: city selectable in the right-click menu「切换城市」(auto-locate or presets / custom city); silent auto-refresh every 2 hours with no visual jumping.
 - **Calendar**: month grid with Chinese lunar calendar, 24 solar terms and festivals / public holidays.
@@ -78,6 +78,16 @@ Seven independent borderless desktop widgets, each with four size levels and a r
 - **Countdown**: multiple countdowns with color themes.
 - **Quick Links (Web Navigator widget)**: small / medium / large cards; double-click to expand (or single-click the small card) to open the full navigator panel. The medium and large cards show 8 clickable site tiles (hover highlight + hand cursor) — Chinese sites in Chinese UI (Baidu / Taobao / JD / Bilibili / Zhihu / Weibo / Douyin / QQ Mail), English sites in English UI (Google / YouTube / Gmail / Wikipedia / Reddit / X / Amazon / Netflix).
 - **Screenshot**: triggers region capture and shows the current hotkey.
+- **AI Translate**: translate text with the built-in online engine.
+- **System Status**: CPU usage with 40-point sparkline, memory usage and battery level, refreshed every second.
+- **Anniversary**: annual or one-off anniversaries with live day countdown, add/edit/delete in the expanded view.
+- **Festivals**: upcoming Chinese lunar / solar festivals and solar terms with countdown.
+- **Stocks**: watchlist of A-share indices / stocks with live quotes (price and percent change, red up / green down), add/remove codes and refresh.
+- **Exchange Rate**: live CNY reference rates for 8 currencies (auto-refreshes every 30 minutes, offline reference fallback).
+- **Habits**: daily habit check-ins with streaks and add/remove in the expanded view.
+- **Cyber Muyu**: tap the wooden fish to gain merit (+1 per tap, total persisted, optional sound).
+- **Family Book**: monthly expense / income / balance tracking with categories and recent records.
+- **Pomodoro**: 25 / 5 / 15-minute focus / short break / long break timer with ring progress and daily completion count.
 
 Expanded widget panels always stay on top of other widgets, the navigator and the wallpaper. Rounded corners use per-pixel anti-aliased alpha masking with no color fringe.
 
@@ -164,7 +174,7 @@ Third-party components keep their own licenses: `third_party/rust-desktop-icons`
 
 - **动态壁纸**：八款 GPU 实时渲染壁纸（捕鱼达人 / 星云磁场 / 极光雪原 / 樱色黄昏 / 赛博霓虹 / 萤火森林 / 星球日出 / 狼啸月），另支持本机壁纸、自动壁纸（必应美图每 30 秒切换）、图片壁纸、视频壁纸，以及带预览、在线壁纸库和壁纸 LOGO 的壁纸选择器。
 - **两套桌面**：Windows 桌面（图标栅栏、自动归类规则、文件夹门户、桌面搜索框、毛玻璃卡片、自动排列、速览）与 macOS 桌面（Dock、顶部菜单栏、隐藏任务栏），托盘菜单一键切换。
-- **桌面小组件**：天气、日历（农历 / 节气 / 假日）、换算器、待办、倒计时、网址导航、截图，均为小 / 中 / 大 / 展开四级视图；展开面板始终位于最上层。
+- **桌面小组件**：天气、日历（农历 / 节气 / 假日）、换算器、待办、倒计时、网址导航、AI 翻译、系统状态、纪念日、节日、股票、汇率、习惯养成、赛博木鱼、家庭记账、番茄时钟，均为小 / 中 / 大 / 展开四级视图；小组件面板 6 列布局，展开面板始终位于最上层。
 - **桌面宠物**：小橘猫、鲸鱼娘（含腿部动画、待机表演与动画调节菜单）。
 - **网址导航面板**：10 个分类 × 8 个推荐站点、内嵌网页视图、多引擎搜索、自定义快捷方式，中英文界面自动切换推荐站点（中文常用站 ↔ 英文常用站）。
 - **文件互传**：手机扫码局域网直连，双向传输文件。

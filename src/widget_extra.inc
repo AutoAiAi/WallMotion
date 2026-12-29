@@ -1,0 +1,1316 @@
+// widget_extra.inc —— 新增小组件：纪念日 / 节日 / 股票 / 汇率 / 习惯养成 / 赛博木鱼 / 家庭记账 / 番茄时钟
+// 由 widget.cpp 在 widgets 命名空间内部包含，可直接使用其中的绘制与配置工具。
+
+// ---------------------------------------------------------------- 公共小工具
+void ExToday(int& y, int& m, int& d) {
+    SYSTEMTIME t; GetLocalTime(&t);
+    y = t.wYear; m = t.wMonth; d = t.wDay;
+}
+int ExTodayEpoch() { int y, m, d; ExToday(y, m, d); return (int)lunar::DaysFromCivil(y, m, d); }
+int ExTodayKey() { int y, m, d; ExToday(y, m, d); return y * 10000 + m * 100 + d; }
+int ExDateEpoch(int y, int m, int d) { return (int)lunar::DaysFromCivil(y, m, d); }
+
+std::wstring ExFmtInt(long long v) {
+    wchar_t b[64]; swprintf(b, 64, L"%lld", v);
+    std::wstring s = b, o;
+    int cnt = 0;
+    for (int i = (int)s.size() - 1; i >= 0; --i) {
+        o.push_back(s[i]);
+        if (++cnt % 3 == 0 && i > 0) o.push_back(L',');
+    }
+    std::reverse(o.begin(), o.end());
+    return o;
+}
+std::wstring ExFmtMoney(double v) {
+    wchar_t b[64]; swprintf(b, 64, L"%.2f", v);
+    std::wstring s = b;
+    size_t dot = s.find(L'.');
+    std::wstring ip = dot == std::wstring::npos ? s : s.substr(0, dot);
+    std::wstring fp = dot == std::wstring::npos ? L"" : s.substr(dot);
+    bool neg = !ip.empty() && ip[0] == L'-';
+    if (neg) ip = ip.substr(1);
+    std::wstring o;
+    int cnt = 0;
+    for (int i = (int)ip.size() - 1; i >= 0; --i) {
+        o.push_back(ip[i]);
+        if (++cnt % 3 == 0 && i > 0) o.push_back(L',');
+    }
+    std::reverse(o.begin(), o.end());
+    return (neg ? L"-¥" : L"¥") + o + fp;
+}
+
+bool ExReadUtf8(const std::wstring& path, std::string& out) {
+    out.clear();
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) return false;
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    if (n > 0) {
+        if (n > 2 * 1024 * 1024) n = 2 * 1024 * 1024;
+        out.resize((size_t)n);
+        fread(&out[0], 1, (size_t)n, f);
+    }
+    fclose(f);
+    if (out.size() >= 3 && (unsigned char)out[0] == 0xEF && (unsigned char)out[1] == 0xBB && (unsigned char)out[2] == 0xBF)
+        out.erase(0, 3);
+    return true;
+}
+void ExWriteUtf8(const std::wstring& path, const std::string& data) {
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f) return;
+    if (!data.empty()) fwrite(data.data(), 1, data.size(), f);
+    fclose(f);
+}
+std::vector<std::wstring> ExLines(const std::string& txt) {
+    std::vector<std::wstring> out;
+    size_t p = 0;
+    while (p <= txt.size()) {
+        size_t e = txt.find('\n', p);
+        if (e == std::string::npos) e = txt.size();
+        std::string line = txt.substr(p, e - p);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!line.empty()) out.push_back(Utf8ToWide(line));
+        if (e == txt.size()) break;
+        p = e + 1;
+    }
+    return out;
+}
+std::vector<std::wstring> ExSplit(const std::wstring& s, wchar_t sep) {
+    std::vector<std::wstring> out; std::wstring cur;
+    for (wchar_t c : s) { if (c == sep) { out.push_back(cur); cur.clear(); } else cur.push_back(c); }
+    out.push_back(cur);
+    return out;
+}
+
+// ---------------------------------------------------------------- 纪念日
+int ExAnniDays(const AnniItem& it, int& ty, int& tm, int& td) {
+    int y, m, d; ExToday(y, m, d);
+    if (it.annual) {
+        ty = y; tm = it.month; td = min(it.day, lunar::DaysInMonth(ty, tm));
+        if (ExDateEpoch(ty, tm, td) < ExTodayEpoch()) {
+            ty++;
+            td = min(it.day, lunar::DaysInMonth(ty, tm));
+        }
+    } else {
+        ty = it.year; tm = it.month; td = min(it.day, lunar::DaysInMonth(ty, tm));
+    }
+    return ExDateEpoch(ty, tm, td) - ExTodayEpoch();
+}
+std::vector<int> ExAnniOrder(const St& s) {
+    std::vector<int> ord(s.annis.size());
+    for (int i = 0; i < (int)ord.size(); ++i) ord[i] = i;
+    std::sort(ord.begin(), ord.end(), [&](int a, int b) {
+        int y1, m1, d1, y2, m2, d2;
+        int da = ExAnniDays(s.annis[a], y1, m1, d1), db = ExAnniDays(s.annis[b], y2, m2, d2);
+        int ka = da >= 0 ? da : 100000 - da, kb = db >= 0 ? db : 100000 - db;
+        return ka < kb;
+    });
+    return ord;
+}
+void ExSaveAnniv(const St& s) {
+    std::string o;
+    for (const auto& it : s.annis) {
+        char b[64]; snprintf(b, sizeof(b), "%d|%d|%d|%d|", it.year, it.month, it.day, it.annual ? 1 : 0);
+        o += b; o += WideToUtf8(it.name); o += "\n";
+    }
+    ExWriteUtf8(g_cfgDir + L"anniv.txt", o);
+}
+void ExLoadAnniv(St& s) {
+    if (s.anniLoaded) return;
+    s.anniLoaded = true;
+    std::string txt;
+    if (ExReadUtf8(g_cfgDir + L"anniv.txt", txt)) {
+        for (auto& ln : ExLines(txt)) {
+            auto p = ExSplit(ln, L'|');
+            if (p.size() < 5) continue;
+            AnniItem it;
+            it.year = _wtoi(p[0].c_str()); it.month = max(1, min(12, _wtoi(p[1].c_str())));
+            it.day = max(1, min(31, _wtoi(p[2].c_str()))); it.annual = _wtoi(p[3].c_str()) != 0;
+            it.name = p[4];
+            if (!it.name.empty()) s.annis.push_back(it);
+        }
+    } else {
+        s.annis.push_back({ L"相识纪念日", 2024, 5, 20, true });
+        s.annis.push_back({ L"生日", 1998, 8, 18, true });
+    }
+}
+void ExAddAnni(St& s) {
+    if (s.anniName.empty() || s.anniDate.empty()) return;
+    int y = 0, m = 0, d = 0;
+    std::wstring clean = s.anniDate;
+    for (wchar_t& ch : clean) if (ch < L'0' || ch > L'9') ch = L' ';
+    if (swscanf_s(clean.c_str(), L"%d %d %d", &y, &m, &d) != 3) return;
+    if (y < 1900 || y > 2200 || m < 1 || m > 12 || d < 1 || d > lunar::DaysInMonth(y, m)) return;
+    s.annis.push_back({ s.anniName, y, m, d, s.anniAnnual });
+    s.anniName.clear(); s.anniDate.clear(); s.anniFocus = 0;
+    ExSaveAnniv(s);
+}
+void ExDelAnni(St& s, int idx) {
+    if (idx < 0 || idx >= (int)s.annis.size()) return;
+    s.annis.erase(s.annis.begin() + idx);
+    ExSaveAnniv(s);
+}
+std::wstring ExAnniDateText(const AnniItem& it) {
+    wchar_t b[64];
+    if (it.annual) swprintf(b, 64, L"每年 %d 月 %d 日", it.month, it.day);
+    else swprintf(b, 64, L"%04d-%02d-%02d", it.year, it.month, it.day);
+    return b;
+}
+
+// ---------------------------------------------------------------- 节日
+struct ExFest { std::wstring name; int y = 0, m = 0, d = 0, days = 0; };
+std::vector<ExFest> ExUpcomingFests(int limit) {
+    std::vector<ExFest> out;
+    const int base = ExTodayEpoch();
+    for (int off = 0; off <= 500 && (int)out.size() < limit; ++off) {
+        int y, m, d;
+        lunar::CivilFromDays((long long)base + off, y, m, d);
+        lunar::Date ld = lunar::FromSolar(y, m, d);
+        std::wstring f = lunar::Festival(y, m, d, ld);
+        if (f.empty()) {
+            const wchar_t* st = lunar::SolarTerm(y, m, d);
+            if (st && !wcscmp(st, L"清明")) f = L"清明节";
+        }
+        if (!f.empty()) out.push_back({ f, y, m, d, off });
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------- 股票
+void ExSaveStocks(const St& s) {
+    std::string o;
+    for (const auto& it : s.stocks) {
+        char b[160]; snprintf(b, sizeof(b), "%s|%.4f|%.4f|%.4f|%d|", WideToUtf8(it.code).c_str(), it.price, it.prevClose, it.pct, it.ok ? 1 : 0);
+        o += b; o += WideToUtf8(it.name); o += "\n";
+    }
+    ExWriteUtf8(g_cfgDir + L"stocks.txt", o);
+}
+void ExLoadStocks(St& s) {
+    if (s.stockLoaded) return;
+    s.stockLoaded = true;
+    std::string txt;
+    if (ExReadUtf8(g_cfgDir + L"stocks.txt", txt)) {
+        for (auto& ln : ExLines(txt)) {
+            auto p = ExSplit(ln, L'|');
+            if (p.size() < 2) continue;
+            StockItem it; it.code = p[0];
+            if (p.size() >= 6) {
+                it.price = _wtof(p[1].c_str()); it.prevClose = _wtof(p[2].c_str()); it.pct = _wtof(p[3].c_str());
+                it.ok = _wtoi(p[4].c_str()) != 0; it.name = p[5];
+            } else {
+                it.name = p[1];
+            }
+            if (!it.code.empty()) s.stocks.push_back(it);
+        }
+    }
+    if (s.stocks.empty()) {
+        s.stocks = {
+            { L"sh000001", L"上证指数", 0, 0, 0, false },
+            { L"sz399001", L"深证成指", 0, 0, 0, false },
+            { L"sz399006", L"创业板指", 0, 0, 0, false },
+            { L"sh600519", L"贵州茅台", 0, 0, 0, false },
+        };
+    }
+}
+std::wstring ExNormStockCode(std::wstring in) {
+    std::wstring o;
+    for (wchar_t c : in) if (c != L' ' && c != L'\t') o.push_back((wchar_t)towlower(c));
+    if (o.rfind(L"sh", 0) == 0 || o.rfind(L"sz", 0) == 0 || o.rfind(L"bj", 0) == 0) {
+        std::wstring digits = o.substr(2);
+        for (wchar_t c : digits) if (c < L'0' || c > L'9') return L"";
+        if (digits.size() != 6) return L"";
+        return o;
+    }
+    for (wchar_t c : o) if (c < L'0' || c > L'9') return L"";
+    if (o.size() != 6) return L"";
+    if (o[0] == L'6' || o[0] == L'5' || o[0] == L'9') return L"sh" + o;
+    if (o[0] == L'4' || o[0] == L'8') return L"bj" + o;
+    return L"sz" + o;
+}
+
+// 后台拉取任务
+struct ExQuoteJob {
+    HWND hwnd = nullptr;
+    int kind = 0;          // 0 = 股票 / 1 = 汇率
+    int gen = 0;
+    std::vector<StockItem> baseStocks;
+    std::vector<StockItem> stocks;
+    std::vector<ForexItem> forex;
+    bool ok = false;
+};
+std::wstring ExGbkToWide(const std::string& s) {
+    if (s.empty()) return L"";
+    int n = MultiByteToWideChar(936, 0, s.data(), (int)s.size(), nullptr, 0);
+    std::wstring w((size_t)n, L'\0');
+    MultiByteToWideChar(936, 0, s.data(), (int)s.size(), &w[0], n);
+    return w;
+}
+DWORD WINAPI ExQuoteThread(LPVOID param) {
+    ExQuoteJob* j = (ExQuoteJob*)param;
+    if (j->kind == 0) {
+        std::wstring url = L"http://qt.gtimg.cn/q=";
+        for (size_t i = 0; i < j->baseStocks.size(); ++i) {
+            if (i) url += L",";
+            url += j->baseStocks[i].code;
+        }
+        std::string body;
+        if (HttpGet(url.c_str(), body)) {
+            std::wstring w = ExGbkToWide(body);
+            std::vector<StockItem> res = j->baseStocks;
+            for (auto& it : res) {
+                const std::wstring key = L"v_" + it.code + L"=";
+                size_t p = w.find(key);
+                if (p == std::wstring::npos) continue;
+                p = w.find(L'"', p);
+                if (p == std::wstring::npos) continue;
+                size_t e = w.find(L'"', p + 1);
+                if (e == std::wstring::npos) continue;
+                auto t = ExSplit(w.substr(p + 1, e - p - 1), L'~');
+                if (t.size() < 33) continue;
+                if (!t[1].empty()) it.name = t[1];
+                it.price = _wtof(t[3].c_str());
+                it.prevClose = _wtof(t[4].c_str());
+                it.pct = _wtof(t[32].c_str());
+                it.ok = it.price > 0.0;
+            }
+            bool any = false;
+            for (auto& x : res) if (x.ok) any = true;
+            if (any) { j->stocks = res; j->ok = true; }
+        }
+    } else {
+        std::string body;
+        if (HttpGet(L"https://open.er-api.com/v6/latest/USD", body)) {
+            double baseCny = 0.0;
+            if (JsonNum(body, 0, "CNY", baseCny) && baseCny > 0.1) {
+                struct Row { const wchar_t* code; const wchar_t* name; };
+                static const Row rows[] = {
+                    { L"USD", L"美元" }, { L"EUR", L"欧元" }, { L"GBP", L"英镑" }, { L"HKD", L"港币" },
+                    { L"JPY", L"日元" }, { L"AUD", L"澳元" }, { L"CAD", L"加元" }, { L"KRW", L"韩元" },
+                };
+                std::vector<ForexItem> res;
+                for (const auto& r : rows) {
+                    double v = 1.0;
+                    if (wcscmp(r.code, L"USD") != 0) {
+                        if (!JsonNum(body, 0, WideToUtf8(r.code).c_str(), v) || v <= 0.0001) continue;
+                    }
+                    ForexItem it; it.code = r.code; it.name = r.name; it.cny = baseCny / v;
+                    res.push_back(it);
+                }
+                if (res.size() >= 4) { j->forex = res; j->ok = true; }
+            }
+        }
+    }
+    if (!PostMessageW(j->hwnd, kMsgQuoteDone, 0, (LPARAM)j)) delete j;
+    return 0;
+}
+void ExStartStockFetch(St& s) {
+    if (s.stockBusy || !s.hwnd || s.stocks.empty()) return;
+    s.stockBusy = true; s.stockGen++;
+    ExQuoteJob* j = new ExQuoteJob();
+    j->hwnd = s.hwnd; j->kind = 0; j->gen = s.stockGen; j->baseStocks = s.stocks;
+    HANDLE th = CreateThread(nullptr, 0, ExQuoteThread, j, 0, nullptr);
+    if (th) CloseHandle(th);
+    else { delete j; s.stockBusy = false; }
+}
+void ExStartForexFetch(St& s) {
+    if (s.forexBusy || !s.hwnd) return;
+    s.forexBusy = true; s.forexGen++;
+    ExQuoteJob* j = new ExQuoteJob();
+    j->hwnd = s.hwnd; j->kind = 1; j->gen = s.forexGen;
+    HANDLE th = CreateThread(nullptr, 0, ExQuoteThread, j, 0, nullptr);
+    if (th) CloseHandle(th);
+    else { delete j; s.forexBusy = false; }
+}
+void ExLoadForex(St& s) {
+    if (s.forexLoaded) return;
+    s.forexLoaded = true; s.forexOffline = true;
+    s.forex = {
+        { L"USD", L"美元", 7.2500 }, { L"EUR", L"欧元", 7.8500 }, { L"GBP", L"英镑", 9.1500 },
+        { L"HKD", L"港币", 0.9300 }, { L"JPY", L"日元", 0.0470 }, { L"AUD", L"澳元", 4.7500 },
+        { L"CAD", L"加元", 5.2500 }, { L"KRW", L"韩元", 0.0053 },
+    };
+    std::string txt;
+    if (ExReadUtf8(g_cfgDir + L"forex.txt", txt)) {
+        for (auto& ln : ExLines(txt)) {
+            auto p = ExSplit(ln, L'|');
+            if (p.size() < 3) continue;
+            for (auto& it : s.forex) if (it.code == p[0]) { it.name = p[1]; double v = _wtof(p[2].c_str()); if (v > 0) it.cny = v; }
+        }
+    }
+}
+void ExSaveForex(const St& s) {
+    std::string o;
+    for (const auto& it : s.forex) {
+        o += WideToUtf8(it.code) + "|" + WideToUtf8(it.name) + "|";
+        char b[64]; snprintf(b, sizeof(b), "%.6f\n", it.cny); o += b;
+    }
+    ExWriteUtf8(g_cfgDir + L"forex.txt", o);
+}
+void ExAddStock(St& s) {
+    std::wstring code = ExNormStockCode(s.stockInput);
+    if (code.empty()) return;
+    for (const auto& it : s.stocks) if (it.code == code) { s.stockInput.clear(); return; }
+    if (s.stocks.size() >= 12) return;
+    s.stocks.push_back({ code, code, 0, 0, 0, false });
+    s.stockInput.clear();
+    ExSaveStocks(s);
+    ExStartStockFetch(s);
+}
+void ExDelStock(St& s, int idx) {
+    if (idx < 0 || idx >= (int)s.stocks.size()) return;
+    s.stocks.erase(s.stocks.begin() + idx);
+    ExSaveStocks(s);
+    ExStartStockFetch(s);
+}
+// 弹窗线程结果处理（由 WndProc 调用）
+void ExHandleQuoteDone(St& s, LPARAM lp) {
+    ExQuoteJob* j = (ExQuoteJob*)lp;
+    if (!j) return;
+    if (j->kind == 0 && s.id == kStock) {
+        s.stockBusy = false;
+        if (j->gen == s.stockGen) {
+            if (j->ok && !j->stocks.empty()) {
+                s.stocks = j->stocks; s.stockFailed = false; ExSaveStocks(s);
+            } else {
+                s.stockFailed = true;
+            }
+            if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+        }
+    } else if (j->kind == 1 && s.id == kForex) {
+        s.forexBusy = false;
+        if (j->gen == s.forexGen && j->ok && !j->forex.empty()) {
+            s.forex = j->forex; s.forexOffline = false; ExSaveForex(s);
+            if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+        }
+    }
+    delete j;
+}
+
+// ---------------------------------------------------------------- 习惯养成
+void ExSaveHabits(const St& s) {
+    std::string o;
+    for (const auto& it : s.habits) {
+        char b[64]; snprintf(b, sizeof(b), "%d|%d|", it.streak, it.lastDay);
+        o += b; o += WideToUtf8(it.name); o += "\n";
+    }
+    ExWriteUtf8(g_cfgDir + L"habits.txt", o);
+}
+void ExLoadHabits(St& s) {
+    if (s.habitLoaded) return;
+    s.habitLoaded = true;
+    std::string txt;
+    if (ExReadUtf8(g_cfgDir + L"habits.txt", txt)) {
+        for (auto& ln : ExLines(txt)) {
+            auto p = ExSplit(ln, L'|');
+            if (p.size() < 3) continue;
+            HabitItem it; it.streak = max(0, _wtoi(p[0].c_str())); it.lastDay = _wtoi(p[1].c_str()); it.name = p[2];
+            if (!it.name.empty()) s.habits.push_back(it);
+        }
+    }
+    if (s.habits.empty()) {
+        s.habits.push_back({ L"早起", 5, 0 });
+        s.habits.push_back({ L"喝水 8 杯", 12, 0 });
+        s.habits.push_back({ L"阅读 30 分钟", 3, 0 });
+    }
+}
+void ExToggleHabit(St& s, int idx) {
+    if (idx < 0 || idx >= (int)s.habits.size()) return;
+    HabitItem& h = s.habits[idx];
+    const int today = ExTodayEpoch();
+    if (h.lastDay == today) {
+        if (h.streak > 0) h.streak--;
+        h.lastDay = h.streak > 0 ? today - 1 : 0;
+    } else if (h.lastDay == today - 1) {
+        h.streak++; h.lastDay = today;
+    } else {
+        h.streak = 1; h.lastDay = today;
+    }
+    ExSaveHabits(s);
+}
+void ExAddHabit(St& s) {
+    std::wstring n = s.habitInput;
+    while (!n.empty() && n.back() == L' ') n.pop_back();
+    if (n.empty() || s.habits.size() >= 12) return;
+    s.habits.push_back({ n, 0, 0 });
+    s.habitInput.clear();
+    ExSaveHabits(s);
+}
+void ExDelHabit(St& s, int idx) {
+    if (idx < 0 || idx >= (int)s.habits.size()) return;
+    s.habits.erase(s.habits.begin() + idx);
+    ExSaveHabits(s);
+}
+
+// ---------------------------------------------------------------- 赛博木鱼
+void ExSaveMuyu(const St& s) {
+    char b[80]; snprintf(b, sizeof(b), "%lld\n", s.muyuCount);
+    ExWriteUtf8(g_cfgDir + L"muyu.txt", b);
+}
+void ExLoadMuyu(St& s) {
+    if (s.muyuLoaded) return;
+    s.muyuLoaded = true;
+    std::string txt;
+    if (ExReadUtf8(g_cfgDir + L"muyu.txt", txt)) s.muyuCount = _wtoi64(Utf8ToWide(txt).c_str());
+}
+void ExMuyuHit(St& s) {
+    s.muyuCount++;
+    s.muyuAnim = 1.0f;
+    ExSaveMuyu(s);
+    if (s.muyuSound) Beep(520, 22);
+    if (s.hwnd) SetTimer(s.hwnd, kTimerMuyu, 33, nullptr);
+    if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+}
+
+// ---------------------------------------------------------------- 家庭记账
+static const wchar_t* kBookCats[8] = { L"餐饮", L"交通", L"购物", L"居家", L"娱乐", L"医疗", L"工资", L"其他" };
+static const Color kBookCatColors[8] = {
+    Color(255, 238, 122, 92), Color(255, 86, 158, 214), Color(255, 232, 138, 68), Color(255, 140, 124, 214),
+    Color(255, 224, 108, 168), Color(255, 72, 176, 148), Color(255, 70, 178, 112), Color(255, 142, 150, 166),
+};
+void ExSaveBooks(const St& s) {
+    std::string o;
+    for (const auto& it : s.books) {
+        char b[96]; snprintf(b, sizeof(b), "%d|%.2f|%d|%d\n", it.income ? 1 : 0, it.amount, it.cat, it.dayKey);
+        o += b;
+    }
+    ExWriteUtf8(g_cfgDir + L"book.txt", o);
+}
+void ExLoadBooks(St& s) {
+    if (s.bookLoaded) return;
+    s.bookLoaded = true;
+    std::string txt;
+    if (ExReadUtf8(g_cfgDir + L"book.txt", txt)) {
+        for (auto& ln : ExLines(txt)) {
+            auto p = ExSplit(ln, L'|');
+            if (p.size() < 4) continue;
+            BookItem it; it.income = _wtoi(p[0].c_str()) != 0; it.amount = _wtof(p[1].c_str());
+            it.cat = max(0, min(7, _wtoi(p[2].c_str()))); it.dayKey = _wtoi(p[3].c_str());
+            if (it.amount > 0) s.books.push_back(it);
+        }
+    }
+}
+void ExBookMonthTotals(const St& s, double& exp, double& inc) {
+    exp = 0; inc = 0;
+    const int ym = ExTodayKey() / 100;
+    for (const auto& it : s.books) {
+        if (it.dayKey / 100 != ym) continue;
+        if (it.income) inc += it.amount; else exp += it.amount;
+    }
+}
+void ExAddBook(St& s) {
+    if (s.bookAmount.empty()) return;
+    wchar_t* end = nullptr;
+    double v = wcstod(s.bookAmount.c_str(), &end);
+    if (end == s.bookAmount.c_str() || v <= 0 || v > 99999999.0) return;
+    BookItem it; it.income = s.bookIncome; it.amount = v; it.cat = s.bookCat;
+    it.dayKey = ExTodayKey();
+    s.books.push_back(it);
+    s.bookAmount.clear();
+    ExSaveBooks(s);
+}
+void ExDelBook(St& s, int idx) {
+    if (idx < 0 || idx >= (int)s.books.size()) return;
+    s.books.erase(s.books.begin() + idx);
+    ExSaveBooks(s);
+}
+
+// ---------------------------------------------------------------- 番茄时钟
+int ExPomoSecs(int mode) { return mode == 0 ? 25 * 60 : (mode == 1 ? 5 * 60 : 15 * 60); }
+const wchar_t* ExPomoModeName(int mode) { return mode == 0 ? L"专注" : (mode == 1 ? L"短休息" : L"长休息"); }
+const wchar_t* ExPomoModeNameEn(int mode) { return mode == 0 ? L"Focus" : (mode == 1 ? L"Short Break" : L"Long Break"); }
+void ExSavePomo(const St& s) {
+    char b[64]; snprintf(b, sizeof(b), "%d|%d\n", ExTodayKey(), s.pomoDone);
+    ExWriteUtf8(g_cfgDir + L"pomo.txt", b);
+}
+void ExLoadPomo(St& s) {
+    if (s.pomoLoaded) return;
+    s.pomoLoaded = true;
+    s.pomoDone = 0;
+    s.pomoDate = ExTodayKey();
+    std::string txt;
+    if (ExReadUtf8(g_cfgDir + L"pomo.txt", txt)) {
+        std::wstring w = Utf8ToWide(txt);
+        auto p = ExSplit(w, L'|');
+        if (p.size() >= 2 && _wtoi(p[0].c_str()) == ExTodayKey()) s.pomoDone = max(0, _wtoi(p[1].c_str()));
+    }
+    s.pomoMode = 0; s.pomoRemain = ExPomoSecs(0); s.pomoRunning = false; s.pomoEnd = 0;
+}
+void ExPomoSetMode(St& s, int mode) {
+    if (s.hwnd) KillTimer(s.hwnd, kTimerPomo);
+    s.pomoRunning = false;
+    s.pomoMode = max(0, min(2, mode));
+    s.pomoRemain = ExPomoSecs(s.pomoMode);
+}
+void ExPomoToggle(St& s) {
+    if (s.pomoRunning) {
+        DWORD now = GetTickCount();
+        int left = s.pomoEnd > now ? (int)((s.pomoEnd - now + 999) / 1000) : 0;
+        s.pomoRemain = max(0, left);
+        s.pomoRunning = false;
+        if (s.hwnd) KillTimer(s.hwnd, kTimerPomo);
+    } else {
+        if (s.pomoRemain <= 0) s.pomoRemain = ExPomoSecs(s.pomoMode);
+        s.pomoEnd = GetTickCount() + (DWORD)s.pomoRemain * 1000u;
+        s.pomoRunning = true;
+        if (s.hwnd) SetTimer(s.hwnd, kTimerPomo, 250, nullptr);
+    }
+}
+void ExPomoReset(St& s) { ExPomoSetMode(s, s.pomoMode); }
+void ExPomoTick(St& s) {
+    if (!s.pomoRunning) return;
+    DWORD now = GetTickCount();
+    int left = s.pomoEnd > now ? (int)((s.pomoEnd - now + 999) / 1000) : 0;
+    if (left != s.pomoRemain) {
+        s.pomoRemain = left;
+        if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+    }
+    if (left <= 0) {
+        s.pomoRunning = false;
+        if (s.hwnd) KillTimer(s.hwnd, kTimerPomo);
+        if (s.pomoMode == 0) {
+            if (s.pomoDate != ExTodayKey()) { s.pomoDate = ExTodayKey(); s.pomoDone = 0; }
+            s.pomoDone++;
+            ExSavePomo(s);
+        }
+        if (s.pomoMode == 0) s.pomoMode = 1;
+        else s.pomoMode = 0;
+        s.pomoRemain = ExPomoSecs(s.pomoMode);
+        MessageBeep(MB_ICONASTERISK);
+        if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+    }
+}
+
+// ================================================================ 绘制
+void ExExtraCard(Graphics& g, int w, int h, const Color& accent) {
+    DrawCardBase(g, w, h, Color(255, 255, 255, 255), Color(255, 244, 246, 252), accent, kRadius);
+}
+void ExCloseX(Graphics& g, int w, int h, const Color& c) {
+    float x = (float)w - 26.0f, y = 26.0f;
+    Pen p(c, 2.0f); p.SetStartCap(LineCapRound); p.SetEndCap(LineCapRound);
+    g.DrawLine(&p, x - 6, y - 6, x + 6, y + 6);
+    g.DrawLine(&p, x + 6, y - 6, x - 6, y + 6);
+}
+void ExHeader(Graphics& g, int w, const std::wstring& title, const std::wstring& sub, const Color& accent) {
+    SolidBrush dot(accent);
+    g.FillEllipse(&dot, 34.0f, 31.0f, 8.0f, 8.0f);
+    TextIn(g, title, RectF(50.0f, 22.0f, 500.0f, 36.0f), 24.0f, Color(255, 32, 38, 62), 1, 0, 0);
+    TextIn(g, sub, RectF(50.0f, 58.0f, 720.0f, 20.0f), 12.0f, Color(255, 128, 136, 160), 0, 0, 0);
+    ExCloseX(g, w, 0, Color(255, 120, 128, 152));
+}
+void ExField(Graphics& g, float x, float y, float w, float h, const std::wstring& text, const std::wstring& placeholder, bool focused, const Color& accent) {
+    FillRound(g, x, y, w, h, 10.0f, Color(255, 247, 248, 252));
+    StrokeRound(g, x + 0.5f, y + 0.5f, w - 1.0f, h - 1.0f, 10.0f, focused ? accent : Color(255, 218, 223, 236), focused ? 1.8f : 1.0f);
+    if (text.empty()) TextIn(g, placeholder, RectF(x + 12.0f, y, w - 24.0f, h), 13.0f, Color(255, 158, 164, 184), 0, 0, 1);
+    else TextIn(g, text, RectF(x + 12.0f, y, w - 24.0f, h), 14.0f, Color(255, 40, 46, 70), 0, 0, 1);
+}
+void ExButton(Graphics& g, float x, float y, float w, float h, const std::wstring& text, const Color& bg, const Color& fg, bool small = false) {
+    FillRound(g, x, y, w, h, 10.0f, bg);
+    TextIn(g, text, RectF(x, y, w, h), small ? 12.0f : 13.5f, fg, 1, 1, 1);
+}
+
+// ---------------------------------------------------------------- 纪念日绘制
+void ExDrawHeart(Graphics& g, float cx, float cy, float r, const Color& c) {
+    SolidBrush b(c);
+    GraphicsPath p;
+    p.AddBezier(cx, cy + r * 0.85f, cx - r * 1.25f, cy + r * 0.05f, cx - r * 0.85f, cy - r * 0.8f, cx, cy - r * 0.28f);
+    p.AddBezier(cx, cy - r * 0.28f, cx + r * 0.85f, cy - r * 0.8f, cx + r * 1.25f, cy + r * 0.05f, cx, cy + r * 0.85f);
+    p.CloseFigure();
+    g.FillPath(&b, &p);
+}
+void PaintAnni(Graphics& g, St& s, int w, int h) {
+    const Color accent(255, 232, 106, 146);
+    const Color ink(255, 52, 44, 72), sub(255, 146, 140, 162);
+    ExExtraCard(g, w, h, accent);
+    auto ord = ExAnniOrder(s);
+    int lv = s.sizeLevel;
+    if (lv == 0) {
+        ExDrawHeart(g, 29.0f, 30.0f, 7.0f, accent);
+        TextIn(g, Tr(L"纪念日", L"Anniversary"), RectF(44.0f, 19.0f, 130.0f, 22.0f), 12.5f, ink, 1, 0, 0);
+        if (!ord.empty()) {
+            const auto& it = s.annis[ord[0]];
+            int ty, tm, td; int days = ExAnniDays(it, ty, tm, td);
+            TextIn(g, it.name, RectF(14.0f, 42.0f, (float)w - 28.0f, 18.0f), 11.5f, sub, 0, 0, 0);
+            wchar_t b[32];
+            if (days == 0) wcscpy_s(b, L"就是今天");
+            else swprintf(b, 32, days > 0 ? L"还有 %d 天" : L"已过 %d 天", abs(days));
+            TextIn(g, b, RectF(14.0f, 60.0f, (float)w - 28.0f, 22.0f), 15.0f, accent, 1, 0, 0);
+        } else {
+            TextIn(g, Tr(L"点此添加纪念日", L"Click to add"), RectF(14.0f, 48.0f, (float)w - 28.0f, 24.0f), 12.0f, sub, 0, 0, 0);
+        }
+        return;
+    }
+    if (lv == 1) {
+        ExDrawHeart(g, 25.0f, 26.0f, 6.5f, accent);
+        TextIn(g, Tr(L"纪念日", L"Anniversary"), RectF(38.0f, 15.0f, 120.0f, 22.0f), 14.0f, ink, 1, 0, 0);
+        if (!ord.empty()) {
+            const auto& it = s.annis[ord[0]];
+            int ty, tm, td; int days = ExAnniDays(it, ty, tm, td);
+            TextIn(g, it.name, RectF(16.0f, 48.0f, (float)w - 32.0f, 26.0f), 15.0f, ink, 1, 1, 0);
+            wchar_t b[32];
+            if (days == 0) wcscpy_s(b, L"就是今天");
+            else swprintf(b, 32, days > 0 ? L"还有 %d 天" : L"已过 %d 天", abs(days));
+            TextIn(g, b, RectF(12.0f, 78.0f, (float)w - 24.0f, 40.0f), 26.0f, accent, 1, 1, 0);
+            TextIn(g, ExAnniDateText(it), RectF(16.0f, 120.0f, (float)w - 32.0f, 20.0f), 11.5f, sub, 0, 1, 0);
+            if (ord.size() > 1) {
+                const auto& n = s.annis[ord[1]];
+                int y2, m2, d2; int d2n = ExAnniDays(n, y2, m2, d2);
+                FillRound(g, 14.0f, 148.0f, (float)w - 28.0f, 24.0f, 7.0f, Color(255, 250, 240, 247));
+                TextIn(g, n.name, RectF(22.0f, 148.0f, (float)w - 110.0f, 24.0f), 11.0f, sub, 0, 0, 1);
+                wchar_t b2[32]; swprintf(b2, 32, L"%d 天", abs(d2n));
+                TextIn(g, b2, RectF((float)w - 76.0f, 148.0f, 56.0f, 24.0f), 11.0f, accent, 1, 2, 1);
+            }
+        } else {
+            TextIn(g, Tr(L"还没有纪念日", L"No anniversaries yet"), RectF(16.0f, 78.0f, (float)w - 32.0f, 30.0f), 12.0f, sub, 0, 1, 0);
+            TextIn(g, Tr(L"双击展开添加", L"Double-click to add"), RectF(16.0f, 112.0f, (float)w - 32.0f, 22.0f), 11.0f, sub, 0, 1, 0);
+        }
+        return;
+    }
+    if (lv == 2) {
+        ExDrawHeart(g, 26.0f, 28.0f, 6.0f, accent);
+        TextIn(g, Tr(L"纪念日", L"Anniversary"), RectF(38.0f, 17.0f, 120.0f, 22.0f), 13.5f, ink, 1, 0, 0);
+        if (!ord.empty()) {
+            const auto& it = s.annis[ord[0]];
+            int ty, tm, td; int days = ExAnniDays(it, ty, tm, td);
+            TextIn(g, it.name, RectF(18.0f, 50.0f, 168.0f, 24.0f), 14.5f, ink, 1, 0, 0);
+            wchar_t b[32];
+            if (days == 0) wcscpy_s(b, L"就是今天");
+            else swprintf(b, 32, days > 0 ? L"还有 %d 天" : L"已过 %d 天", abs(days));
+            TextIn(g, b, RectF(16.0f, 78.0f, 180.0f, 44.0f), 27.0f, accent, 1, 0, 0);
+            TextIn(g, ExAnniDateText(it), RectF(18.0f, 128.0f, 170.0f, 20.0f), 11.0f, sub, 0, 0, 0);
+            SolidBrush div(Color(255, 236, 232, 240));
+            g.FillRectangle(&div, 204.0f, 42.0f, 1.0f, 112.0f);
+            int shown = 0;
+            for (size_t k = 1; k < ord.size() && shown < 3; ++k, ++shown) {
+                const auto& n = s.annis[ord[k]];
+                int y2, m2, d2; int dn = ExAnniDays(n, y2, m2, d2);
+                float ry = 38.0f + shown * 36.0f;
+                SolidBrush dot(accent);
+                g.FillEllipse(&dot, 218.0f, ry + 8.0f, 6.0f, 6.0f);
+                TextIn(g, n.name, RectF(232.0f, ry, 100.0f, 22.0f), 12.0f, ink, 0, 0, 0);
+                wchar_t ds[32]; swprintf(ds, 32, L"%04d-%02d-%02d", y2, m2, d2);
+                TextIn(g, ds, RectF(334.0f, ry, 80.0f, 22.0f), 10.0f, sub, 0, 0, 0);
+                wchar_t b2[32]; swprintf(b2, 32, L"%d天", abs(dn));
+                TextIn(g, b2, RectF((float)w - 62.0f, ry, 46.0f, 22.0f), 11.0f, accent, 1, 2, 0);
+            }
+            if (shown == 0) TextIn(g, Tr(L"暂无更多纪念日", L"No more"), RectF(222.0f, 76.0f, 170.0f, 24.0f), 11.5f, sub, 0, 0, 0);
+        } else {
+            TextIn(g, Tr(L"双击展开添加纪念日", L"Double-click to add"), RectF(20.0f, 78.0f, 380.0f, 30.0f), 13.0f, sub, 0, 0, 0);
+        }
+        return;
+    }
+    // 展开
+    ExHeader(g, w, Tr(L"纪念日", L"Anniversary"), Tr(L"记录重要的日子 · 支持每年重复与单次日期", L"Important dates · yearly or one-time"), accent);
+    int y, m, d; ExToday(y, m, d);
+    ExField(g, 36, 92, 250, 42, s.anniName, Tr(L"纪念日名称", L"Name"), s.anniFocus == 1, accent);
+    ExField(g, 296, 92, 160, 42, s.anniDate, L"2026-05-20", s.anniFocus == 2, accent);
+    FillRound(g, 466, 92, 106, 42, 10.0f, s.anniAnnual ? Color(255, 252, 225, 238) : Color(255, 245, 246, 250));
+    TextIn(g, s.anniAnnual ? L"✓ 每年重复" : L"每年重复", RectF(466, 92, 106, 42), 12.0f, s.anniAnnual ? accent : sub, 1, 1, 1);
+    ExButton(g, 584, 92, 96, 42, Tr(L"添加", L"Add"), accent, Color(255, 255, 255, 255));
+    TextIn(g, Tr(L"纪念日列表", L"List"), RectF(36, 146, 300, 20), 12.0f, sub, 1, 0, 0);
+    if (ord.empty()) {
+        TextIn(g, Tr(L"还没有纪念日，在上方输入名称和日期后点击添加", L"No anniversaries yet. Add one above."), RectF(36, 200, (float)w - 72, 30), 14.0f, sub, 0, 0, 0);
+    }
+    for (size_t r = 0; r < ord.size() && r < 7; ++r) {
+        int idx = ord[r];
+        const auto& it = s.annis[idx];
+        int ty, tm, td; int days = ExAnniDays(it, ty, tm, td);
+        float ry = 176.0f + r * 58.0f;
+        FillRound(g, 36, ry, (float)w - 72, 50, 12.0f, Color(255, 250, 246, 250));
+        ExDrawHeart(g, 64.0f, ry + 25.0f, 7.0f, accent);
+        TextIn(g, it.name, RectF(84.0f, ry + 7.0f, 360.0f, 22.0f), 15.0f, ink, 1, 0, 0);
+        TextIn(g, ExAnniDateText(it), RectF(84.0f, ry + 27.0f, 360.0f, 18.0f), 11.0f, sub, 0, 0, 0);
+        wchar_t b[40];
+        if (days == 0) wcscpy_s(b, L"就是今天");
+        else swprintf(b, 40, days > 0 ? L"还有 %d 天" : L"已过 %d 天", abs(days));
+        TextIn(g, b, RectF((float)w - 260.0f, ry, 140.0f, 50.0f), 16.0f, accent, 1, 2, 1);
+        FillRound(g, (float)w - 104.0f, ry + 9.0f, 56.0f, 32.0f, 8.0f, Color(255, 244, 236, 242));
+        TextIn(g, Tr(L"删除", L"Del"), RectF((float)w - 104.0f, ry + 9.0f, 56.0f, 32.0f), 11.5f, Color(255, 170, 80, 104), 1, 1, 1);
+    }
+    if (ord.size() > 7) TextIn(g, L"…", RectF(36, 588, (float)w - 72, 20), 12.0f, sub, 0, 0, 0);
+}
+
+// ---------------------------------------------------------------- 节日绘制
+void PaintFestival(Graphics& g, St& s, int w, int h) {
+    (void)s;
+    const Color accent(255, 228, 96, 72), gold(255, 240, 168, 62);
+    const Color ink(255, 52, 38, 48), sub(255, 150, 140, 148);
+    auto fs = ExUpcomingFests(8);
+    ExExtraCard(g, w, h, accent);
+    int lv = s.sizeLevel;
+    if (lv == 0) {
+        TextIn(g, Tr(L"下一个节日", L"Next Festival"), RectF(16, 16, 160, 20), 11.5f, sub, 0, 0, 0);
+        if (!fs.empty()) {
+            TextIn(g, fs[0].name, RectF(16, 38, 130, 26), 16.0f, ink, 1, 0, 0);
+            TextIn(g, fs[0].days == 0 ? std::wstring(Tr(L"就是今天", L"Today")) : (std::to_wstring(fs[0].days) + std::wstring(Tr(L" 天后", L" days"))), RectF((float)w - 84.0f, 40, 70, 24), 12.5f, accent, 1, 2, 0);
+            wchar_t b[32]; swprintf(b, 32, L"%d月%d日", fs[0].m, fs[0].d);
+            TextIn(g, b, RectF(16, 66, 140, 18), 10.5f, sub, 0, 0, 0);
+        }
+        return;
+    }
+    if (lv == 1) {
+        TextIn(g, Tr(L"节日", L"Festivals"), RectF(16, 14, 120, 22), 14.0f, ink, 1, 0, 0);
+        if (!fs.empty()) {
+            TextIn(g, fs[0].name, RectF(16, 44, 130, 26), 18.0f, accent, 1, 0, 0);
+            wchar_t b[32]; swprintf(b, 32, L"%d月%d日", fs[0].m, fs[0].d);
+            TextIn(g, b, RectF(16, 72, 120, 18), 11.0f, sub, 0, 0, 0);
+            TextIn(g, fs[0].days == 0 ? L"今天" : (std::to_wstring(fs[0].days) + L" 天"), RectF((float)w - 80.0f, 46, 62, 24), 14.0f, accent, 1, 2, 0);
+            for (size_t k = 1; k < fs.size() && k <= 2; ++k) {
+                float ry = 100.0f + (k - 1) * 32.0f;
+                FillRound(g, 12, ry, (float)w - 24, 26, 7.0f, Color(255, 252, 244, 238));
+                TextIn(g, fs[k].name, RectF(20, ry, 100, 26), 11.5f, ink, 0, 0, 1);
+                TextIn(g, std::to_wstring(fs[k].days) + L"天", RectF((float)w - 62.0f, ry, 46, 26), 11.0f, accent, 1, 2, 1);
+            }
+        }
+        return;
+    }
+    if (lv == 2) {
+        TextIn(g, Tr(L"节日", L"Festivals"), RectF(18, 16, 160, 24), 15.0f, ink, 1, 0, 0);
+        if (!fs.empty()) {
+            TextIn(g, fs[0].name, RectF(18, 48, 170, 32), 23.0f, accent, 1, 0, 0);
+            wchar_t b[40]; swprintf(b, 40, L"%d 月 %d 日 · 还有 %d 天", fs[0].m, fs[0].d, fs[0].days);
+            TextIn(g, b, RectF(18, 88, 200, 22), 11.5f, sub, 0, 0, 0);
+            if (fs[0].days == 0) TextIn(g, Tr(L"就是今天", L"Today"), RectF(18, 116, 160, 28), 15.0f, accent, 1, 0, 0);
+            SolidBrush div(Color(255, 240, 230, 232));
+            g.FillRectangle(&div, 214, 40, 1, 116);
+            for (size_t k = 1; k < fs.size() && k <= 4; ++k) {
+                float ry = 36.0f + (k - 1) * 29.0f;
+                TextIn(g, fs[k].name, RectF(230, ry, 100, 22), 12.0f, ink, 0, 0, 0);
+                wchar_t db[24]; swprintf(db, 24, L"%d月%d日", fs[k].m, fs[k].d);
+                TextIn(g, db, RectF(328, ry, 70, 22), 10.5f, sub, 0, 0, 0);
+                TextIn(g, std::to_wstring(fs[k].days) + L"天", RectF((float)w - 66.0f, ry, 50, 22), 11.0f, accent, 1, 2, 0);
+            }
+        }
+        return;
+    }
+    ExHeader(g, w, Tr(L"节日", L"Festivals"), Tr(L"下一个传统节日与公历节日 · 自动按农历计算", L"Upcoming Chinese lunar & solar festivals"), accent);
+    if (fs.empty()) {
+        TextIn(g, Tr(L"暂无节日数据", L"No festivals"), RectF(40, 200, (float)w - 80, 30), 14.0f, sub, 0, 0, 0);
+        return;
+    }
+    for (size_t k = 0; k < fs.size() && k < 8; ++k) {
+        int col = (int)(k % 2), row = (int)(k / 2);
+        float x = 36.0f + col * 490.0f, y = 96.0f + row * 122.0f, cw = 474.0f, ch = 108.0f;
+        Color c = Color(255, 232, 96 + (k * 23) % 70, 82), c2 = Color(255, 255, 247, 236);
+        FillRoundGrad(g, x, y, cw, ch, 16.0f, c2, Color(255, 250, 238, 230));
+        StrokeRound(g, x + 0.5f, y + 0.5f, cw - 1, ch - 1, 16.0f, Color(60, c.GetR(), c.GetG(), c.GetB()));
+        FillRound(g, x + 20, y + 22, 64, 64, 18.0f, Color(255, 255, 248, 240));
+        wchar_t db[16]; swprintf(db, 16, L"%02d", fs[k].d);
+        TextIn(g, db, RectF(x + 20, y + 26, 64, 34), 25.0f, accent, 1, 1, 0);
+        wchar_t mb[16]; swprintf(mb, 16, L"%d月", fs[k].m);
+        TextIn(g, mb, RectF(x + 20, y + 60, 64, 18), 10.5f, sub, 0, 1, 0);
+        TextIn(g, fs[k].name, RectF(x + 102, y + 22, 200, 34), 23.0f, ink, 1, 0, 0);
+        wchar_t sb[40]; swprintf(sb, 40, L"%04d-%02d-%02d", fs[k].y, fs[k].m, fs[k].d);
+        TextIn(g, sb, RectF(x + 102, y + 62, 200, 20), 12.0f, sub, 0, 0, 0);
+        if (fs[k].days == 0) TextIn(g, Tr(L"今天", L"Today"), RectF(x + 310, y + 30, 130, 44), 24.0f, accent, 1, 2, 0);
+        else {
+            TextIn(g, std::to_wstring(fs[k].days), RectF(x + 310, y + 16, 130, 46), 39.0f, accent, 1, 2, 0);
+            TextIn(g, Tr(L"天后", L"days"), RectF(x + 310, y + 64, 130, 20), 12.0f, sub, 0, 2, 0);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 股票绘制
+Color ExUpDownColor(double v) {
+    if (v > 0.0001) return Color(255, 226, 68, 68);
+    if (v < -0.0001) return Color(255, 32, 168, 120);
+    return Color(255, 120, 128, 144);
+}
+void PaintStock(Graphics& g, St& s, int w, int h) {
+    const Color accent(255, 108, 124, 238);
+    const Color ink(255, 36, 42, 66), sub(255, 140, 146, 166);
+    ExExtraCard(g, w, h, accent);
+    int lv = s.sizeLevel;
+    auto priceText = [](const StockItem& it) {
+        if (!it.ok || it.price <= 0) return std::wstring(L"--");
+        wchar_t b[32]; swprintf(b, 32, it.price >= 1000 ? L"%.2f" : L"%.2f", it.price); return std::wstring(b);
+    };
+    auto pctText = [](const StockItem& it) {
+        if (!it.ok) return std::wstring(L"--");
+        wchar_t b[32]; swprintf(b, 32, L"%+.2f%%", it.pct); return std::wstring(b);
+    };
+    if (lv == 0) {
+        if (!s.stocks.empty()) {
+            const auto& it = s.stocks[0];
+            TextIn(g, std::wstring(Tr(L"股票", L"Stocks")) + L" · " + it.name, RectF(16, 15, 170, 20), 11.5f, sub, 0, 0, 0);
+            TextIn(g, priceText(it), RectF(16, 38, 120, 28), 18.0f, ink, 1, 0, 0);
+            TextIn(g, pctText(it), RectF((float)w - 92.0f, 40, 78, 22), 12.0f, ExUpDownColor(it.pct), 1, 2, 0);
+            TextIn(g, it.code, RectF(16, 66, 140, 16), 9.5f, sub, 0, 0, 0);
+        }
+        return;
+    }
+    if (lv == 1) {
+        TextIn(g, Tr(L"股票", L"Stocks"), RectF(16, 12, 160, 22), 13.5f, ink, 1, 0, 0);
+        for (size_t i = 0; i < s.stocks.size() && i < 3; ++i) {
+            const auto& it = s.stocks[i];
+            float ry = 40.0f + i * 44.0f;
+            if (i) { SolidBrush d(Color(255, 236, 238, 246)); g.FillRectangle(&d, 14.0f, ry - 4.0f, (float)w - 28.0f, 1.0f); }
+            TextIn(g, it.name, RectF(16, ry, 110, 20), 12.0f, ink, 0, 0, 0);
+            TextIn(g, priceText(it), RectF((float)w - 102.0f, ry, 86, 20), 12.0f, ink, 1, 2, 0);
+            TextIn(g, pctText(it), RectF((float)w - 102.0f, ry + 20, 86, 16), 10.0f, ExUpDownColor(it.pct), 0, 2, 0);
+        }
+        return;
+    }
+    if (lv == 2) {
+        TextIn(g, Tr(L"股票", L"Stocks"), RectF(18, 14, 150, 24), 15.0f, ink, 1, 0, 0);
+        if (s.stockFailed) TextIn(g, Tr(L"离线", L"Offline"), RectF((float)w - 76.0f, 16, 58, 18), 10.0f, sub, 0, 2, 0);
+        for (size_t i = 0; i < s.stocks.size() && i < 4; ++i) {
+            const auto& it = s.stocks[i];
+            float ry = 44.0f + (float)i * 33.0f;
+            SolidBrush dot(ExUpDownColor(it.pct));
+            g.FillEllipse(&dot, 19.0f, ry + 10.0f, 6.0f, 6.0f);
+            TextIn(g, it.name, RectF(34, ry, 112, 24), 12.0f, ink, 0, 0, 1);
+            TextIn(g, priceText(it), RectF(154, ry, 110, 24), 12.5f, ink, 1, 2, 1);
+            TextIn(g, pctText(it), RectF(274, ry, 124, 24), 11.5f, ExUpDownColor(it.pct), 1, 2, 1);
+            if (i < 3) { SolidBrush d(Color(255, 236, 238, 246)); g.FillRectangle(&d, 20.0f, ry + 29.0f, (float)w - 40.0f, 1.0f); }
+        }
+        return;
+    }
+    ExHeader(g, w, Tr(L"股票", L"Stocks"), Tr(L"实时行情来自腾讯财经 · 每 15 秒刷新", L"Quotes from Tencent · refresh every 15s"), accent);
+    FillRound(g, (float)w - 166.0f, 20.0f, 104.0f, 34.0f, 10.0f, Color(255, 242, 244, 255));
+    TextIn(g, s.stockBusy ? Tr(L"刷新中…", L"Loading…") : Tr(L"刷新行情", L"Refresh"), RectF((float)w - 166.0f, 20.0f, 104.0f, 34.0f), 12.0f, accent, 1, 1, 1);
+    if (s.stocks.empty()) {
+        TextIn(g, Tr(L"还没有自选股票，在下方输入代码添加", L"Add a stock code below"), RectF(40, 200, (float)w - 80, 30), 14.0f, sub, 0, 0, 0);
+    }
+    int shown = min((int)s.stocks.size(), 7);
+    for (int i = 0; i < shown; ++i) {
+        const auto& it = s.stocks[i];
+        float ry = 94.0f + i * 60.0f;
+        FillRound(g, 36, ry, (float)w - 72, 52, 12.0f, Color(255, 248, 249, 254));
+        SolidBrush dot(ExUpDownColor(it.pct));
+        g.FillEllipse(&dot, 54.0f, ry + 22.0f, 8.0f, 8.0f);
+        TextIn(g, it.name, RectF(74, ry + 6, 320, 22), 15.0f, ink, 1, 0, 0);
+        TextIn(g, it.code, RectF(74, ry + 27, 200, 18), 10.5f, sub, 0, 0, 0);
+        TextIn(g, priceText(it), RectF((float)w - 400.0f, ry, 150, 52), 17.0f, ink, 1, 2, 1);
+        TextIn(g, pctText(it), RectF((float)w - 238.0f, ry, 122, 52), 15.0f, ExUpDownColor(it.pct), 1, 2, 1);
+        FillRound(g, (float)w - 100.0f, ry + 10, 52, 32, 8.0f, Color(255, 244, 236, 242));
+        TextIn(g, Tr(L"删除", L"Del"), RectF((float)w - 100.0f, ry + 10, 52, 32), 11.0f, Color(255, 170, 80, 104), 1, 1, 1);
+    }
+    if ((int)s.stocks.size() > 7) TextIn(g, L"…", RectF(40, 514, 100, 20), 12.0f, sub, 0, 0, 0);
+    ExField(g, 36, 548, 300, 46, s.stockInput, Tr(L"股票代码，如 sh600519 或 600519", L"Code, e.g. sh600519 or 600519"), true, accent);
+    ExButton(g, 348, 548, 96, 46, Tr(L"添加", L"Add"), accent, Color(255, 255, 255, 255));
+    TextIn(g, s.stockFailed ? Tr(L"网络拉取失败，显示上次缓存", L"Network failed, showing cache") : Tr(L"回车或点击添加 · 支持沪深北市场", L"Enter to add · SH/SZ/BJ supported"), RectF(462, 548, (float)w - 498.0f, 46), 11.0f, s.stockFailed ? Color(255, 214, 86, 86) : sub, 0, 0, 1);
+}
+
+// ---------------------------------------------------------------- 汇率绘制
+void PaintForex(Graphics& g, St& s, int w, int h) {
+    const Color accent(255, 48, 166, 146);
+    const Color ink(255, 34, 48, 62), sub(255, 142, 152, 164);
+    ExExtraCard(g, w, h, accent);
+    auto rateText = [](double v) {
+        wchar_t b[32]; swprintf(b, 32, v >= 10 ? L"%.2f" : (v >= 1 ? L"%.4f" : L"%.5f"), v); return std::wstring(b);
+    };
+    auto F = [&](const wchar_t* code) -> const ForexItem* {
+        for (const auto& it : s.forex) if (it.code == code) return &it;
+        return nullptr;
+    };
+    int lv = s.sizeLevel;
+    const ForexItem* usd = F(L"USD");
+    if (lv == 0) {
+        TextIn(g, Tr(L"汇率", L"Exchange Rate"), RectF(16, 15, 150, 20), 11.5f, sub, 0, 0, 0);
+        TextIn(g, L"USD / CNY", RectF(16, 38, 110, 22), 13.0f, ink, 1, 0, 0);
+        TextIn(g, usd ? rateText(usd->cny) : L"--", RectF((float)w - 110.0f, 34, 96, 28), 19.0f, accent, 1, 2, 0);
+        TextIn(g, s.forexOffline ? Tr(L"离线参考", L"Offline") : Tr(L"实时", L"Live"), RectF(16, 66, 100, 16), 9.5f, s.forexOffline ? sub : accent, 0, 0, 0);
+        return;
+    }
+    if (lv == 1) {
+        TextIn(g, Tr(L"汇率", L"Exchange Rate"), RectF(16, 12, 140, 22), 13.5f, ink, 1, 0, 0);
+        const wchar_t* codes[4] = { L"USD", L"EUR", L"GBP", L"HKD" };
+        for (int i = 0; i < 4; ++i) {
+            const ForexItem* it = F(codes[i]);
+            if (!it) continue;
+            float ry = 40.0f + i * 33.0f;
+            if (i) { SolidBrush d(Color(255, 236, 242, 246)); g.FillRectangle(&d, 14.0f, ry - 4.0f, (float)w - 28.0f, 1.0f); }
+            TextIn(g, it->code + L" " + it->name, RectF(16, ry, 110, 22), 11.5f, ink, 0, 0, 0);
+            TextIn(g, rateText(it->cny), RectF((float)w - 92.0f, ry, 78, 22), 12.0f, accent, 1, 2, 0);
+        }
+        return;
+    }
+    if (lv == 2) {
+        TextIn(g, Tr(L"汇率", L"Exchange Rate"), RectF(18, 16, 140, 24), 15.0f, ink, 1, 0, 0);
+        if (usd) {
+            TextIn(g, L"1 USD", RectF(18, 46, 110, 20), 12.0f, sub, 0, 0, 0);
+            TextIn(g, L"¥ " + rateText(usd->cny), RectF(18, 68, 180, 48), 30.0f, accent, 1, 0, 0);
+            TextIn(g, s.forexOffline ? Tr(L"离线参考汇率", L"Offline reference") : Tr(L"实时汇率 · USD 基准", L"Live · USD base"), RectF(18, 124, 180, 18), 10.5f, sub, 0, 0, 0);
+        }
+        SolidBrush div(Color(255, 232, 242, 240));
+        g.FillRectangle(&div, 204, 42, 1, 112);
+        const wchar_t* codes[4] = { L"EUR", L"GBP", L"HKD", L"JPY" };
+        for (int i = 0; i < 4; ++i) {
+            const ForexItem* it = F(codes[i]);
+            if (!it) continue;
+            float ry = 38.0f + i * 31.0f;
+            TextIn(g, it->code, RectF(220, ry, 46, 22), 11.5f, ink, 1, 0, 0);
+            TextIn(g, it->name, RectF(270, ry, 60, 22), 10.5f, sub, 0, 0, 0);
+            TextIn(g, rateText(it->cny), RectF((float)w - 108.0f, ry, 92, 22), 12.0f, accent, 1, 2, 0);
+        }
+        return;
+    }
+    ExHeader(g, w, Tr(L"汇率", L"Exchange Rate"), Tr(L"数据来自 exchangerate-api · 每 30 分钟自动刷新", L"From exchangerate-api · auto refresh every 30min"), accent);
+    FillRound(g, (float)w - 166.0f, 20.0f, 104.0f, 34.0f, 10.0f, Color(255, 234, 248, 244));
+    TextIn(g, s.forexBusy ? Tr(L"刷新中…", L"Loading…") : Tr(L"刷新汇率", L"Refresh"), RectF((float)w - 166.0f, 20.0f, 104.0f, 34.0f), 12.0f, accent, 1, 1, 1);
+    if (s.forexOffline) {
+        FillRound(g, 36, 88, 104, 26, 8.0f, Color(255, 246, 240, 232));
+        TextIn(g, Tr(L"离线参考值", L"Offline"), RectF(36, 88, 104, 26), 11.0f, Color(255, 176, 130, 64), 1, 1, 1);
+    } else {
+        FillRound(g, 36, 88, 78, 26, 8.0f, Color(255, 232, 248, 242));
+        TextIn(g, Tr(L"实时", L"Live"), RectF(36, 88, 78, 26), 11.0f, accent, 1, 1, 1);
+    }
+    for (size_t k = 0; k < s.forex.size() && k < 8; ++k) {
+        const auto& it = s.forex[k];
+        int col = (int)(k % 2), row = (int)(k / 2);
+        float x = 36.0f + col * 490.0f, y = 128.0f + row * 118.0f, cw = 474.0f, ch = 104.0f;
+        FillRoundGrad(g, x, y, cw, ch, 16.0f, Color(255, 252, 255, 254), Color(255, 238, 248, 245));
+        StrokeRound(g, x + 0.5f, y + 0.5f, cw - 1, ch - 1, 16.0f, Color(60, accent.GetR(), accent.GetG(), accent.GetB()));
+        FillRound(g, x + 22, y + 22, 60, 60, 18.0f, Color(255, 255, 255, 255));
+        TextIn(g, it.code, RectF(x + 22, y + 28, 60, 26), 15.0f, accent, 1, 1, 0);
+        TextIn(g, it.name, RectF(x + 22, y + 54, 60, 18), 10.0f, sub, 0, 1, 0);
+        TextIn(g, it.name + L" / CNY", RectF(x + 102, y + 20, 220, 24), 16.0f, ink, 1, 0, 0);
+        std::wstring line = L"1 " + it.code + L" = ¥ " + rateText(it.cny);
+        TextIn(g, line, RectF(x + 102, y + 50, 330, 30), 19.0f, accent, 1, 0, 0);
+        TextIn(g, L"CNY", RectF(x + cw - 76, y + 24, 50, 20), 10.5f, sub, 0, 2, 0);
+    }
+}
+
+// ---------------------------------------------------------------- 习惯养成绘制
+void PaintHabit(Graphics& g, St& s, int w, int h) {
+    const Color accent(255, 58, 170, 120);
+    const Color ink(255, 36, 50, 66), sub(255, 138, 150, 160);
+    ExExtraCard(g, w, h, accent);
+    int lv = s.sizeLevel;
+    const int today = ExTodayEpoch();
+    int doneCnt = 0;
+    for (const auto& it : s.habits) if (it.lastDay == today) doneCnt++;
+    if (lv == 0) {
+        TextIn(g, Tr(L"习惯养成", L"Habits"), RectF(16, 15, 130, 20), 11.5f, sub, 0, 0, 0);
+        TextIn(g, std::to_wstring(doneCnt) + L" / " + std::to_wstring(s.habits.size()), RectF(16, 36, 120, 30), 20.0f, accent, 1, 0, 0);
+        for (size_t i = 0; i < s.habits.size() && i < 5; ++i) {
+            float x = 16.0f + i * 20.0f;
+            bool done = s.habits[i].lastDay == today;
+            SolidBrush b(done ? accent : Color(255, 228, 234, 238));
+            g.FillEllipse(&b, x, 70.0f, 12.0f, 12.0f);
+        }
+        return;
+    }
+    if (lv == 1) {
+        TextIn(g, Tr(L"习惯养成", L"Habits"), RectF(16, 12, 130, 22), 13.5f, ink, 1, 0, 0);
+        TextIn(g, std::to_wstring(doneCnt) + L"/" + std::to_wstring(s.habits.size()), RectF((float)w - 64.0f, 13, 48, 20), 11.5f, accent, 1, 2, 0);
+        for (size_t i = 0; i < s.habits.size() && i < 3; ++i) {
+            const auto& it = s.habits[i];
+            bool done = it.lastDay == today;
+            float ry = 48.0f + i * 42.0f;
+            FillRound(g, 12, ry, (float)w - 24, 36, 10.0f, done ? Color(255, 232, 248, 240) : Color(255, 247, 249, 252));
+            SolidBrush cb(done ? accent : Color(255, 255, 255, 255));
+            g.FillEllipse(&cb, 22.0f, ry + 10.0f, 16.0f, 16.0f);
+            Pen cp(done ? accent : Color(255, 206, 216, 222), 1.5f);
+            g.DrawEllipse(&cp, 22.0f, ry + 10.0f, 16.0f, 16.0f);
+            if (done) {
+                Pen ck(Color(255, 255, 255, 255), 1.8f); ck.SetStartCap(LineCapRound); ck.SetEndCap(LineCapRound);
+                g.DrawLine(&ck, 26.0f, ry + 18.0f, 29.0f, ry + 21.0f);
+                g.DrawLine(&ck, 29.0f, ry + 21.0f, 35.0f, ry + 14.0f);
+            }
+            TextIn(g, it.name, RectF(48, ry, (float)w - 112.0f, 36), 12.0f, done ? Color(255, 30, 120, 86) : ink, done ? 1 : 0, 0, 1);
+            TextIn(g, std::to_wstring(it.streak) + L"天", RectF((float)w - 62.0f, ry, 44, 36), 10.5f, accent, 0, 2, 1);
+        }
+        return;
+    }
+    if (lv == 2) {
+        TextIn(g, Tr(L"习惯养成", L"Habits"), RectF(18, 14, 160, 24), 15.0f, ink, 1, 0, 0);
+        TextIn(g, Tr(L"今日 ", L"Today ") + std::to_wstring(doneCnt) + L"/" + std::to_wstring(s.habits.size()), RectF((float)w - 120.0f, 16, 100, 20), 11.0f, accent, 0, 2, 0);
+        for (size_t i = 0; i < s.habits.size() && i < 3; ++i) {
+            const auto& it = s.habits[i];
+            bool done = it.lastDay == today;
+            float ry = 46.0f + i * 41.0f;
+            FillRound(g, 14, ry, (float)w - 28, 35, 10.0f, done ? Color(255, 232, 248, 240) : Color(255, 248, 250, 253));
+            SolidBrush cb(done ? accent : Color(255, 255, 255, 255));
+            g.FillEllipse(&cb, 26.0f, ry + 9.5f, 16.0f, 16.0f);
+            Pen cp(done ? accent : Color(255, 206, 216, 222), 1.5f);
+            g.DrawEllipse(&cp, 26.0f, ry + 9.5f, 16.0f, 16.0f);
+            if (done) {
+                Pen ck(Color(255, 255, 255, 255), 1.8f); ck.SetStartCap(LineCapRound); ck.SetEndCap(LineCapRound);
+                g.DrawLine(&ck, 30.0f, ry + 17.5f, 33.0f, ry + 20.5f);
+                g.DrawLine(&ck, 33.0f, ry + 20.5f, 39.0f, ry + 13.5f);
+            }
+            TextIn(g, it.name, RectF(54, ry, 240, 35), 13.0f, done ? Color(255, 30, 120, 86) : ink, done ? 1 : 0, 0, 1);
+            TextIn(g, std::to_wstring(it.streak) + L" 天连续", RectF((float)w - 122.0f, ry, 104, 35), 11.0f, accent, 0, 2, 1);
+        }
+        return;
+    }
+    ExHeader(g, w, Tr(L"习惯养成", L"Habits"), Tr(L"每天点一下打卡 · 连续天数自动累计", L"Tap to check in · streaks build automatically"), accent);
+    ExField(g, 36, 84, 500, 44, s.habitInput, Tr(L"新的习惯，如：早睡 / 跑步 20 分钟", L"New habit, e.g. Read 20 min"), s.habitFocus, accent);
+    ExButton(g, 548, 84, 96, 44, Tr(L"添加", L"Add"), accent, Color(255, 255, 255, 255));
+    TextIn(g, Tr(L"今日完成 ", L"Done today ") + std::to_wstring(doneCnt) + L" / " + std::to_wstring(s.habits.size()), RectF((float)w - 240.0f, 84, 180, 44), 12.5f, accent, 0, 2, 1);
+    if (s.habits.empty()) TextIn(g, Tr(L"还没有习惯，在上方输入后添加", L"No habits yet. Add one above."), RectF(40, 190, (float)w - 80, 30), 14.0f, sub, 0, 0, 0);
+    for (size_t i = 0; i < s.habits.size() && i < 7; ++i) {
+        const auto& it = s.habits[i];
+        bool done = it.lastDay == today;
+        float ry = 150.0f + i * 58.0f;
+        FillRound(g, 36, ry, (float)w - 72, 50, 12.0f, done ? Color(255, 234, 248, 241) : Color(255, 247, 249, 252));
+        SolidBrush cb(done ? accent : Color(255, 255, 255, 255));
+        g.FillEllipse(&cb, 54.0f, ry + 14.0f, 22.0f, 22.0f);
+        Pen cp(done ? accent : Color(255, 206, 216, 222), 1.6f);
+        g.DrawEllipse(&cp, 54.0f, ry + 14.0f, 22.0f, 22.0f);
+        if (done) {
+            Pen ck(Color(255, 255, 255, 255), 2.0f); ck.SetStartCap(LineCapRound); ck.SetEndCap(LineCapRound);
+            g.DrawLine(&ck, 59.0f, ry + 25.0f, 63.5f, ry + 29.5f);
+            g.DrawLine(&ck, 63.5f, ry + 29.5f, 71.0f, ry + 20.5f);
+        }
+        TextIn(g, it.name, RectF(90, ry, 440, 50), 15.0f, done ? Color(255, 26, 116, 82) : ink, 1, 0, 1);
+        TextIn(g, std::to_wstring(it.streak) + Tr(L" 天连续", L" day streak"), RectF((float)w - 292.0f, ry, 170, 50), 13.0f, accent, 0, 2, 1);
+        FillRound(g, (float)w - 100.0f, ry + 9, 54, 32, 8.0f, Color(255, 244, 238, 242));
+        TextIn(g, Tr(L"删除", L"Del"), RectF((float)w - 100.0f, ry + 9, 54, 32), 11.0f, Color(255, 170, 80, 104), 1, 1, 1);
+    }
+}
+
+// ---------------------------------------------------------------- 赛博木鱼绘制
+void ExMuyuGeom(int lv, int w, int h, float& cx, float& cy, float& r) {
+    if (lv == 0) { cx = 50.0f; cy = 44.0f; r = 24.0f; }
+    else if (lv == 1) { cx = (float)w * 0.5f; cy = 86.0f; r = 42.0f; }
+    else if (lv == 2) { cx = 90.0f; cy = 94.0f; r = 46.0f; }
+    else { cx = (float)w * 0.5f; cy = 292.0f; r = 124.0f; }
+}
+void PaintMuyu(Graphics& g, St& s, int w, int h) {
+    const Color gold(255, 244, 200, 112), dim(255, 170, 160, 150);
+    GraphicsPath bg; RoundPath(bg, 0, 0, (float)w, (float)h, kRadius);
+    LinearGradientBrush lg(PointF(0, 0), PointF((float)w, (float)h), Color(255, 38, 33, 40), Color(255, 19, 18, 24));
+    g.FillPath(&lg, &bg);
+    StrokeRound(g, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, kRadius, Color(70, 240, 196, 110));
+    int lv = s.sizeLevel;
+    float cx, cy, r;
+    ExMuyuGeom(lv, w, h, cx, cy, r);
+    float a = max(0.0f, min(1.0f, s.muyuAnim));
+    const float scale = 1.0f + 0.06f * a;
+    if (lv == 0) {
+        TextIn(g, Tr(L"赛博木鱼", L"Cyber Muyu"), RectF(82, 14, 116, 20), 11.5f, gold, 1, 0, 0);
+        TextIn(g, L"功德 " + ExFmtInt(s.muyuCount), RectF(82, 36, 118, 24), 14.0f, Color(255, 255, 245, 228), 1, 0, 0);
+        TextIn(g, Tr(L"点一下 +1", L"Tap +1"), RectF(82, 61, 110, 16), 9.5f, dim, 0, 0, 0);
+    } else if (lv == 1) {
+        TextIn(g, Tr(L"赛博木鱼", L"Cyber Muyu"), RectF(0, 12, (float)w, 22), 13.0f, gold, 1, 1, 0);
+        TextIn(g, L"功德 " + ExFmtInt(s.muyuCount), RectF(0, 130, (float)w, 28), 18.0f, Color(255, 255, 245, 228), 1, 1, 0);
+        TextIn(g, Tr(L"点击木鱼 · 功德 +1", L"Tap the fish · +1 merit"), RectF(0, 158, (float)w, 16), 9.5f, dim, 0, 1, 0);
+    } else if (lv == 2) {
+        TextIn(g, Tr(L"赛博木鱼", L"Cyber Muyu"), RectF(158, 28, 200, 24), 13.0f, gold, 1, 0, 0);
+        TextIn(g, L"功德 " + ExFmtInt(s.muyuCount), RectF(158, 56, 246, 42), 27.0f, Color(255, 255, 245, 228), 1, 0, 0);
+        TextIn(g, Tr(L"点击木鱼 · 烦恼清零 · 功德 +1", L"Tap the fish · +1 merit"), RectF(158, 102, 246, 20), 11.0f, dim, 0, 0, 0);
+        TextIn(g, Tr(L"功德圆满，心静自然凉", L"Peace of mind, one tap at a time"), RectF(158, 128, 246, 18), 10.0f, Color(255, 136, 128, 120), 0, 0, 0);
+    } else {
+        TextIn(g, Tr(L"赛博木鱼", L"Cyber Muyu"), RectF(0, 34, (float)w, 40), 26.0f, gold, 1, 1, 0);
+        TextIn(g, Tr(L"点击木鱼积功德 · 心诚则灵", L"Tap the wooden fish to gain merit"), RectF(0, 76, (float)w, 22), 12.5f, dim, 0, 1, 0);
+        TextIn(g, L"功德 " + ExFmtInt(s.muyuCount), RectF(0, 450, (float)w, 54), 40.0f, Color(255, 255, 246, 230), 1, 1, 0);
+        TextIn(g, Tr(L"累计功德 · 每一次敲击都算数", L"Total merit · every tap counts"), RectF(0, 504, (float)w, 20), 12.0f, dim, 0, 1, 0);
+    }
+    // 敲击光晕
+    if (a > 0.01f) {
+        float rr = r * (1.15f + (1.0f - a) * 0.55f);
+        Pen halo(Color((int)(a * 150.0f), 244, 200, 112), 2.0f + a * 2.0f);
+        g.DrawEllipse(&halo, cx - rr, cy - rr, rr * 2.0f, rr * 2.0f);
+    }
+    DrawGlow(g, cx, cy, r * 2.5f, Color(40, 244, 190, 100));
+    // 木鱼本体
+    const float rr = r * scale;
+    const float yy = cy + a * 2.5f;
+    SolidBrush body(Color(255, 162, 102, 56));
+    g.FillEllipse(&body, cx - rr, yy - rr * 0.84f, rr * 2.0f, rr * 1.68f);
+    SolidBrush bodyHi(Color(255, 204, 138, 78));
+    g.FillEllipse(&bodyHi, cx - rr * 0.68f, yy - rr * 0.58f, rr * 1.36f, rr * 0.92f);
+    Pen rim(gold, max(2.4f, rr * 0.055f));
+    g.DrawEllipse(&rim, cx - rr, yy - rr * 0.84f, rr * 2.0f, rr * 1.68f);
+    Pen mouth(Color(255, 92, 48, 24), max(2.0f, rr * 0.06f)); mouth.SetStartCap(LineCapRound); mouth.SetEndCap(LineCapRound);
+    g.DrawArc(&mouth, cx - rr * 0.55f, yy - rr * 0.32f, rr * 1.1f, rr * 0.88f, 28.0f, 124.0f);
+    SolidBrush hole(Color(255, 68, 36, 24));
+    g.FillEllipse(&hole, cx - rr * 0.12f, yy + rr * 0.16f, rr * 0.24f, rr * 0.24f);
+    Pen shine(Color(170, 255, 236, 190), max(1.5f, rr * 0.04f)); shine.SetStartCap(LineCapRound);
+    g.DrawArc(&shine, cx - rr * 0.68f, yy - rr * 0.62f, rr * 1.16f, rr * 0.86f, 205.0f, 70.0f);
+    // 浮动功德 +1
+    if (a > 0.02f) {
+        int alpha = (int)(a * 255.0f);
+        float fy = cy - r * 1.05f - (1.0f - a) * 44.0f;
+        Font f(L"Microsoft YaHei UI", lv == 3 ? 26.0f : 14.0f, FontStyleBold, UnitPixel);
+        SolidBrush fb(Color(alpha, 255, 226, 150));
+        StringFormat sf; sf.SetAlignment(StringAlignmentCenter);
+        RectF rc(lv == 3 ? 0.0f : (lv == 2 ? 140.0f : 0.0f), fy, lv == 3 ? (float)w : (lv == 2 ? 270.0f : (float)w), 40.0f);
+        g.DrawString(L"功德 +1", 5, &f, rc, &sf, &fb);
+    }
+}
+
+// ---------------------------------------------------------------- 家庭记账绘制
+void PaintBook(Graphics& g, St& s, int w, int h) {
+    const Color accent(255, 218, 140, 58), green(255, 54, 168, 118), ink(255, 42, 44, 62), sub(255, 142, 148, 160);
+    ExExtraCard(g, w, h, accent);
+    double exp = 0, inc = 0;
+    ExBookMonthTotals(s, exp, inc);
+    int lv = s.sizeLevel;
+    if (lv == 0) {
+        TextIn(g, Tr(L"家庭记账", L"Family Book"), RectF(16, 15, 130, 20), 11.5f, sub, 0, 0, 0);
+        TextIn(g, Tr(L"本月支出", L"Spent this month"), RectF(16, 36, 120, 18), 10.5f, sub, 0, 0, 0);
+        TextIn(g, ExFmtMoney(exp), RectF((float)w - 128.0f, 32, 114, 32), 16.5f, accent, 1, 2, 0);
+        TextIn(g, Tr(L"收入 ", L"In ") + ExFmtMoney(inc), RectF(16, 64, (float)w - 32, 18), 10.5f, sub, 0, 0, 0);
+        return;
+    }
+    if (lv == 1) {
+        TextIn(g, Tr(L"家庭记账", L"Family Book"), RectF(16, 12, 140, 22), 13.5f, ink, 1, 0, 0);
+        TextIn(g, Tr(L"本月支出", L"Spent"), RectF(16, 42, 100, 20), 11.0f, sub, 0, 0, 0);
+        TextIn(g, ExFmtMoney(exp), RectF(16, 64, (float)w - 32, 38), 24.0f, accent, 1, 0, 0);
+        SolidBrush d(Color(255, 238, 238, 244)); g.FillRectangle(&d, 16.0f, 112.0f, (float)w - 32.0f, 1.0f);
+        TextIn(g, Tr(L"收入", L"Income"), RectF(16, 122, 60, 20), 11.0f, sub, 0, 0, 0);
+        TextIn(g, ExFmtMoney(inc), RectF((float)w - 120.0f, 122, 104, 20), 11.5f, green, 1, 2, 0);
+        TextIn(g, Tr(L"结余", L"Balance"), RectF(16, 148, 60, 20), 11.0f, sub, 0, 0, 0);
+        TextIn(g, ExFmtMoney(inc - exp), RectF((float)w - 120.0f, 148, 104, 20), 11.5f, inc - exp >= 0 ? green : accent, 1, 2, 0);
+        return;
+    }
+    if (lv == 2) {
+        TextIn(g, Tr(L"家庭记账", L"Family Book"), RectF(18, 14, 160, 24), 15.0f, ink, 1, 0, 0);
+        TextIn(g, Tr(L"本月支出", L"Spent"), RectF(18, 48, 100, 20), 11.0f, sub, 0, 0, 0);
+        TextIn(g, ExFmtMoney(exp), RectF(18, 70, 220, 42), 26.0f, accent, 1, 0, 0);
+        TextIn(g, Tr(L"本月收入 ", L"Income ") + ExFmtMoney(inc), RectF(230, 44, (float)w - 248, 22), 11.5f, green, 0, 2, 0);
+        TextIn(g, Tr(L"结余 ", L"Balance ") + ExFmtMoney(inc - exp), RectF(230, 70, (float)w - 248, 22), 11.5f, inc - exp >= 0 ? green : accent, 0, 2, 0);
+        SolidBrush d(Color(255, 238, 238, 244)); g.FillRectangle(&d, 18.0f, 118.0f, (float)w - 36.0f, 1.0f);
+        int shown = 0;
+        for (int i = (int)s.books.size() - 1; i >= 0 && shown < 2; --i, ++shown) {
+            const auto& it = s.books[i];
+            float ry = 126.0f + shown * 24.0f;
+            SolidBrush dot(kBookCatColors[it.cat]);
+            g.FillEllipse(&dot, 20.0f, ry + 6.0f, 6.0f, 6.0f);
+            TextIn(g, kBookCats[it.cat], RectF(32, ry, 80, 20), 10.5f, ink, 0, 0, 0);
+            TextIn(g, std::to_wstring(it.dayKey / 100 % 100) + L"-" + std::to_wstring(it.dayKey % 100), RectF(110, ry, 70, 20), 9.5f, sub, 0, 0, 0);
+            TextIn(g, (it.income ? L"+" : L"-") + ExFmtMoney(it.amount), RectF((float)w - 122.0f, ry, 104, 20), 10.5f, it.income ? green : accent, 1, 2, 0);
+        }
+        if (s.books.empty()) TextIn(g, Tr(L"还没有记账 · 双击展开记一笔", L"No records yet · double-click to add"), RectF(18, 130, 384, 24), 11.0f, sub, 0, 0, 0);
+        return;
+    }
+    ExHeader(g, w, Tr(L"家庭记账", L"Family Book"), Tr(L"记录每一笔收支 · 自动汇总本月", L"Track income & expenses · monthly totals"), accent);
+    // 汇总卡
+    const float sy = 86.0f, sh = 72.0f;
+    FillRoundGrad(g, 36, sy, 300, sh, 14.0f, Color(255, 255, 247, 238), Color(255, 252, 238, 224));
+    TextIn(g, Tr(L"本月支出", L"Spent this month"), RectF(54, sy + 10, 160, 20), 11.5f, sub, 0, 0, 0);
+    TextIn(g, ExFmtMoney(exp), RectF(54, sy + 32, 264, 30), 21.0f, accent, 1, 0, 0);
+    FillRoundGrad(g, 348, sy, 300, sh, 14.0f, Color(255, 240, 252, 244), Color(255, 230, 248, 238));
+    TextIn(g, Tr(L"本月收入", L"Income this month"), RectF(366, sy + 10, 160, 20), 11.5f, sub, 0, 0, 0);
+    TextIn(g, ExFmtMoney(inc), RectF(366, sy + 32, 264, 30), 21.0f, green, 1, 0, 0);
+    FillRoundGrad(g, 660, sy, 328, sh, 14.0f, Color(255, 242, 244, 255), Color(255, 232, 236, 252));
+    TextIn(g, Tr(L"本月结余", L"Balance"), RectF(678, sy + 10, 160, 20), 11.5f, sub, 0, 0, 0);
+    TextIn(g, ExFmtMoney(inc - exp), RectF(678, sy + 32, 292, 30), 21.0f, inc - exp >= 0 ? green : accent, 1, 0, 0);
+    // 类型 + 金额输入
+    FillRound(g, 36, 176, 86, 42, 10.0f, !s.bookIncome ? accent : Color(255, 247, 244, 238));
+    TextIn(g, Tr(L"支出", L"Expense"), RectF(36, 176, 86, 42), 13.0f, !s.bookIncome ? Color(255, 255, 255, 255) : sub, 1, 1, 1);
+    FillRound(g, 128, 176, 86, 42, 10.0f, s.bookIncome ? green : Color(255, 240, 250, 244));
+    TextIn(g, Tr(L"收入", L"Income"), RectF(128, 176, 86, 42), 13.0f, s.bookIncome ? Color(255, 255, 255, 255) : sub, 1, 1, 1);
+    ExField(g, 224, 176, 190, 42, s.bookAmount.empty() ? L"" : L"¥ " + s.bookAmount, Tr(L"金额，如 35.5", L"Amount, e.g. 35.5"), s.bookFocus, accent);
+    ExButton(g, 424, 176, 96, 42, Tr(L"记一笔", L"Add"), accent, Color(255, 255, 255, 255));
+    TextIn(g, Tr(L"输入金额后回车快速记账", L"Type amount then press Enter"), RectF(534, 176, 420, 42), 11.5f, sub, 0, 0, 1);
+    // 分类
+    for (int i = 0; i < 8; ++i) {
+        float x = 36.0f + i * 96.0f;
+        bool on = s.bookCat == i;
+        FillRound(g, x, 232, 88, 36, 9.0f, on ? Color(255, 252, 232, 206) : Color(255, 247, 248, 252));
+        if (on) StrokeRound(g, x + 0.5f, 232.5f, 87, 35, 9.0f, accent, 1.5f);
+        SolidBrush dot(kBookCatColors[i]);
+        g.FillEllipse(&dot, x + 10.0f, 246.0f, 8.0f, 8.0f);
+        TextIn(g, kBookCats[i], RectF(x + 24, 232, 60, 36), 12.0f, on ? Color(255, 170, 96, 24) : ink, on ? 1 : 0, 0, 1);
+    }
+    TextIn(g, Tr(L"最近记录", L"Recent"), RectF(36, 284, 120, 22), 12.0f, sub, 1, 0, 0);
+    TextIn(g, std::to_wstring(s.books.size()) + Tr(L" 笔", L" items"), RectF((float)w - 140.0f, 284, 104, 22), 11.0f, sub, 0, 2, 0);
+    if (s.books.empty()) {
+        TextIn(g, Tr(L"还没有记录，先记一笔吧", L"No records yet. Add your first one above."), RectF(40, 340, (float)w - 80, 30), 14.0f, sub, 0, 0, 0);
+    }
+    int shown = 0;
+    for (int idx = (int)s.books.size() - 1; idx >= 0 && shown < 6; --idx, ++shown) {
+        const auto& it = s.books[idx];
+        float ry = 316.0f + shown * 47.0f;
+        FillRound(g, 36, ry, (float)w - 72, 41, 10.0f, Color(255, 248, 249, 253));
+        SolidBrush dot(kBookCatColors[it.cat]);
+        g.FillEllipse(&dot, 52.0f, ry + 13.0f, 14.0f, 14.0f);
+        TextIn(g, kBookCats[it.cat], RectF(78, ry, 90, 41), 12.5f, ink, 1, 0, 1);
+        wchar_t db[32]; swprintf(db, 32, L"%04d-%02d-%02d", it.dayKey / 10000, it.dayKey / 100 % 100, it.dayKey % 100);
+        TextIn(g, db, RectF(176, ry, 140, 41), 10.5f, sub, 0, 0, 1);
+        TextIn(g, (it.income ? L"+" : L"-") + ExFmtMoney(it.amount), RectF((float)w - 250.0f, ry, 150, 41), 14.0f, it.income ? green : accent, 1, 2, 1);
+        FillRound(g, (float)w - 88.0f, ry + 6, 46, 29, 7.0f, Color(255, 244, 236, 242));
+        TextIn(g, Tr(L"删除", L"Del"), RectF((float)w - 88.0f, ry + 6, 46, 29), 10.5f, Color(255, 170, 80, 104), 1, 1, 1);
+    }
+    if (s.books.size() > 6) TextIn(g, L"…", RectF(40, 604, 80, 18), 11.0f, sub, 0, 0, 0);
+}
+
+// ---------------------------------------------------------------- 番茄时钟绘制
+Color ExPomoColor(int mode) {
+    if (mode == 0) return Color(255, 228, 82, 74);
+    if (mode == 1) return Color(255, 54, 168, 118);
+    return Color(255, 70, 132, 226);
+}
+void ExPomoArc(Graphics& g, float cx, float cy, float r, float thick, float prog, const Color& c) {
+    Pen bg(Color(255, 236, 236, 242), thick);
+    bg.SetStartCap(LineCapRound); bg.SetEndCap(LineCapRound);
+    g.DrawArc(&bg, cx - r, cy - r, r * 2.0f, r * 2.0f, -90.0f, 359.5f);
+    prog = max(0.0f, min(1.0f, prog));
+    if (prog > 0.005f) {
+        Pen fg(c, thick);
+        fg.SetStartCap(LineCapRound); fg.SetEndCap(LineCapRound);
+        g.DrawArc(&fg, cx - r, cy - r, r * 2.0f, r * 2.0f, -90.0f, max(1.0f, prog * 359.5f));
+    }
+}
+std::wstring ExPomoTime(int secs) {
+    if (secs < 0) secs = 0;
+    wchar_t b[16]; swprintf(b, 16, L"%02d:%02d", secs / 60, secs % 60);
+    return b;
+}
+void PaintPomo(Graphics& g, St& s, int w, int h) {
+    const Color c = ExPomoColor(s.pomoMode), ink(255, 40, 40, 56), sub(255, 142, 146, 160);
+    ExExtraCard(g, w, h, c);
+    int lv = s.sizeLevel;
+    const int total = ExPomoSecs(s.pomoMode);
+    const float prog = 1.0f - (float)s.pomoRemain / (float)max(1, total);
+    if (lv == 0) {
+        TextIn(g, Tr(L"番茄时钟", L"Pomodoro"), RectF(16, 15, 120, 20), 11.5f, sub, 0, 0, 0);
+        TextIn(g, ExPomoTime(s.pomoRemain), RectF(16, 36, 130, 30), 21.0f, ink, 1, 0, 0);
+        TextIn(g, Tr(ExPomoModeName(s.pomoMode), ExPomoModeNameEn(s.pomoMode)), RectF((float)w - 100.0f, 42, 86, 20), 11.0f, c, 1, 2, 0);
+        SolidBrush dot(c); g.FillEllipse(&dot, (float)w - 26.0f, 48.0f, 10.0f, 10.0f);
+        return;
+    }
+    if (lv == 1) {
+        TextIn(g, Tr(L"番茄时钟", L"Pomodoro"), RectF(16, 12, 120, 22), 13.0f, ink, 1, 0, 0);
+        FillRound(g, (float)w - 78.0f, 12, 62, 22, 7.0f, Color(255, 248, 238, 236));
+        TextIn(g, Tr(ExPomoModeName(s.pomoMode), ExPomoModeNameEn(s.pomoMode)), RectF((float)w - 78.0f, 12, 62, 22), 10.0f, c, 1, 1, 1);
+        ExPomoArc(g, 105.0f, 84.0f, 44.0f, 8.0f, prog, c);
+        TextIn(g, ExPomoTime(s.pomoRemain), RectF(65, 62, 80, 30), 21.0f, ink, 1, 1, 1);
+        TextIn(g, s.pomoRunning ? Tr(L"进行中", L"Running") : Tr(L"已暂停", L"Paused"), RectF(65, 92, 80, 18), 10.0f, sub, 0, 1, 0);
+        ExButton(g, 40, 140, 96, 30, s.pomoRunning ? Tr(L"暂停", L"Pause") : Tr(L"开始", L"Start"), c, Color(255, 255, 255, 255));
+        FillRound(g, 146, 140, 34, 30, 9.0f, Color(255, 244, 240, 242));
+        TextIn(g, L"↺", RectF(146, 138, 34, 30), 17.0f, sub, 0, 1, 1);
+        return;
+    }
+    if (lv == 2) {
+        ExPomoArc(g, 88.0f, 94.0f, 56.0f, 10.0f, prog, c);
+        TextIn(g, ExPomoTime(s.pomoRemain), RectF(38, 66, 100, 36), 25.0f, ink, 1, 1, 1);
+        TextIn(g, s.pomoRunning ? Tr(L"专注中", L"Running") : Tr(L"已暂停", L"Paused"), RectF(48, 104, 80, 18), 10.0f, sub, 0, 1, 0);
+        const wchar_t* mnames[3] = { L"专注", L"短休", L"长休" };
+        const wchar_t* mnamesEn[3] = { L"Focus", L"Short", L"Long" };
+        for (int i = 0; i < 3; ++i) {
+            float x = 168.0f + i * 76.0f;
+            bool on = s.pomoMode == i;
+            FillRound(g, x, 24, 68, 30, 9.0f, on ? c : Color(255, 247, 246, 250));
+            TextIn(g, Tr(mnames[i], mnamesEn[i]), RectF(x, 24, 68, 30), 11.5f, on ? Color(255, 255, 255, 255) : sub, on ? 1 : 0, 1, 1);
+        }
+        ExButton(g, 168, 78, 132, 42, s.pomoRunning ? Tr(L"暂停计时", L"Pause") : Tr(L"开始专注", L"Start"), c, Color(255, 255, 255, 255));
+        FillRound(g, 312, 78, 82, 42, 10.0f, Color(255, 244, 240, 242));
+        TextIn(g, Tr(L"重置", L"Reset"), RectF(312, 78, 82, 42), 12.5f, sub, 1, 1, 1);
+        TextIn(g, Tr(L"今日完成 ", L"Done today ") + std::to_wstring(s.pomoDone) + Tr(L" 个番茄", L" pomodoros"), RectF(168, 136, 240, 20), 11.5f, c, 0, 0, 0);
+        TextIn(g, Tr(L"25 分钟专注 · 5 分钟短休 · 15 分钟长休", L"25 min focus · 5 min break · 15 min long break"), RectF(168, 156, 240, 18), 9.5f, sub, 0, 0, 0);
+        return;
+    }
+    ExHeader(g, w, Tr(L"番茄时钟", L"Pomodoro Timer"), Tr(L"专注 25 分钟 · 短休 5 分钟 · 长休 15 分钟", L"Focus 25 min · Short break 5 min · Long break 15 min"), c);
+    const wchar_t* mnames[3] = { L"专注", L"短休", L"长休" };
+    const wchar_t* mnamesEn[3] = { L"Focus", L"Short Break", L"Long Break" };
+    for (int i = 0; i < 3; ++i) {
+        float x = (float)w * 0.5f - 186.0f + i * 128.0f;
+        bool on = s.pomoMode == i;
+        Color mc = on ? ExPomoColor(i) : Color(255, 247, 246, 250);
+        FillRound(g, x, 94, 116, 36, 11.0f, mc);
+        TextIn(g, Tr(mnames[i], mnamesEn[i]), RectF(x, 94, 116, 36), 13.0f, on ? Color(255, 255, 255, 255) : sub, on ? 1 : 0, 1, 1);
+    }
+    ExPomoArc(g, (float)w * 0.5f, 300.0f, 158.0f, 18.0f, prog, c);
+    TextIn(g, ExPomoTime(s.pomoRemain), RectF((float)w * 0.5f - 170.0f, 258.0f, 340.0f, 70.0f), 62.0f, ink, 1, 1, 1);
+    TextIn(g, Tr(ExPomoModeName(s.pomoMode), ExPomoModeNameEn(s.pomoMode)), RectF((float)w * 0.5f - 120.0f, 330.0f, 240.0f, 26.0f), 15.0f, c, 1, 1, 0);
+    TextIn(g, s.pomoRunning ? Tr(L"专注中 · 保持节奏", L"Running · stay focused") : Tr(L"已暂停 · 点击开始继续", L"Paused · press start to continue"), RectF((float)w * 0.5f - 180.0f, 360.0f, 360.0f, 22.0f), 12.0f, sub, 0, 1, 0);
+    ExButton(g, (float)w * 0.5f - 178.0f, 512.0f, 170.0f, 50.0f, s.pomoRunning ? Tr(L"暂停", L"Pause") : Tr(L"开始专注", L"Start Focus"), c, Color(255, 255, 255, 255));
+    FillRound(g, (float)w * 0.5f + 8.0f, 512.0f, 130.0f, 50.0f, 12.0f, Color(255, 244, 241, 244));
+    TextIn(g, Tr(L"重置", L"Reset"), RectF((float)w * 0.5f + 8.0f, 512.0f, 130.0f, 50.0f), 14.0f, ink, 1, 1, 1);
+    TextIn(g, Tr(L"今日已完成 ", L"Completed today: ") + std::to_wstring(s.pomoDone) + Tr(L" 个番茄钟", L" pomodoros"), RectF((float)w * 0.5f - 200.0f, 578.0f, 400.0f, 24.0f), 13.0f, c, 0, 1, 0);
+}
+

@@ -746,6 +746,8 @@ enum {
     IDM_NAV = 1055, IDM_WIDGET_SHOT = 1056, IDM_WP_SPACE = 1057, IDM_WP_WOLF = 1058, IDM_WIDGET_COUNTDOWN = 1059, IDM_WIDGET_NAV = 1061,
     IDM_LANG_ZH = 1062, IDM_LANG_EN = 1063, IDM_LANG_MENU = 1064,
 IDM_WIDGET_TRANSLATE = 1065, IDM_WIDGET_CHECKLIST = 1066,
+    IDM_WIDGET_STATUS = 1200, IDM_WIDGET_ANNI, IDM_WIDGET_FESTIVAL, IDM_WIDGET_STOCK, IDM_WIDGET_FOREX,
+    IDM_WIDGET_HABIT, IDM_WIDGET_MUYU, IDM_WIDGET_BOOK, IDM_WIDGET_POMO,
     IDM_RECORDER = 1060,
     IDM_FEAT_WALLPAPER = 1070, IDM_FEAT_TRANSFER = 1071, IDM_FEAT_TIDY = 1072,
     IDM_FEAT_PET = 1073, IDM_FEAT_WIDGETS = 1074, IDM_FEAT_NAV = 1075, IDM_FEAT_TOOLS = 1076,
@@ -2505,6 +2507,24 @@ static HMENU BuildWidgetSubMenu()
                 IDM_WIDGET_NAV, Tr(L"网址导航", L"Quick Links"));
     AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kTranslate) ? MF_CHECKED : 0),
                 IDM_WIDGET_TRANSLATE, Tr(L"AI 翻译", L"AI Translate"));
+    AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kStatus) ? MF_CHECKED : 0),
+                IDM_WIDGET_STATUS, Tr(L"系统状态", L"System Status"));
+    AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kAnni) ? MF_CHECKED : 0),
+                IDM_WIDGET_ANNI, Tr(L"纪念日", L"Anniversary"));
+    AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kFestival) ? MF_CHECKED : 0),
+                IDM_WIDGET_FESTIVAL, Tr(L"节日", L"Festivals"));
+    AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kStock) ? MF_CHECKED : 0),
+                IDM_WIDGET_STOCK, Tr(L"股票", L"Stocks"));
+    AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kForex) ? MF_CHECKED : 0),
+                IDM_WIDGET_FOREX, Tr(L"汇率", L"Exchange Rate"));
+    AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kHabit) ? MF_CHECKED : 0),
+                IDM_WIDGET_HABIT, Tr(L"习惯养成", L"Habits"));
+    AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kMuyu) ? MF_CHECKED : 0),
+                IDM_WIDGET_MUYU, Tr(L"赛博木鱼", L"Cyber Muyu"));
+    AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kBook) ? MF_CHECKED : 0),
+                IDM_WIDGET_BOOK, Tr(L"家庭记账", L"Family Book"));
+    AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kPomo) ? MF_CHECKED : 0),
+                IDM_WIDGET_POMO, Tr(L"番茄时钟", L"Pomodoro"));
     {
         // 截图项右侧显示当前生效的全局快捷键（\t 让菜单右对齐显示，如「截图    Ctrl+Alt+A」）
         const std::wstring shotItem = std::wstring(Tr(L"截图", L"Screenshot")) + L"\t" + widgets::ShotHotkey();
@@ -5172,6 +5192,7 @@ static int    s_tab = 0;
 static int    s_gx = 0, s_gy = 0, s_gw = 1180, s_gh = 760;
 static bool   s_geoLoaded = false;
 static bool   s_dragging = false, s_resizing = false;
+static bool   s_opacityDrag = false;   // 小组件面板：正在拖动透明度滑杆
 static int    s_dragOffX = 0, s_dragOffY = 0;
 static int    s_rsW = 0, s_rsH = 0, s_rsX = 0, s_rsY = 0;
 static const int kGalMinW = 980, kGalMinH = 620, kGalGrip = 24;
@@ -5745,6 +5766,7 @@ static void Finish(bool applied)
     s_minimized = false;
     s_dlFile.clear();
     s_msg.clear();
+    s_opacityDrag = false;
     ReleaseTextCache();
     nav::SetModalOpen(false);
     chrome::SetFloating(false);
@@ -6182,8 +6204,9 @@ enum PetAnimCtl {
 };
 static void PetAnimRect(const GLayout& L, int ctl, float& x, float& y, float& w, float& h);
 static void PetAnimClick(const GLayout& L, float mx, float my);
-static const float kWidgetCardsOff = 26.0f, kWidgetCardH = 206.0f;
-static const int kWidgetCols = 5;   // 小组件面板：一排 5 个卡片
+static const float kWidgetCardsOff = 24.0f, kWidgetCardH = 150.0f;
+static const int kWidgetCols = 6;   // 小组件面板：一排 6 个卡片（共 16 个卡片，3 行排布）
+static const int kWidgetCardCount = 16;
 static const float kPauseCardsOff = 128.0f, kPauseCardH = 280.0f, kPauseCardW = 440.0f, kPauseGap = 28.0f;
 
 static void GridCellRect(const GLayout& L, float top, int cols, int idx, float h,
@@ -6871,6 +6894,92 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
             TextAtTint(r, i == 0 ? Tr(L"提交周报", L"Submit weekly report") : (i == 1 ? Tr(L"回复邮件", L"Reply to emails") : Tr(L"预约会议", L"Book a meeting")),
                        8, x + 31.0f, ry - 1.0f, (done ? 0.55f : 0.84f) * dim, 54, 78, 68, false);
         }
+    } else if (id == widgets::kStatus) {
+        r.DrawRoundRect(x, y, w, h, 12.0f, 0.16f, 0.17f, 0.21f, 0.98f * dim, 0.10f, 0.11f, 0.14f, 0.98f * dim, 1, 1, 1, 0.22f, 0.45f);
+        r.DrawRoundRect(x + 8.0f, y + 10.0f, w * 0.40f, 54.0f, 8.0f, 0.25f, 0.26f, 0.31f, 0.95f * dim, 0.21f, 0.22f, 0.27f, 0.95f * dim, 1, 1, 1, 0.12f, 0.4f);
+        TextAtTint(r, L"CPU", 8, x + 16.0f, y + 16.0f, 0.70f * dim, 255, 255, 255, false);
+        TextAtTint(r, L"5.1%", 17, x + 16.0f, y + 27.0f, 0.98f * dim, 255, 255, 255, true);
+        r.DrawRoundRect(x + 16.0f, y + 49.0f, w * 0.40f - 16.0f, 4.0f, 2.0f, 0.20f, 0.50f, 0.98f, 0.95f * dim);
+        r.DrawRoundRect(x + w * 0.46f, y + 10.0f, w * 0.48f, 25.0f, 7.0f, 0.25f, 0.26f, 0.31f, 0.95f * dim, 0.21f, 0.22f, 0.27f, 0.95f * dim, 1, 1, 1, 0.12f, 0.4f);
+        TextAtTint(r, Tr(L"内存 43%", L"RAM 43%"), 8, x + w * 0.46f + 7.0f, y + 19.0f, 0.88f * dim, 255, 255, 255, false);
+        r.DrawRoundRect(x + w * 0.46f, y + 39.0f, w * 0.48f, 25.0f, 7.0f, 0.25f, 0.26f, 0.31f, 0.95f * dim, 0.21f, 0.22f, 0.27f, 0.95f * dim, 1, 1, 1, 0.12f, 0.4f);
+        TextAtTint(r, Tr(L"电池 100%", L"Battery 100%"), 8, x + w * 0.46f + 7.0f, y + 48.0f, 0.88f * dim, 255, 255, 255, false);
+        TextCenterTint(r, Tr(L"系统状态", L"System Status"), 8, x + w * 0.5f, y + 74.0f, 0.72f * dim, 255, 255, 255, false);
+    } else if (id == widgets::kAnni) {
+        r.DrawRoundRect(x, y, w, h, 12.0f, 1.0f, 0.97f, 0.98f, 0.97f * dim, 1.0f, 0.90f, 0.94f, 0.97f * dim, 1, 1, 1, 0.30f, 0.45f);
+        MiniCircle(r, x + 18.0f, y + 16.0f, 7.0f, 0.92f, 0.42f, 0.58f, 0.95f * dim);
+        TextAtTint(r, Tr(L"纪念日", L"Anniversary"), 11, x + 30.0f, y + 9.0f, 0.86f * dim, 70, 48, 76, true);
+        TextAtTint(r, Tr(L"相识纪念日", L"Special Day"), 10, x + 14.0f, y + 34.0f, 0.86f * dim, 58, 66, 86, true);
+        TextAtTint(r, L"12", 27, x + 13.0f, y + 46.0f, 0.96f * dim, 226, 82, 128, true);
+        TextAtTint(r, Tr(L"天后", L"days"), 9, x + 58.0f, y + 66.0f, 0.78f * dim, 120, 100, 120, false);
+        TextAtTint(r, Tr(L"每年 5 月 20 日", L"Every May 20"), 8, x + 14.0f, y + 74.0f, 0.70f * dim, 140, 128, 146, false);
+    } else if (id == widgets::kFestival) {
+        r.DrawRoundRect(x, y, w, h, 12.0f, 1.0f, 0.96f, 0.87f, 0.97f * dim, 1.0f, 0.90f, 0.82f, 0.97f * dim, 1, 0.65f, 0.40f, 0.25f, 0.45f);
+        TextAtTint(r, Tr(L"下一个节日", L"Next Festival"), 9, x + 12.0f, y + 10.0f, 0.68f * dim, 150, 92, 70, false);
+        TextAtTint(r, Tr(L"春节", L"Spring Festival"), 18, x + 12.0f, y + 26.0f, 0.95f * dim, 228, 75, 62, true);
+        TextAtTint(r, Tr(L"2 月 17 日", L"Feb 17"), 9, x + 13.0f, y + 56.0f, 0.72f * dim, 150, 104, 90, false);
+        TextRightTint(r, Tr(L"还有 23 天", L"in 23 days"), 10, x + w - 12.0f, y + 30.0f, 0.92f * dim, 228, 96, 72, true);
+        MiniCircle(r, x + w - 26.0f, y + 67.0f, 13.0f, 0.95f, 0.42f, 0.34f, 0.95f * dim);
+        TextCenterTint(r, L"春", 12, x + w - 26.0f, y + 67.0f, 0.98f * dim, 255, 255, 255, true);
+    } else if (id == widgets::kStock) {
+        r.DrawRoundRect(x, y, w, h, 12.0f, 1.0f, 1.0f, 1.0f, 0.97f * dim, 0.92f, 0.94f, 1.0f, 0.97f * dim, 1, 1, 1, 0.30f, 0.45f);
+        TextAtTint(r, Tr(L"股票", L"Stocks"), 11, x + 10.0f, y + 6.0f, 0.90f * dim, 44, 52, 88, true);
+        static const wchar_t* sn[3] = { L"上证指数", L"深证成指", L"贵州茅台" };
+        static const wchar_t* sp[3] = { L"3562.50", L"10317.81", L"1532.00" };
+        static const wchar_t* sj[3] = { L"+0.25%", L"+0.42%", L"-0.26%" };
+        for (int i = 0; i < 3; ++i) {
+            const float ry = y + 26.0f + i * 18.0f;
+            const bool up = (i != 2);
+            MiniCircle(r, x + 13.0f, ry + 5.0f, 2.4f, up ? 0.90f : 0.16f, up ? 0.30f : 0.68f, up ? 0.30f : 0.50f, 0.95f * dim);
+            TextAtTint(r, sn[i], 8, x + 20.0f, ry, 0.86f * dim, 48, 56, 82, false);
+            TextRightTint(r, sp[i], 8, x + w - 44.0f, ry, 0.88f * dim, 48, 56, 82, true);
+            TextRightTint(r, sj[i], 8, x + w - 10.0f, ry, 0.95f * dim, up ? 226 : 32, up ? 68 : 168, up ? 68 : 120, true);
+        }
+    } else if (id == widgets::kForex) {
+        r.DrawRoundRect(x, y, w, h, 12.0f, 1.0f, 1.0f, 1.0f, 0.97f * dim, 0.90f, 0.97f, 0.95f, 0.97f * dim, 1, 1, 1, 0.30f, 0.45f);
+        TextAtTint(r, Tr(L"汇率", L"Exchange Rate"), 11, x + 10.0f, y + 6.0f, 0.90f * dim, 32, 70, 70, true);
+        TextAtTint(r, L"USD / CNY", 9, x + 11.0f, y + 27.0f, 0.68f * dim, 100, 120, 124, false);
+        TextAtTint(r, L"7.2500", 20, x + 10.0f, y + 38.0f, 0.96f * dim, 32, 154, 136, true);
+        TextRightTint(r, L"EUR 7.8500", 8, x + w - 10.0f, y + 30.0f, 0.82f * dim, 48, 96, 92, false);
+        TextRightTint(r, L"GBP 9.1500", 8, x + w - 10.0f, y + 46.0f, 0.82f * dim, 48, 96, 92, false);
+        TextRightTint(r, L"HKD 0.9300", 8, x + w - 10.0f, y + 62.0f, 0.82f * dim, 48, 96, 92, false);
+    } else if (id == widgets::kHabit) {
+        r.DrawRoundRect(x, y, w, h, 12.0f, 0.99f, 1.0f, 0.995f, 0.97f * dim, 0.88f, 0.97f, 0.93f, 0.97f * dim, 1, 1, 1, 0.30f, 0.45f);
+        TextAtTint(r, Tr(L"习惯养成", L"Habits"), 11, x + 10.0f, y + 6.0f, 0.90f * dim, 36, 78, 60, true);
+        static const wchar_t* hn[3] = { L"早起", L"喝水 8 杯", L"阅读 30 分钟" };
+        static const wchar_t* hd[3] = { L"5 天", L"12 天", L"3 天" };
+        for (int i = 0; i < 3; ++i) {
+            const float ry = y + 28.0f + i * 19.0f;
+            r.DrawRoundRect(x + 11.0f, ry, w - 22.0f, 16.0f, 5.0f, 0.93f, 0.985f, 0.96f, 0.96f * dim, 0.90f, 0.97f, 0.94f, 0.96f * dim);
+            MiniCircle(r, x + 20.0f, ry + 8.0f, 4.2f, i < 2 ? 0.23f : 1.0f, i < 2 ? 0.67f : 1.0f, i < 2 ? 0.47f : 1.0f, 0.95f * dim);
+            TextAtTint(r, hn[i], 8, x + 28.0f, ry + 2.0f, 0.86f * dim, 40, 68, 60, false);
+            TextRightTint(r, hd[i], 8, x + w - 16.0f, ry + 2.0f, 0.80f * dim, 40, 140, 104, false);
+        }
+    } else if (id == widgets::kMuyu) {
+        r.DrawRoundRect(x, y, w, h, 12.0f, 0.17f, 0.15f, 0.16f, 0.98f * dim, 0.08f, 0.075f, 0.08f, 0.98f * dim, 1.0f, 0.78f, 0.42f, 0.35f, 0.45f);
+        MiniCircle(r, x + 29.0f, y + 44.0f, 22.0f, 0.64f, 0.40f, 0.22f, 0.96f * dim);
+        MiniCircle(r, x + 29.0f, y + 44.0f, 16.0f, 0.74f, 0.50f, 0.30f, 0.95f * dim);
+        TextAtTint(r, Tr(L"赛博木鱼", L"Cyber Muyu"), 11, x + 60.0f, y + 18.0f, 0.94f * dim, 244, 202, 120, true);
+        TextAtTint(r, Tr(L"功德 12,345", L"Merit 12,345"), 12, x + 60.0f, y + 37.0f, 0.95f * dim, 255, 244, 220, true);
+        TextAtTint(r, Tr(L"点击木鱼 · 功德 +1", L"Tap the fish · +1"), 8, x + 60.0f, y + 60.0f, 0.64f * dim, 190, 176, 160, false);
+    } else if (id == widgets::kBook) {
+        r.DrawRoundRect(x, y, w, h, 12.0f, 1.0f, 0.98f, 0.94f, 0.97f * dim, 1.0f, 0.92f, 0.86f, 0.97f * dim, 1, 1, 1, 0.30f, 0.45f);
+        TextAtTint(r, Tr(L"家庭记账", L"Family Book"), 11, x + 10.0f, y + 6.0f, 0.90f * dim, 82, 62, 44, true);
+        TextAtTint(r, Tr(L"本月支出", L"Spent"), 9, x + 11.0f, y + 28.0f, 0.68f * dim, 140, 112, 90, false);
+        TextAtTint(r, L"¥ 3,286.50", 19, x + 10.0f, y + 40.0f, 0.96f * dim, 214, 134, 54, true);
+        TextAtTint(r, Tr(L"收入 ", L"Income ") + std::wstring(L"¥8,000"), 8, x + 11.0f, y + 68.0f, 0.72f * dim, 70, 140, 100, false);
+        TextRightTint(r, Tr(L"结余 ", L"Balance ") + std::wstring(L"¥4,713.5"), 8, x + w - 10.0f, y + 68.0f, 0.82f * dim, 60, 140, 104, true);
+    } else if (id == widgets::kPomo) {
+        r.DrawRoundRect(x, y, w, h, 12.0f, 1.0f, 0.97f, 0.96f, 0.97f * dim, 1.0f, 0.91f, 0.90f, 0.97f * dim, 1, 1, 1, 0.30f, 0.45f);
+        const float cx = x + 36.0f, cy = y + 43.0f;
+        MiniCircle(r, cx, cy, 25.0f, 0.92f, 0.36f, 0.32f, 0.92f * dim);
+        MiniCircle(r, cx, cy, 20.0f, 1.0f, 0.975f, 0.97f, 0.98f * dim);
+        TextCenterTint(r, L"24:36", 11, cx, cy, 0.95f * dim, 56, 44, 48, true);
+        TextAtTint(r, Tr(L"番茄时钟", L"Pomodoro"), 11, x + 68.0f, y + 12.0f, 0.90f * dim, 82, 54, 50, true);
+        TextAtTint(r, Tr(L"专注模式", L"Focus"), 9, x + 68.0f, y + 30.0f, 0.70f * dim, 150, 104, 96, false);
+        r.DrawRoundRect(x + 68.0f, y + 48.0f, 50.0f, 20.0f, 8.0f, 0.90f, 0.34f, 0.30f, 0.95f * dim, 0.82f, 0.26f, 0.24f, 0.95f * dim);
+        TextCenterTint(r, Tr(L"开始", L"Start"), 8, x + 93.0f, y + 58.0f, 0.96f * dim, 255, 255, 255, true);
+        TextAtTint(r, Tr(L"今日 3 个番茄", L"3 today"), 8, x + 68.0f, y + 74.0f, 0.66f * dim, 140, 120, 120, false);
     } else {
         // 倒计时：图片背景 + 深色遮罩
         r.DrawRoundRect(x, y, w, h, 12.0f,
@@ -6888,11 +6997,52 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
 
 static void WidgetSizeBtnRect(float x, float y, float w, int lv, float& sx, float& sy, float& sw, float& sh)
 {
-    const float padX = 14.0f, gap = 4.0f;
-    sw = (w - padX * 2.0f - gap * 2.0f) / 3.0f;
-    sx = x + padX + (float)lv * (sw + gap);
-    sy = y + 172.0f;
-    sh = 24.0f;
+    const float left = x + 70.0f, right = x + w - 8.0f, gap = 3.0f;
+    sw = (right - left - gap * 2.0f) / 3.0f;
+    if (sw < 16.0f) sw = 16.0f;
+    sx = left + (float)lv * (sw + gap);
+    sy = y + 121.0f;
+    sh = 22.0f;
+}
+
+// 小组件透明度设置条：位于卡片下方、提示条上方
+static void WidgetOpacityBarRect(const GLayout& L, float& x, float& y, float& w, float& h)
+{
+    const int rows = 3;   // 16 个小组件，一排 6 个，共 3 行
+    x = L.cx;
+    y = L.cy + kWidgetCardsOff + (float)(rows - 1) * (kWidgetCardH + L.gap) + kWidgetCardH + 4.0f;
+    w = L.cw;
+    h = 58.0f;
+}
+
+static void WidgetOpacityTrackRect(const GLayout& L, float& x, float& y, float& w)
+{
+    float bx = 0, by = 0, bw = 0, bh = 0;
+    WidgetOpacityBarRect(L, bx, by, bw, bh);
+    x = bx + 200.0f;
+    y = by + 26.0f;
+    w = bw - 200.0f - 170.0f;
+    if (w < 120.0f) w = 120.0f;
+}
+
+static void WidgetOpacityResetRect(const GLayout& L, float& x, float& y, float& w, float& h)
+{
+    float bx = 0, by = 0, bw = 0, bh = 0;
+    WidgetOpacityBarRect(L, bx, by, bw, bh);
+    w = 96.0f;
+    h = 30.0f;
+    x = bx + bw - w - 16.0f;
+    y = by + (bh - h) * 0.5f;
+}
+
+static int OpacityFromX(const GLayout& L, float mx)
+{
+    float tx = 0, ty = 0, tw = 0;
+    WidgetOpacityTrackRect(L, tx, ty, tw);
+    float rel = (mx - tx) / tw;
+    if (rel < 0.0f) rel = 0.0f;
+    if (rel > 1.0f) rel = 1.0f;
+    return 20 + (int)(rel * 80.0f + 0.5f);
 }
 
 static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
@@ -6906,6 +7056,15 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
         { widgets::kCountdown,  Tr(L"时", L"D"), Tr(L"倒计时", L"Countdown") },
         { widgets::kNav,        Tr(L"导", L"L"), Tr(L"网址导航", L"Quick Links") },
         { widgets::kTranslate,  Tr(L"译", L"A"), Tr(L"AI 翻译", L"AI Translate") },
+        { widgets::kStatus,     Tr(L"态", L"S"), Tr(L"系统状态", L"System Status") },
+        { widgets::kAnni,       Tr(L"念", L"A"), Tr(L"纪念日", L"Anniversary") },
+        { widgets::kFestival,   Tr(L"节", L"F"), Tr(L"节日", L"Festivals") },
+        { widgets::kStock,      Tr(L"股", L"K"), Tr(L"股票", L"Stocks") },
+        { widgets::kForex,      Tr(L"汇", L"X"), Tr(L"汇率", L"Exchange Rate") },
+        { widgets::kHabit,      Tr(L"习", L"H"), Tr(L"习惯养成", L"Habits") },
+        { widgets::kMuyu,       Tr(L"鱼", L"M"), Tr(L"赛博木鱼", L"Cyber Muyu") },
+        { widgets::kBook,       Tr(L"账", L"B"), Tr(L"家庭记账", L"Family Book") },
+        { widgets::kPomo,       Tr(L"茄", L"P"), Tr(L"番茄时钟", L"Pomodoro") },
     };
     const int kWCount = (int)(sizeof(kW) / sizeof(kW[0]));
     TextAt(r, Tr(L"小组件开关", L"Widget Switches"), 13, L.cx, L.cy, 0.66f, true);
@@ -6916,14 +7075,12 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
         const bool hot = InRect(mx, my, x, y, w, kWidgetCardH);
         DrawTileBg(r, x, y, w, kWidgetCardH, hot, on, true);
         // 上半部分：真实小组件样式缩略预览
-        DrawWidgetPreview(r, kW[i].id, x + 14.0f, y + 10.0f, w - 28.0f, 100.0f, on);
+        DrawWidgetPreview(r, kW[i].id, x + 10.0f, y + 6.0f, w - 20.0f, 90.0f, on);
         // 名称
-        DrawGlyphSquare(r, x + 14.0f, y + 114.0f, 24.0f, kW[i].glyph, on, i % 3);
-        TextAt(r, kW[i].title, 14, x + 44.0f, y + 117.0f, on ? (hot ? 1.0f : 0.92f) : 0.70f, true);
+        DrawGlyphSquare(r, x + 10.0f, y + 100.0f, 21.0f, kW[i].glyph, on, i % 3);
+        TextAt(r, kW[i].title, 12.5f, x + 35.0f, y + 102.0f, on ? (hot ? 1.0f : 0.92f) : 0.70f, true);
         // 开关
-        DrawTogglePill(r, x + 14.0f, y + 142.0f, on, true);
-        TextAt(r, on ? Tr(L"已开启", L"On") : Tr(L"已关闭", L"Off"), 12, x + 76.0f, y + 148.0f,
-               on ? 0.78f : 0.48f, true);
+        DrawTogglePill(r, x + 10.0f, y + 119.0f, on, true);
         // 大 / 中 / 小 尺寸直接选择（不用再右键小组件）
         const int curLv = widgets::GetLevel(kW[i].id);
         const int selLv = (curLv < 0) ? 2 : curLv;
@@ -6935,51 +7092,124 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
             const bool sel = (lv == selLv);
             const bool shv = InRect(mx, my, sx, sy, sw, sh);
             if (sel)
-                r.DrawRoundRect(sx, sy, sw, sh, 7.0f,
+                r.DrawRoundRect(sx, sy, sw, sh, 6.0f,
                                 0.28f, 0.56f, 0.98f, 0.92f, 0.18f, 0.42f, 0.90f, 0.92f,
                                 1.0f, 0.55f, 0.78f, 1.0f, 0.45f);
             else
-                r.DrawRoundRect(sx, sy, sw, sh, 7.0f,
+                r.DrawRoundRect(sx, sy, sw, sh, 6.0f,
                                 1.0f, 1.0f, 1.0f, shv ? 0.14f : 0.07f,
                                 1.0f, 1.0f, 1.0f, shv ? 0.14f : 0.05f,
                                 1.0f, 1.0f, 1.0f, 1.0f, shv ? 0.26f : 0.10f);
-            TextCenterAt(r, Tr(kLvZh[lv], kLvEn[lv]), 11, sx + sw * 0.5f, sy + sh * 0.5f,
+            TextCenterAt(r, Tr(kLvZh[lv], kLvEn[lv]), 10, sx + sw * 0.5f, sy + sh * 0.5f,
                          sel ? 0.98f : (shv ? 0.88f : 0.58f), sel);
         }
     }
 
+    // 透明度调节条：整组桌面小组件共用同一个不透明度
+    {
+        float ox = 0, oy = 0, ow = 0, oh = 0;
+        WidgetOpacityBarRect(L, ox, oy, ow, oh);
+        DrawTileBg(r, ox, oy, ow, oh, false, false, true, 12.0f);
+        TextAt(r, Tr(L"小组件透明度", L"Widget Opacity"), 14, ox + 20.0f, oy + 19.0f, 0.90f, true);
+        const int op = widgets::Opacity();
+        float tx = 0, ty = 0, tw = 0;
+        WidgetOpacityTrackRect(L, tx, ty, tw);
+        const float ky = ty + 3.0f;
+        const bool trackHot = InRect(mx, my, tx - 10.0f, oy + 8.0f, tw + 20.0f, oh - 16.0f);
+        r.DrawRoundRect(tx, ty, tw, 6.0f, 3.0f,
+                        1.0f, 1.0f, 1.0f, 0.14f, 1.0f, 1.0f, 1.0f, 0.10f,
+                        1.0f, 1.0f, 1.0f, 1.0f, 0.10f);
+        const float frac = (float)(op - 20) / 80.0f;
+        if (frac > 0.001f)
+            r.DrawRoundRect(tx, ty, std::max(6.0f, tw * frac), 6.0f, 3.0f,
+                            0.34f, 0.62f, 0.98f, 0.96f, 0.20f, 0.44f, 0.90f, 0.96f);
+        const float kx = tx + tw * frac;
+        r.DrawRoundRect(kx - 9.0f, ky - 9.0f, 18.0f, 18.0f, 9.0f,
+                        1.0f, 1.0f, 1.0f, 0.98f, 0.94f, 0.96f, 1.0f, 0.98f,
+                        1.0f, 0.55f, 0.78f, 1.0f, trackHot ? 0.95f : 0.70f);
+        r.DrawRoundRect(kx - 4.5f, ky - 4.5f, 9.0f, 9.0f, 4.5f,
+                        0.30f, 0.58f, 0.98f, 1.0f, 0.18f, 0.42f, 0.90f, 1.0f);
+        wchar_t pb[16];
+        swprintf(pb, 16, L"%d%%", op);
+        TextAt(r, pb, 13, tx + tw + 16.0f, oy + 20.0f, 0.92f, true);
+        float rx = 0, ry = 0, rw = 0, rh = 0;
+        WidgetOpacityResetRect(L, rx, ry, rw, rh);
+        const bool rhot = InRect(mx, my, rx, ry, rw, rh);
+        r.DrawRoundRect(rx, ry, rw, rh, 15.0f,
+                        1.0f, 1.0f, 1.0f, rhot ? 0.22f : 0.08f,
+                        1.0f, 1.0f, 1.0f, rhot ? 0.18f : 0.05f,
+                        1.0f, 1.0f, 1.0f, 1.0f, rhot ? 0.38f : 0.14f);
+        TextCenterAt(r, Tr(L"恢复 100%", L"Reset 100%"), 12, rx + rw * 0.5f, ry + rh * 0.5f,
+                     rhot ? 0.98f : 0.84f, true);
+    }
+
     {
         const int rows = (kWCount + kWidgetCols - 1) / kWidgetCols;
-        const float ty = L.cy + kWidgetCardsOff + (float)rows * (kWidgetCardH + L.gap) + 4.0f;
+        const float ty = L.cy + kWidgetCardsOff + (float)rows * kWidgetCardH + (float)(rows - 1) * L.gap + 4.0f + 58.0f + 10.0f;
         DrawTileBg(r, L.cx, ty, L.cw, 42.0f, false, false, true);
         TextAt(r, Tr(L"提示", L"Tip"), 13, L.cx + 18.0f, ty + 12.0f, 0.70f, true);
-        TextAt(r, Tr(L"卡片上可直接选择 小 / 中 / 大 尺寸；关闭「小组件」开关会隐藏桌面上的全部小组件。",
-                     L"Pick S / M / L right on a card; turning off Widgets hides all desktop widgets."), 13,
+        TextAt(r, Tr(L"卡片上可直接选择 小 / 中 / 大 尺寸；透明度与开关会立即生效并自动保存。",
+                     L"Pick S / M / L right on a card; opacity and switches apply and save instantly."), 13,
                L.cx + 70.0f, ty + 12.0f, 0.58f);
     }
 }
 
 static bool WidgetsHandAt(const GLayout& L, float mx, float my)
 {
-    const int kWCount = 7;   // 天气/日历/换算器/待办/倒计时/网址导航/AI翻译
+    const int kWCount = kWidgetCardCount;
     float x = 0, y = 0, w = 0;
     for (int i = 0; i < kWCount; ++i) {
         GridCellRect(L, L.cy + kWidgetCardsOff, kWidgetCols, i, kWidgetCardH, x, y, w);
         if (InRect(mx, my, x, y, w, kWidgetCardH)) return true;
     }
+    float ox = 0, oy = 0, ow = 0, oh = 0;
+    WidgetOpacityBarRect(L, ox, oy, ow, oh);
+    if (InRect(mx, my, ox, oy, ow, oh)) return true;
     return false;
 }
 
 static void WidgetsClick(const GLayout& L, float mx, float my)
 {
-    const int kWCount = 7;
+    const int kWCount = kWidgetCardCount;
     float x = 0, y = 0, w = 0;
-    static const int kW[] = { widgets::kWeather, widgets::kCalendar, widgets::kCalculator, widgets::kNote, widgets::kCountdown, widgets::kNav, widgets::kTranslate };
-    static const wchar_t* kNames[] = { L"天气", L"日历", L"换算器", L"待办", L"倒计时", L"网址导航", L"AI 翻译" };
-    static const wchar_t* kNamesEn[] = { L"Weather", L"Calendar", L"Converter", L"To-Do", L"Countdown", L"Quick Links", L"AI Translate" };
+    static const int kW[] = {
+        widgets::kWeather, widgets::kCalendar, widgets::kCalculator, widgets::kNote, widgets::kCountdown, widgets::kNav,
+        widgets::kTranslate, widgets::kStatus, widgets::kAnni, widgets::kFestival, widgets::kStock, widgets::kForex,
+        widgets::kHabit, widgets::kMuyu, widgets::kBook, widgets::kPomo,
+    };
+    static const wchar_t* kNames[] = {
+        L"天气", L"日历", L"换算器", L"待办", L"倒计时", L"网址导航",
+        L"AI 翻译", L"系统状态", L"纪念日", L"节日", L"股票", L"汇率",
+        L"习惯养成", L"赛博木鱼", L"家庭记账", L"番茄时钟",
+    };
+    static const wchar_t* kNamesEn[] = {
+        L"Weather", L"Calendar", L"Converter", L"To-Do", L"Countdown", L"Quick Links",
+        L"AI Translate", L"System Status", L"Anniversary", L"Festivals", L"Stocks", L"Exchange Rate",
+        L"Habits", L"Cyber Muyu", L"Family Book", L"Pomodoro",
+    };
     static const wchar_t* kLvZh[3] = { L"小尺寸", L"中尺寸", L"大尺寸" };
     static const wchar_t* kLvEn[3] = { L"Small", L"Medium", L"Large" };
     auto WidgetName = [](int i) { return Tr(kNames[i], kNamesEn[i]); };
+    // 透明度设置条：点击滑杆/拖动实时改变所有桌面小组件的不透明度
+    {
+        float ox = 0, oy = 0, ow = 0, oh = 0;
+        WidgetOpacityBarRect(L, ox, oy, ow, oh);
+        if (InRect(mx, my, ox, oy, ow, oh)) {
+            float rx = 0, ry = 0, rw = 0, rh = 0;
+            WidgetOpacityResetRect(L, rx, ry, rw, rh);
+            if (InRect(mx, my, rx, ry, rw, rh)) {
+                s_opacityDrag = false;
+                widgets::SetOpacity(100);
+                SetMsg(Tr(L"小组件透明度已恢复 100%", L"Widget opacity reset to 100%"));
+                return;
+            }
+            s_opacityDrag = true;
+            const int v = OpacityFromX(L, mx);
+            widgets::SetOpacity(v);
+            SetMsg(Tr(L"小组件透明度 ", L"Widget opacity ") + std::to_wstring(v) + L"%");
+            return;
+        }
+    }
     for (int i = 0; i < kWCount; ++i) {
         GridCellRect(L, L.cy + kWidgetCardsOff, kWidgetCols, i, kWidgetCardH, x, y, w);
         if (!InRect(mx, my, x, y, w, kWidgetCardH)) continue;
@@ -7323,6 +7553,7 @@ void Open()
     s_onlineTick = 0;
     s_dlFile.clear();
     s_msg.clear();
+    s_opacityDrag = false;
     EnsureDynamicThumbs();
     RefreshOnline();
     onlinephotos::GalleryPrefetch(false);
@@ -7351,6 +7582,7 @@ void OpenFeature(int page)
     s_preview = false;
     s_previewScene = -1;
     s_minimized = false;
+    s_opacityDrag = false;
     nav::SetModalOpen(true);
     chrome::SetFloating(true);
     s_msg.clear();
@@ -7392,6 +7624,20 @@ void UpdateFrame(float dt)
     }
 
     if (s_preview || s_minimized) return;
+
+    // 小组件透明度滑杆：按住拖动时连续更新
+    if (s_opacityDrag) {
+        if (!g.mouseDown || s_page != 3) {
+            s_opacityDrag = false;
+        } else {
+            const GLayout L = CalcLayout(g.width, g.height);
+            const int v = OpacityFromX(L, (float)g.mousePos.x);
+            if (v != widgets::Opacity()) {
+                widgets::SetOpacity(v);
+                SetMsg(Tr(L"小组件透明度 ", L"Widget opacity ") + std::to_wstring(v) + L"%");
+            }
+        }
+    }
 
     // 拖动 / 缩放面板窗口（松开左键时记住位置大小）
     if (s_dragging || s_resizing) {
@@ -8951,6 +9197,15 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_WIDGET_NAV:       if (g.cfg.featWidgets) widgets::Toggle(widgets::kNav); break;
         case IDM_WIDGET_TRANSLATE: if (g.cfg.featWidgets) widgets::Toggle(widgets::kTranslate); break;
         case IDM_WIDGET_CHECKLIST: if (g.cfg.featWidgets) widgets::Toggle(widgets::kChecklist); break;
+        case IDM_WIDGET_STATUS:   if (g.cfg.featWidgets) widgets::Toggle(widgets::kStatus); break;
+        case IDM_WIDGET_ANNI:     if (g.cfg.featWidgets) widgets::Toggle(widgets::kAnni); break;
+        case IDM_WIDGET_FESTIVAL: if (g.cfg.featWidgets) widgets::Toggle(widgets::kFestival); break;
+        case IDM_WIDGET_STOCK:    if (g.cfg.featWidgets) widgets::Toggle(widgets::kStock); break;
+        case IDM_WIDGET_FOREX:    if (g.cfg.featWidgets) widgets::Toggle(widgets::kForex); break;
+        case IDM_WIDGET_HABIT:    if (g.cfg.featWidgets) widgets::Toggle(widgets::kHabit); break;
+        case IDM_WIDGET_MUYU:     if (g.cfg.featWidgets) widgets::Toggle(widgets::kMuyu); break;
+        case IDM_WIDGET_BOOK:     if (g.cfg.featWidgets) widgets::Toggle(widgets::kBook); break;
+        case IDM_WIDGET_POMO:     if (g.cfg.featWidgets) widgets::Toggle(widgets::kPomo); break;
         case IDM_WIDGET_SHOT:     if (g.cfg.featWidgets) widgets::Toggle(widgets::kShot); break;
         case IDM_TOOL_NEWNOTE:  if (!g.cfg.featWidgets) FeatureWidgetsSet(true); widgets::AddNote(); break;
         case IDM_TOOL_SHOT:     if (!g.cfg.featWidgets) FeatureWidgetsSet(true); widgets::Toggle(widgets::kShot); break;
