@@ -61,7 +61,7 @@ try {
   if ($LASTEXITCODE -ne 0) { Write-Host "debug build FAILED"; exit 1 }
 
   Write-Host "[2/2] release build ..."
-  & g++ @common "-mwindows" @srcs $iconRes -o "$tmp\3A WallMotion.exe" @libs -static -s
+  & g++ @common "-mwindows" @srcs $iconRes -o "$tmp\3A Wall Motion.exe" @libs -static -s
   if ($LASTEXITCODE -ne 0) { Write-Host "release build FAILED"; exit 1 }
 
   # 注意：发布产物的文件名里带空格（3A Wall Motion.exe），快捷方式和开机启动都指向它；
@@ -78,7 +78,7 @@ try {
     }
     return $false
   }
-  if (-not (Copy-WithVerify "$tmp\3A WallMotion.exe" "$root\build\3A Wall Motion.exe")) {
+  if (-not (Copy-WithVerify "$tmp\3A Wall Motion.exe" "$root\build\3A Wall Motion.exe")) {
     Write-Host "copy release exe FAILED (target locked?)"; exit 1
   }
   if (-not (Copy-WithVerify "$tmp\3A WallMotion_dbg.exe" "$root\build\3A WallMotion_dbg.exe")) {
