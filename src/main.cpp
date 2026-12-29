@@ -2641,7 +2641,9 @@ static HMENU BuildTrayMenu()
     (void)macMode;
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_OWNERDRAW, IDM_PAUSE, (LPCWSTR)&kPauseRow);   // 自绘胶囊开关：直接暂停/播放，不弹面板
-    AppendMenuW(m, MF_OWNERDRAW, IDM_LAUNCHPAD, (LPCWSTR)&kLaunchpadRow);
+    // Launchpad 全屏面板属于 macOS 桌面形态，Windows 桌面下不显示该菜单项
+    if (g.icons.Style() != 0)
+        AppendMenuW(m, MF_OWNERDRAW, IDM_LAUNCHPAD, (LPCWSTR)&kLaunchpadRow);
     AppendMenuW(m, MF_OWNERDRAW, IDM_AUTOSTART, (LPCWSTR)&kAutoStartRow);   // 自绘胶囊开关：直接切换开机启动
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     // 界面语言：与其他菜单行同一套自绘样式（同字体/行高/底色 + 左侧图标 + 选中项右侧蓝勾）
@@ -8747,12 +8749,14 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_AUTOLOOSE:    g.icons.SetAutoLoose(!g.icons.AutoLoose()); break;
         case IDM_MODE_WIN:     ApplyDesktopPreset(false); break;
         case IDM_MODE_MAC:     ApplyDesktopPreset(true); break;
-        case IDM_STYLE_WIN:    g.icons.SetStyle(0); if (g.cfg.featWidgets) widgets::SetDesktopMode(false); break;
+        case IDM_STYLE_WIN:    g.icons.SetStyle(0); if (g.icons.LaunchpadOpen()) g.icons.CloseLaunchpad(); if (g.cfg.featWidgets) widgets::SetDesktopMode(false); break;
         case IDM_STYLE_MAC:    g.icons.SetStyle(1); if (g.cfg.featWidgets) widgets::SetDesktopMode(true); break;
         case IDM_DOCK:         g.icons.SetDockOn(!g.icons.DockOn()); break;
         case IDM_DOCK_RESET:   g.icons.ResetDock(); break;
-        case IDM_LAUNCHPAD:    if (g.icons.LaunchpadOpen()) g.icons.CloseLaunchpad();
-                               else g.icons.OpenLaunchpad();
+        case IDM_LAUNCHPAD:    if (g.icons.Style() != 0) {
+                                   if (g.icons.LaunchpadOpen()) g.icons.CloseLaunchpad();
+                                   else g.icons.OpenLaunchpad();
+                               }
                                break;
         case IDM_MACBAR:       macbar::SetVisible(!macbar::Visible());
                                g.icons.Relayout();          // 工作区已随菜单栏开合改变，重排图标
@@ -9773,8 +9777,8 @@ static void HandleHotkeys()
     }
     // F5：刷新桌面图标（和原版桌面一样）统一由 RefreshKeyProc 键盘钩子拦截（见 SyncRefreshHook），
     // 这里不再重复处理（PollKeys 里没有 VK_F5，原来这段其实是死代码）。
-    // F8：Launchpad
-    if (KeyPressed(VK_F8)) {
+    // F8：Launchpad（仅 macOS 桌面形态，Windows 桌面不启用全屏面板）
+    if (KeyPressed(VK_F8) && g.icons.Style() != 0) {
         if (g.icons.LaunchpadOpen()) g.icons.CloseLaunchpad();
         else                         g.icons.OpenLaunchpad();
     }
