@@ -5303,18 +5303,33 @@ static void CloseRect(const GLayout& L, float& x, float& y)
 static void PreviewBarRect(int W, int H, float& bx, float& by, float& bw, float& bh)
 {
     bw = (float)W - 80.0f;
-    if (bw > 1040.0f) bw = 1040.0f;
+    if (bw > 1280.0f) bw = 1280.0f;
     bh = 108.0f;
     bx = ((float)W - bw) * 0.5f;
     by = (float)H - bh - 42.0f;
 }
 
+// 底部预览条里的缩略图：8 个全部排进条内，按条宽自适应，绝不超出圆角边框
 static const float kMiniW = 84.0f, kMiniH = 47.25f, kMiniGap = 8.0f;
+
+static void PreviewMiniSize(float bw, float& mw, float& mh, float& gap)
+{
+    gap = kMiniGap;
+    const float leftReserve = 390.0f;   // 左侧留给标题、两行提示和「返回列表」
+    float avail = bw - 24.0f - leftReserve - gap * (float)(kDynCount - 1);
+    mw = avail / (float)kDynCount;
+    if (mw > kMiniW) mw = kMiniW;
+    if (mw < 36.0f)  mw = 36.0f;
+    mh = mw * 9.0f / 16.0f;
+}
 
 static void PreviewMiniRect(float bx, float by, float bw, float bh, int i, float& x, float& y)
 {
-    x = bx + bw - 24.0f - (6.0f * kMiniW + 5.0f * kMiniGap) + (float)i * (kMiniW + kMiniGap);
-    y = by + (bh - kMiniH) * 0.5f;
+    float mw = 0, mh = 0, gap = 0;
+    PreviewMiniSize(bw, mw, mh, gap);
+    const float total = (float)kDynCount * mw + (float)(kDynCount - 1) * gap;
+    x = bx + bw - 20.0f - total + (float)i * (mw + gap);
+    y = by + (bh - mh) * 0.5f;
 }
 
 // 预览条里的「返回列表」按钮
@@ -7407,10 +7422,12 @@ void Click(float mx, float my)
             float rx = 0, ry = 0;
             PreviewBackRect(bx, by, rx, ry);
             if (InRect(mx, my, rx, ry, 104.0f, 30.0f)) { CancelPreview(); return; }   // 返回列表
+            float mw = 0, mh = 0, mgap = 0;
+            PreviewMiniSize(bw, mw, mh, mgap);
             for (int i = 0; i < kDynCount; ++i) {
                 float x = 0, y = 0;
                 PreviewMiniRect(bx, by, bw, bh, i, x, y);
-                if (InRect(mx, my, x, y, kMiniW, kMiniH)) {
+                if (InRect(mx, my, x, y, mw, mh)) {
                     // 点小图：换一款继续实时预览（不写配置）；点屏幕其他位置才应用
                     const int sc = kDyn[i].scene;
                     if (sc != s_previewScene && sc >= 0 && sc < (int)g.scenes.size()) {
@@ -7678,8 +7695,9 @@ static void DrawPreview(Renderer& r, int W, int H)
 
     Scene* sc = (s_previewScene >= 0 && s_previewScene < (int)g.scenes.size()) ? g.scenes[s_previewScene] : nullptr;
     const std::wstring name = sc ? wpgal::DynName(sc->Name()) : std::wstring();
-    TextAt(r, name, 22, bx + 26.0f, by + 18.0f, 0.98f, true);
-    TextAt(r, Tr(L"实时预览中 · 点击屏幕任意处应用 · 点小图换一款 · 右上角「× 退出预览」或 Esc 返回列表", L"Live preview · Click anywhere to apply · Click a thumbnail to switch · “× Exit Preview” at top-right or Esc to go back"), 13, bx + 26.0f, by + 58.0f, 0.66f);
+    TextAt(r, name, 22, bx + 26.0f, by + 16.0f, 0.98f, true);
+    TextAt(r, Tr(L"实时预览中 · 点击屏幕任意处应用 · 点小图换一款", L"Live preview · Click anywhere to apply · Click a thumbnail to switch"), 13, bx + 26.0f, by + 56.0f, 0.66f);
+    TextAt(r, Tr(L"右上角「× 退出预览」或按 Esc 返回列表", L"“× Exit Preview” at top-right or Esc to go back"), 12, bx + 26.0f, by + 78.0f, 0.54f);
 
     // 返回列表按钮
     float rx = 0, ry = 0;
@@ -7691,18 +7709,20 @@ static void DrawPreview(Renderer& r, int W, int H)
                     1.0f, 1, 1, 1, backHot ? 0.48f : 0.22f);
     TextCenterAt(r, Tr(L"‹ 返回列表", L"‹ Back to List"), 13, rx + 52.0f, ry + 15.0f, backHot ? 1.0f : 0.92f, true);
 
+    float miniW = kMiniW, miniH = kMiniH, miniGap = kMiniGap;
+    PreviewMiniSize(bw, miniW, miniH, miniGap);
     for (int i = 0; i < kDynCount; ++i) {
         float x = 0, y = 0;
         PreviewMiniRect(bx, by, bw, bh, i, x, y);
-        const bool hot = InRect(mx, my, x, y, kMiniW, kMiniH);
+        const bool hot = InRect(mx, my, x, y, miniW, miniH);
         const bool cur = (kDyn[i].scene == s_previewScene);
         auto it = s_dynThumb.find(kDyn[i].scene);
         if (it != s_dynThumb.end() && it->second)
-            r.DrawTexture(it->second, x, y, kMiniW, kMiniH, cur ? 1.0f : (hot ? 0.92f : 0.66f));
+            r.DrawTexture(it->second, x, y, miniW, miniH, cur ? 1.0f : (hot ? 0.92f : 0.66f));
         else
-            r.DrawRoundRect(x, y, kMiniW, kMiniH, 6.0f, 0.22f, 0.25f, 0.35f, 0.95f, 0.11f, 0.13f, 0.19f, 0.95f);
+            r.DrawRoundRect(x, y, miniW, miniH, 6.0f, 0.22f, 0.25f, 0.35f, 0.95f, 0.11f, 0.13f, 0.19f, 0.95f);
         if (cur || hot)
-            r.DrawRoundRect(x, y, kMiniW, kMiniH, 6.0f, 0, 0, 0, 0.0f, 0, 0, 0, 0.0f,
+            r.DrawRoundRect(x, y, miniW, miniH, 6.0f, 0, 0, 0, 0.0f, 0, 0, 0, 0.0f,
                             cur ? 2.5f : 1.5f,
                             cur ? 0.60f : 1.0f, cur ? 0.85f : 1.0f, 1.0f,
                             cur ? 1.0f : 0.55f);
