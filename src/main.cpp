@@ -1051,7 +1051,7 @@ static void ShowHelpBox()
             L"  - Desktop Pet: cute pet that reacts to typing, mouse movement and videos.\n"
             L"  - Widgets: Weather, Calendar, Converter, To-Do, Countdown and Quick Links.\n"
             L"  - Quick Links: click a site to open it, double-click for the full navigator.\n"
-            L"  - PC Tools: sticky notes, screenshot, screen recording, uninstaller, driver installer, scheduled shutdown, password vault.\n\n"
+            L"  - PC Tools: sticky notes, screenshot, screen recording, uninstaller, driver installer, scheduled shutdown, safe box.\n\n"
             L"Hotkeys: F1 skin  F2 rename  F8 Launchpad  F3 Search  F4 density  Ctrl+Alt+F Search  Ctrl+Alt+A Screenshot  Ctrl+Alt+Q Record  Space Pause  F9 Exit";
         ShowHelpWindowAsync(en, L"3A Dynamic Desktop · User Guide");
         return;
@@ -2503,7 +2503,7 @@ static const ToolMenuRowDef kToolRows[] = {
     { IDM_TOOL_UNINSTALL, L"软件卸载", L"Uninstall Apps", 9 },
     { IDM_TOOL_DRIVER,    L"驱动安装", L"Driver Installer", 10 },
     { IDM_TOOL_SHUTDOWN,  L"定时关机 / 重启", L"Schedule Shutdown / Restart", 11 },
-    { IDM_TOOL_VAULT,     L"密码箱", L"Password Vault", 31 },
+    { IDM_TOOL_VAULT,     L"保险箱", L"Safe Box", 31 },
 };
 // 「桌面宠物」二级分类行：只列皮肤（小橘猫 / 鲸鱼娘）。
 // 「启动/运行中（点击前置）」「退出桌面宠物」两行不再显示（用户要求）；启停改在桌面宠物面板 / 托盘功能开关里。
@@ -2800,7 +2800,7 @@ static int RowIconId(UINT id)
     case IDM_TOOL_UNINSTALL: return 9;   // 软件卸载：垃圾桶
     case IDM_TOOL_DRIVER:    return 10;  // 驱动安装：芯片
     case IDM_TOOL_SHUTDOWN:  return 11;  // 定时关机：电源
-    case IDM_TOOL_VAULT:     return 31;  // 密码箱：挂锁
+    case IDM_TOOL_VAULT:     return 31;  // 保险箱：挂锁
     case IDM_LANG_MENU:      return 28;  // 语言：地球 + 文字
     default: return 0;
     }
@@ -3112,7 +3112,7 @@ static void DrawRowIcon(HDC dc, int kind, const RECT& r, COLORREF col)
                 g.FillEllipse(&wd, cx - 8.2f + c * 1.9f, cy - 5.4f + r * 1.9f, 1.1f, 1.1f);
         g.ResetClip();
     } else if (kind == 31) {
-        // 密码箱：挂锁（锁梁 + 锁体 + 锁孔）
+        // 保险箱：挂锁（锁梁 + 锁体 + 锁孔）
         Gdiplus::Pen shackle(Gdiplus::Color(255, 58, 92, 176), 2.4f);
         shackle.SetStartCap(Gdiplus::LineCapRound);
         shackle.SetEndCap(Gdiplus::LineCapRound);
@@ -6987,7 +6987,7 @@ static ToolPageDef ToolPageAt(int i) {
         { L"卸", L"软件卸载", L"扫描已安装软件，一键卸载并自动清理残留垃圾与系统工具" },
         { L"驱", L"驱动安装", L"检测缺失或异常驱动，在线更新或本地安装" },
         { L"时", L"定时关机", L"延时、指定时刻或每日循环定时关机 / 重启，随时可取消" },
-        { L"密", L"密码箱", L"为文件或文件夹加密并生成 .wmlock 密码箱，输入密码即可还原" },
+        { L"密", L"保险箱", L"把文件或文件夹拖入加密保存，只有打开保险箱才能查看，查看前需输入密码" },
     };
     static const ToolPageDef en[] = {
         { L"N", L"New Sticky Note", L"Create a sticky note on the desktop for quick ideas" },
@@ -6996,7 +6996,7 @@ static ToolPageDef ToolPageAt(int i) {
         { L"U", L"Uninstall Software", L"Scan installed apps, uninstall, auto-clean leftovers and open system tools" },
         { L"D", L"Driver Installer", L"Detect missing or problematic drivers; update online or install locally" },
         { L"D", L"Scheduled Shutdown", L"Delayed, scheduled or daily shutdown / restart, cancellable anytime" },
-        { L"V", L"Password Vault", L"Encrypt files or folders into a .wmlock vault and restore them with your password" },
+        { L"V", L"Safe Box", L"Drag files or folders into the Safe Box to encrypt them; only visible inside the Safe Box and password required to view" },
     };
     i = std::max(0, std::min(6, i));
     return UiIsEN() ? en[i] : zh[i];

@@ -1,4 +1,4 @@
-// vault.h —— 电脑工具：密码箱（文件 / 文件夹 AES-256 加密，生成 .wmlock 密码箱文件）
+// vault.h —— 电脑工具：保险箱（文件 / 文件夹 AES-256 加密，生成 .wmlock 保险箱文件）
 #pragma once
 #include <windows.h>
 
