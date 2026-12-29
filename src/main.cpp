@@ -70,6 +70,9 @@ namespace wpgal { static const wchar_t* DynName(const wchar_t* zh); }
 #include "transfer.h"
 #include "widget.h"
 #include "nav.h"
+#include "webwall.h"
+
+static const int kInteractiveScene = 11;   // 交互壁纸（WebView2，占位场景，实际窗口由 webwall 管理）
 
 static const wchar_t* kClassName  = L"DynamicWallpaperWnd";
 static const wchar_t* kTrayClass  = L"DynamicWallpaperTray";
@@ -704,6 +707,17 @@ static void ApplyScene(int index)
         }
     }
     g.scenes[g.sceneIndex]->SetDensity(g.cfg.density);
+    if (g.sceneIndex == kInteractiveScene) {
+        if (g.cfg.interactive.empty() ||
+            !webwall::Show(Utf8ToWide(g.cfg.interactive), g.width, g.height)) {
+            LogA("interactive wallpaper: open FAILED -> fallback desktop ocean");
+            g.sceneIndex = 0;
+            g.cfg.scene = 0;
+            g.scenes[0]->SetDensity(g.cfg.density);
+        }
+    } else if (webwall::IsActive()) {
+        webwall::Hide();
+    }
     g.autoWpTimer = 0.0f;      // 刚切过壁纸，自动轮换重新计时
     g.autoOnlineWait = 0.0f;
     g.autoPending = false;
@@ -5163,6 +5177,7 @@ static bool ModalGuardEsc()    { return (LONG)(GetTickCount() - s_modalGuardEsc)
 static void Finish(bool applied);
 void Open();
 static void PickLocalFromTab(bool video);
+static void ImportDynamicFromTab();
 
 static bool InRect(float mx, float my, float x, float y, float w, float h)
 {
@@ -5765,6 +5780,65 @@ static void PickLocalFromTab(bool video)
     s_tab = 2;
 }
 
+// 点「导入动态壁纸」：一个文件框同时接受视频文件和交互壁纸（本地 HTML / Wallpaper Engine Web 工程）
+static void ImportDynamicFromTab()
+{
+    wchar_t file[MAX_PATH] = {};
+    OPENFILENAMEW of = {};
+    of.lStructSize = sizeof(of);
+    of.hwndOwner = g.trayHost ? g.trayHost : g.hwnd;
+    of.lpstrFilter = UiIsEN()
+        ? L"Dynamic & Interactive Wallpapers\0*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.webm;*.mpg;*.mpeg;*.ts;*.3gp;*.html;*.htm;*.json\0Video Files\0*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.webm;*.mpg;*.mpeg;*.ts;*.3gp\0Interactive Wallpapers (HTML / project.json)\0*.html;*.htm;*.json\0All Files\0*.*\0"
+        : L"动态壁纸 / 交互壁纸\0*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.webm;*.mpg;*.mpeg;*.ts;*.3gp;*.html;*.htm;*.json\0视频文件\0*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.webm;*.mpg;*.mpeg;*.ts;*.3gp\0交互壁纸（HTML / project.json）\0*.html;*.htm;*.json\0所有文件\0*.*\0";
+    of.lpstrTitle = Tr(L"导入动态壁纸（视频 或 交互壁纸 HTML / project.json）",
+                       L"Import Dynamic Wallpaper (Video or Interactive HTML / project.json)");
+    of.lpstrFile = file;
+    of.nMaxFile = MAX_PATH;
+    of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    Finish(false);
+    const BOOL picked = GetOpenFileNameW(&of);
+    s_modalGuardClicks = GetTickCount() + 450;
+    s_modalGuardEsc = GetTickCount() + 450;
+    if (!picked) { Open(); s_tab = 2; return; }
+
+    const std::wstring path(file);
+    std::wstring ext;
+    {
+        const size_t d = path.find_last_of(L'.');
+        const size_t sl = path.find_last_of(L"\\/");
+        if (d != std::wstring::npos && (sl == std::wstring::npos || d > sl)) {
+            ext = path.substr(d);
+            for (wchar_t& c : ext) if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+        }
+    }
+    if (ext == L".html" || ext == L".htm" || ext == L".json") {
+        std::wstring html, err;
+        if (!webwall::ResolveEntry(path, html, &err)) {
+            Open(); s_tab = 2;
+            SetMsg(Tr(L"无法导入交互壁纸：", L"Cannot import interactive wallpaper: ") + err, 5000);
+            return;
+        }
+        g.cfg.interactive = WideToUtf8(html);
+        ApplyScene(kInteractiveScene);
+        SaveConfig(g.cfgPath, g.cfg);
+        UpdateTrayTip();
+        Finish(true);
+        return;
+    }
+    if (!g_videoScene || !g_videoScene->Open(path)) {
+        const std::wstring why = (g_videoScene && !g_videoScene->Error().empty())
+            ? g_videoScene->Error() : Tr(L"无法播放这个视频", L"Cannot play this video");
+        Open(); s_tab = 2;
+        SetMsg(Tr(L"导入失败：", L"Import failed: ") + why, 5000);
+        return;
+    }
+    g.cfg.video = WideToUtf8(path);
+    ApplyScene(2);
+    SaveConfig(g.cfgPath, g.cfg);
+    UpdateTrayTip();
+    Finish(true);
+}
+
 static void LocalClick(int kind)
 {
     switch (kind) {
@@ -5812,7 +5886,7 @@ static void LocalClick(int kind)
         }
         break;
     case LC_IMPORT_DYN:
-        PickLocalFromTab(true);   // 导入动态壁纸：每次点击都打开文件选择框挑选本地视频
+        ImportDynamicFromTab();   // 导入动态壁纸：每次点击都打开文件框挑选本地视频或交互壁纸
         break;
     default: break;
     }
@@ -8045,15 +8119,24 @@ void Draw(Renderer& r, int W, int H)
                 if (cur) badge = Tr(L"使用中", L"In Use");
                 else if (vidPath.empty()) badge = Tr(L"未选择", L"Not Selected");
                 break;
-            case LC_IMPORT_DYN:
-                srv = vidPath.empty() ? nullptr : VideoThumbTex(vidPath);
-                title = Tr(L"导入动态壁纸", L"Import Dynamic Wallpaper");
-                ph = Tr(L"点击选择本地视频…", L"Click to Choose Local Video…");
-                cur = (g.sceneIndex == 2 && !vidPath.empty());
-                if (cur) badge = Tr(L"使用中", L"In Use");
-                else if (vidPath.empty()) badge = Tr(L"未导入", L"Not Imported");
-                else badge = Tr(L"已导入", L"Imported");
+            case LC_IMPORT_DYN: {
+                const bool interCur = (g.sceneIndex == kInteractiveScene && !g.cfg.interactive.empty());
+                if (interCur) {
+                    srv = nullptr;
+                    title = Tr(L"导入动态壁纸", L"Import Dynamic Wallpaper");
+                    ph = Tr(L"交互壁纸（HTML）", L"Interactive Wallpaper (HTML)");
+                    cur = true;
+                    badge = Tr(L"使用中", L"In Use");
+                } else {
+                    srv = vidPath.empty() ? nullptr : VideoThumbTex(vidPath);
+                    title = Tr(L"导入动态壁纸", L"Import Dynamic Wallpaper");
+                    ph = Tr(L"视频 / 交互壁纸", L"Video / Interactive");
+                    cur = (g.sceneIndex == 2 && !vidPath.empty());
+                    if (cur) badge = Tr(L"使用中", L"In Use");
+                    else badge = Tr(L"点击导入", L"Import");
+                }
                 break;
+            }
             default: break;
             }
             DrawCard(r, L, x, y, srv, title, ph, badge, hover == i, cur);
@@ -8084,7 +8167,7 @@ void Draw(Renderer& r, int W, int H)
         else
             TextAt(r, Tr(L"点击卡片设为壁纸 · 悬停卡片可点「▶ 预览」实时看动画 · 点右上角「—」最小化", L"Click a card to set as wallpaper · Hover and click “▶ Preview” to see it live · Click “—” at top-right to minimize"), 13, L.cx, hintY, 0.55f);
     } else if (s_tab == 2) {
-        TextAt(r, Tr(L"点击卡片直接切换 · 图片/视频壁纸首次点击选择本地文件 · 「导入动态壁纸」可随时导入本地视频 · 悬停左上角可「更换」", L"Click a card to switch · For image/video wallpaper, click to pick a file · Use “Import Dynamic Wallpaper” to import a local video anytime · Hover top-left to Replace"), 13, L.cx, hintY, 0.55f);
+        TextAt(r, Tr(L"点击卡片直接切换 · 「导入动态壁纸」支持本地视频和 HTML / project.json 交互壁纸 · 图片/视频壁纸悬停左上角可「更换」", L"Click a card to switch · “Import Dynamic Wallpaper” supports local videos and interactive HTML / project.json wallpapers · Hover top-left to Replace image/video"), 13, L.cx, hintY, 0.55f);
     } else {
         TextAt(r, Tr(L"文字和图片可单独或同时使用，将组合显示在壁纸上 · 修改立即保存生效 · 全部留空则不显示 LOGO", L"Text and image can be used alone or together on the wallpaper · Changes save instantly · Leave both empty to hide the LOGO"), 13, L.cx, hintY, 0.55f);
     }
@@ -8918,7 +9001,7 @@ static void SyncChromeLayer()
 {
     if (!chrome::Hwnd()) return;
     const bool want = (g.icons.NativeDesktop() && g.cfg.featTidy) || TidyOnChromeOverlay() ||
-                      chrome::TestBadge() || wpgal::IsOpen();
+                      webwall::IsActive() || chrome::TestBadge() || wpgal::IsOpen();
     if (chrome::Visible() == want) return;
     chrome::SetVisible(want);
     if (want) MarkNotFullscreenApp(chrome::Hwnd());
@@ -8952,6 +9035,34 @@ static void UpdateChromeHotRects()
             chrome::SetHotRect(pr, true);
         }
         chrome::CommitHotRects();
+        return;
+    }
+    // 交互壁纸：WebView2 铺在桌面层，图标/Dock/搜索框/整理框画在 Chrome 透明层上，
+// 整屏由 Chrome 层接管点击，主循环再把空白区域的鼠标转发给网页。
+    if (webwall::IsActive()) {
+        RECT full = { 0, 0, g.width, g.height };
+        chrome::SetHotRect(full, true);
+        EnumWindows([](HWND h, LPARAM) -> BOOL {
+            if (!IsWindowVisible(h)) return TRUE;
+            wchar_t cls[64] = {};
+            if (!GetClassNameW(h, cls, 64)) return TRUE;
+            if (wcscmp(cls, L"WmDesktopWidget") && wcscmp(cls, L"WmDesktopNav") &&
+                wcscmp(cls, L"WmNoteEditHost"))
+                return TRUE;
+            DWORD pid = 0;
+            GetWindowThreadProcessId(h, &pid);
+            if (pid != GetCurrentProcessId()) return TRUE;
+            RECT r = {};
+            if (!GetWindowRect(h, &r)) return TRUE;
+            if (r.left < 0) r.left = 0;
+            if (r.top < 0) r.top = 0;
+            if (r.right > g.width) r.right = g.width;
+            if (r.bottom > g.height) r.bottom = g.height;
+            chrome::SetHotExcludeRect(r);
+            return TRUE;
+        }, 0);
+        chrome::CommitHotRects();
+        InterlockedExchange(&g_rmbEatByFence, 0);
         return;
     }
     // 桌面整理已关闭（或壁纸已关闭）：不拦截任何桌面点击，全部交给 explorer 原生桌面。
@@ -9086,11 +9197,44 @@ static void UpdateChromeHotRects()
     InterlockedExchange(&g_rmbEatByFence, eat ? 1 : 0);
 }
 
+// 光标是否落在「可交给交互壁纸响应」的桌面空白区域（排除选择器面板、桌面图标/整理框/搜索框/Dock/其他窗口）
+static bool WebWallCursorOverInteractive(int x, int y)
+{
+    if (!webwall::IsActive() || wpgal::IsPanelActive() || g.icons.LaunchpadOpen()) return false;
+    POINT p = { x, y };
+    HWND h = WindowFromPoint(p);
+    if (h) {
+        HWND root = GetAncestor(h, GA_ROOT);
+        if (root && chrome::Hwnd() && root != chrome::Hwnd() && root != g.hwnd) return false;
+    }
+    if (g.cfg.featTidy) {
+        const float fx = (float)x, fy = (float)y;
+        if (g.icons.HitTest(fx, fy) >= 0) return false;
+        if (g.icons.FenceAt(fx, fy) >= 0) return false;
+        if (g.icons.SearchBoxOn() && g.icons.SearchBoxHitTest(fx, fy)) return false;
+        if (g.icons.Style() == 1 && g.icons.DockArea(fx, fy)) return false;
+    }
+    return true;
+}
+
 // Chrome 层每帧要画的东西：这些是"桌面之上"的元素，画在壁纸层会被真图标压穿
 static void ChromeLayerDraw(Renderer& r, int w, int h)
 {
     // 壁纸选择器（整屏弹层）：原生桌面分层模式下真桌面图标在上层，必须画到 Chrome 层
     if (wpgal::IsOpen()) { wpgal::Draw(r, w, h); return; }
+    // 交互壁纸：网页在壁纸层，桌面图标 / 搜索框 / Dock / 启动台全部画到 Chrome 透明层之上
+    if (webwall::IsActive()) {
+        if (g.icons.LaunchpadOpen()) {
+            r.DrawRect(0.0f, 0.0f, (float)w, (float)h, 0.03f, 0.04f, 0.06f, 0.72f);
+            g.icons.DrawLaunchpad(r, w, h);
+            return;
+        }
+        g.icons.Draw(r, w, h);
+        if (g.icons.SearchBoxOn()) g.icons.DrawSearchBox(r, w, h);
+        g.icons.RefreshRunningApps(r.Device());
+        g.icons.DrawDock(r, w, h);
+        return;
+    }
     // 只搬"整屏级"的元素：启动台是整屏面板，留在壁纸层会被真图标压穿
     if (!g.icons.LaunchpadOpen()) {
         // 动态壁纸关闭时：桌面整理仍然独立可用，整理框/图标画在 Chrome 透明层上（透出系统桌面背景）
@@ -10816,6 +10960,24 @@ static void Frame(float dt, bool renderFrame)
     PollNativeIconMenu();
     SyncChromeLayer();
     UpdateChromeHotRects();
+    if (webwall::IsActive() && chrome::Hwnd()) {
+        static DWORD s_wwGuardTick = 0;
+        const DWORD wwNow = GetTickCount();
+        if (wwNow - s_wwGuardTick >= 150) {
+            s_wwGuardTick = wwNow;
+            if (ChromeUnderDesktopShell()) PlaceDesktopLayerWindow(chrome::Hwnd());
+        }
+        webwall::KeepBelowChrome(chrome::Hwnd());
+    }
+    if (webwall::IsActive() && webwall::HasError()) {
+        LogA("interactive wallpaper failed (WebView2 unavailable or page load error) -> fallback scene 0");
+        webwall::Hide();
+        g.sceneIndex = 0;
+        g.cfg.scene = 0;
+        SaveConfig(g.cfgPath, g.cfg);
+        UpdateTrayTip();
+        SyncChromeLayer();
+    }
 
     // 刷新拦截：桌面 F5 / 右键菜单「刷新(E)」→ 软刷新（不重排框内图标）
     {
@@ -10939,6 +11101,9 @@ static void Frame(float dt, bool renderFrame)
         const LONG wd = InterlockedExchange(&g_wheelAccum, 0);
         if (wpgal::IsPanelActive()) {
             if (wd != 0) wpgal::Wheel((int)wd);
+        } else if (wd != 0 && webwall::IsActive() &&
+                   WebWallCursorOverInteractive(g.mousePos.x, g.mousePos.y)) {
+            webwall::Wheel((int)wd);
         } else if (wd != 0 && g.overWallpaper && !g.icons.LaunchpadOpen()) {
             g.icons.WheelAt((float)g.mousePos.x, (float)g.mousePos.y, (int)wd);
         }
@@ -11171,6 +11336,10 @@ static void Frame(float dt, bool renderFrame)
     }
 
     // ---- 壁纸选择器：展开时独占输入；最小化成浮条后只拦浮条上的点击，桌面照常交互
+    if (webwall::IsActive()) {
+        const bool wwOver = WebWallCursorOverInteractive(g.mousePos.x, g.mousePos.y);
+        webwall::PumpMouse((float)g.mousePos.x, (float)g.mousePos.y, g.mouseDown, g.mouseClicked, wwOver);
+    }
     if (wpgal::IsOpen()) wpgal::UpdateFrame(dt);
     const bool wpPanel = wpgal::IsPanelActive();
     bool wpChipClick = false;
@@ -13484,6 +13653,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     g.scenes.push_back(g_desktopScene);
     g.scenes.push_back(new SpaceSunriseScene());
     g.scenes.push_back(new WolfHowlScene());
+    g.scenes.push_back(webwall::CreatePlaceholderScene());   // 11 交互壁纸
 
     for (Scene* s : g.scenes) {
         s->SetDensity(g.cfg.density);
@@ -13528,6 +13698,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         }
         if (g.cfg.scene == 2 && !videoOk) g.cfg.scene = 0;
         if (g.cfg.scene == 3 && !imageOk) g.cfg.scene = 0;
+        if (g.cfg.scene == kInteractiveScene) {
+            std::wstring html;
+            if (g.cfg.interactive.empty() || !webwall::ResolveEntry(Utf8ToWide(g.cfg.interactive), html, nullptr)) {
+                g.cfg.scene = 0;
+            } else if (html != Utf8ToWide(g.cfg.interactive)) {
+                g.cfg.interactive = WideToUtf8(html);
+            }
+        }
         if (g.cfg.scene < 0 || g.cfg.scene >= (int)g.scenes.size()) g.cfg.scene = 0;
         if (g.cfg.autoWallpaper) onlinephotos::Prefetch();
     }

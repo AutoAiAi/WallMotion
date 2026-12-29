@@ -7,6 +7,7 @@ struct Config {
     int   scene       = 0;      // 当前壁纸：0=海底世界 1=星云磁场 2=视频 3=图片 4=极光雪原 5=樱色黄昏 6=赛博霓虹 7=萤火森林 8=本机壁纸
     std::string video;          // 视频壁纸文件路径（UTF-8）
     std::string image;          // 图片壁纸文件路径（UTF-8）
+std::string interactive;    // 交互壁纸入口 HTML 路径（UTF-8，scene=11）
     std::string autoPhoto;      // 自动壁纸：当前显示的在线美图路径（UTF-8）
     int   palette     = 0;      // 配色索引
     float density     = 1.0f;   // 粒子密度系数 0.25 ~ 2.5

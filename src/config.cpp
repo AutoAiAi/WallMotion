@@ -99,6 +99,7 @@ bool LoadConfig(const std::wstring& path, Config& c)
         if (!strcmp(key, "scene"))            c.scene    = atoi(val);
         else if (!strcmp(key, "video"))       c.video    = val;
         else if (!strcmp(key, "image"))       c.image    = val;
+        else if (!strcmp(key, "interactive")) c.interactive = val;
         else if (!strcmp(key, "auto_photo"))  c.autoPhoto = val;
         else if (!strcmp(key, "palette"))     c.palette  = atoi(val);
         else if (!strcmp(key, "density"))     c.density  = (float)atof(val);
@@ -143,6 +144,7 @@ void SaveConfig(const std::wstring& path, const Config& c)
     fprintf(f, "scene=%d\n",   c.scene);
     if (!c.video.empty()) fprintf(f, "video=%s\n", c.video.c_str());
     if (!c.image.empty()) fprintf(f, "image=%s\n", c.image.c_str());
+    if (!c.interactive.empty()) fprintf(f, "interactive=%s\n", c.interactive.c_str());
     if (!c.autoPhoto.empty()) fprintf(f, "auto_photo=%s\n", c.autoPhoto.c_str());
     fprintf(f, "palette=%d\n", c.palette);
     fprintf(f, "density=%.3f\n", c.density);
