@@ -472,7 +472,8 @@ static bool IsDesktopLayerOwnWindow(HWND w)
     wchar_t cls[64] = {};
     GetClassNameW(w, cls, 63);
     return !wcscmp(cls, L"WmDesktopWidget") || !wcscmp(cls, L"WmDesktopNav") ||
-           !wcscmp(cls, L"WmNoteEditHost") || !wcscmp(cls, L"WallMotionChrome");
+           !wcscmp(cls, L"WmNoteEditHost") || !wcscmp(cls, L"WallMotionChrome") ||
+           !wcscmp(cls, L"DesktopPetCat");
 }
 
 // 桌面层锚点基准窗口：覆盖层模式下是壁纸窗口自身；原生桌面模式（壁纸已嵌进 WorkerW/Progman）
@@ -8786,7 +8787,7 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_RULE:         AddRuleByDialog(g.trayHost, std::wstring()); break;
         case IDM_RULE_MGR:     ManageRulesDialog(g.trayHost); break;
         case IDM_HIDE_ICONS:   ApplyDesktopIconsHidden(!g.icons.IconsHidden()); break;
-        case IDM_RESCAN:       g.icons.Refresh(g.renderer.Device(), g.width, g.height); break;
+        case IDM_RESCAN:       g.icons.Refresh(g.renderer.Device(), g.width, g.height); if (g.cfg.nativeDesk) TidyRealDesktopIcons(); break;
         case IDM_RESET_LAYOUT: g.icons.ResetLayout(); break;
         case IDM_AUTOLOOSE:    g.icons.SetAutoLoose(!g.icons.AutoLoose()); break;
         case IDM_MODE_WIN:     ApplyDesktopPreset(false); break;
@@ -9336,7 +9337,9 @@ static void HideRealDesktopIconListNow()
 {
     HWND lv = FindDesktopListView();
     if (lv && IsWindowVisible(lv)) {
-        ShowWindow(lv, SW_HIDE);
+        // 跨进程 ShowWindow 会同步等 explorer 的消息循环：explorer 正忙时本程序界面会跟着卡死；
+        // ShowWindowAsync 只投递请求，随后 GuardRealDesktopIconList 会确认隐藏是否生效并重试。
+        ShowWindowAsync(lv, SW_HIDE);
         g_realLvHiddenByUs = true;
     }
 }
@@ -9349,7 +9352,7 @@ static void HideRealDesktopIconListNow()
 static void RestoreRealDesktopIconList()
 {
     if (HWND lv = FindDesktopListView()) {
-        ShowWindow(lv, SW_SHOW);
+        ShowWindowAsync(lv, SW_SHOW);
         // 通知 explorer 重绘原生桌面图标，退出后无需刷新桌面就能看到图标回来
         InvalidateRect(lv, nullptr, TRUE);
     }
@@ -9435,12 +9438,12 @@ static void GuardRealDesktopIconList()
                           g.icons.IconsHidden();
     if (wantHide) {
         if (IsWindowVisible(lv)) {
-            ShowWindow(lv, SW_HIDE);
+            ShowWindowAsync(lv, SW_HIDE);
             LogA(overlay ? "desktop: real icon list hidden (overlay mode)" : "desktop: real icon list hidden");
         }
         g_realLvHiddenByUs = true;     // 不管是不是我们刚藏的都记下：退出时必须还回去
     } else if (!IsWindowVisible(lv) && g_realLvHiddenByUs) {
-        ShowWindow(lv, SW_SHOW);
+        ShowWindowAsync(lv, SW_SHOW);
         g_realLvHiddenByUs = false;
         LogA("desktop: real icon list shown again");
     }
@@ -9496,7 +9499,7 @@ static volatile LONG g_nativeIconMenuDismissReq = 0;
 
 static void FinishNativeIconMenu(HWND lv)
 {
-    if (lv && IsWindow(lv)) ShowWindow(lv, SW_HIDE);     // 藏回真列表（回到自绘覆盖层常态）
+    if (lv && IsWindow(lv)) ShowWindowAsync(lv, SW_HIDE);     // 藏回真列表（回到自绘覆盖层常态）
     if (g_nativeIconMenuRestoreFlags) {
         IFolderView2* fv = nullptr;
         if (GetDeskFolderView(&fv, nullptr) && fv) {
@@ -9612,7 +9615,7 @@ static bool TryShowNativeDesktopIconMenu(int idx, POINT screenPt)
         }
         fv->Release();
     }
-    ShowWindow(lv, SW_SHOWNOACTIVATE);
+    ShowWindowAsync(lv, SW_SHOWNOACTIVATE);
     // 把真图标摆到点击点下（按它自己的实际矩形居中，点击点落在图标格中部），explorer 的列表命中测试才认得出是右键在这个图标上。
     // 点击点原来压着的格子可能已经有别的图标：和它对调位置（把那个挪到本图标原位），免得列表命中到别的图标
     // （实测不处理时会弹出压在下面的那个图标——比如 Edge——的菜单）。
@@ -10167,10 +10170,10 @@ static void ApplyDesktopIconsHidden(bool hide)
     HWND lv = FindDesktopListView();
     if (lv) {
         if (g.icons.NativeDesktop()) {     // 真桌面：隐藏/恢复 explorer 真实图标列表
-            ShowWindow(lv, hide ? SW_HIDE : SW_SHOW);
+            ShowWindowAsync(lv, hide ? SW_HIDE : SW_SHOW);
             g_realLvHiddenByUs = hide;
         } else if (IsWindowVisible(lv)) {  // 覆盖层：真实图标列表始终隐藏（被壁纸盖住，防右键误命中）
-            ShowWindow(lv, SW_HIDE);
+            ShowWindowAsync(lv, SW_HIDE);
             g_realLvHiddenByUs = true;
         }
     }
@@ -10322,7 +10325,8 @@ static BOOL CALLBACK LiftDesktopLayerEnumProc(HWND w, LPARAM) {
     wchar_t cls[64] = {};
     if (!GetClassNameW(w, cls, 63)) return TRUE;
     if (wcscmp(cls, L"WmDesktopWidget") && wcscmp(cls, L"WmDesktopNav") &&
-        wcscmp(cls, L"WmNoteEditHost") && wcscmp(cls, L"WallMotionChrome"))
+        wcscmp(cls, L"WmNoteEditHost") && wcscmp(cls, L"WallMotionChrome") &&
+        wcscmp(cls, L"DesktopPetCat"))
         return TRUE;
     // 功能弹窗/壁纸选择器展开时 Chrome 层是“普通浮动窗口”，不能被桌面点击校正重新压回桌面层；
     // 启动台全屏面板打开时 Chrome 层临时抬到桌面层最上方，同样不能在这里被压回图标宿主下面（否则面板瞬间消失）
@@ -10344,28 +10348,130 @@ static void FastLiftDesktopLayer() {
 // Win10 桌面右键菜单是经典 #32768 菜单窗：用键盘 E 打开刷新已被 RefreshKeyProc 截下，
 // 但用户用鼠标点「刷新(E)」时不会产生按键事件，explorer 会真的刷新桌面（抬起桌面壳 → 小组件闪一下被盖住）。
 // 在低级鼠标钩子里认出光标正落在「刷新」菜单项上，吞掉这次点击并改走软刷新，explorer 完全不刷新。
-static bool PointOnDesktopRefreshItem(POINT pt) {
-    HWND fg = GetForegroundWindow();
-    if (!fg) return false;
-    wchar_t cls[32] = {};
-    if (!GetClassNameW(fg, cls, 32) || wcscmp(cls, L"#32768") != 0) return false;
-    if (!DesktopContextMenuOpen()) return false;
-    DWORD_PTR res = 0;
-    if (!SendMessageTimeoutW(fg, 0x01E1 /* MN_GETHMENU */, 0, 0,
-                             SMTO_ABORTIFHUNG | SMTO_BLOCK, 40, &res) || !res)
-        return false;
-    HMENU hm = (HMENU)res;
-    const int n = GetMenuItemCount(hm);
-    if (n <= 0 || n > 80) return false;
-    for (int i = 0; i < n; ++i) {
-        wchar_t txt[64] = {};
-        if (GetMenuStringW(hm, i, txt, 63, MF_BYPOSITION) <= 0) continue;
-        if (!wcsstr(txt, Tr(L"刷新", L"Refresh")) && !wcsstr(txt, L"Refresh")) continue;
-        RECT r = {};
-        return GetMenuItemRect(fg, hm, i, &r) && PtInRect(&r, pt);
-    }
-    return false;
+static bool NameIsRefreshMenuItem(const wchar_t* s) {
+    if (!s || !*s) return false;
+    if (wcsstr(s, Tr(L"刷新", L"Refresh"))) return true;
+    return _wcsicmp(s, L"Refresh") == 0;
 }
+
+static bool NameIsAutoArrangeMenuItem(const wchar_t* s) {
+    if (!s || !*s) return false;
+    if (wcsstr(s, L"自动排列") || wcsstr(s, L"自動排列")) return true;
+    wchar_t low[128] = {};
+    lstrcpynW(low, s, 128);
+    CharLowerBuffW(low, lstrlenW(low));
+    return wcsstr(low, L"auto arrange") || wcsstr(low, L"autoarrange") || wcsstr(low, L"auto-arrange");
+}
+
+enum { DCMI_NONE = 0, DCMI_REFRESH = 1, DCMI_AUTOARRANGE = 2 };
+
+// 在经典 #32768 弹出菜单窗里按屏幕坐标找命中的菜单项（只扫该窗自己的顶级项）。
+// 关键点（实测 Win11 经典弹出菜单）：
+//   1. 经典菜单弹出时 GetForegroundWindow() 往往还是属主窗口（Win10 桌面列表/Progman），
+//      不是 #32768 菜单窗 —— 以前只认 fg 导致 Win10 点「刷新」/「自动排列图标」全部识别不到；
+//   2. 子菜单（查看 → 自动排列图标）弹出的是另一个独立的 #32768 窗，它自己的 HMENU 就是子菜单，
+//      直接枚举所有覆盖点击点、属主为 explorer 桌面进程的 #32768 窗即可命中，无需递归；
+//   3. GetMenuItemRect 要传对应的菜单窗句柄（传 NULL 对子菜单窗取不到有效矩形）。
+static int MatchClassicMenuItems(HWND menuWnd, HMENU hm, POINT pt, bool* checkedOut) {
+    if (!menuWnd || !hm) return DCMI_NONE;
+    const int n = GetMenuItemCount(hm);
+    if (n <= 0 || n > 200) return DCMI_NONE;
+    for (int i = 0; i < n; ++i) {
+        if (GetSubMenu(hm, i)) continue;   // 子菜单项在它自己的弹出窗里匹配
+        wchar_t txt[96] = {};
+        if (GetMenuStringW(hm, i, txt, 95, MF_BYPOSITION) <= 0) continue;
+        const bool refresh = NameIsRefreshMenuItem(txt);
+        const bool autoArrange = !refresh && NameIsAutoArrangeMenuItem(txt);
+        if (!refresh && !autoArrange) continue;
+        RECT r = {};
+        if (!GetMenuItemRect(menuWnd, hm, i, &r) || r.right <= r.left) {
+            r = {};
+            if (!GetMenuItemRect(nullptr, hm, i, &r)) continue;
+        }
+        if (!PtInRect(&r, pt)) continue;
+        if (refresh) return DCMI_REFRESH;
+        if (checkedOut) {
+            const UINT st = GetMenuState(hm, i, MF_BYPOSITION);
+            *checkedOut = (st != (UINT)-1) && ((st & MF_CHECKED) != 0);
+        }
+        return DCMI_AUTOARRANGE;
+    }
+    return DCMI_NONE;
+}
+
+struct ClassicMenuHitCtx {
+    POINT pt;
+    DWORD deskPid;
+    int result;
+    bool checked;
+};
+
+static BOOL CALLBACK ClassicMenuHitEnumProc(HWND h, LPARAM lp) {
+    ClassicMenuHitCtx* c = (ClassicMenuHitCtx*)lp;
+    if (!IsWindowVisible(h)) return TRUE;
+    wchar_t cls[32] = {};
+    if (!GetClassNameW(h, cls, 32) || wcscmp(cls, L"#32768") != 0) return TRUE;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (pid != c->deskPid) return TRUE;
+    RECT wr = {};
+    if (!GetWindowRect(h, &wr) || !PtInRect(&wr, c->pt)) return TRUE;
+    DWORD_PTR res = 0;
+    if (!SendMessageTimeoutW(h, 0x01E1 /* MN_GETHMENU */, 0, 0,
+                             SMTO_ABORTIFHUNG | SMTO_BLOCK, 40, &res) || !res)
+        return TRUE;
+    bool chk = false;
+    const int r = MatchClassicMenuItems(h, (HMENU)res, c->pt, &chk);
+    if (r != DCMI_NONE) {
+        c->result = r;
+        c->checked = chk;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static int DesktopClassicMenuItemAt(POINT pt, bool* checkedOut) {
+    if (checkedOut) *checkedOut = false;
+    HWND lv = FindDesktopListView();
+    if (!lv) return DCMI_NONE;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(lv, &pid);
+    if (!pid) return DCMI_NONE;
+    ClassicMenuHitCtx ctx = {};
+    ctx.pt = pt;
+    ctx.deskPid = pid;
+    EnumWindows(ClassicMenuHitEnumProc, (LPARAM)&ctx);
+    if (checkedOut) *checkedOut = ctx.checked;
+    return ctx.result;
+}
+
+// 是否存在可见的经典桌面右键菜单窗（#32768，属主为 explorer 桌面进程）。
+// 不依赖 GetForegroundWindow：经典菜单弹出时前台常是桌面列表/Progman 本身。
+static HWND FindVisibleDesktopClassicMenu() {
+    struct Ctx { DWORD pid; HWND found; } c = { 0, nullptr };
+    HWND lv = FindDesktopListView();
+    if (!lv) return nullptr;
+    GetWindowThreadProcessId(lv, &c.pid);
+    if (!c.pid) return nullptr;
+    EnumWindows([](HWND h, LPARAM lp) -> BOOL {
+        Ctx* cc = (Ctx*)lp;
+        if (!IsWindowVisible(h)) return TRUE;
+        wchar_t cls[32] = {};
+        if (!GetClassNameW(h, cls, 32) || wcscmp(cls, L"#32768") != 0) return TRUE;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid);
+        if (pid != cc->pid) return TRUE;
+        RECT wr = {};
+        if (!GetWindowRect(h, &wr) || wr.right <= wr.left || wr.bottom <= wr.top) return TRUE;
+        cc->found = h;
+        return FALSE;
+    }, (LPARAM)&c);
+    return c.found;
+}
+
+static volatile LONG g_desktopAutoArrangeReqAt = 0;   // 点击桌面菜单「自动排列图标」后的待应用时刻
+static volatile LONG g_desktopAutoArrangeReqOn = -1;  // 目标勾选状态：0 关 / 1 开
+static int g_syncAutoLastOn = -1;                     // SyncWindowsAutoArrange 上次看到的 Windows 勾选状态
 
 // Win11（22H2+）桌面右键弹的是 XAML 现代菜单：顶层窗口是 XamlExplorerHostIslandWindow_WASDK /
 // Xaml_WindowedPopupClass 等，不是经典 #32768 菜单窗，没有 HMENU 可读，PointOnDesktopRefreshItem
@@ -10375,14 +10481,12 @@ static bool PointOnDesktopRefreshItem(POINT pt) {
 // 但鼠标按下瞬间菜单项名字会变空，所以不能在点击当下去读。
 // 做法：桌面右键弹出菜单后，后台线程等 XAML 菜单窗口出现，枚举它的 UIA 树，把名字含「刷新」那一项的
 // 屏幕矩形记下来；低级鼠标钩子在 WM_LBUTTONDOWN 里比对坐标，命中就转成软刷新（重排桌面图标）。
-static bool NameIsRefreshMenuItem(const wchar_t* s) {
-    if (!s || !*s) return false;
-    if (wcsstr(s, Tr(L"刷新", L"Refresh"))) return true;
-    return _wcsicmp(s, L"Refresh") == 0;
-}
-
 static RECT g_win11RefreshRect = {};              // 菜单里「刷新」项的屏幕矩形
 static volatile LONG g_win11RefreshRectTick = 0;  // 0 = 无有效矩形；否则是记录时的 tick
+static RECT g_win11AutoRect = {};                 // 菜单里「自动排列图标」项的屏幕矩形（若已展开到可见）
+static volatile LONG g_win11AutoRectTick = 0;
+static volatile LONG g_win11AutoChecked = 0;      // 点击前该项是否勾选
+static volatile LONG g_win11AutoCheckedKnown = 0;
 static volatile LONG g_win11ScanBusy = 0;
 static volatile LONG g_win11ScanPtX = 0;
 static volatile LONG g_win11ScanPtY = 0;
@@ -10392,6 +10496,10 @@ struct Win11MenuScanCtx {
     IUIAutomation* uia;
     bool found;
     RECT rc;
+    bool autoFound;
+    RECT autoRc;
+    bool autoChecked;
+    bool autoCheckedKnown;
 };
 
 static BOOL CALLBACK Win11MenuScanEnumProc(HWND h, LPARAM lp)
@@ -10409,7 +10517,10 @@ static BOOL CALLBACK Win11MenuScanEnumProc(HWND h, LPARAM lp)
     if (!GetWindowRect(h, &wr)) return TRUE;
     if (wr.right - wr.left < 60 || wr.bottom - wr.top < 60) return TRUE;
     POINT pt = { c->x, c->y };
-    if (!PtInRect(&wr, pt)) return TRUE;      // 菜单在右键光标处弹出：只认覆盖该点的弹窗
+    // 主菜单弹在右键点附近；「查看」子菜单是紧挨主菜单弹出的另一个弹窗，不一定覆盖右键点，
+    // 放宽到右键点周围 800px 内，才能扫到子菜单里的「自动排列图标」。
+    if (wr.right < pt.x - 800 || wr.left > pt.x + 800 ||
+        wr.bottom < pt.y - 800 || wr.top > pt.y + 800) return TRUE;
     IUIAutomationElement* root = nullptr;
     if (FAILED(c->uia->ElementFromHandle(h, &root)) || !root) return TRUE;
     IUIAutomationCondition* cond = nullptr;
@@ -10424,14 +10535,36 @@ static BOOL CALLBACK Win11MenuScanEnumProc(HWND h, LPARAM lp)
             IUIAutomationElement* el = nullptr;
             if (FAILED(arr->GetElement(i, &el)) || !el) continue;
             BSTR nm = nullptr;
-            if (SUCCEEDED(el->get_CurrentName(&nm)) && nm && NameIsRefreshMenuItem(nm)) {
+            if (SUCCEEDED(el->get_CurrentName(&nm)) && nm) {
                 CONTROLTYPEID ct = 0;
                 el->get_CurrentControlType(&ct);
                 RECT br = {};
-                if (SUCCEEDED(el->get_CurrentBoundingRectangle(&br)) &&
-                    br.right - br.left >= 8 && br.bottom - br.top >= 8) {
-                    if (ct == UIA_MenuItemControlTypeId) { itemRc = br; hasItem = true; }   // 整行
-                    else { textRc = br; hasText = true; }                                 // 文字子块
+                const bool hasBr = SUCCEEDED(el->get_CurrentBoundingRectangle(&br)) &&
+                                   br.right - br.left >= 8 && br.bottom - br.top >= 8;
+                if (NameIsRefreshMenuItem(nm)) {
+                    if (hasBr) {
+                        if (ct == UIA_MenuItemControlTypeId) { itemRc = br; hasItem = true; }   // 整行
+                        else { textRc = br; hasText = true; }                                 // 文字子块
+                    }
+                } else if (NameIsAutoArrangeMenuItem(nm)) {
+                    if (hasBr) {
+                        c->autoRc = br;
+                        c->autoFound = true;
+                        // 尽量读 TogglePattern 拿点击前勾选状态；读不到就在钩子里用本程序当前状态取反
+                        IUnknown* pat = nullptr;
+                        if (SUCCEEDED(el->GetCurrentPattern(UIA_TogglePatternId, &pat)) && pat) {
+                            IUIAutomationTogglePattern* tp = nullptr;
+                            if (SUCCEEDED(pat->QueryInterface(IID_IUIAutomationTogglePattern, (void**)&tp)) && tp) {
+                                ToggleState ts = ToggleState_Off;
+                                if (SUCCEEDED(tp->get_CurrentToggleState(&ts))) {
+                                    c->autoChecked = (ts == ToggleState_On);
+                                    c->autoCheckedKnown = true;
+                                }
+                                tp->Release();
+                            }
+                            pat->Release();
+                        }
+                    }
                 }
             }
             if (nm) SysFreeString(nm);
@@ -10443,7 +10576,7 @@ static BOOL CALLBACK Win11MenuScanEnumProc(HWND h, LPARAM lp)
     if (arr) arr->Release();
     if (cond) cond->Release();
     root->Release();
-    return c->found ? FALSE : TRUE;
+    return TRUE;
 }
 
 static DWORD WINAPI Win11RefreshScanThread(LPVOID)
@@ -10454,22 +10587,42 @@ static DWORD WINAPI Win11RefreshScanThread(LPVOID)
         IUIAutomation* uia = nullptr;
         if (SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER,
                                        IID_IUIAutomation, (void**)&uia)) && uia) {
-            Win11MenuScanCtx ctx = { rx, ry, uia, false, {} };
-            for (int attempt = 0; attempt < 16 && !ctx.found; ++attempt) {
-                if (attempt) Sleep(120);
+            Win11MenuScanCtx ctx = {};
+            ctx.x = rx; ctx.y = ry; ctx.uia = uia;
+            bool refreshStored = false;
+            // 「刷新」在主菜单弹出时就出现；「自动排列图标」要等用户展开「查看」子菜单后才出现，
+            // 所以找到刷新后继续轻量轮询几秒等子菜单，扫到自动排列就退出。
+            const DWORD startTick = GetTickCount();
+            for (int attempt = 0; attempt < 48; ++attempt) {
+                if (attempt) Sleep(refreshStored ? 220 : 110);
+                if ((DWORD)(GetTickCount() - startTick) > 11000) break;
                 ctx.found = false;
+                ctx.autoFound = false;
+                ctx.autoCheckedKnown = false;
                 EnumWindows(Win11MenuScanEnumProc, (LPARAM)&ctx);
+                if (ctx.found && !refreshStored) {
+                    g_win11RefreshRect = ctx.rc;
+                    InterlockedExchange(&g_win11RefreshRectTick, (LONG)GetTickCount());
+                    refreshStored = true;
+                    char b[160];
+                    sprintf_s(b, sizeof(b), "win11 desktop menu: refresh item rect=(%ld,%ld)-(%ld,%ld)",
+                              (long)ctx.rc.left, (long)ctx.rc.top, (long)ctx.rc.right, (long)ctx.rc.bottom);
+                    LogA(b);
+                }
+                if (ctx.autoFound) {
+                    g_win11AutoRect = ctx.autoRc;
+                    InterlockedExchange(&g_win11AutoChecked, ctx.autoChecked ? 1 : 0);
+                    InterlockedExchange(&g_win11AutoCheckedKnown, ctx.autoCheckedKnown ? 1 : 0);
+                    InterlockedExchange(&g_win11AutoRectTick, (LONG)GetTickCount());
+                    char b[160];
+                    sprintf_s(b, sizeof(b), "win11 desktop menu: auto-arrange item rect=(%ld,%ld)-(%ld,%ld) checked=%d",
+                              (long)ctx.autoRc.left, (long)ctx.autoRc.top, (long)ctx.autoRc.right, (long)ctx.autoRc.bottom,
+                              ctx.autoChecked ? 1 : 0);
+                    LogA(b);
+                    break;
+                }
             }
-            if (ctx.found) {
-                g_win11RefreshRect = ctx.rc;
-                InterlockedExchange(&g_win11RefreshRectTick, (LONG)GetTickCount());
-                char b[160];
-                sprintf_s(b, sizeof(b), "win11 desktop menu: refresh item rect=(%ld,%ld)-(%ld,%ld)",
-                          (long)ctx.rc.left, (long)ctx.rc.top, (long)ctx.rc.right, (long)ctx.rc.bottom);
-                LogA(b);
-            } else {
-                LogA("win11 desktop menu scan: refresh item not found");
-            }
+            if (!refreshStored) LogA("win11 desktop menu scan: refresh item not found");
             uia->Release();
         }
         CoUninitialize();
@@ -10484,6 +10637,8 @@ static void ScanWin11DesktopMenuRefresh(POINT screenPt)
     if (g.cfg.nativeDesk) return;   // 真桌面分层下被盖住的是 explorer 自己的真实图标列表
     if (InterlockedCompareExchange(&g_win11ScanBusy, 1, 0)) return;
     InterlockedExchange(&g_win11RefreshRectTick, 0);
+    InterlockedExchange(&g_win11AutoRectTick, 0);
+    InterlockedExchange(&g_win11AutoCheckedKnown, 0);
     InterlockedExchange(&g_win11ScanPtX, screenPt.x);
     InterlockedExchange(&g_win11ScanPtY, screenPt.y);
     HANDLE th = CreateThread(nullptr, 0, Win11RefreshScanThread, nullptr, 0, nullptr);
@@ -10644,9 +10799,12 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
                 }
             }
             // 鼠标点桌面右键菜单的「刷新」：截下来改走软刷新，别让 explorer 真的刷新（否则小组件会被桌面壳盖一下）
-            if (PointOnDesktopRefreshItem(ms->pt)) {
+            bool classicAutoChecked = false;
+            const int classicItem = DesktopClassicMenuItemAt(ms->pt, &classicAutoChecked);
+            if (classicItem == DCMI_REFRESH) {
                 InterlockedExchange(&g_softRefreshReq, 2);
                 InterlockedExchange(&g_swallowLbUpAt, (LONG)GetTickCount());
+                LogA("desktop classic menu: refresh clicked -> soft refresh");
                 // 吞掉「刷新」点击后 explorer 仍会因菜单关闭而激活桌面壳：照常走点击后的桌面层校正，
                 // 否则小组件 / 网址导航会被桌面壳盖住闪一下（等主循环软刷新完才回来）
                 FastLiftDesktopLayer();
@@ -10655,23 +10813,52 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
                 WakeUi();
                 return 1;
             }
+            if (classicItem == DCMI_AUTOARRANGE) {
+                // Win10 经典桌面菜单「查看 → 自动排列图标」：不吞点击（让 explorer 同步它自己的勾选状态），
+                // 记下点击后的目标状态，主循环立刻按目标状态重排（不依赖轮询 LVS_AUTOARRANGE 是否及时变化）
+                InterlockedExchange(&g_desktopAutoArrangeReqOn, classicAutoChecked ? 0 : 1);
+                InterlockedExchange(&g_desktopAutoArrangeReqAt, (LONG)GetTickCount() + 150);
+                LogA(classicAutoChecked ? "desktop classic menu: auto-arrange -> OFF"
+                                        : "desktop classic menu: auto-arrange -> ON");
+                WakeUi();
+            }
             // Win11 现代桌面右键菜单的「刷新」：菜单弹出时扫描线程已记下该项的屏幕矩形，这里比对点击坐标；
             // 不吞这次点击（让菜单正常关闭），只触发软刷新 → 重排桌面图标
+            bool win11Handled = false;
             {
                 const DWORD rt = (DWORD)InterlockedCompareExchange(&g_win11RefreshRectTick, 0, 0);
                 if (rt && (DWORD)(GetTickCount() - rt) < 20000) {
                     RECT rc = g_win11RefreshRect;
                     if (PtInRect(&rc, ms->pt)) {
                         InterlockedExchange(&g_win11RefreshRectTick, 0);
+                        InterlockedExchange(&g_win11AutoRectTick, 0);
                         LogA("win11 desktop menu: refresh clicked -> soft refresh");
                         InterlockedExchange(&g_softRefreshReq, 3);
                         FastLiftDesktopLayer();
                         ScheduleClickLayerLift();
                         InterlockedExchange(&g_layerFixReq, 1);
                         WakeUi();
+                        win11Handled = true;
                     } else {
                         // 点到菜单别处 / 菜单外：菜单已关闭或点了别的项，这份矩形作废
                         InterlockedExchange(&g_win11RefreshRectTick, 0);
+                    }
+                }
+                const DWORD at = (DWORD)InterlockedCompareExchange(&g_win11AutoRectTick, 0, 0);
+                if (!win11Handled && at && (DWORD)(GetTickCount() - at) < 20000) {
+                    RECT rc = g_win11AutoRect;
+                    if (PtInRect(&rc, ms->pt)) {
+                        const bool known = InterlockedCompareExchange(&g_win11AutoCheckedKnown, 0, 0) != 0;
+                        const bool checked = known ? (InterlockedCompareExchange(&g_win11AutoChecked, 0, 0) != 0)
+                                                   : g.icons.AutoArrange();
+                        InterlockedExchange(&g_win11AutoRectTick, 0);
+                        InterlockedExchange(&g_desktopAutoArrangeReqOn, checked ? 0 : 1);
+                        InterlockedExchange(&g_desktopAutoArrangeReqAt, (LONG)GetTickCount() + 180);
+                        LogA(checked ? "win11 desktop menu: auto-arrange -> OFF"
+                                     : "win11 desktop menu: auto-arrange -> ON");
+                        WakeUi();
+                    } else {
+                        InterlockedExchange(&g_win11AutoRectTick, 0);
                     }
                 }
             }
@@ -10773,10 +10960,13 @@ static bool DesktopOwnsForeground()
            !wcscmp(cls, L"DynamicWallpaperWnd");   // 自绘桌面模式下前台常是壁纸窗口本身
 }
 
-// 桌面右键菜单是否正开着：前台是菜单窗 #32768，且菜单属主和桌面图标列表同属一个顶层窗口
-// （explorer 文件夹窗口的右键菜单不算）。
+// 桌面右键菜单是否正开着：
+//   1) Win10 / 经典菜单：存在属主为 explorer 桌面进程的可见 #32768 菜单窗即可
+//      （经典菜单弹出时 GetForegroundWindow() 常是属主桌面窗，不是 #32768）；
+//   2) 保留原有的前台 #32768 + 属主校验，覆盖个别非桌面进程窗口场景。
 static bool DesktopContextMenuOpen()
 {
+    if (FindVisibleDesktopClassicMenu()) return true;
     HWND fg = GetForegroundWindow();
     if (!fg) return false;
     wchar_t cls[32] = {};
@@ -10842,17 +11032,22 @@ static void SyncRefreshHook()
 static void SoftDesktopRefresh(const char* why)
 {
     char b[192];
-    sprintf(b, "native guard: desktop refresh (%s) intercepted -> soft refresh, positions untouched", why);
+    sprintf(b, "soft refresh (%s): rescan + force reflow/sort, redraw", why);
     LogA(b);
     FastLiftDesktopLayer();          // 软刷新全程：小组件 / 网址导航始终保持在桌面壳之上
     HWND lv = FindDesktopListView();
     if (lv) {
+        // 跨进程 UpdateWindow 会等 explorer 处理 WM_PAINT：explorer 忙/卡时会把本程序主循环一起拖死；
+        // 只异步标脏即可，真实图标位置随后用 LVM_SETITEMPOSITION（带超时）摆过去。
         InvalidateRect(lv, nullptr, FALSE);
-        UpdateWindow(lv);
     }
-    // 重扫桌面文件（新增/删除照常反映），坐标与归属仍由模型/ini 决定，不搬任何真图标
+    // 重扫桌面文件；Refresh 内部会强制按排序键重排所有格子与散放图标（manual refresh）
     g.icons.Refresh(g.renderer.Device(), g.width, g.height);
     g.icons.SyncCheck();
+    if (g.cfg.nativeDesk && g.icons.NativeDesktop()) {
+        // 真桌面模式：Refresh 只改模型，必须立刻把真图标摆过去；即使 Windows「自动排列」仍勾着也先关再排
+        TidyRealDesktopIcons();
+    }
     EnsureDesktopLayerWindows();   // 软刷新后把小组件 / 网址导航重新贴回桌面层，不重建、不改位置
 }
 
@@ -11048,6 +11243,25 @@ static void Frame(float dt, bool renderFrame)
             }
             // req==3（Win11 现代菜单点了刷新）：菜单已随点击关闭，不再发 ESC/CANCELMODE
             SoftDesktopRefresh(req == 1 ? "F5" : (req == 3 ? "win11 menu refresh" : "menu refresh"));
+        }
+        // 桌面菜单点了「自动排列图标」：稍等 explorer 关菜单/更新完状态，再按目标状态重排（Win10/Win11 通用）
+        {
+            const LONG at = InterlockedCompareExchange(&g_desktopAutoArrangeReqAt, 0, 0);
+            if (at && (LONG)(GetTickCount() - (DWORD)at) >= 0) {
+                const int wantOn = (int)InterlockedExchange(&g_desktopAutoArrangeReqOn, -1);
+                InterlockedExchange(&g_desktopAutoArrangeReqAt, 0);
+                if (wantOn >= 0) {
+                    g_syncAutoLastOn = wantOn;
+                    g.icons.SetAutoArrange(wantOn != 0);
+                    if (wantOn) g.icons.AutoArrangeAll();
+                    g.icons.SaveMap();
+                    LogA(wantOn ? "auto-arrange: applied ON (menu) -> reflow all"
+                                : "auto-arrange: applied OFF (menu)");
+                    FastLiftDesktopLayer();
+                    InterlockedExchange(&g_layerFixReq, 1);
+                    WakeUi();
+                }
+            }
         }
         // 桌面刷新 / 点击激活 / Explorer 重启后：守住小组件和网址导航的桌面层 z 序（不重建窗口、不动位置）
         if (InterlockedExchange(&g_layerFixReq, 0)) EnsureDesktopLayerWindows();
@@ -12606,7 +12820,7 @@ static void GuardExplorerAutoArrange()
         static bool lvShownLogged = false;
         HWND lv0 = FindDesktopListView();
         if (lv0 && !IsWindowVisible(lv0)) {
-            ShowWindow(lv0, SW_SHOW);
+            ShowWindowAsync(lv0, SW_SHOW);
             if (!lvShownLogged) { lvShownLogged = true; LogA("native guard: desktop icon list hidden externally -> shown again"); }
         }
     }
@@ -12756,12 +12970,11 @@ static void SyncWindowsAutoArrange()
     if (!g.cfg.featTidy) return;
     if (g.icons.Style() != 0 || g.icons.LaunchpadOpen() || g.icons.IconsHidden()) return;
     const bool on = ExplorerAutoArrangeBit();
-    static int lastOn = -1;
-    if (lastOn == (int)on) return;
+    if (g_syncAutoLastOn == (int)on) return;
     // 正在拖图标 / 拖框：等松手后再排，别把正在拖的东西弹走
     if (on && (g.mouseDown || g.fenceIdx >= 0 || (g_lbDown && g_lbDrag))) return;
-    const int prev = lastOn;
-    lastOn = (int)on;
+    const int prev = g_syncAutoLastOn;
+    g_syncAutoLastOn = (int)on;
     {
         char b[160];
         if (prev < 0) sprintf(b, "auto-arrange: Windows menu %s at startup", on ? "checked" : "unchecked");

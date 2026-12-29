@@ -223,6 +223,16 @@ float playIdle = 0.0f;       // 距上次陪玩 / 奖励的秒数
     // 动画
     float time = 0.0f;
     float wt = 0.0f, wm = 0.0f, wv = 0.0f;   // 打字 / 鼠标 / 看电视 权重
+    // 音乐律动：系统输出有声音时鲸鱼娘跟着节拍跳舞（声音停了平滑收住）
+    float musicW = 0.0f;          // 跳舞权重 0..1
+    float musicHold = 0.0f;       // 短暂静音保持（切歌/停顿不立刻停舞）
+    float audioLevel = 0.0f;      // 平滑后的音量 0..1
+    float audioAvg = 0.0f;        // 慢速音量基线（用来识别重音）
+    float musicBeat = 0.0f;       // 节拍脉冲 0..1（衰减）
+    float musicBeatCd = 0.0f;     // 节拍触发冷却
+    float musicDanceT = 0.0f;     // 律动相位时间
+    float musicSway = 0.0f;       // 左右摇摆 -1..1（踩拍交替）
+    int   musicSide = 1;          // 下一拍摆向
     int mode = -1;
     float petTimer = 0.0f, petW = 0.0f;
     float feedTimer = 0.0f, feedW = 0.0f;
@@ -367,6 +377,36 @@ static bool IsWatchingVideo(int audioPeak) {
     return false;
 }
 
+// 桌面是否正被全屏窗口盖住（即使前台暂时是我们自己的桌面/小组件窗口也检查，
+// 避免全屏视频/游戏盖住桌面时鲸鱼娘还在背后偷偷踢图标）。
+static bool HasFullscreenCover() {
+    HWND fg = GetForegroundWindow();
+    if (fg && IsWindowVisible(fg)) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(fg, &pid);
+        if (pid != GetCurrentProcessId()) {
+            wchar_t cls[128] = {};
+            GetClassNameW(fg, cls, 127);
+            if (!IsShellClass(cls) && IsFullscreenWindow(fg)) return true;
+        }
+    }
+    // 从 z 序最上层往下找第一个普通外部窗口：它铺满显示器才算「全屏覆盖」。
+    for (HWND w = GetTopWindow(nullptr); w; w = GetWindow(w, GW_HWNDNEXT)) {
+        if (!IsWindowVisible(w) || IsIconic(w)) continue;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(w, &pid);
+        if (pid == GetCurrentProcessId()) continue;
+        wchar_t cls[128] = {};
+        if (!GetClassNameW(w, cls, 127)) continue;
+        if (IsShellClass(cls)) continue;
+        const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+        if (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) continue;
+        if (IsFullscreenWindow(w)) return true;
+        break;
+    }
+    return false;
+}
+
 static LRESULT CALLBACK KeyboardHookProc(int code, WPARAM wp, LPARAM lp) {
     if (code == HC_ACTION && (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN)) {
         g_keyCount.fetch_add(1);
@@ -446,7 +486,7 @@ static DWORD WINAPI MonitorThread(LPVOID) {
                 }
             }
         }
-        g_watching.store(IsWatchingVideo(g_audioPeak.load()) ? 1 : 0);
+        g_watching.store((IsWatchingVideo(g_audioPeak.load()) || HasFullscreenCover()) ? 1 : 0);
         Sleep(70);
     }
     if (meter) meter->Release();
@@ -633,6 +673,11 @@ static void DrawWhalePet(Graphics& g) {
     const float petW = s.petW, sleepW = s.sleepW, feedW = s.feedW;
     const bool paused = s.anim.paused;
     const float breath = paused ? 0.0f : std::sin(t * 2.2f);
+    // 音乐律动：跟着节拍左右摇摆 / 弹跳 / 抬手 / 交替抬脚
+    const float musicW = paused ? 0.0f : ClampF(s.musicW, 0.0f, 1.0f);
+    const float mBeat = ClampF(s.musicBeat, 0.0f, 1.0f);
+    const float mSway = ClampF(s.musicSway, -1.0f, 1.0f);
+    const float mT = s.musicDanceT;
     auto tapWave = [](float ph) {
         return ph >= 1.0f ? 0.0f : std::sin(kPi * ClampF(ph, 0.0f, 1.0f));
     };
@@ -769,6 +814,12 @@ static void DrawWhalePet(Graphics& g) {
         legRDeg  -= 5.0f * joyLeg * amp;
         legLiftL += std::max(0.0f,  joyLeg) * 3.0f * amp;
         legLiftR += std::max(0.0f, -joyLeg) * 3.0f * amp;
+        // 音乐律动：踩拍左右交替抬脚 + 外摆
+        const float mStep = mSway * musicW;
+        legLDeg  += 11.0f * mStep * amp;
+        legRDeg  -= 11.0f * mStep * amp;
+        legLiftL += std::max(0.0f,  mStep) * 5.2f * amp;
+        legLiftR += std::max(0.0f, -mStep) * 5.2f * amp;
     }
     legLDeg += legActL;
     legRDeg += legActR;
@@ -787,8 +838,9 @@ static void DrawWhalePet(Graphics& g) {
                   + 7.0f * petW * std::sin(t * 10.0f)
                   - 9.0f * sleepW
                   + ClampF(-s.whaleDragVel * 1.2f, -14.0f, 14.0f);
-    swayDeg = ClampF(swayDeg * amp, -14.0f, 14.0f) + danceDeg * 0.35f + walkTilt;
-    const float bob = breath * 2.0f * amp + walkBob;
+    swayDeg = ClampF(swayDeg * amp, -14.0f, 14.0f) + danceDeg * 0.35f + walkTilt
+            + (9.5f * mSway + 2.0f * std::sin(mT * 3.1f)) * musicW * amp;
+    const float bob = breath * 2.0f * amp + walkBob - (2.4f + 8.0f * mBeat) * musicW * amp;
     const float tapBounce = -6.0f * tapPulse * amp;
     const float happyBounce = (-5.0f * petW * std::abs(std::sin(t * 9.0f))
                               - 4.0f * feedW * std::abs(std::sin(t * 8.0f))
@@ -798,7 +850,8 @@ static void DrawWhalePet(Graphics& g) {
     const float sxScale = sc * (1.0f - squash * 0.55f);
     const float syScale = sc * (1.0f + squash);
     const float dx = s.lookX * 2.2f * wm + s.mouseVecX * 0.14f * wm
-                   + 1.5f * wv * std::sin(t * 2.8f) + 2.0f * wt * std::sin(t * 6.5f);
+                   + 1.5f * wv * std::sin(t * 2.8f) + 2.0f * wt * std::sin(t * 6.5f)
+                   + 5.0f * mSway * musicW * amp;
     const float H = 270.0f;
 
     // ---- 海洋气泡：待机缓缓上浮，表演/摸头时更密集（随动画暂停/热气开关一起冻结/关闭）
@@ -827,18 +880,21 @@ static void DrawWhalePet(Graphics& g) {
     p.headTilt = (-8.0f * sleepW + 1.4f * (s.lookX / 2.6f) + 5.0f * petW * std::sin(t * 4.5f)
                   + 2.2f * wv * std::sin(t * 2.8f) + 2.4f * wt * std::sin(t * 6.5f) * (tapWave(s.tapPhaseL) - tapWave(s.tapPhaseR))
                   + ClampF(-s.whaleDragVel * 0.8f, -8.0f, 8.0f)) * min(amp, 1.4f);
+    p.headTilt += (4.0f * mSway + 1.6f * mBeat) * musicW * amp;
     p.lookX = ClampF(s.lookX / 2.6f + s.mouseVecX * 0.02f * wm, -1.0f, 1.0f);
     p.lookY = ClampF(s.lookY / 2.2f + s.mouseVecY * 0.02f * wm, -1.0f, 1.0f);
     p.blink = (!paused && s.anim.blink && s.blinkT > 0.0f) ? 1.0f : 0.0f;
     p.happy = max(petW, feedW) > 0.5f ? 1.0f : 0.0f;
     p.sleep = sleepW > 0.5f ? 1.0f : 0.0f;
-    p.mouth = ClampF(0.5f * petW + 0.4f * feedW + 0.55f * tapPulse + 0.25f * max(wt, wv), 0.0f, 1.0f);
+    p.mouth = ClampF(0.5f * petW + 0.4f * feedW + 0.55f * tapPulse + 0.25f * max(wt, wv)
+                     + 0.35f * musicW, 0.0f, 1.0f);
     p.arm = (0.65f * std::sin(t * 2.8f) + 0.9f * wv * std::sin(t * 2.9f) + 0.8f * petW * std::sin(t * 9.0f)) * amp
           + 0.9f * tapPulse + (feedW > 0.3f ? 0.9f : 0.0f);
     if (acting) {
         if (armOverride < 90.0f) p.arm = armOverride;
         if (happyOverride >= 0.0f && petW <= 0.5f && feedW <= 0.5f) p.happy = happyOverride > 0.5f ? 1.0f : 0.0f;
     }
+    if (musicW > 0.55f && petW <= 0.5f && feedW <= 0.5f && !s.sleeping) p.happy = 1.0f;
     p.arm = ClampF(p.arm, -1.4f, 1.4f);
     // 捣蛋表情：闹别扭 / 捣蛋 / 等你哄时鼓脸生气；飞踢时尾巴甩得更凶
     p.angry = (s.prankStage >= 1 && s.prankStage <= 3 && !s.sleeping && !paused) ? 1.0f : 0.0f;
@@ -853,12 +909,16 @@ static void DrawWhalePet(Graphics& g) {
         // 生气时尾巴烦躁地小幅快甩
         p.tail = std::sin(t * 7.0f) * 1.1f * amp;
     }
-    p.hair = std::sin(t * 1.6f) * amp + 0.55f * walkStep * amp - 0.35f * walkW * walkFace * amp;
+    p.hair = std::sin(t * 1.6f) * amp + 0.55f * walkStep * amp - 0.35f * walkW * walkFace * amp
+           + 0.7f * mSway * musicW * amp;
     // 走路时手臂小幅前后摆（右臂随步伐、左臂反相），并带一点驱赶蚊子的活泼感
     p.arm += 0.85f * walkStep * amp;
+    // 音乐律动：双手轮流抬高挥舞 + 踩拍外摆
+    p.arm += (0.85f * std::sin(mT * 5.2f) + 0.6f * mSway) * musicW * amp;
     p.arm = ClampF(p.arm, -1.4f, 1.4f);
-    p.tail += 1.15f * std::sin(walkPh) * walkW * amp;
-    p.fin = std::sin(t * 1.9f + 0.4f) * amp + 0.6f * arc + 0.5f * walkStep;
+    p.tail += 1.15f * std::sin(walkPh) * walkW * amp + 0.95f * std::sin(mT * 5.2f) * musicW * amp;
+    p.fin = std::sin(t * 1.9f + 0.4f) * amp + 0.6f * arc + 0.5f * walkStep
+          + 0.45f * mSway * musicW * amp;
     p.steam = 0.55f + 0.35f * std::sin(t * 1.8f);
     if (walkW > 0.02f) {
         p.headTilt += 1.6f * walkStep * amp + 2.2f * walkW * walkFace;
@@ -2182,6 +2242,12 @@ static void TickWhaleRoam(float dt)
         RoamStopWalk(dt);
         return;
     }
+    if (s.musicW > 0.35f) {                     // 跟着音乐跳舞：站定跳，不四处溜达也不去踢图标
+        s.roamX = (float)s.winX; s.roamY = (float)s.winY;
+        RoamStopWalk(dt);
+        s.roamMode = 0; s.roamTargetIdx = -1; s.roamWait = 0.0f;
+        return;
+    }
     const int stage = s.prankStage;
     if (stage == 1 || stage == 4 || (stage == 5 && s.whaleJumpT < 1.0f)) {
         RoamStopWalk(dt);                       // 跺脚 / 魔法复原舞：站定表演
@@ -2390,9 +2456,42 @@ static void Tick(float dt) {
     s.wm += (tm - s.wm) * k;
     s.wv += (tv - s.wv) * k;
 
-    // 自动睡觉：2.5 分钟无键鼠操作且没在看视频
+    // 系统音频：有音乐/声音在播放时，鲸鱼娘跟着节拍跳舞；同时播放音乐期间不算「没人陪她玩」
+    {
+        const int peakRaw = g_audioPeak.load();
+        const float lvNow = ClampF((float)peakRaw / 2600.0f, 0.0f, 1.0f);
+        s.audioLevel += (lvNow - s.audioLevel) * (1.0f - std::exp(-dt * (lvNow > s.audioLevel ? 26.0f : 9.0f)));
+        s.audioAvg += (lvNow - s.audioAvg) * (1.0f - std::exp(-dt * 1.1f));
+        if (peakRaw > 42) s.musicHold = 1.8f;
+        else s.musicHold = max(0.0f, s.musicHold - dt);
+        const bool musicAudio = s.musicHold > 0.0f;
+        // 自动睡着时如果开始放音乐，鲸鱼娘会醒来跳舞（手动点睡觉的保持睡觉）
+        if (musicAudio && s.skin == 1 && s.sleeping && !s.manualSleep && !s.anim.paused) WakeUp();
+        const bool musicNow = musicAudio && !s.sleeping && !s.anim.paused;
+        if (musicNow && s.audioLevel > s.audioAvg * 1.18f + 0.05f && s.audioLevel > 0.08f && s.musicBeatCd <= 0.0f) {
+            s.musicBeat = 1.0f;
+            s.musicBeatCd = 0.16f;
+            s.musicSide = -s.musicSide;
+        }
+        s.musicBeatCd = max(0.0f, s.musicBeatCd - dt);
+        s.musicBeat *= std::exp(-dt * 5.2f);
+        if (musicNow) {
+            s.musicDanceT += dt * (0.9f + 0.45f * s.audioLevel);
+            const float autoSway = std::sin(s.musicDanceT * 3.2f);
+            const float targetSway = (0.55f * (float)s.musicSide + 0.45f * autoSway) *
+                                     (0.55f + 0.55f * ClampF(s.audioLevel * 1.2f, 0.0f, 1.0f));
+            s.musicSway += (targetSway - s.musicSway) * (1.0f - std::exp(-dt * 8.0f));
+        } else {
+            s.musicSway *= std::exp(-dt * 5.0f);
+        }
+        const float mwTarget = (s.skin == 1 && musicNow && !s.dragging && s.prankStage != 4) ? 1.0f : 0.0f;
+        s.musicW += (mwTarget - s.musicW) * (1.0f - std::exp(-dt * 5.0f));
+    }
+    const bool mediaCalm = s.musicHold > 0.0f || (g_watching.load() != 0);   // 放着音乐 / 全屏盖住桌面：不捣蛋
+
+    // 自动睡觉：2.5 分钟无键鼠操作且没在看视频 / 听音乐
     const DWORD lastInput = max(lastKey, lastMouse);
-    if (s.syncOn && !s.manualSleep && !s.sleeping && !watching && (now - lastInput > 150000)) {
+    if (s.syncOn && !s.manualSleep && !s.sleeping && !watching && !mediaCalm && (now - lastInput > 150000)) {
         s.autoSleep = true;
         s.sleeping = true;
     }
@@ -2417,7 +2516,8 @@ static void Tick(float dt) {
                 s.whaleJumpT += dt * actSpd / 0.85f;
                 if (s.whaleJumpT >= 1.0f) s.whaleJumpT = 9.0f;
             }
-            if (!wa.paused && wa.autoAct && !s.sleeping && !s.whaleForm && (s.prankStage == 0 || s.prankStage == 5) &&
+            if (!wa.paused && wa.autoAct && !s.sleeping && !s.whaleForm && s.musicW < 0.35f &&
+                (s.prankStage == 0 || s.prankStage == 5) &&
                 s.petTimer <= 0.0f && s.feedTimer <= 0.0f && s.whaleJumpT >= 1.0f) {
                 s.whaleNextAct -= dt * actSpd;
                 if (s.whaleNextAct <= 0.0f) {
@@ -2428,10 +2528,12 @@ static void Tick(float dt) {
                 }
             }
             // ---- 鲸鱼变身：每 20~33 秒自动变成小鲸鱼在桌面上游一圈；用户拖动时立即变回鲸鱼娘
+            if (s.musicW > 0.25f && s.whaleForm) EndWhaleSwim(false);   // 音乐响起：先变回鲸鱼娘跳舞
             if (s.whaleForm) {
                 TickWhaleSwim(dt);
                 if (s.dragging) EndWhaleSwim(false);
-            } else if (!wa.paused && wa.roam && !s.sleeping && (s.prankStage == 0 || s.prankStage == 5) &&
+            } else if (!wa.paused && wa.roam && !s.sleeping && s.musicW < 0.35f &&
+                       (s.prankStage == 0 || s.prankStage == 5) &&
                        s.playIdle < kPrankIdleSec - 14.0f &&   // 快到她无聊闹脾气去踢图标了，先别变身打断
                        s.petTimer <= 0.0f && s.feedTimer <= 0.0f && s.whaleJumpT >= 1.0f && !s.dragging && !s.menuOpen) {
                 s.whaleNextSwim -= dt * actSpd;
@@ -2441,7 +2543,8 @@ static void Tick(float dt) {
                 }
             }
             // ---- 捣蛋状态机：没人陪她玩 → 闹别扭 → 走到某个图标面前飞踢它（只踢那一个）→ 等你哄 → 奖励后摆回原位
-            if (!wa.prank) {
+            const bool stopPrank = !wa.prank || mediaCalm;
+            if (stopPrank) {
                 if (s.prankStage == 2 || s.prankStage == 3) {
                     QueuePrankRestore();
                     s.prankStage = 4;
@@ -2454,8 +2557,11 @@ static void Tick(float dt) {
                 s.roamTargetIdx = -1;
                 if (s.roamMode == 2 || s.roamMode == 3) { s.roamMode = 0; s.roamWait = 0.0f; }
             }
+            // 音乐响起时中断还没跳完的随机表演（复原动作除外），专心跟着音乐跳舞
+            if (s.musicW > 0.45f && s.whaleJumpT < 1.0f && s.prankStage != 4) s.whaleJumpT = 9.0f;
             if (!wa.paused) {
-                const bool away = s.sleeping || (g_watching.load() != 0);   // 睡着了 / 在看视频：不算“不陪她玩”
+                const bool away = s.sleeping || mediaCalm;   // 睡着了 / 在看视频 / 听音乐 / 被全屏盖住：不算“不陪她玩”
+                if (away) s.playIdle = 0.0f;                  // 音乐/全屏结束后重新计时，避免刚停就立刻闹脾气
                 // 无聊计时按真实时间累计：变身小鲸鱼游一圈期间也照常计时，不再被自动变身清零（之前 20~33s 一次变身会把 45s 计时永远打断）
                 if (wa.prank && !away && s.prankStage == 0) s.playIdle += dt;
                 if (wa.prank && !away && !s.whaleForm) {
@@ -2510,11 +2616,11 @@ static void Tick(float dt) {
             const float angryTarget = (s.prankStage >= 1 && s.prankStage <= 3 && !s.sleeping) ? 1.0f : 0.0f;
             s.prankAngryW += (angryTarget - s.prankAngryW) * (1.0f - std::exp(-dt * 7.0f));
             TickWhaleRoam(dt);
-            if (s.wt > 0.35f && !s.sleeping) {
+            if ((s.wt > 0.35f || (s.skin == 1 && s.musicW > 0.35f)) && !s.sleeping) {
                 s.noteSpawn -= dt;
                 if (s.noteSpawn <= 0.0f) {
-                    s.noteSpawn = 0.42f;
-                    PushChar(L'♪', 170.0f + (float)(rand() % 76 - 38),
+                    s.noteSpawn = (s.skin == 1 && s.musicW > 0.35f) ? 0.28f : 0.42f;
+                    PushChar(L'♪', 170.0f + (float)(rand() % (s.musicW > 0.35f ? 150 : 76) - (s.musicW > 0.35f ? 75 : 38)),
                              70.0f + (float)(rand() % 24), -19.0f, 15.0f, 1.15f, 128, 196, 255);
                 }
             }
@@ -2603,6 +2709,7 @@ static void Tick(float dt) {
     else if (s.skin == 1 && s.prankStage == 2) mode = 8;
     else if (s.skin == 1 && s.prankStage == 1) mode = 7;
     else if (s.skin == 1 && s.prankStage == 5) mode = 11;
+    else if (s.skin == 1 && s.musicW > 0.55f) mode = 12;
     else if (s.wt > 0.5f) mode = 1;
     else if (s.wm > 0.5f) mode = 2;
     else if (s.wv > 0.5f) mode = 3;
@@ -2621,11 +2728,12 @@ static void Tick(float dt) {
         case 9: s.bubbleText = L"拿小鱼干来哄我！"; break;
         case 10: s.bubbleText = L"好耶！摆回去～"; break;
         case 11: s.bubbleText = L"摆好啦～嘿嘿"; break;
+        case 12: s.bubbleText = L"跟着音乐跳舞～"; break;
         default: s.bubbleText = L"陪你待着～"; break;
         }
     }
     s.bubbleT += dt;
-    const bool persist = (mode >= 1 && mode <= 3);
+    const bool persist = (mode >= 1 && mode <= 3) || mode == 12;
     const float bTarget = (persist || s.bubbleT < 2.4f) ? 1.0f : 0.0f;
     s.bubbleA += (bTarget - s.bubbleA) * (1.0f - std::exp(-dt * 6.0f));
 }
@@ -3034,6 +3142,7 @@ static void HandleCommand(int cmd) {
             L"· 你看视频 / 全屏播放时，它也会守在键盘前陪你看电视\n\n"
             L"鲸鱼娘：纯代码矢量绘制（不依赖图片素材），\n"
             L"平时会在整个桌面上自由溜达、眨眼、摆尾、扇动鱼鳍，还会捂嘴笑、转圈跳、摇摆舞和伸懒腰；\n会时不时变身成小鲸鱼在桌面上游一圈再变回来（右键菜单「变身鲸鱼游一圈」可立即触发）。\n"
+            L"播放音乐时，她会跟着节拍跳舞；播放音乐或全屏看视频时，她不会捣蛋踢图标。\n"
             L"不陪她玩（约 45 秒没摸摸头 / 喂食）她会闹别扭，然后跑到某个图标面前：\n"
             L"只有她溜达到哪个图标跟前，才把那个图标踢飞（一次只踢那一个，不会弄乱全部图标）；\n"
             L"喂小鱼干或摸摸头哄哄她，她就会开心地把踢飞的图标全部摆回原来的位置。\n"
