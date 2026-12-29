@@ -5195,7 +5195,7 @@ static bool   s_dragging = false, s_resizing = false;
 static bool   s_opacityDrag = false;   // 小组件面板：正在拖动透明度滑杆
 static int    s_dragOffX = 0, s_dragOffY = 0;
 static int    s_rsW = 0, s_rsH = 0, s_rsX = 0, s_rsY = 0;
-static const int kGalMinW = 980, kGalMinH = 620, kGalGrip = 24;
+static const int kGalMinW = 980, kGalMinH = 720, kGalGrip = 24;
 static bool   s_preview = false;
 static int    s_previewScene = -1;
 static int    s_savedScene = 0;
@@ -6209,6 +6209,39 @@ static const int kWidgetCols = 4;   // 小组件面板：一排 4 个横向卡�
 static const int kWidgetCardCount = 16;
 static const float kPauseCardsOff = 128.0f, kPauseCardH = 280.0f, kPauseCardW = 440.0f, kPauseGap = 28.0f;
 
+// 小组件页自适应网格：面板高度较小时自动压缩卡片高度和行距，避免与透明度条重叠
+struct WidgetGridMetrics {
+    float off = 20.0f;
+    int cols = kWidgetCols;
+    int rows = (kWidgetCardCount + kWidgetCols - 1) / kWidgetCols;
+    float cardH = kWidgetCardH;
+    float gap = 16.0f;
+    float opacityH = 52.0f;
+    float hintH = 36.0f;
+};
+
+static WidgetGridMetrics WidgetGrid(const GLayout& L)
+{
+    WidgetGridMetrics m;
+    const float reserve = m.off + 4.0f + m.opacityH + 8.0f + m.hintH + 8.0f;
+    float avail = L.ch - reserve;
+    if (avail < 0.0f) avail = 0.0f;
+    m.gap = (avail < 440.0f) ? 8.0f : L.gap;
+    float h = (avail - (float)(m.rows - 1) * m.gap) / (float)m.rows;
+    if (h > kWidgetCardH) h = kWidgetCardH;
+    if (h < 95.0f) h = 95.0f;
+    m.cardH = h;
+    return m;
+}
+
+static void WidgetCellRect(const GLayout& L, const WidgetGridMetrics& M, int idx,
+                           float& x, float& y, float& w)
+{
+    w = (L.cw - M.gap * (float)(M.cols - 1)) / (float)M.cols;
+    x = L.cx + (float)(idx % M.cols) * (w + M.gap);
+    y = L.cy + M.off + (float)(idx / M.cols) * (M.cardH + M.gap);
+}
+
 static void GridCellRect(const GLayout& L, float top, int cols, int idx, float h,
                          float& x, float& y, float& w)
 {
@@ -6997,38 +7030,40 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
 // 小组件卡片右侧的尺寸下拉按钮（替代原来挤在一起的 小/中/大 三个按钮）
 static int s_widgetSizeOpen = -1;   // 当前展开下拉的卡片序号，-1 表示未展开
 
-static void WidgetSizeComboRect(float x, float y, float w, float& sx, float& sy, float& sw, float& sh)
+static void WidgetSizeComboRect(float x, float y, float w, float cardH, float& sx, float& sy, float& sw, float& sh)
 {
-    const float rx = x + 108.0f;
-    sw = w - 108.0f - 10.0f;
+    const float rx = x + 93.0f;
+    const float rw = w - 101.0f;
+    sw = rw - 58.0f;
     if (sw > 104.0f) sw = 104.0f;
-    if (sw < 62.0f) sw = 62.0f;
-    sx = rx;
-    sy = y + 63.0f;
-    sh = 25.0f;
+    if (sw < 52.0f) sw = 52.0f;
+    sx = rx + 58.0f;
+    const float ctrlY = y + 9.0f + 22.0f + std::max(2.0f, (cardH - 56.0f) * 0.32f);
+    sy = ctrlY + 1.0f;
+    sh = 24.0f;
 }
 
 static void WidgetSizeMenuRect(const GLayout& L, int idx, int opt, float& ox, float& oy, float& ow, float& oh)
 {
+    const WidgetGridMetrics M = WidgetGrid(L);
     float x = 0, y = 0, w = 0;
-    GridCellRect(L, L.cy + kWidgetCardsOff, kWidgetCols, idx, kWidgetCardH, x, y, w);
+    WidgetCellRect(L, M, idx, x, y, w);
     float sx = 0, sy = 0, sw = 0, sh = 0;
-    WidgetSizeComboRect(x, y, w, sx, sy, sw, sh);
+    WidgetSizeComboRect(x, y, w, M.cardH, sx, sy, sw, sh);
     const float ih = 26.0f;
-    const int row = idx / kWidgetCols;
-    const int rows = (kWidgetCardCount + kWidgetCols - 1) / kWidgetCols;
-    const float baseY = (row >= rows - 1) ? (sy - ih * 3.0f - 2.0f) : (sy + sh + 2.0f);
+    const int row = idx / M.cols;
+    const float baseY = (row >= M.rows - 1) ? (sy - ih * 3.0f - 2.0f) : (sy + sh + 2.0f);
     ox = sx; oy = baseY + ih * (float)opt; ow = sw; oh = ih;
 }
 
 // 小组件透明度设置条：位于卡片下方、提示条上方
 static void WidgetOpacityBarRect(const GLayout& L, float& x, float& y, float& w, float& h)
 {
-    const int rows = 3;   // 16 个小组件，一排 6 个，共 3 行
+    const WidgetGridMetrics M = WidgetGrid(L);
     x = L.cx;
-    y = L.cy + kWidgetCardsOff + (float)(rows - 1) * (kWidgetCardH + L.gap) + kWidgetCardH + 4.0f;
+    y = L.cy + M.off + (float)M.rows * M.cardH + (float)(M.rows - 1) * M.gap + 4.0f;
     w = L.cw;
-    h = 58.0f;
+    h = M.opacityH;
 }
 
 static void WidgetOpacityTrackRect(const GLayout& L, float& x, float& y, float& w)
@@ -7083,25 +7118,28 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
         { widgets::kPomo,       Tr(L"茄", L"P"), Tr(L"番茄时钟", L"Pomodoro") },
     };
     const int kWCount = (int)(sizeof(kW) / sizeof(kW[0]));
+    const WidgetGridMetrics M = WidgetGrid(L);
     TextAt(r, Tr(L"小组件开关", L"Widget Switches"), 13, L.cx, L.cy, 0.66f, true);
     for (int i = 0; i < kWCount; ++i) {
         float x = 0, y = 0, w = 0;
-        GridCellRect(L, L.cy + kWidgetCardsOff, kWidgetCols, i, kWidgetCardH, x, y, w);
+        WidgetCellRect(L, M, i, x, y, w);
         const bool on = widgets::IsEnabled(kW[i].id);
-        const bool hot = InRect(mx, my, x, y, w, kWidgetCardH);
-        DrawTileBg(r, x, y, w, kWidgetCardH, hot, on, true);
-        // 左侧：真实小组件样式缩略预览
-        DrawWidgetPreview(r, kW[i].id, x + 10.0f, y + 11.0f, 88.0f, 76.0f, on);
-        // 右侧：名称 / 开关 / 尺寸下拉
-        const float rx = x + 108.0f;
+        const bool hot = InRect(mx, my, x, y, w, M.cardH);
+        DrawTileBg(r, x, y, w, M.cardH, hot, on, true);
+        // 左侧：真实小组件样式缩略预览（随卡片高度自适应）
+        const float pH = std::min(72.0f, M.cardH - 16.0f);
+        DrawWidgetPreview(r, kW[i].id, x + 9.0f, y + (M.cardH - pH) * 0.5f, 76.0f, pH, on);
+        // 右侧：名称 / 开关 + 尺寸下拉（同一行，避免拥挤）
+        const float rx = x + 93.0f;
         TextAt(r, kW[i].title, 12.5f, rx, y + 8.0f, on ? (hot ? 1.0f : 0.92f) : 0.70f, true);
-        DrawTogglePill(r, rx, y + 30.0f, on, true);
+        const float ctrlY = y + 9.0f + 22.0f + std::max(2.0f, (M.cardH - 56.0f) * 0.32f);
+        DrawTogglePill(r, rx, ctrlY, on, true);
         const int curLv = widgets::GetLevel(kW[i].id);
         const int selLv = (curLv < 0) ? 2 : curLv;
         static const wchar_t* kLvShortZh[3] = { L"小", L"中", L"大" };
         static const wchar_t* kLvShortEn[3] = { L"S", L"M", L"L" };
         float sx = 0, sy = 0, sw = 0, sh = 0;
-        WidgetSizeComboRect(x, y, w, sx, sy, sw, sh);
+        WidgetSizeComboRect(x, y, w, M.cardH, sx, sy, sw, sh);
         const bool open = (s_widgetSizeOpen == i);
         const bool shv = InRect(mx, my, sx, sy, sw, sh);
         if (open) {
@@ -7158,13 +7196,13 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
     }
 
     {
-        const int rows = (kWCount + kWidgetCols - 1) / kWidgetCols;
-        const float ty = L.cy + kWidgetCardsOff + (float)rows * kWidgetCardH + (float)(rows - 1) * L.gap + 4.0f + 58.0f + 10.0f;
-        DrawTileBg(r, L.cx, ty, L.cw, 42.0f, false, false, true);
-        TextAt(r, Tr(L"提示", L"Tip"), 13, L.cx + 18.0f, ty + 12.0f, 0.70f, true);
+        const float barY = L.cy + M.off + (float)M.rows * M.cardH + (float)(M.rows - 1) * M.gap + 4.0f;
+        const float ty = barY + M.opacityH + 8.0f;
+        DrawTileBg(r, L.cx, ty, L.cw, M.hintH, false, false, true);
+        TextAt(r, Tr(L"提示", L"Tip"), 13, L.cx + 18.0f, ty + (M.hintH - 16.0f) * 0.5f, 0.70f, true);
         TextAt(r, Tr(L"卡片右侧下拉菜单可选择 小 / 中 / 大 尺寸；透明度与开关会立即生效并自动保存。",
                      L"Use the dropdown on each card to pick S / M / L; opacity and switches apply and save instantly."), 13,
-               L.cx + 70.0f, ty + 12.0f, 0.58f);
+               L.cx + 70.0f, ty + (M.hintH - 16.0f) * 0.5f, 0.58f);
     }
 
     // 尺寸下拉菜单：绘制在最上层，避免被下一行卡片遮挡
@@ -7212,10 +7250,11 @@ static bool WidgetsHandAt(const GLayout& L, float mx, float my)
             if (InRect(mx, my, ox, oy, ow, oh)) return true;
         }
     }
+    const WidgetGridMetrics M = WidgetGrid(L);
     float x = 0, y = 0, w = 0;
     for (int i = 0; i < kWCount; ++i) {
-        GridCellRect(L, L.cy + kWidgetCardsOff, kWidgetCols, i, kWidgetCardH, x, y, w);
-        if (InRect(mx, my, x, y, w, kWidgetCardH)) return true;
+        WidgetCellRect(L, M, i, x, y, w);
+        if (InRect(mx, my, x, y, w, M.cardH)) return true;
     }
     float ox = 0, oy = 0, ow = 0, oh = 0;
     WidgetOpacityBarRect(L, ox, oy, ow, oh);
@@ -7226,6 +7265,7 @@ static bool WidgetsHandAt(const GLayout& L, float mx, float my)
 static void WidgetsClick(const GLayout& L, float mx, float my)
 {
     const int kWCount = kWidgetCardCount;
+    const WidgetGridMetrics M = WidgetGrid(L);
     float x = 0, y = 0, w = 0;
     static const int kW[] = {
         widgets::kWeather, widgets::kCalendar, widgets::kCalculator, widgets::kNote, widgets::kCountdown, widgets::kNav,
@@ -7259,9 +7299,9 @@ static void WidgetsClick(const GLayout& L, float mx, float my)
             }
         }
         float cx = 0, cy = 0, cw = 0;
-        GridCellRect(L, L.cy + kWidgetCardsOff, kWidgetCols, idx, kWidgetCardH, cx, cy, cw);
+        WidgetCellRect(L, M, idx, cx, cy, cw);
         float sx = 0, sy = 0, sw = 0, sh = 0;
-        WidgetSizeComboRect(cx, cy, cw, sx, sy, sw, sh);
+        WidgetSizeComboRect(cx, cy, cw, M.cardH, sx, sy, sw, sh);
         if (InRect(mx, my, sx, sy, sw, sh)) { s_widgetSizeOpen = -1; return; }
         s_widgetSizeOpen = -1;   // 点击其他位置只收起下拉，本次点击继续按原流程处理
     }
@@ -7286,13 +7326,13 @@ static void WidgetsClick(const GLayout& L, float mx, float my)
         }
     }
     for (int i = 0; i < kWCount; ++i) {
-        GridCellRect(L, L.cy + kWidgetCardsOff, kWidgetCols, i, kWidgetCardH, x, y, w);
-        if (!InRect(mx, my, x, y, w, kWidgetCardH)) continue;
+        WidgetCellRect(L, M, i, x, y, w);
+        if (!InRect(mx, my, x, y, w, M.cardH)) continue;
         if (!g.cfg.featWidgets) return;
         // 先判尺寸下拉按钮：打开下拉菜单，不触发开关
         {
             float sx = 0, sy = 0, sw = 0, sh = 0;
-            WidgetSizeComboRect(x, y, w, sx, sy, sw, sh);
+            WidgetSizeComboRect(x, y, w, M.cardH, sx, sy, sw, sh);
             if (InRect(mx, my, sx, sy, sw, sh)) {
                 s_widgetSizeOpen = i;
                 return;

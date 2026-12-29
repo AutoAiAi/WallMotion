@@ -10179,11 +10179,15 @@ int Opacity() { return g_opacity; }
 
 void SetOpacity(int percent) {
     percent = max(0, min(100, percent));
-    if (percent == g_opacity) return;
-    g_opacity = percent;
-    SaveIni();
+    const bool changed = (percent != g_opacity);
+    g_opacity = percent;   // 100 = 完全不透明，0 = 完全透明
+    if (changed) SaveIni();
+    // 即使数值未变也强制重绘一次，避免外部状态/旧配置导致“显示已不透明但仍透明”
     auto repaint = [](St& s) {
-        if (s.open && s.hwnd && IsWindow(s.hwnd)) InvalidateRect(s.hwnd, nullptr, FALSE);
+        if (s.open && s.hwnd && IsWindow(s.hwnd)) {
+            InvalidateRect(s.hwnd, nullptr, FALSE);
+            UpdateWindow(s.hwnd);
+        }
     };
     for (int i = 0; i < kWidgetCount; ++i) repaint(g_w[i]);
     for (St* n : g_notes) if (n) repaint(*n);
