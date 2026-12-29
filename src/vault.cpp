@@ -1315,8 +1315,8 @@ static void PromptPaintCard(HWND hw, PwdPromptCtx* ctx) {
         };
         drawText(L"需要输入密码", { S(74), S(16), W - S(46), S(44) }, ctx->fontTitle, RGB(15, 23, 42),
                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        drawText(ctx->tip, { S(74), S(43), W - S(44), S(88) }, ctx->fontSub, RGB(100, 116, 139),
-                 DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS);
+        drawText(ctx->tip, { S(74), S(42), W - S(44), S(68) }, ctx->fontSub, RGB(100, 116, 139),
+                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         // 密码输入框外框
         {
             const float ex = (float)ctx->rcEditFrame.left, ey = (float)ctx->rcEditFrame.top;
@@ -1327,10 +1327,10 @@ static void PromptPaintCard(HWND hw, PwdPromptCtx* ctx) {
         }
         // 错误提示 / 操作提示
         if (!ctx->errText.empty())
-            drawText(ctx->errText, { S(26), S(142), W - S(26), S(166) }, ctx->fontSmall, RGB(220, 38, 38),
+            drawText(ctx->errText, { S(26), S(130), W - S(26), S(154) }, ctx->fontSmall, RGB(220, 38, 38),
                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         else
-            drawText(L"输入密码后按 Enter 确认", { S(26), S(142), W - S(26), S(166) }, ctx->fontSmall, RGB(148, 163, 184),
+            drawText(L"输入密码后按 Enter 确认", { S(26), S(130), W - S(26), S(154) }, ctx->fontSmall, RGB(148, 163, 184),
                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         // 按钮：取消 / 确定
         auto drawBtn = [&](const RECT& r, const std::wstring& label, bool primary, bool hot) {
@@ -1497,7 +1497,7 @@ static LRESULT CALLBACK PwdPromptProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
 }
 static bool PromptItemPassword(const std::wstring& itemName, const wchar_t* action, std::wstring& pwdOut,
                                const std::function<bool(const std::wstring&, std::wstring&)>& validate = {}) {
-    if (!g_hwnd) return false;
+    // 兼容独立弹窗模式：点击加密文件/右键单独加密时不打开保险箱主窗口，g_hwnd 可以为空
     WNDCLASSEXW wc = { sizeof(wc) };
     if (!GetClassInfoExW(GetModuleHandleW(nullptr), L"WallVaultPwdPrompt", &wc)) {
         wc.style = CS_HREDRAW | CS_VREDRAW;
@@ -1509,16 +1509,18 @@ static bool PromptItemPassword(const std::wstring& itemName, const wchar_t* acti
         RegisterClassExW(&wc);
     }
     PwdPromptCtx ctx;
+    HWND owner = IsWindow(g_hwnd) ? g_hwnd : nullptr;
     UINT dpi = 96;
-    if (IsWindow(g_hwnd)) { dpi = GetDpiForWindow(g_hwnd); if (!dpi) dpi = 96; }
+    if (owner) { dpi = GetDpiForWindow(owner); if (!dpi) dpi = 96; }
+    else { dpi = GetDpiForSystem(); if (!dpi) dpi = 96; }
     ctx.dpi = (int)dpi;
     auto S = [&](int v) { return MulDiv(v, (int)dpi, 96); };
-    ctx.W = S(420); ctx.H = S(232);
+    ctx.W = S(420); ctx.H = S(218);
     ctx.validate = validate;
-    // 文案：删除「保险箱」需要输入密码 / 打开加密文件「xxx」需要输入密码
+    // 文案：删除「保险箱」需要输入密码 / 打开加密文件「xxx」需要输入密码（单行显示，放不下的尾部省略）
     ctx.tip = std::wstring(action) + L"「" + itemName + L"」需要输入密码";
     ctx.rcClose = { ctx.W - S(38), S(12), ctx.W - S(12), S(38) };
-    ctx.rcEditFrame = { S(24), S(96), ctx.W - S(24), S(138) };
+    ctx.rcEditFrame = { S(24), S(80), ctx.W - S(24), S(122) };
     const int bh = S(38);
     ctx.rcCancel = { ctx.W - S(24) - S(92), ctx.H - S(18) - bh, ctx.W - S(24), ctx.H - S(18) };
     ctx.rcOk = { ctx.rcCancel.left - S(10) - S(96), ctx.rcCancel.top, ctx.rcCancel.left - S(10), ctx.rcCancel.bottom };
@@ -1533,15 +1535,16 @@ static bool PromptItemPassword(const std::wstring& itemName, const wchar_t* acti
     ctx.fontBtn = mkFont(14, FW_SEMIBOLD);
     ctx.editBrush = CreateSolidBrush(RGB(255, 255, 255));
     RECT orc = {};
-    if (IsWindow(g_hwnd)) GetWindowRect(g_hwnd, &orc);
+    if (owner) GetWindowRect(owner, &orc);
+    else SystemParametersInfoW(SPI_GETWORKAREA, 0, &orc, 0);
     int x = orc.left + ((orc.right - orc.left) - ctx.W) / 2;
     int y = orc.top + ((orc.bottom - orc.top) - ctx.H) / 2;
     const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
     if (x < 0) x = 0; if (y < 0) y = 0;
     if (x + ctx.W > sw) x = std::max(0, sw - ctx.W);
     if (y + ctx.H > sh) y = std::max(0, sh - ctx.H);
-    ctx.dlg = CreateWindowExW(0, L"WallVaultPwdPrompt", L"需要输入密码",
-                              WS_POPUP | WS_VISIBLE, x, y, ctx.W, ctx.H, g_hwnd, nullptr, GetModuleHandleW(nullptr), &ctx);
+    ctx.dlg = CreateWindowExW(WS_EX_TOOLWINDOW, L"WallVaultPwdPrompt", L"需要输入密码",
+                              WS_POPUP | WS_VISIBLE, x, y, ctx.W, ctx.H, owner, nullptr, GetModuleHandleW(nullptr), &ctx);
     if (!ctx.dlg) {
         if (ctx.fontTitle) DeleteObject(ctx.fontTitle); if (ctx.fontSub) DeleteObject(ctx.fontSub);
         if (ctx.fontEdit) DeleteObject(ctx.fontEdit); if (ctx.fontSmall) DeleteObject(ctx.fontSmall);
@@ -1549,6 +1552,20 @@ static bool PromptItemPassword(const std::wstring& itemName, const wchar_t* acti
         return false;
     }
     if (HRGN rgn = CreateRoundRectRgn(0, 0, ctx.W + 1, ctx.H + 1, S(20), S(20))) SetWindowRgn(ctx.dlg, rgn, TRUE);
+    // Win11 会给顶层弹窗描一圈系统边框（左上角出现深色细线）：通过 DWM 关闭边框颜色，只保留自绘浅色圆角描边
+    if (HMODULE dwm = LoadLibraryW(L"dwmapi.dll")) {
+        typedef HRESULT (WINAPI *DwmSetAttrFn)(HWND, DWORD, LPCVOID, DWORD);
+        auto setAttr = (DwmSetAttrFn)GetProcAddress(dwm, "DwmSetWindowAttribute");
+        if (setAttr) {
+            const DWORD borderNone = 0xFFFFFFFEu; // DWMWA_COLOR_NONE
+            setAttr(ctx.dlg, 34 /* DWMWA_BORDER_COLOR */, &borderNone, sizeof(borderNone));
+            const DWORD cornerPref = 2; // DWMWCP_ROUND
+            setAttr(ctx.dlg, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &cornerPref, sizeof(cornerPref));
+            const DWORD ncOff = 2; // DWMNCRP_DISABLED：不画系统非客户区边框
+            setAttr(ctx.dlg, 2 /* DWMWA_NCRENDERING_POLICY */, &ncOff, sizeof(ncOff));
+        }
+        FreeLibrary(dwm);
+    }
     const RECT ef = ctx.rcEditFrame;
     ctx.edit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
                                ef.left + S(12), ef.top + S(9), (ef.right - ef.left) - S(24), S(24),
@@ -1560,7 +1577,7 @@ static bool PromptItemPassword(const std::wstring& itemName, const wchar_t* acti
         ctx.editOrig = (WNDPROC)SetWindowLongPtrW(ctx.edit, GWLP_WNDPROC, (LONG_PTR)PromptEditProc);
         SetWindowLongPtrW(ctx.edit, GWLP_USERDATA, (LONG_PTR)&ctx);
     }
-    if (IsWindow(g_hwnd)) EnableWindow(g_hwnd, FALSE);
+    if (owner) EnableWindow(owner, FALSE);
     SetForegroundWindow(ctx.dlg);
     SetFocus(ctx.edit);
     MSG msg = {};
@@ -1568,7 +1585,7 @@ static bool PromptItemPassword(const std::wstring& itemName, const wchar_t* acti
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    if (IsWindow(g_hwnd)) { EnableWindow(g_hwnd, TRUE); SetForegroundWindow(g_hwnd); }
+    if (owner && IsWindow(owner)) { EnableWindow(owner, TRUE); SetForegroundWindow(owner); }
     if (ctx.fontTitle) DeleteObject(ctx.fontTitle);
     if (ctx.fontSub) DeleteObject(ctx.fontSub);
     if (ctx.fontEdit) DeleteObject(ctx.fontEdit);
@@ -2744,7 +2761,6 @@ void HideEmbedded() {
 }
 
 int RunStandalone() {
-    Open(nullptr);
     auto argVal = [](const wchar_t* flag) -> std::wstring {
         const wchar_t* cl = GetCommandLineW();
         if (!cl || !flag) return L"";
@@ -2766,54 +2782,72 @@ int RunStandalone() {
         }
         return L"";
     };
+    // 清理过期（6 小时前）的加密文件临时查看目录，避免磁盘残留
+    auto cleanupOldViews = []() {
+        wchar_t tmp[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, tmp);
+        WIN32_FIND_DATAW fd = {};
+        HANDLE h = FindFirstFileW(JoinPath(tmp, L"WallMotionSafeView_*").c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) return;
+        FILETIME nowFt = {};
+        GetSystemTimeAsFileTime(&nowFt);
+        const uint64_t now = ((uint64_t)nowFt.dwHighDateTime << 32) | nowFt.dwLowDateTime;
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            const uint64_t mt = ((uint64_t)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
+            if (now > mt && (now - mt) / 10000000ull > 6ull * 3600ull)
+                RemoveTreeQuiet(JoinPath(tmp, fd.cFileName));
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    };
     const std::wstring encPath = argVal(L"--encrypt-path");
     const std::wstring lockPath = argVal(L"--open-lock");
-    if (!encPath.empty() && PathExistsW(encPath)) {
-        // 资源管理器右键「使用保险箱单独加密」：弹密码框 → 原地加密生成同名 .wmlock
+    if (!lockPath.empty()) {
+        // 点击 .wmlock 加密文件：只显示密码弹窗，不打开后面的保险箱窗口；密码正确后直接解密并用系统程序打开
+        if (!PathExistsW(lockPath)) return 0;
+        cleanupOldViews();
         std::wstring pwd;
-        if (PromptItemPassword(BaseName(encPath), IsDirW(encPath) ? L"单独加密文件夹" : L"单独加密文件", pwd,
-                               [](const std::wstring& p, std::wstring& e) {
-                                   if (p.size() < 4) { e = L"单独加密密码至少需要 4 位。"; return false; }
-                                   return true;
-                               })) {
-            SetStatus(L"正在单独加密，请稍候...", true);
-            UpdateWindow(g_hwnd);
-            EncryptPathsInline({ encPath }, pwd);
-        }
-        if (g_hwnd) PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
-    } else if (!lockPath.empty() && PathExistsW(lockPath)) {
-        // 双击 .wmlock 加密文件：弹出密码框，密码正确后解密查看，关闭本窗口自动清理临时副本
-        while (IsWindow(g_hwnd)) {
-            std::wstring pwd;
-            if (!PromptItemPassword(BaseName(lockPath), L"打开加密文件", pwd,
-                                    [lockPath](const std::wstring& p, std::wstring& e) {
-                                        return VerifyLockFilePassword(lockPath, p, e);
-                                    })) break;
-            wchar_t tmp[MAX_PATH] = {};
-            GetTempPathW(MAX_PATH, tmp);
-            const std::wstring root = JoinPath(tmp, L"WallMotionSafeView_" + std::to_wstring(GetCurrentProcessId()) +
-                                                     L"_" + std::to_wstring(GetTickCount64()));
-            EnsureDirs(root);
-            Reporter rep;
-            rep.fn = [](int, const std::wstring&) {};
-            std::atomic<bool> cancel{ false };
-            OpResult r = DoDecrypt(lockPath, pwd, cancel, rep, root);
-            if (r.ok && !r.outPath.empty()) {
-                g_viewRoots.push_back(root);
-                if (IsDirW(r.outPath)) {
-                    const std::wstring args = L"\"" + r.outPath + L"\"";
-                    ShellExecuteW(g_hwnd, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
-                } else {
-                    ShellExecuteW(g_hwnd, L"open", r.outPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-                }
-                SetStatus(L"已打开加密文件「" + BaseName(lockPath) + L"」；关闭本窗口后自动清理临时副本。", true);
-                break;
+        if (!PromptItemPassword(BaseName(lockPath), L"打开加密文件", pwd,
+                                [lockPath](const std::wstring& p, std::wstring& e) {
+                                    return VerifyLockFilePassword(lockPath, p, e);
+                                })) return 0;
+        wchar_t tmp[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, tmp);
+        const std::wstring root = JoinPath(tmp, L"WallMotionSafeView_" + std::to_wstring(GetCurrentProcessId()) +
+                                                 L"_" + std::to_wstring(GetTickCount64()));
+        EnsureDirs(root);
+        Reporter rep;
+        rep.fn = [](int, const std::wstring&) {};
+        std::atomic<bool> cancel{ false };
+        OpResult r = DoDecrypt(lockPath, pwd, cancel, rep, root);
+        if (r.ok && !r.outPath.empty()) {
+            if (IsDirW(r.outPath)) {
+                const std::wstring args = L"\"" + r.outPath + L"\"";
+                ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+            } else {
+                ShellExecuteW(nullptr, L"open", r.outPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             }
+        } else {
             RemoveTreeQuiet(root);
-            if (r.canceled) break;
-            MessageBoxW(g_hwnd, L"密码错误，或加密文件已损坏，请重新输入。", L"保险箱", MB_ICONWARNING);
+            const std::wstring msg = L"无法打开加密文件：\n" + (r.message.empty() ? L"文件已损坏或无法解密。" : r.message);
+            MessageBoxW(nullptr, msg.c_str(), L"保险箱", MB_ICONWARNING | MB_OK);
         }
+        return 0;
     }
+    if (!encPath.empty()) {
+        // 资源管理器右键「使用保险箱单独加密」：只显示密码弹窗 → 原地打包加密生成同名 .wmlock
+        if (!PathExistsW(encPath)) return 0;
+        std::wstring pwd;
+        if (!PromptItemPassword(BaseName(encPath), IsDirW(encPath) ? L"单独加密文件夹" : L"单独加密文件", pwd,
+                                [](const std::wstring& p, std::wstring& e) {
+                                    if (p.size() < 4) { e = L"单独加密密码至少需要 4 位。"; return false; }
+                                    return true;
+                                })) return 0;
+        EncryptPathsInline({ encPath }, pwd);
+        return 0;
+    }
+    // 正常打开保险箱主窗口
+    Open(nullptr);
     MSG msg = {};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         TranslateMessage(&msg);
