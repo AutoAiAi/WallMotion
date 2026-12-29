@@ -1283,13 +1283,21 @@ static void PromptPaintCard(HWND hw, PwdPromptCtx* ctx) {
     HDC mem = CreateCompatibleDC(dc);
     HBITMAP bmp = CreateCompatibleBitmap(dc, W, H);
     HGDIOBJ oldBmp = SelectObject(mem, bmp);
+    // 先用 GDI 把整张画布铺白：避免 GDI+ 漏掉最外圈像素时透出黑底，导致描边出现左上深色线条
+    {
+        RECT full = { 0, 0, W, H };
+        HBRUSH wb = CreateSolidBrush(RGB(255, 255, 255));
+        FillRect(mem, &full, wb);
+        DeleteObject(wb);
+    }
     {
         Graphics g(mem);
         g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(PixelOffsetModeHalf);
         g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
         SolidBrush bg(Color(255, 255, 255, 255));
-        g.FillRectangle(&bg, 0, 0, W, H);
-        StrokeRound(g, 0.8f, 0.8f, (float)W - 1.6f, (float)H - 1.6f, 16.0f, Color(255, 226, 232, 240), 1.2f);
+        g.FillRectangle(&bg, -2, -2, W + 4, H + 4);
+        StrokeRound(g, 1.2f, 1.2f, (float)W - 2.4f, (float)H - 2.4f, 16.0f, Color(255, 226, 232, 240), 1.2f);
         // 左上角蓝色圆角挂锁图标
         const float ix = (float)S(24), iy = (float)S(22), is = (float)S(38);
         FillRound(g, ix, iy, is, is, is * 0.28f, Color(255, 59, 130, 246));
@@ -1554,18 +1562,6 @@ static bool PromptItemPassword(const std::wstring& itemName, const wchar_t* acti
         return false;
     }
     if (HRGN rgn = CreateRoundRectRgn(0, 0, ctx.W + 1, ctx.H + 1, S(20), S(20))) SetWindowRgn(ctx.dlg, rgn, TRUE);
-    // Win11 会给顶层弹窗描一圈系统边框（左上角出现深色细线）：通过 DWM 关闭边框颜色，只保留自绘浅色圆角描边
-    if (HMODULE dwm = LoadLibraryW(L"dwmapi.dll")) {
-        typedef HRESULT (WINAPI *DwmSetAttrFn)(HWND, DWORD, LPCVOID, DWORD);
-        auto setAttr = (DwmSetAttrFn)GetProcAddress(dwm, "DwmSetWindowAttribute");
-        if (setAttr) {
-            const DWORD borderNone = 0xFFFFFFFEu; // DWMWA_COLOR_NONE
-            setAttr(ctx.dlg, 34 /* DWMWA_BORDER_COLOR */, &borderNone, sizeof(borderNone));
-            const DWORD cornerPref = 2; // DWMWCP_ROUND
-            setAttr(ctx.dlg, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &cornerPref, sizeof(cornerPref));
-        }
-        FreeLibrary(dwm);
-    }
     const RECT ef = ctx.rcEditFrame;
     ctx.edit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
                                ef.left + S(12), ef.top + S(9), (ef.right - ef.left) - S(24), S(24),
