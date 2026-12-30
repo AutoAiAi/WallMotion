@@ -37,8 +37,7 @@ const wchar_t* kEditHostClass = L"WmNoteEditHost";
 const UINT kMsgWeatherDone = WM_APP + 58;
 const UINT_PTR kTimerWeather = 1;
 const DWORD kWeatherRefreshMs = 2u * 60u * 60u * 1000u;   // 天气后台自动刷新间隔：每 2 小时一次
-void KeepOtherDesktopWidgetsAbove(HWND expanded);
-bool AnyOtherDesktopWidgetBelow(HWND h);
+bool OtherDesktopWidgetAbove(HWND h);
 const UINT_PTR kTimerClock = 2;
 const UINT_PTR kTimerSpin = 3;
 const UINT_PTR kTimerSave = 4;
@@ -6579,8 +6578,7 @@ int ClampInt(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 const int kAlignSnap = 8;
 
 struct AlignLines {
-    std::vector<int> ex, ey;   // 其它小组件/格子/工作区给出的对齐目标（左上角坐标）
-    std::vector<int> gx, gy;   // 210×90 桌面网格线
+    std::vector<int> ex, ey;   // 其它小组件/格子/工作区边线（左上角坐标）
 };
 
 // 收集其它可见小组件的当前屏幕矩形（不含自己与展开面板）
@@ -6598,26 +6596,20 @@ void CollectOtherWidgetRects(const St* self, std::vector<RECT>& out) {
     for (int i = 0; i < kWidgetCount; ++i) add(&g_w[i]);
     for (St* n : g_notes) add(n);
 }
-// 收集对齐线：拖动时可以和其它小组件左/右/居中、格子边、工作区边以及桌面网格对齐
+// 收集对齐边线：拖动时只吸附其它小组件/桌面的左、右、上、下边线；不提供网格线与中心线约束
 void CollectAlignLines(const St* self, int w, int h, const std::vector<FenceSnapRect>& fs, const RECT& wa, AlignLines& out) {
-    out.ex.clear(); out.ey.clear(); out.gx.clear(); out.gy.clear();
-    const int ww = (int)wa.right - (int)wa.left;
-    const int wh = (int)wa.bottom - (int)wa.top;
+    out.ex.clear(); out.ey.clear();
     out.ex.push_back((int)wa.left);
     out.ex.push_back((int)wa.right - w);
-    out.ex.push_back((int)wa.left + (ww - w) / 2);
     out.ey.push_back((int)wa.top);
     out.ey.push_back((int)wa.bottom - h);
-    out.ey.push_back((int)wa.top + (wh - h) / 2);
     for (const auto& f : fs) {
         const int fw = f.right - f.left, fh = f.bottom - f.top;
         if (fw <= 0 || fh <= 0) continue;
         out.ex.push_back(f.left);
         out.ex.push_back(f.right - w);
-        out.ex.push_back(f.left + (fw - w) / 2);
         out.ey.push_back(f.top);
         out.ey.push_back(f.bottom - h);
-        out.ey.push_back(f.top + (fh - h) / 2);
     }
     std::vector<RECT> oth;
     CollectOtherWidgetRects(self, oth);
@@ -6625,13 +6617,9 @@ void CollectAlignLines(const St* self, int w, int h, const std::vector<FenceSnap
         const int rx = r.left, ry = r.top, rw = r.right - r.left, rh = r.bottom - r.top;
         out.ex.push_back(rx);
         out.ex.push_back(rx + rw - w);
-        out.ex.push_back(rx + (rw - w) / 2);
         out.ey.push_back(ry);
         out.ey.push_back(ry + rh - h);
-        out.ey.push_back(ry + (rh - h) / 2);
     }
-    // 不再提供 210×90 网格线：小组件可以停在任意位置，仅保留按边贴齐其它组件/格子
-    (void)ww; (void)wh;
 }
 
 int SnapToLines(int v, const std::vector<int>& lines, int thresh, bool& snapped) {
@@ -6644,11 +6632,8 @@ int SnapToLines(int v, const std::vector<int>& lines, int thresh, bool& snapped)
     return best;
 }
 
-int SnapAxis(int v, const std::vector<int>& ent, const std::vector<int>& grid, bool& snapped) {
-    snapped = false;
-    int r = SnapToLines(v, ent, kAlignSnap, snapped);
-    if (snapped) return r;
-    return SnapToLines(v, grid, 6, snapped);
+int SnapAxis(int v, const std::vector<int>& lines, bool& snapped) {
+    return SnapToLines(v, lines, kAlignSnap, snapped);
 }
 
 // 拖动小组件接近桌面整理格子边缘时，吸附到格子外侧 8px，并沿边自动对齐网格/其它组件/格子端点
@@ -6670,7 +6655,7 @@ bool TrySnapWidgetToFence(int w, int h, int x, int y, const std::vector<FenceSna
             const int lo = f.top, hi = std::max(lo, f.bottom - h);
             int sy = ClampInt(y, lo, hi);
             bool snapped = false;
-            const int ax = SnapAxis(sy, al.ey, al.gy, snapped);
+            const int ax = SnapAxis(sy, al.ey, snapped);
             if (snapped) sy = ClampInt(ax, lo, hi);
 
             const int xr = f.right + kFenceSnapGap;
@@ -6695,7 +6680,7 @@ bool TrySnapWidgetToFence(int w, int h, int x, int y, const std::vector<FenceSna
             const int lo = f.left, hi = std::max(lo, f.right - w);
             int sx = ClampInt(x, lo, hi);
             bool snapped = false;
-            const int ax = SnapAxis(sx, al.ex, al.gx, snapped);
+            const int ax = SnapAxis(sx, al.ex, snapped);
             if (snapped) sx = ClampInt(ax, lo, hi);
 
             const int yb = f.bottom + kFenceSnapGap;
@@ -6737,7 +6722,7 @@ bool TrySnapWidgetToWidgets(int w, int h, int x, int y, const std::vector<RECT>&
             const int lo = (int)o.top, hi = std::max(lo, (int)o.bottom - h);
             int sy = ClampInt(y, lo, hi);
             bool snapped = false;
-            const int ay = SnapAxis(sy, al.ey, al.gy, snapped);
+            const int ay = SnapAxis(sy, al.ey, snapped);
             if (snapped) sy = ClampInt(ay, lo, hi);
             const int xl = o.left - w - kFenceSnapGap;
             if (valid(xl, sy)) {
@@ -6755,7 +6740,7 @@ bool TrySnapWidgetToWidgets(int w, int h, int x, int y, const std::vector<RECT>&
             const int lo = (int)o.left, hi = std::max(lo, (int)o.right - w);
             int sx = ClampInt(x, lo, hi);
             bool snapped = false;
-            const int ax = SnapAxis(sx, al.ex, al.gx, snapped);
+            const int ax = SnapAxis(sx, al.ex, snapped);
             if (snapped) sx = ClampInt(ax, lo, hi);
             const int yt = o.top - h - kFenceSnapGap;
             if (valid(sx, yt)) {
@@ -6807,7 +6792,7 @@ bool FindFenceByIdName(const std::vector<FenceSnapRect>& fs, int id, const std::
     return false;
 }
 
-// 拖动过程中实时吸附：优先贴格子边，其次对齐其它小组件/格子/网格线；命中后松手保持对齐不跳位
+// 拖动过程中实时吸附：只按边贴靠格子或其它小组件（并沿边对齐边线）；其余位置自由摆放
 void SnapWidgetWhileDragging(St& s, int& x, int& y) {
     std::vector<FenceSnapRect> fs;
     FetchFenceRects(fs);
@@ -6832,8 +6817,8 @@ void SnapWidgetWhileDragging(St& s, int& x, int& y) {
         return;
     }
     bool sx = false, sy = false;
-    const int nx = SnapAxis(x, al.ex, al.gx, sx);
-    const int ny = SnapAxis(y, al.ey, al.gy, sy);
+    const int nx = SnapAxis(x, al.ex, sx);
+    const int ny = SnapAxis(y, al.ey, sy);
     if (sx) x = nx;
     if (sy) y = ny;
     s.dragSnapped = sx || sy;
@@ -6993,7 +6978,19 @@ void ApplyLevel(St& s, int lv) {
     }
     SetWindowPos(s.hwnd, nullptr, s.x, s.y, s.w, s.h, SWP_NOZORDER | SWP_NOACTIVATE);
     ApplyWindowRegion(s.hwnd, s.w, s.h);
-    if (lv == 3) KeepOtherDesktopWidgetsAbove(s.hwnd);   // 展开面板不盖住其它桌面小组件
+    if (lv == 3) {
+        RaiseDesktopLayerWindow(s.hwnd);   // 展开面板必须置于所有桌面小组件上层
+        // 展开时不要隐藏其它桌面小组件（保持它们可见，不改变其显示状态）
+        for (int i = 0; i < kWidgetCount; ++i) {
+            St& o = g_w[i];
+            if (&o != &s && o.open && o.hwnd && IsWindow(o.hwnd) && !IsWindowVisible(o.hwnd))
+                ShowWindow(o.hwnd, SW_SHOWNA);
+        }
+        for (St* n : g_notes) {
+            if (n && n != &s && n->open && n->hwnd && IsWindow(n->hwnd) && !IsWindowVisible(n->hwnd))
+                ShowWindow(n->hwnd, SW_SHOWNA);
+        }
+    }
     if (s.id == kNote) SyncNoteEdit(s);
     InvalidateRect(s.hwnd, nullptr, TRUE);
     SaveIni();
@@ -9269,7 +9266,7 @@ void OpenWidget(St& s) {
         if (g == h) SetWindowPos(h, nullptr, s.x, s.y, s.w, s.h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         else SetWindowPos(h, g, s.x, s.y, s.w, s.h, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
     }
-    if (s.sizeLevel == 3) KeepOtherDesktopWidgetsAbove(h);
+    if (s.sizeLevel == 3) RaiseDesktopLayerWindow(h);
     if (s.id == kNote) SyncNoteEdit(s);
     InvalidateRect(h, nullptr, TRUE);
 }
@@ -9567,35 +9564,22 @@ void PaintToWindow(HWND h, St& s) {
     if (screen) ReleaseDC(nullptr, screen);
 }
 
-bool IsOwnDesktopWidgetWindow(HWND w) {
-    if (!w || !IsWindowVisible(w)) return false;
-    wchar_t cls[64] = {};
-    if (!GetClassNameW(w, cls, 63)) return false;
-    if (wcscmp(cls, L"WmDesktopWidget") && wcscmp(cls, L"WmDesktopNav")) return false;
-    DWORD pid = 0;
-    GetWindowThreadProcessId(w, &pid);
-    return pid == GetCurrentProcessId();
-}
-
-// 展开面板时保持其它桌面小组件可见：展开窗保持在桌面层，把其它桌面小组件/网址导航抬到它上面，
-// 避免 1024×640 的展开面板把桌面上其它小组件盖住（用户要求“小组件展开时桌面小组件不隐藏”）。
-void KeepOtherDesktopWidgetsAbove(HWND expanded) {
-    struct Ctx { HWND self; std::vector<HWND>* others; } ctx{ expanded, nullptr };
-    std::vector<HWND> others;
-    ctx.others = &others;
-    EnumWindows([](HWND w, LPARAM lp) -> BOOL {
-        Ctx* c = (Ctx*)lp;
-        if (w == c->self || !IsOwnDesktopWidgetWindow(w)) return TRUE;
-        c->others->push_back(w);
-        return TRUE;
-    }, (LPARAM)&ctx);
-    for (HWND w : others) RaiseDesktopLayerWindow(w);
-}
-
-// 展开窗下方是否还有其它桌面小组件（GW_HWNDNEXT = 更下层）
-bool AnyOtherDesktopWidgetBelow(HWND h) {
-    for (HWND w = GetWindow(h, GW_HWNDNEXT); w; w = GetWindow(w, GW_HWNDNEXT)) {
-        if (IsOwnDesktopWidgetWindow(w)) return true;
+bool OtherDesktopWidgetAbove(HWND h) {
+    // GW_HWNDPREV = 更靠前/更上层；只往上扫，不能把自身也算进去
+    for (HWND w = GetWindow(h, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV)) {
+        if (!IsWindowVisible(w)) continue;
+        wchar_t cls[64] = {};
+        if (GetClassNameW(w, cls, 63) &&
+            (!wcscmp(cls, L"WmDesktopWidget") || !wcscmp(cls, L"WmDesktopNav"))) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(w, &pid);
+            if (pid != GetCurrentProcessId()) continue;
+            // 两个同时展开的面板互相看见对方在上层时，若各自定时置顶会每 40ms 来回抢 z 序导致不停闪烁：
+            // 对方也是展开状态就视为“同级”，不再触发自动置顶；只有点击/展开瞬间才主动置顶一次。
+            St* ow = (St*)GetWindowLongPtrW(w, GWLP_USERDATA);
+            if (ow && HasLevels(ow->id) && ow->sizeLevel == 3) continue;
+            return true;
+        }
     }
     return false;
 }
@@ -9728,7 +9712,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_LBUTTONDOWN: {
         int mx = GET_X_LPARAM(lp), my = GET_Y_LPARAM(lp);
-        if (HasLevels(s.id) && s.sizeLevel == 3 && AnyOtherDesktopWidgetBelow(h)) KeepOtherDesktopWidgetsAbove(h);
+        if (HasLevels(s.id) && s.sizeLevel == 3 && OtherDesktopWidgetAbove(h)) RaiseDesktopLayerWindow(h);
         if (InGrip(s, mx, my) && !HasLevels(s.id)) {
             s.resizing = true;
             s.rzStartW = s.w;
@@ -10168,9 +10152,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (!IsWindowVisible(h)) {
                 ShowWindow(h, SW_SHOWNA);
                 InvalidateRect(h, nullptr, FALSE);
-            } else if (s.sizeLevel == 3 && AnyOtherDesktopWidgetBelow(h)) {
-                // 展开面板不能盖住其它桌面小组件：始终让其它小组件浮在展开面板之上
-                KeepOtherDesktopWidgetsAbove(h);
+            } else if (s.sizeLevel == 3 && OtherDesktopWidgetAbove(h)) {
+                // 展开面板必须始终压在其他桌面小组件上面（例如其他组件被点击/重排后）
+                RaiseDesktopLayerWindow(h);
             } else {
                 POINT c = { s.w / 2, s.h / 2 };
                 ClientToScreen(h, &c);
