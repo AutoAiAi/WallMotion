@@ -88,6 +88,18 @@ try {
   Remove-Item "$root\build\3A WallMotion.exe" -ErrorAction SilentlyContinue
   # 网址导航内嵌浏览器所需的 WebView2 加载器（无此 DLL 时程序会回退为系统浏览器打开）
   Copy-Item "$root\third_party\webview2\WebView2Loader.dll" "$root\build\WebView2Loader.dll" -Force
+  # CPU 温度辅助程序（LibreHardwareMonitor，读取 ACPI/WMI 不可用的 AMD 平台 CPU 温度）
+  $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+  $helperTmp = "$tmp\WmCpuTemp.exe"
+  & $csc /nologo /optimize+ /target:winexe /out:"$helperTmp" /r:"$root\third_party\lhm\LibreHardwareMonitorLib.dll" "$root\tools\WmCpuTemp.cs" | Out-Host
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path $helperTmp)) {
+    Write-Host "CPU temp helper build FAILED"; exit 1
+  }
+  if (-not (Copy-WithVerify $helperTmp "$root\build\WmCpuTemp.exe")) {
+    Write-Host "copy CPU temp helper FAILED (target locked?)"; exit 1
+  }
+  Copy-Item "$root\third_party\lhm\LibreHardwareMonitorLib.dll" "$root\build\LibreHardwareMonitorLib.dll" -Force
+  Copy-Item "$root\third_party\lhm\HidSharp.dll" "$root\build\HidSharp.dll" -Force
 
   # 预热着色器缓存：让用户第一次启动也不必等 500ms 的 HLSL 编译。
   # 结果写到 build\shader_cache\*.cso，运行时按 exe 同目录查找，随 build 目录一起分发。

@@ -6534,6 +6534,55 @@ static bool ReadCpuTempWmi(float& out) {
     return false;
 }
 
+// CPU 温度辅助程序：调用随程序分发的 WmCpuTemp.exe（LibreHardwareMonitor/WinRing0 内核读取）
+// 适用于 ACPI 热区不可用或 WMI 不提供温度的 AMD Ryzen 等平台
+static bool ReadCpuTempHelper(float& out) {
+    out = 0.0f;
+    wchar_t exe[MAX_PATH] = {};
+    if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) return false;
+    wchar_t* slash = wcsrchr(exe, L'\\');
+    if (!slash) return false;
+    *(slash + 1) = 0;
+    const std::wstring helper = std::wstring(exe) + L"WmCpuTemp.exe";
+    if (GetFileAttributesW(helper.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), nullptr, TRUE };
+    HANDLE rd = nullptr, wr = nullptr;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) return false;
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = wr;
+    si.hStdError = wr;
+    std::wstring cmd = L"\"" + helper + L"\"";
+    std::vector<wchar_t> cmdbuf(cmd.begin(), cmd.end());
+    cmdbuf.push_back(0);
+    PROCESS_INFORMATION pi = {};
+    const BOOL ok = CreateProcessW(helper.c_str(), cmdbuf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    CloseHandle(wr);
+    if (!ok) { CloseHandle(rd); return false; }
+    bool got = false;
+    if (WaitForSingleObject(pi.hProcess, 7000) == WAIT_TIMEOUT) {
+        TerminateProcess(pi.hProcess, 1);
+    } else {
+        DWORD avail = 0;
+        char buf[128] = {};
+        if (PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+            DWORD rdBytes = 0;
+            if (ReadFile(rd, buf, min((DWORD)(sizeof(buf) - 1), avail), &rdBytes, nullptr) && rdBytes > 0) {
+                const double v = strtod(buf, nullptr);
+                if (v > 1.0 && v < 130.0) { out = (float)v; got = true; }
+            }
+        }
+    }
+    CloseHandle(rd);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return got;
+}
+
 // GPU 温度：调用系统自带 nvidia-smi（NVIDIA 显卡驱动附带），无窗口、带超时
 static bool ReadNvidiaGpuTemp(float& out) {
     out = 0.0f;
@@ -6586,7 +6635,8 @@ static bool g_cpuTempOkCached = false, g_gpuTempOkCached = false;
 static DWORD WINAPI TempPollThread(LPVOID) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     float ct = 0.0f, gt = 0.0f;
-    const bool cok = ReadCpuTempWmi(ct);
+    bool cok = ReadCpuTempHelper(ct);
+    if (!cok) cok = ReadCpuTempWmi(ct);
     const bool gok = ReadNvidiaGpuTemp(gt);
     g_cpuTempCached = ct; g_cpuTempOkCached = cok;
     g_gpuTempCached = gt; g_gpuTempOkCached = gok;
