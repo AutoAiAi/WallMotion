@@ -6566,7 +6566,6 @@ void ClearNote(St& s) {
 // 小 = 1×1 格 (210×90)；中 = 1×2 格 (210×180，正好 2 个小尺寸)；大 = 2×2 格 (420×180，正好 2 个中尺寸)。
 const int kWGridW = 210;
 const int kWGridH = 90;
-void SnapWidgetPos(int w, int h, int& x, int& y, const RECT* area = nullptr);
 RECT WidgetWorkArea(const RECT& rc);
 const int kFenceSnapGap = 8;
 const int kFenceSnapReach = 22;
@@ -6937,41 +6936,6 @@ RECT WidgetWorkArea(const RECT& rc) {
     return wa;
 }
 
-void SnapWidgetPos(int w, int h, int& x, int& y, const RECT* area) {
-    RECT r = { x, y, x + w, y + h };
-    RECT wa = area ? *area : WidgetWorkArea(r);
-    const int maxCol = max(0, (int)((wa.right - wa.left - w) / kWGridW));
-    const int maxRow = max(0, (int)((wa.bottom - wa.top - h) / kWGridH));
-    const int rx = x - wa.left, ry = y - wa.top;
-    auto RoundCell = [](int v, int cell) {
-        return v >= 0 ? (v + cell / 2) / cell : -((-v + cell / 2) / cell);
-    };
-    int col = RoundCell(rx, kWGridW);
-    int row = RoundCell(ry, kWGridH);
-    col = max(0, min(maxCol, col));
-    row = max(0, min(maxRow, row));
-    x = wa.left + col * kWGridW;
-    y = wa.top + row * kWGridH;
-}
-
-// 把已经显示在桌面上的小组件贴到最近网格（展开面板除外）
-void SnapWidgetToGrid(St& s) {
-    if (s.sizeLevel == 3) return;
-    RECT rc = { s.x, s.y, s.x + s.w, s.y + s.h };
-    if (s.hwnd) {
-        RECT wr = {};
-        if (GetWindowRect(s.hwnd, &wr)) rc = wr;
-    }
-    RECT wa = WidgetWorkArea(rc);
-    int nx = rc.left, ny = rc.top;
-    SnapWidgetPos(s.w, s.h, nx, ny, &wa);
-    if (s.hwnd && (nx != rc.left || ny != rc.top)) {
-        SetWindowPos(s.hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-    }
-    s.x = nx;
-    s.y = ny;
-}
-
 // 四级视图尺寸（统一网格 210×90）：小=1×1(210×90) / 中=1×2(210×180)=2小 / 大=2×2(420×180)=2中 / 展开
 void LevelDims(int id, int lv, int& w, int& h) {
     if (lv <= 0) { w = 210; h = 90; }
@@ -7021,10 +6985,11 @@ void ApplyLevel(St& s, int lv) {
         s.x = max((int)wa.left, min(s.x, (int)wa.right - s.w));
         s.y = max((int)wa.top, min(s.y, (int)wa.bottom - s.h));
     } else {
-        int nx = s.x, ny = s.y;
-        SnapWidgetPos(s.w, s.h, nx, ny);
-        s.x = nx;
-        s.y = ny;
+        // 自由摆放：尺寸变化只围绕原位置调整，不强制吸附回网格（否则点击展开再收起会偏移）
+        if (s.x < (int)wa.left) s.x = (int)wa.left;
+        if (s.y < (int)wa.top) s.y = (int)wa.top;
+        if (s.x + s.w > (int)wa.right) s.x = (int)wa.right - s.w;
+        if (s.y + s.h > (int)wa.bottom) s.y = (int)wa.bottom - s.h;
     }
     SetWindowPos(s.hwnd, nullptr, s.x, s.y, s.w, s.h, SWP_NOZORDER | SWP_NOACTIVATE);
     ApplyWindowRegion(s.hwnd, s.w, s.h);
@@ -9207,7 +9172,6 @@ void OpenNoteEditor(St& s) {
 void OpenWidget(St& s) {
     if (s.hwnd) return;
     ClampToWork(s);
-    if (s.sizeLevel != 3) SnapWidgetToGrid(s);   // 放入桌面时按网格对齐
     wchar_t title[64] = {};
     if (s.id == kWeather) lstrcpyW(title, Tr(L"桌面小组件 · 天气", L"Desktop Widget · Weather"));
     else if (s.id == kCalendar) lstrcpyW(title, Tr(L"桌面小组件 · 日历", L"Desktop Widget · Calendar"));
@@ -9397,7 +9361,6 @@ void ShowWidgetMenu(St& s, POINT pt) {
         s.x = nx;
         s.y = ny;
         ClampToWork(s);
-        if (s.sizeLevel != 3) SnapWidgetToGrid(s);
         SetWindowPos(s.hwnd, nullptr, s.x, s.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         SaveIni();
     } else if (cmd >= 11 && cmd <= 14 && lv) {
@@ -10275,17 +10238,8 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return DefWindowProcW(h, msg, wp, lp);
     case WM_MOVING: {
-        // 拖动过程中实时按网格吸附，松手即对齐
-        if (s.sizeLevel != 3) {
-            RECT* pr = (RECT*)lp;
-            if (pr) {
-                RECT wa = WidgetWorkArea(*pr);
-                int nx = pr->left, ny = pr->top;
-                SnapWidgetPos(s.w, s.h, nx, ny, &wa);
-                if (nx != pr->left || ny != pr->top) OffsetRect(pr, nx - pr->left, ny - pr->top);
-            }
-            return TRUE;
-        }
+        // 自由摆放：系统拖动过程不做网格吸附，松手也不再强制拉回网格
+        if (s.sizeLevel != 3) return TRUE;
         break;
     }
     case WM_ENTERSIZEMOVE:
@@ -10305,16 +10259,6 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 SetWindowPos(h, nullptr, s.mvStart.left, s.mvStart.top, 0, 0,
                              SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                 KillTimer(h, kTimerSavePos);      // 弹回触发的 WM_MOVE 会重设保存定时器，立刻清掉
-            } else if (dw == 0 && dh == 0 && s.sizeLevel != 3) {
-                // 松手时再兜底吸附一次（WM_MOVING 被系统外部拖动绕过时仍保证对齐网格）
-                RECT wr = {};
-                if (GetWindowRect(h, &wr)) {
-                    RECT wa = WidgetWorkArea(wr);
-                    int nx = wr.left, ny = wr.top;
-                    SnapWidgetPos(s.w, s.h, nx, ny, &wa);
-                    if (nx != wr.left || ny != wr.top)
-                        SetWindowPos(h, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-                }
             }
         }
         SavePos(s);
