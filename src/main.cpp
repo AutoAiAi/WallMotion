@@ -10846,7 +10846,8 @@ static void FeaturePetSet(bool on)
     SaveConfig(g.cfgPath, g.cfg);
     if (on) {
         pet::SetEnabled(true);
-        if (g.cfg.featWallpaper) pet::Start();
+        // 桌面宠物是独立功能：即使动态壁纸已关闭，开启后也要立即把宠物带出来
+        if (!pet::IsRunning()) LogA(pet::Start() ? "feature: pet start ok" : "feature: pet start FAILED");
     } else {
         pet::Stop();
         pet::SetEnabled(false);
