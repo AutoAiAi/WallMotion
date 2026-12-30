@@ -188,6 +188,7 @@ float playIdle = 0.0f;       // 距上次陪玩 / 奖励的秒数
     int   prankStage = 0;        // 0 乖巧 1 闹别扭 2 去踢图标 3 等你哄 4 复原中 5 摆好得意
     float prankTimer = 0.0f;     // 阶段计时 / 得意收尾计时
     int   prankCount = 0;        // 本轮已踢飞图标数
+    bool  prankAutoNext = false; // 这一轮是自己等不及摆回去的：下一轮只歇一小会儿就继续捣蛋
     float prankAngryW = 0.0f;    // 生气鼓脸权重（平滑过渡）
     float prankRestoreT = 0.0f;  // 复原动画剩余时长
     // 溜达（窗口浮点位置 + 路径）；roamMode：0 歇脚 1 随机溜达 2 走向图标 3 站定飞踢中 4 踢完停顿
@@ -1992,7 +1993,9 @@ static void PushChar(wchar_t ch, float x, float y, float vy, float size, float l
 
 // ---------------------------------------------------------------- 鲸鱼娘·全屏溜达 & 飞踢图标
 static const float kPrankIdleSec = 45.0f;   // 多久没人陪她玩就开始闹别扭
-static const int   kPrankMaxKicks = 3;      // 每轮最多走到 3 个图标面前各踢飞一个，之后哼一声等你来哄
+static const int   kPrankMaxKicks = 3;      // 每轮最多走到 3 个图标面前各踢飞一个
+static const float kPrankWaitAfterKicks = 12.0f; // 踢完 3 个后先哼一会儿，过一阵自己摆回去再来一轮
+static const float kPrankNextDelay = 12.0f;      // 自己摆回去后只歇这么久，就又开始下一轮飞踢
 static const float kRoamSpeed = 58.0f;      // 平时溜达速度（屏幕像素 / 秒）
 static const float kRoamToIconSpeed = 120.0f; // 去踢图标时哒哒哒小跑的速度
 
@@ -2021,6 +2024,7 @@ static bool QueuePrankKick(int idx, float dirX, float dirY) {
 // 陪她玩 / 奖励她（喂小鱼干、摸摸头、拖她换位置）：重置无聊计时；若她在捣蛋就立刻停下、去把图标摆回原位
 static void WhaleOnPlayed(bool isReward) {
     s.playIdle = 0.0f;
+    s.prankAutoNext = false;                  // 被陪玩/奖励：安心歇一会儿，不自动接下一轮
     s.roamPauseT = max(s.roamPauseT, 3.0f);   // 先停在她被摸 / 被喂的地方撒个娇
     s.roamTargetIdx = -1;
     s.roamMode = 0;
@@ -2124,9 +2128,9 @@ static void TickWhaleRoamToIcon(float dt)
             s.roamWait = 0.55f;
             s.roamTargetIdx = -1;
             if (s.prankCount >= kPrankMaxKicks) {
-                s.prankStage = 3;               // 踢够了，哼着等你来哄
-                s.prankTimer = 9.0f;
-                ShowBubbleNow(L"拿小鱼干来哄我！");
+                s.prankStage = 3;               // 这一轮踢够了：先哼一会儿，待会儿自己摆回去再继续
+                s.prankTimer = kPrankWaitAfterKicks;
+                ShowBubbleNow(L"哼，等会儿还要踢！");
             }
         }
         return;
@@ -2161,10 +2165,10 @@ static void TickWhaleRoamToIcon(float dt)
             const float score = (rightKick ? 0.0f : 100000.0f) + dist + (float)(rand() % 90);
             cand.push_back({ score, t.index });
         }
-        if (cand.empty()) {                     // 没有可踢的图标：气鼓鼓结束这一轮
+        if (cand.empty()) {                     // 没有可踢的图标：哼一会儿，等下一轮再看看
             s.prankStage = 3;
-            s.prankTimer = 9.0f;
-            ShowBubbleNow(s.prankCount > 0 ? L"拿小鱼干来哄我！" : L"没图标可踢…哼");
+            s.prankTimer = kPrankWaitAfterKicks;
+            ShowBubbleNow(s.prankCount > 0 ? L"哼，等会儿还要踢！" : L"没图标可踢…哼");
             return;
         }
         // 优化选目标：优先「站到左侧、右腿正好够得着」的图标，再优先离她近的（少走路、不横穿整个桌面），在最近的 5 个里随机挑
@@ -2547,6 +2551,7 @@ static void Tick(float dt) {
             if (stopPrank) {
                 if (s.prankStage == 2 || s.prankStage == 3) {
                     QueuePrankRestore();
+                    s.prankAutoNext = false;
                     s.prankStage = 4;
                     s.prankRestoreT = 1.15f;
                     s.whaleJumpT = 0.0f;
@@ -2586,17 +2591,24 @@ static void Tick(float dt) {
                             ShowBubbleNow(L"去踢飞一个图标！");
                         }
                     } else if (s.prankStage == 2 && !wa.roam) {
-                        // 关闭了「全屏溜达」：没法走到图标面前，直接进入等你哄的阶段
-                        s.prankStage = 3;
-                        s.prankTimer = 9.0f;
-                        ShowBubbleNow(s.prankCount > 0 ? L"拿小鱼干来哄我！" : L"哼～");
+                        // 关闭了「全屏溜达」：没法走到图标面前，结束这一轮
+                        s.prankStage = 0;
+                        s.prankCount = 0;
+                        s.prankTimer = 0.0f;
+                        s.playIdle = 0.0f;
                     } else if (s.prankStage == 3) {
+                        // 踢满 3 个（或暂时没图标可踢）：先哼一会儿；没人来哄就自己摆回去，
+                        // 歇一小会儿后再开始下一轮，保证隔一段时间就会再去踢图标。
                         s.prankTimer -= dt;
                         if (s.prankTimer <= 0.0f && s.whaleJumpT >= 1.0f) {
-                            s.prankTimer = 9.0f + (float)(rand() % 30) / 10.0f;
+                            QueuePrankRestore();
+                            s.prankAutoNext = true;
+                            s.prankStage = 4;
+                            s.prankRestoreT = 1.15f;
+                            s.prankCount = 0;
                             s.whaleJumpT = 0.0f;
-                            s.whaleJumpKind = 2;               // 时不时跺两脚提醒你来哄
-                            ShowBubbleNow(L"拿小鱼干来哄我！");
+                            s.whaleJumpKind = 5;               // 魔法复原
+                            ShowBubbleNow(L"先摆回去，过会儿再踢～");
                         }
                     }
                 }
@@ -2610,7 +2622,11 @@ static void Tick(float dt) {
                     }
                 } else if (s.prankStage == 5) {
                     s.prankTimer -= dt;
-                    if (s.prankTimer <= 0.0f) { s.prankStage = 0; s.playIdle = 0.0f; }
+                    if (s.prankTimer <= 0.0f) {
+                        s.prankStage = 0;
+                        s.playIdle = s.prankAutoNext ? std::max(0.0f, kPrankIdleSec - kPrankNextDelay) : 0.0f;
+                        s.prankAutoNext = false;
+                    }
                 }
             }
             const float angryTarget = (s.prankStage >= 1 && s.prankStage <= 3 && !s.sleeping) ? 1.0f : 0.0f;
@@ -3185,13 +3201,13 @@ static void HandleCommand(int cmd) {
         break;
     case CMD_SKIN_CAT:
         if (s.prankStage == 2 || s.prankStage == 3) QueuePrankRestore();   // 换成小橘猫也要先把图标摆回去
-        s.prankStage = 0; s.prankCount = 0; s.prankTimer = 0.0f; s.playIdle = 0.0f;
+        s.prankStage = 0; s.prankCount = 0; s.prankTimer = 0.0f; s.playIdle = 0.0f; s.prankAutoNext = false;
         s.skin = 0;
         SaveIni();
         if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
         break;
     case CMD_SKIN_WHALE:
-        s.prankStage = 0; s.prankCount = 0; s.prankTimer = 0.0f; s.playIdle = 0.0f;
+        s.prankStage = 0; s.prankCount = 0; s.prankTimer = 0.0f; s.playIdle = 0.0f; s.prankAutoNext = false;
         s.skin = 1;
         s.whaleForm = false; s.whaleNextSwim = 16.0f; s.whaleJumpT = 0.0f;      // 切换过来先转圈跳一下打招呼
         s.whaleJumpKind = 0;
