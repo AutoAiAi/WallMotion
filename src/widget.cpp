@@ -6629,10 +6629,8 @@ void CollectAlignLines(const St* self, int w, int h, const std::vector<FenceSnap
         out.ey.push_back(ry + rh - h);
         out.ey.push_back(ry + (rh - h) / 2);
     }
-    const int cols = std::max(1, (ww + kWGridW - 1) / kWGridW + 1);
-    const int rows = std::max(1, (wh + kWGridH - 1) / kWGridH + 1);
-    for (int i = 0; i <= cols; ++i) out.gx.push_back((int)wa.left + i * kWGridW);
-    for (int i = 0; i <= rows; ++i) out.gy.push_back((int)wa.top + i * kWGridH);
+    // 不再提供 210×90 网格线：小组件可以停在任意位置，仅保留按边贴齐其它组件/格子
+    (void)ww; (void)wh;
 }
 
 int SnapToLines(int v, const std::vector<int>& lines, int thresh, bool& snapped) {
@@ -6673,12 +6671,7 @@ bool TrySnapWidgetToFence(int w, int h, int x, int y, const std::vector<FenceSna
             bool snapped = false;
             const int ax = SnapAxis(sy, al.ey, al.gy, snapped);
             if (snapped) sy = ClampInt(ax, lo, hi);
-            // 再尝试贴齐格子顶部锚定的 90px 行距（多个组件沿同一格子边排齐）
-            if (!snapped) {
-                const int k = (int)((float)(y - f.top) / (float)kWGridH + 0.5f);
-                const int c = f.top + k * kWGridH;
-                if (abs(c - y) <= kAlignSnap) sy = ClampInt(c, lo, hi);
-            }
+
             const int xr = f.right + kFenceSnapGap;
             if (valid(xr, sy)) {
                 const float d = (float)abs(x - xr);
@@ -6703,11 +6696,7 @@ bool TrySnapWidgetToFence(int w, int h, int x, int y, const std::vector<FenceSna
             bool snapped = false;
             const int ax = SnapAxis(sx, al.ex, al.gx, snapped);
             if (snapped) sx = ClampInt(ax, lo, hi);
-            if (!snapped) {
-                const int k = (int)((float)(x - f.left) / (float)kWGridW + 0.5f);
-                const int c = f.left + k * kWGridW;
-                if (abs(c - x) <= kAlignSnap) sx = ClampInt(c, lo, hi);
-            }
+
             const int yb = f.bottom + kFenceSnapGap;
             if (valid(sx, yb)) {
                 const float d = (float)abs(y - yb);
@@ -6861,10 +6850,8 @@ void FinishWidgetDrag(St& s, int& x, int& y) {
         }
         s.attachFence = -1; s.attachSide = -1; s.attachFenceName.clear();
     }
-    if (s.dragSnapped) return;
-    RECT rc = { x, y, x + s.w, y + s.h };
-    RECT wa = WidgetWorkArea(rc);
-    SnapWidgetPos(s.w, s.h, x, y, &wa);
+    // 未命中按边吸附时保持松手位置，不再强制落回 210×90 网格
+    (void)x; (void)y;
 }
 // 首次/重启后：位置已经紧贴格子边缘则自动识别为已绑定，之后移动格子即可联动
 bool DetectFenceAttachmentAt(const St& s, int x, int y, const std::vector<FenceSnapRect>& fs,
