@@ -7,6 +7,7 @@
 #include <windowsx.h>
 #include <wininet.h>
 #include <pdh.h>
+#include <wbemcli.h>
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <commdlg.h>
@@ -18,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <ctime>
 #include <memory>
 #include <string>
 #include <vector>
@@ -54,6 +56,7 @@ const UINT_PTR kTimerStock = 11;    // 股票：定时刷新行情
 const UINT_PTR kTimerForex = 12;    // 汇率：定时刷新
 const UINT_PTR kTimerMusic = 13;    // 音乐播放：进度刷新 / 播完自动下一首
 const UINT_PTR kTimerMusicSpin = 14;// 音乐播放：光盘旋转动画
+const UINT_PTR kTimerTodo = 15;     // 待办：定时提醒检查（每秒）
 const UINT kMsgQuoteDone = WM_APP + 60;   // 股票/汇率后台拉取完成
 const int kNoteEditId = 101;
 const float kRadius = 8.0f;  // 与 Win11 DWM 圆角一致，避免亚克力底在四角露出方角
@@ -106,7 +109,7 @@ struct WeatherData {
     int gen = 0;        // 抓取代次：忽略过期线程结果
 };
 
-struct TodoItem { std::wstring text; bool done = false; };
+struct TodoItem { std::wstring text; bool done = false; long long remindAt = 0; bool reminded = false; };
 struct TodoList { std::wstring name; std::vector<TodoItem> items; };
 struct AnniItem { std::wstring name; int year = 2026, month = 1, day = 1; bool annual = true; };
 struct StockItem { std::wstring code, name; double price = 0.0, prevClose = 0.0, pct = 0.0; bool ok = false; };
@@ -163,6 +166,10 @@ struct St {
     double sysMemTotalGB = 0.0, sysMemAvailGB = 0.0;
     bool sysGpuOk = false;
     float sysGpu = 0.0f;
+    bool sysCpuTempOk = false;
+    float sysCpuTemp = 0.0f;
+    bool sysGpuTempOk = false;
+    float sysGpuTemp = 0.0f;
     ULONGLONG sysLastIdle = 0, sysLastKernel = 0, sysLastUser = 0;
     float sysHist[40] = {};
     int sysHistPos = 0, sysHistCount = 0;
@@ -201,6 +208,7 @@ struct St {
     bool todoLoaded = false;
     std::wstring todoInput;
     std::wstring todoSearch;
+    long long todoInputRemindAt = 0;   // 新待办的定时提醒（可选，0 = 不定时）
 
     // 换算器
     int convTool = 0;           // 选中的工具（0 基础 / 1 科学 / 2 函数 / 3 房贷 / 4 个税 / 5+ 单位）
@@ -4097,10 +4105,21 @@ void TodoEnsure(St& s) {
         while (!line.empty() && (line.back() == '\r')) line.pop_back();
         if (line.size() >= 3 && line[0] == 'L' && line[1] == ':') {
             lists.push_back({ Utf8ToWide(line.substr(2)), {} });
-        } else if (line.size() >= 4 && line[0] == 'T' && line[1] == ':' && line[2] == '0' && line[3] == '|' && !lists.empty()) {
-            lists.back().items.push_back({ Utf8ToWide(line.substr(4)), false });
-        } else if (line.size() >= 4 && line[0] == 'T' && line[1] == ':' && line[2] == '1' && line[3] == '|' && !lists.empty()) {
-            lists.back().items.push_back({ Utf8ToWide(line.substr(4)), true });
+        } else if (line.size() >= 4 && line[0] == 'T' && line[1] == ':' && (line[2] == '0' || line[2] == '1') && line[3] == '|' && !lists.empty()) {
+            TodoItem it;
+            it.done = (line[2] == '1');
+            std::string rest = line.substr(4);
+            if (!rest.empty() && rest[0] == '@') {
+                const size_t b1 = rest.find('|', 1);
+                const size_t b2 = (b1 == std::string::npos) ? std::string::npos : rest.find('|', b1 + 1);
+                if (b1 != std::string::npos && b2 != std::string::npos) {
+                    it.remindAt = _strtoi64(rest.substr(1, b1 - 1).c_str(), nullptr, 10);
+                    it.reminded = (b1 + 1 < b2 && rest[b1 + 1] == '1');
+                    rest = rest.substr(b2 + 1);
+                }
+            }
+            it.text = Utf8ToWide(rest);
+            lists.back().items.push_back(it);
         }
     }
     if (!lists.empty()) {
@@ -4119,7 +4138,9 @@ void SaveTodoData(St& s) {
         const std::string ln = "L:" + WideToUtf8(L.name) + "\n";
         fwrite(ln.data(), 1, ln.size(), f);
         for (const TodoItem& it : L.items) {
-            const std::string tn = std::string("T:") + (it.done ? "1|" : "0|") + WideToUtf8(it.text) + "\n";
+            std::string tn = std::string("T:") + (it.done ? "1|" : "0|");
+            if (it.remindAt > 0) tn += "@" + std::to_string(it.remindAt) + "|" + (it.reminded ? "1" : "0") + "|";
+            tn += WideToUtf8(it.text) + "\n";
             fwrite(tn.data(), 1, tn.size(), f);
         }
     }
@@ -4127,6 +4148,622 @@ void SaveTodoData(St& s) {
 }
 
 void LoadTodoData(St& s) { TodoEnsure(s); }
+
+// ---------------- 待办：定时提醒（可选）与删除列表 ----------------
+std::wstring TodoTrim(const std::wstring& in) {
+    size_t a = 0, b = in.size();
+    while (a < b && (in[a] == L' ' || in[a] == L'\t' || in[a] == L'\r' || in[a] == L'\n' || in[a] == 0x3000)) ++a;
+    while (b > a && (in[b - 1] == L' ' || in[b - 1] == L'\t' || in[b - 1] == L'\r' || in[b - 1] == L'\n' || in[b - 1] == 0x3000)) --b;
+    return in.substr(a, b - a);
+}
+
+std::wstring TodoFmtRemind(long long ts, bool full = false) {
+    if (ts <= 0) return L"";
+    time_t t = (time_t)ts;
+    tm lt = {}, nt = {};
+    localtime_s(&lt, &t);
+    time_t nowT = time(nullptr);
+    localtime_s(&nt, &nowT);
+    wchar_t b[40] = {};
+    if (full || lt.tm_year != nt.tm_year) swprintf(b, 40, L"%04d-%02d-%02d %02d:%02d", lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min);
+    else if (lt.tm_yday != nt.tm_yday) swprintf(b, 40, L"%02d-%02d %02d:%02d", lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min);
+    else swprintf(b, 40, L"%02d:%02d", lt.tm_hour, lt.tm_min);
+    return b;
+}
+
+bool TodoParseRemind(const std::wstring& in, long long& out) {
+    out = 0;
+    std::wstring s = TodoTrim(in);
+    if (s.empty()) return true;   // 留空 = 不定时
+    for (wchar_t& c : s) {
+        if (c == L'：') c = L':';
+        else if (c == L'／' || c == L'．') c = L'/';
+        else if (c == 0x3000) c = L' ';
+    }
+    // 拆分日期部分与时间部分
+    std::wstring datePart, timePart;
+    const size_t sp = s.find(L' ');
+    if (sp == std::wstring::npos) timePart = s;
+    else { datePart = s.substr(0, sp); timePart = TodoTrim(s.substr(sp + 1)); }
+    // 解析 HH:MM
+    auto parseHM = [](const std::wstring& t, int& h, int& m) -> bool {
+        if (t.empty()) return false;
+        int a[3] = {0, 0, 0}, cnt = 0;
+        size_t i = 0;
+        while (i < t.size()) {
+            if (t[i] >= L'0' && t[i] <= L'9') {
+                int v = 0, digits = 0;
+                while (i < t.size() && t[i] >= L'0' && t[i] <= L'9' && digits < 4) { v = v * 10 + (t[i] - L'0'); ++i; ++digits; }
+                if (cnt >= 3) return false;
+                a[cnt++] = v;
+            } else if (t[i] == L':' && cnt == 1) ++i;
+            else if (t[i] == L'-' || t[i] == L'/' || t[i] == L'.') return false;
+            else return false;
+        }
+        if (cnt != 2) return false;
+        h = a[0]; m = a[1];
+        return h >= 0 && h <= 23 && m >= 0 && m <= 59;
+    };
+    int hh = 0, mm = 0;
+    if (!parseHM(timePart, hh, mm)) return false;
+    time_t nowT = time(nullptr);
+    tm base = {};
+    localtime_s(&base, &nowT);
+    tm tt = base;
+    if (!datePart.empty()) {
+        std::vector<int> nums;
+        for (size_t i = 0; i < datePart.size();) {
+            if (datePart[i] >= L'0' && datePart[i] <= L'9') {
+                int v = 0;
+                while (i < datePart.size() && datePart[i] >= L'0' && datePart[i] <= L'9') { v = v * 10 + (datePart[i] - L'0'); ++i; }
+                nums.push_back(v);
+            } else if (datePart[i] == L'-' || datePart[i] == L'/' || datePart[i] == L'.') ++i;
+            else return false;
+        }
+        if (nums.size() == 2) {   // MM-DD
+            tt.tm_year = base.tm_year; tt.tm_mon = nums[0] - 1; tt.tm_mday = nums[1];
+        } else if (nums.size() == 3) {
+            tt.tm_year = nums[0] - 1900; tt.tm_mon = nums[1] - 1; tt.tm_mday = nums[2];
+        } else return false;
+    }
+    tt.tm_hour = hh; tt.tm_min = mm; tt.tm_sec = 0; tt.tm_isdst = -1;
+    time_t cand = mktime(&tt);
+    if (cand == (time_t)-1) return false;
+    tm chk = {};
+    localtime_s(&chk, &cand);
+    if (chk.tm_hour != hh || chk.tm_min != mm || chk.tm_mon != tt.tm_mon || chk.tm_mday != tt.tm_mday) return false;   // 如 2 月 30 日被归一化
+    if (datePart.empty() && cand <= nowT) {   // 只填 HH:MM 且今天已过：安排到明天
+        tt.tm_mday += 1; tt.tm_isdst = -1;
+        cand = mktime(&tt);
+        if (cand == (time_t)-1) return false;
+    }
+    out = (long long)cand;
+    return true;
+}
+
+// ---------------- 待办：时间选择弹窗面板（圆角卡片 + 日历 + 时间步进器） ----------------
+const float kTpW = 396.0f, kTpH = 456.0f;
+
+int TpDaysInMonth(int y, int m) {
+    static const int dim[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    if (m == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0)) return 29;
+    return dim[max(0, min(11, m - 1))];
+}
+
+int TpWeekday(int y, int m, int d) {
+    tm t = {};
+    t.tm_year = y - 1900; t.tm_mon = m - 1; t.tm_mday = d; t.tm_hour = 12;
+    mktime(&t);
+    return t.tm_wday;
+}
+
+struct TodoTimePanelState {
+    HWND hwnd = nullptr;
+    int y = 0, m = 1, d = 1, hour = 0, minute = 0;
+    int viewY = 0, viewM = 1;
+    bool noTime = false, hadReminder = false, done = false, ok = false, seenActive = false;
+    long long resultTs = 0;
+    int hot = 0;
+};
+TodoTimePanelState* g_todoPanel = nullptr;
+
+struct TpDate { int y, m, d; };
+TpDate TpCellDate(const TodoTimePanelState& st, int idx) {
+    tm t = {};
+    t.tm_year = st.viewY - 1900; t.tm_mon = st.viewM - 1; t.tm_mday = 1; t.tm_hour = 12;
+    mktime(&t);
+    const int firstW = t.tm_wday;
+    tm c = {};
+    c.tm_year = st.viewY - 1900; c.tm_mon = st.viewM - 1; c.tm_mday = 1 - firstW + idx; c.tm_hour = 12;
+    mktime(&c);
+    return { c.tm_year + 1900, c.tm_mon + 1, c.tm_mday };
+}
+
+static bool TpIn(float x, float y, float rx, float ry, float rw, float rh) { return x >= rx && x <= rx + rw && y >= ry && y <= ry + rh; }
+int TodoTimePanelHit(const TodoTimePanelState& st, float x, float y) {
+    const float W = kTpW;
+    if (x >= W - 48.0f && x < W - 10.0f && y >= 10.0f && y < 48.0f) return 43;   // 右上角 ×
+    for (int i = 0; i < 4; ++i)
+        if (TpIn(x, y, 24.0f + 88.0f * i, 64.0f, 80.0f, 32.0f)) return 10 + i;   // 今天/明天/后天/不定时
+    if (TpIn(x, y, 30.0f, 110.0f, 34.0f, 30.0f)) return 20;   // 上个月
+    if (TpIn(x, y, W - 64.0f, 110.0f, 34.0f, 30.0f)) return 21;   // 下个月
+    const float x0 = 28.0f, colW = (W - 56.0f) / 7.0f, yy0 = 164.0f, cellH = 27.0f;
+    if (x >= x0 && x < x0 + colW * 7.0f && y >= yy0 && y < yy0 + cellH * 6.0f) {
+        const int col = (int)((x - x0) / colW), row = (int)((y - yy0) / cellH);
+        return 100 + row * 7 + col;
+    }
+    if (TpIn(x, y, 90.0f, 346.0f, 36.0f, 38.0f)) return 30;   // 小时 -
+    if (TpIn(x, y, 168.0f, 346.0f, 36.0f, 38.0f)) return 31;  // 小时 +
+    if (TpIn(x, y, 224.0f, 346.0f, 36.0f, 38.0f)) return 32;  // 分钟 -
+    if (TpIn(x, y, 302.0f, 346.0f, 36.0f, 38.0f)) return 33;  // 分钟 +
+    if (st.hadReminder && TpIn(x, y, 20.0f, 404.0f, 104.0f, 38.0f)) return 40;   // 清除定时
+    if (TpIn(x, y, W - 206.0f, 404.0f, 86.0f, 38.0f)) return 41;   // 取消
+    if (TpIn(x, y, W - 112.0f, 404.0f, 92.0f, 38.0f)) return 42;   // 确定
+    return -1;
+}
+
+void PaintTodoTimePanel(HWND h, const TodoTimePanelState& st) {
+    const int W = (int)kTpW, H = (int)kTpH;
+    HDC screen = GetDC(nullptr);
+    HDC mem = CreateCompatibleDC(screen);
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = W;
+    bi.bmiHeader.biHeight = -H;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(screen, (BITMAPINFO*)&bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (bmp && mem) {
+        HBITMAP old = (HBITMAP)SelectObject(mem, bmp);
+        {
+            Gdiplus::Bitmap gb(W, H, PixelFormat32bppPARGB);
+            Graphics g(&gb);
+            g.SetSmoothingMode(SmoothingModeAntiAlias);
+            g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+            g.Clear(Color(0, 0, 0, 0));
+            // 卡片底与阴影
+            FillRound(g, 2.0f, 4.0f, kTpW - 4.0f, kTpH - 8.0f, 18.0f, Color(34, 20, 24, 40));
+            FillRound(g, 0.0f, 0.0f, kTpW, kTpH - 6.0f, 18.0f, Color(252, 255, 255, 255));
+            StrokeRound(g, 0.5f, 0.5f, kTpW - 1.0f, kTpH - 7.0f, 18.0f, Color(95, 208, 214, 226));
+            const Color ink(255, 38, 42, 52), sub(255, 128, 134, 146), blue(255, 64, 124, 236);
+            // 标题 / 副标题
+            TextIn(g, Tr(L"设置定时提醒", L"Set Reminder"), RectF(24.0f, 12.0f, 280.0f, 30.0f), 17.0f, ink, 1, 0, 1);
+            TextIn(g, Tr(L"定时为可选项，不设置也能正常添加待办", L"Timing is optional - to-dos work fine without it"),
+                   RectF(24.0f, 40.0f, 320.0f, 20.0f), 11.5f, sub, 0, 0, 1);
+            // 右上角关闭 ×
+            {
+                const bool hot = (st.hot == 43);
+                const float cx = kTpW - 28.0f, cy = 26.0f;
+                if (hot) FillCircle(g, cx, cy, 13.0f, Color(255, 244, 228, 230));
+                Pen xp(hot ? Color(255, 224, 64, 72) : Color(170, 156, 162, 174), 1.7f);
+                xp.SetStartCap(LineCapRound); xp.SetEndCap(LineCapRound);
+                g.DrawLine(&xp, cx - 4.5f, cy - 4.5f, cx + 4.5f, cy + 4.5f);
+                g.DrawLine(&xp, cx + 4.5f, cy - 4.5f, cx - 4.5f, cy + 4.5f);
+            }
+            // 快捷日期：今天 / 明天 / 后天 / 不定时
+            {
+                time_t nowT = time(nullptr);
+                tm nt = {};
+                localtime_s(&nt, &nowT);
+                const wchar_t* labels[4] = { Tr(L"今天", L"Today"), Tr(L"明天", L"Tomorrow"), Tr(L"后天", L"Day After"), Tr(L"不定时", L"No Time") };
+                for (int i = 0; i < 4; ++i) {
+                    time_t dT = nowT + (time_t)i * 86400;
+                    tm dt = {};
+                    localtime_s(&dt, &dT);
+                    const bool chosen = (i == 3) ? st.noTime : (!st.noTime && st.y == dt.tm_year + 1900 && st.m == dt.tm_mon + 1 && st.d == dt.tm_mday);
+                    const bool hot = (st.hot == 10 + i);
+                    const float x = 24.0f + 88.0f * i, y = 64.0f;
+                    if (chosen) FillRound(g, x, y, 80.0f, 32.0f, 16.0f, blue);
+                    else FillRound(g, x, y, 80.0f, 32.0f, 16.0f, hot ? Color(255, 224, 233, 252) : Color(255, 243, 245, 249));
+                    TextIn(g, labels[i], RectF(x, y - 1.0f, 80.0f, 32.0f), 12.5f, chosen ? Color(255, 255, 255, 255) : Color(255, 76, 82, 96), chosen ? 1 : 0, 1, 1);
+                }
+            }
+            // 日历底板
+            FillRound(g, 20.0f, 104.0f, kTpW - 40.0f, 232.0f, 13.0f, Color(255, 247, 248, 251));
+            StrokeRound(g, 20.5f, 104.5f, kTpW - 41.0f, 231.0f, 13.0f, Color(110, 230, 233, 240));
+            // 月份切换
+            {
+                static const wchar_t* kMonEn[12] = { L"Jan", L"Feb", L"Mar", L"Apr", L"May", L"Jun", L"Jul", L"Aug", L"Sep", L"Oct", L"Nov", L"Dec" };
+                wchar_t mt[40] = {};
+                if (UiIsEN()) swprintf(mt, 40, L"%ls %d", kMonEn[max(0, min(11, st.viewM - 1))], st.viewY);
+                else swprintf(mt, 40, L"%d年%d月", st.viewY, st.viewM);
+                auto chevron = [&](float bx, float by, bool left, bool hot) {
+                    if (hot) FillRound(g, bx, by, 34.0f, 30.0f, 8.0f, Color(255, 226, 235, 252));
+                    Pen cp(hot ? blue : Color(255, 96, 102, 116), 1.8f);
+                    cp.SetStartCap(LineCapRound); cp.SetEndCap(LineCapRound);
+                    const float cx = bx + 17.0f, cy = by + 15.0f;
+                    if (left) { g.DrawLine(&cp, cx + 2.5f, cy - 4.5f, cx - 2.5f, cy); g.DrawLine(&cp, cx - 2.5f, cy, cx + 2.5f, cy + 4.5f); }
+                    else { g.DrawLine(&cp, cx - 2.5f, cy - 4.5f, cx + 2.5f, cy); g.DrawLine(&cp, cx + 2.5f, cy, cx - 2.5f, cy + 4.5f); }
+                };
+                chevron(30.0f, 110.0f, true, st.hot == 20);
+                chevron(kTpW - 64.0f, 110.0f, false, st.hot == 21);
+                TextIn(g, mt, RectF(64.0f, 110.0f, kTpW - 128.0f, 30.0f), 14.5f, ink, 1, 1, 1);
+            }
+            // 星期表头
+            {
+                const float x0 = 28.0f, colW = (kTpW - 56.0f) / 7.0f;
+                const wchar_t* wk[7] = { L"Su", L"Mo", L"Tu", L"We", L"Th", L"Fr", L"Sa" };
+                for (int c = 0; c < 7; ++c) {
+                    if (UiIsEN()) TextIn(g, wk[c], RectF(x0 + colW * c, 140.0f, colW, 20.0f), 11.5f, sub, 0, 1, 1);
+                    else {
+                        wchar_t s[2] = { L"日一二三四五六"[c], 0 };
+                        TextIn(g, s, RectF(x0 + colW * c, 140.0f, colW, 20.0f), 11.5f, sub, 0, 1, 1);
+                    }
+                }
+            }
+            // 日期网格
+            {
+                const float x0 = 28.0f, colW = (kTpW - 56.0f) / 7.0f, y0 = 164.0f, cellH = 27.0f;
+                time_t nowT = time(nullptr);
+                tm nt = {};
+                localtime_s(&nt, &nowT);
+                const int ty = nt.tm_year + 1900, tm_ = nt.tm_mon + 1, td = nt.tm_mday;
+                for (int idx = 0; idx < 42; ++idx) {
+                    const int r = idx / 7, c = idx % 7;
+                    const TpDate dt = TpCellDate(st, idx);
+                    const float cx = x0 + colW * c, cy = y0 + cellH * r;
+                    const bool thisMonth = (dt.y == st.viewY && dt.m == st.viewM);
+                    const bool sel = (!st.noTime && dt.y == st.y && dt.m == st.m && dt.d == st.d);
+                    const bool today = (dt.y == ty && dt.m == tm_ && dt.d == td);
+                    const bool hot = (st.hot == 100 + idx);
+                    if (hot && !sel) FillRound(g, cx + 5.0f, cy + 1.0f, colW - 10.0f, cellH - 2.0f, 8.0f, Color(255, 228, 236, 253));
+                    if (sel) FillRound(g, cx + colW * 0.5f - 14.0f, cy + 0.5f, 28.0f, cellH - 1.5f, 9.0f, blue);
+                    else if (today) StrokeRound(g, cx + colW * 0.5f - 13.5f, cy + 1.0f, 27.0f, cellH - 2.0f, 9.0f, Color(150, 64, 124, 236));
+                    wchar_t db[8] = {};
+                    swprintf(db, 8, L"%d", dt.d);
+                    Color tc = sel ? Color(255, 255, 255, 255) : (today ? blue : (thisMonth ? ink : Color(255, 190, 194, 202)));
+                    TextIn(g, db, RectF(cx, cy, colW, cellH), 13.0f, tc, (sel || today) ? 1 : 0, 1, 1);
+                }
+            }
+            // 时间步进器
+            {
+                const Color dig = st.noTime ? Color(255, 150, 154, 164) : ink;
+                TextIn(g, Tr(L"时间", L"Time"), RectF(26.0f, 348.0f, 60.0f, 32.0f), 13.0f, sub, 0, 0, 1);
+                auto stepBtn = [&](float x, const wchar_t* sym, int key) {
+                    const float y = 346.0f, s = 32.0f;
+                    const bool hot = (st.hot == key);
+                    FillRound(g, x, y, s, s, 9.0f, hot ? Color(255, 220, 231, 252) : Color(255, 241, 243, 247));
+                    Pen p(hot ? blue : Color(255, 92, 98, 112), 1.8f);
+                    p.SetStartCap(LineCapRound); p.SetEndCap(LineCapRound);
+                    const float cx = x + s * 0.5f, cy = y + s * 0.5f;
+                    g.DrawLine(&p, cx - 4.5f, cy, cx + 4.5f, cy);
+                    if (sym[0] == L'+') g.DrawLine(&p, cx, cy - 4.5f, cx, cy + 4.5f);
+                };
+                stepBtn(90.0f, L"-", 30);
+                stepBtn(168.0f, L"+", 31);
+                stepBtn(224.0f, L"-", 32);
+                stepBtn(302.0f, L"+", 33);
+                wchar_t hb[8] = {}, mb[8] = {};
+                swprintf(hb, 8, L"%02d", st.hour);
+                swprintf(mb, 8, L"%02d", st.minute);
+                TextIn(g, hb, RectF(126.0f, 346.0f, 42.0f, 32.0f), 23.0f, dig, 1, 1, 1);
+                TextIn(g, L":", RectF(198.0f, 342.0f, 24.0f, 38.0f), 25.0f, st.noTime ? dig : sub, 1, 1, 1);
+                TextIn(g, mb, RectF(260.0f, 346.0f, 42.0f, 32.0f), 23.0f, dig, 1, 1, 1);
+                if (st.noTime) TextIn(g, Tr(L"未启用定时", L"Reminder off"), RectF(334.0f - 2.0f, 346.0f, 44.0f, 32.0f), 1.0f, Color(0, 0, 0, 0), 0, 0, 1);   // 占位
+            }
+            // 底部按钮
+            {
+                if (st.hadReminder) {
+                    const bool hot = (st.hot == 40);
+                    TextIn(g, Tr(L"清除定时", L"Clear"), RectF(24.0f, 404.0f, 98.0f, 38.0f), 13.0f, hot ? Color(255, 224, 64, 72) : Color(255, 122, 128, 140), 0, 0, 1);
+                } else {
+                    TextIn(g, Tr(L"可不设置定时", L"Optional"), RectF(24.0f, 404.0f, 110.0f, 38.0f), 12.0f, Color(255, 156, 160, 170), 0, 0, 1);
+                }
+                // 取消
+                {
+                    const bool hot = (st.hot == 41);
+                    const float x = kTpW - 206.0f, y = 404.0f, w = 86.0f, h = 38.0f;
+                    FillRound(g, x, y, w, h, 11.0f, hot ? Color(255, 235, 237, 242) : Color(255, 244, 245, 248));
+                    StrokeRound(g, x + 0.5f, y + 0.5f, w - 1.0f, h - 1.0f, 11.0f, Color(90, 214, 218, 226));
+                    TextIn(g, Tr(L"取消", L"Cancel"), RectF(x, y - 1.0f, w, h), 13.5f, Color(255, 78, 84, 98), 0, 1, 1);
+                }
+                // 确定
+                {
+                    const bool hot = (st.hot == 42);
+                    const float x = kTpW - 112.0f, y = 404.0f, w = 92.0f, h = 38.0f;
+                    LinearGradientBrush b(PointF(x, y), PointF(x, y + h),
+                                          hot ? Color(255, 86, 142, 248) : Color(255, 70, 128, 242),
+                                          hot ? Color(255, 52, 104, 226) : Color(255, 46, 96, 218));
+                    GraphicsPath p;
+                    RoundPath(p, x, y, w, h, 11.0f);
+                    g.FillPath(&b, &p);
+                    TextIn(g, Tr(L"确定", L"OK"), RectF(x, y - 1.0f, w, h), 14.0f, Color(255, 255, 255, 255), 1, 1, 1);
+                }
+            }
+            BitmapData bd = {};
+            Rect lockRc(0, 0, W, H);
+            if (gb.LockBits(&lockRc, ImageLockModeRead, PixelFormat32bppPARGB, &bd) == Ok) {
+                unsigned char* dst = (unsigned char*)bits;
+                for (int y = 0; y < H; ++y)
+                    memcpy(dst + (size_t)y * W * 4, (unsigned char*)bd.Scan0 + (size_t)y * bd.Stride, (size_t)W * 4);
+                gb.UnlockBits(&bd);
+            }
+        }
+        POINT ptSrc = {0, 0};
+        SIZE sz = {W, H};
+        BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        UpdateLayeredWindow(h, screen, nullptr, &sz, mem, &ptSrc, 0, &bf, ULW_ALPHA);
+        SelectObject(mem, old);
+    }
+    if (bmp) DeleteObject(bmp);
+    if (mem) DeleteDC(mem);
+    if (screen) ReleaseDC(nullptr, screen);
+}
+
+void TodoTimePanelCommit(TodoTimePanelState& st, bool clear) {
+    if (clear) { st.resultTs = 0; st.ok = true; st.done = true; return; }
+    if (st.noTime) { st.resultTs = 0; st.ok = true; st.done = true; return; }
+    tm t = {};
+    t.tm_year = st.y - 1900; t.tm_mon = st.m - 1; t.tm_mday = st.d;
+    t.tm_hour = st.hour; t.tm_min = st.minute; t.tm_sec = 0; t.tm_isdst = -1;
+    time_t cand = mktime(&t);
+    if (cand == (time_t)-1) cand = time(nullptr);
+    st.resultTs = (long long)cand;
+    st.ok = true;
+    st.done = true;
+}
+
+LRESULT CALLBACK TodoTimePanelProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    TodoTimePanelState* st = g_todoPanel;
+    switch (msg) {
+    case WM_MOUSEMOVE: {
+        if (!st) break;
+        const int key = TodoTimePanelHit(*st, (float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp));
+        if (key != st->hot) {
+            st->hot = key;
+            SetCursor(key >= 0 ? LoadCursorW(nullptr, IDC_HAND) : LoadCursorW(nullptr, IDC_ARROW));
+            PaintTodoTimePanel(h, *st);
+        }
+        return 0;
+    }
+    case WM_SETCURSOR: {
+        if (st && LOWORD(lp) == HTCLIENT) {
+            SetCursor(st->hot >= 0 ? LoadCursorW(nullptr, IDC_HAND) : LoadCursorW(nullptr, IDC_ARROW));
+            return TRUE;
+        }
+        break;
+    }
+    case WM_LBUTTONDOWN: {
+        if (!st) break;
+        const int key = TodoTimePanelHit(*st, (float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp));
+        if (key < 0) break;
+        if (key == 43 || key == 41) { DestroyWindow(h); return 0; }
+        if (key == 40) { TodoTimePanelCommit(*st, true); DestroyWindow(h); return 0; }
+        if (key == 42) { TodoTimePanelCommit(*st, false); DestroyWindow(h); return 0; }
+        if (key >= 10 && key <= 13) {
+            const int qi = key - 10;
+            if (qi == 3) {
+                st->noTime = true;
+            } else {
+                time_t nowT = time(nullptr);
+                time_t dT = nowT + (time_t)qi * 86400;
+                tm dt = {};
+                localtime_s(&dt, &dT);
+                st->y = dt.tm_year + 1900; st->m = dt.tm_mon + 1; st->d = dt.tm_mday;
+                st->viewY = st->y; st->viewM = st->m;
+                st->noTime = false;
+            }
+        } else if (key == 20 || key == 21) {
+            if (key == 20) { if (--st->viewM < 1) { st->viewM = 12; --st->viewY; } }
+            else { if (++st->viewM > 12) { st->viewM = 1; ++st->viewY; } }
+        } else if (key >= 100 && key < 142) {
+            const TpDate dt = TpCellDate(*st, key - 100);
+            st->y = dt.y; st->m = dt.m; st->d = dt.d;
+            st->viewY = dt.y; st->viewM = dt.m;
+            st->noTime = false;
+        } else if (key >= 30 && key <= 33) {
+            st->noTime = false;
+            if (key == 30 || key == 31) st->hour = (st->hour + (key == 31 ? 1 : 23)) % 24;
+            else {
+                int total = st->hour * 60 + st->minute + (key == 33 ? 5 : -5);
+                total = (total % 1440 + 1440) % 1440;
+                st->hour = total / 60; st->minute = total % 60;
+            }
+        }
+        st->hot = TodoTimePanelHit(*st, (float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp));
+        PaintTodoTimePanel(h, *st);
+        return 0;
+    }
+    case WM_KEYDOWN:
+        if (wp == VK_ESCAPE) { DestroyWindow(h); return 0; }
+        break;
+    case WM_ACTIVATE:
+        if (LOWORD(wp) != WA_INACTIVE) { if (st) st->seenActive = true; }
+        else if (st && st->seenActive) { DestroyWindow(h); return 0; }
+        break;
+    case WM_CLOSE:
+        DestroyWindow(h);
+        return 0;
+    case WM_DESTROY:
+        if (st) st->done = true;
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+// 返回 true 表示已确认（out=0 表示不定时/清除定时）；false 表示取消
+bool PromptTodoRemind(HWND owner, long long cur, long long& out) {
+    static bool reg = false;
+    if (!reg) {
+        reg = true;
+        WNDCLASSW wc = {};
+        wc.lpfnWndProc = TodoTimePanelProc;
+        wc.hInstance = g_inst;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.lpszClassName = L"WmTodoTimePanel";
+        RegisterClassW(&wc);
+    }
+    TodoTimePanelState st;
+    st.hadReminder = (cur > 0);
+    st.noTime = false;
+    if (cur > 0) {
+        time_t t = (time_t)cur;
+        tm lt = {};
+        localtime_s(&lt, &t);
+        st.y = lt.tm_year + 1900; st.m = lt.tm_mon + 1; st.d = lt.tm_mday;
+        st.hour = lt.tm_hour; st.minute = lt.tm_min;
+    } else {
+        // 新提醒默认给出最近的下一个 5 分钟整点（约 30 分钟后），可点「不定时」或「清除定时」
+        time_t t = time(nullptr) + 30 * 60;
+        tm lt = {};
+        localtime_s(&lt, &t);
+        lt.tm_min = ((lt.tm_min + 4) / 5) * 5;
+        if (lt.tm_min >= 60) { lt.tm_min -= 60; lt.tm_hour += 1; }
+        time_t norm = mktime(&lt);
+        localtime_s(&lt, &norm);
+        st.y = lt.tm_year + 1900; st.m = lt.tm_mon + 1; st.d = lt.tm_mday;
+        st.hour = lt.tm_hour; st.minute = lt.tm_min;
+    }
+    st.viewY = st.y; st.viewM = st.m;
+    RECT wa = {0, 0, 1920, 1080};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    POINT cp = {};
+    GetCursorPos(&cp);
+    int x = cp.x - (int)kTpW / 2;
+    int y = cp.y - (int)kTpH - 14;
+    if (y < wa.top + 8) y = cp.y + 18;
+    x = max((int)wa.left + 8, min((int)wa.right - (int)kTpW - 8, x));
+    y = max((int)wa.top + 8, min((int)wa.bottom - (int)kTpH - 8, y));
+    g_todoPanel = &st;
+    HWND h = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"WmTodoTimePanel", L"", WS_POPUP,
+                             x, y, (int)kTpW, (int)kTpH, owner, nullptr, g_inst, nullptr);
+    if (!h) { g_todoPanel = nullptr; return false; }
+    st.hwnd = h;
+    PaintTodoTimePanel(h, st);
+    ShowWindow(h, SW_SHOW);
+    SetForegroundWindow(h);
+    SetFocus(h);
+    MSG m;
+    while (!st.done && IsWindow(h)) {
+        const BOOL r = GetMessageW(&m, nullptr, 0, 0);
+        if (r <= 0) {
+            if (r == 0) PostQuitMessage((int)m.wParam);
+            break;
+        }
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+    }
+    if (IsWindow(h)) DestroyWindow(h);
+    g_todoPanel = nullptr;
+    if (!st.ok) return false;
+    out = st.resultTs;
+    return true;
+}
+
+void ShowTodoReminderToast(const std::wstring& listName, const std::wstring& text, long long when) {
+    struct ToastData { std::wstring list, text, time; };
+    static ToastData g_td;
+    g_td.list = listName; g_td.text = text; g_td.time = TodoFmtRemind(when);
+    const int W = 380, H = 116;
+    auto paint = [&](HWND h) {
+        HDC screen = GetDC(nullptr);
+        HDC mem = CreateCompatibleDC(screen);
+        BITMAPINFO bi = {};
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = W;
+        bi.bmiHeader.biHeight = -H;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        HBITMAP bmp = CreateDIBSection(screen, (BITMAPINFO*)&bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (bmp && mem) {
+            HBITMAP old = (HBITMAP)SelectObject(mem, bmp);
+            {
+                Gdiplus::Bitmap gb(W, H, PixelFormat32bppPARGB);
+                Graphics g(&gb);
+                g.SetSmoothingMode(SmoothingModeAntiAlias);
+                g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+                g.Clear(Color(0, 0, 0, 0));
+                FillRound(g, 2.0f, 4.0f, (float)W - 4.0f, (float)H - 8.0f, 15.0f, Color(250, 255, 255, 255));
+                StrokeRound(g, 2.5f, 4.5f, (float)W - 5.0f, (float)H - 9.0f, 15.0f, Color(110, 206, 214, 228));
+                // 左侧蓝色时钟图标
+                const float cx = 30.0f, cy = 34.0f;
+                SolidBrush blue(Color(255, 60, 124, 236));
+                g.FillEllipse(&blue, cx - 13.0f, cy - 13.0f, 26.0f, 26.0f);
+                Pen wp(Color(255, 255, 255, 255), 2.0f);
+                wp.SetStartCap(LineCapRound); wp.SetEndCap(LineCapRound);
+                g.DrawLine(&wp, cx, cy, cx, cy - 7.0f);
+                g.DrawLine(&wp, cx, cy, cx + 5.6f, cy + 3.0f);
+                const std::wstring title = (UiIsEN() ? L"To-do Reminder" : L"待办提醒") + (g_td.list.empty() ? L"" : L" · " + g_td.list);
+                TextIn(g, title, RectF(52.0f, 16.0f, 230.0f, 34.0f), 13.5f, Color(255, 52, 106, 208), 1, 0, 1);
+                TextIn(g, g_td.time, RectF(280.0f, 16.0f, 80.0f, 34.0f), 12.5f, Color(255, 128, 134, 146), 0, 2, 1);
+                std::wstring body = g_td.text;
+                if (MeasureW(g, body, 15.5f, 0) > 332.0f) {
+                    while (body.size() > 1 && MeasureW(g, body + L"…", 15.5f, 0) > 332.0f) body.pop_back();
+                    body += L"…";
+                }
+                TextIn(g, body, RectF(24.0f, 50.0f, 334.0f, 36.0f), 15.5f, Color(255, 40, 44, 54), 1, 0, 1);
+                TextIn(g, Tr(L"点击关闭", L"Click to dismiss"), RectF(252.0f, 84.0f, 106.0f, 20.0f), 10.5f, Color(170, 130, 136, 148), 0, 2, 1);
+                BitmapData bd = {};
+                Rect lockRc(0, 0, W, H);
+                if (gb.LockBits(&lockRc, ImageLockModeRead, PixelFormat32bppPARGB, &bd) == Ok) {
+                    unsigned char* dst = (unsigned char*)bits;
+                    for (int y = 0; y < H; ++y)
+                        memcpy(dst + (size_t)y * W * 4, (unsigned char*)bd.Scan0 + (size_t)y * bd.Stride, (size_t)W * 4);
+                    gb.UnlockBits(&bd);
+                }
+            }
+            POINT ptSrc = {0, 0};
+            SIZE sz = {W, H};
+            BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+            UpdateLayeredWindow(h, screen, nullptr, &sz, mem, &ptSrc, 0, &bf, ULW_ALPHA);
+            SelectObject(mem, old);
+        }
+        if (bmp) DeleteObject(bmp);
+        if (mem) DeleteDC(mem);
+        if (screen) ReleaseDC(nullptr, screen);
+    };
+    static HWND g_toast = nullptr;
+    if (g_toast && IsWindow(g_toast)) DestroyWindow(g_toast);
+    static bool reg = false;
+    if (!reg) {
+        reg = true;
+        WNDCLASSW wc = {};
+        wc.lpfnWndProc = [](HWND h, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
+            if (msg == WM_TIMER) { DestroyWindow(h); return 0; }
+            if (msg == WM_LBUTTONUP) { DestroyWindow(h); return 0; }
+            if (msg == WM_DESTROY) { KillTimer(h, 1); return 0; }
+            return DefWindowProcW(h, msg, wp, lp);
+        };
+        wc.hInstance = g_inst;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.lpszClassName = L"WmTodoReminderToast";
+        RegisterClassW(&wc);
+    }
+    RECT wa = {0, 0, 1920, 1080};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    const int x = wa.right - W - 22;
+    const int y = wa.bottom - H - 22;
+    HWND h = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"WmTodoReminderToast", L"", WS_POPUP,
+                             x, y, W, H, nullptr, nullptr, g_inst, nullptr);
+    if (!h) return;
+    g_toast = h;
+    paint(h);
+    ShowWindow(h, SW_SHOWNOACTIVATE);
+    SetTimer(h, 1, 10000, nullptr);
+    MessageBeep(MB_ICONINFORMATION);
+}
+
+void TodoCheckReminders(St& s) {
+    if (!s.todoLoaded) return;
+    const long long now = (long long)time(nullptr);
+    bool changed = false;
+    for (auto& L : s.todoLists) {
+        for (auto& it : L.items) {
+            if (it.done || it.remindAt <= 0 || it.reminded) continue;
+            if (it.remindAt <= now) {
+                it.reminded = true;
+                changed = true;
+                if (now - it.remindAt <= 86400) ShowTodoReminderToast(L.name, it.text, it.remindAt);
+            }
+        }
+    }
+    if (changed) SaveTodoData(s);
+}
+
 
 void DrawTodoBlueIcon(Graphics& g, float x, float y, float sz, float rad, const Color& c1, const Color& c2) {
     FillRoundGrad(g, x, y, sz, sz, rad, c1, c2);
@@ -4331,7 +4968,8 @@ void PaintTodo(Graphics& g, St& s, int w, int h) {
         for (int i = 0; i < (int)s.todoLists.size() && y0 + rh * i < h - 60.0f; ++i) {
             const float y = y0 + rh * i;
             const bool cur = (i == s.todoList);
-            const bool hot = (s.hotKey == 70 + i);
+            const bool hot = (s.hotKey == 70 + i || s.hotKey == 400 + i);
+            const bool delHot = (s.hotKey == 400 + i);
             if (cur) {
                 FillRound(g, 12.0f, y, sw - 24.0f, rh - 4.0f, 8.0f, Color(255, 255, 255, 255));
                 StrokeRound(g, 12.5f, y + 0.5f, sw - 25.0f, rh - 5.0f, 8.0f, Color(50, 206, 210, 220));
@@ -4342,10 +4980,17 @@ void PaintTodo(Graphics& g, St& s, int w, int h) {
             Pen lp(Color(255, 255, 255, 255), 1.4f);
             lp.SetStartCap(LineCapRound);
             for (int k = 0; k < 3; ++k) g.DrawLine(&lp, 27.5f, y + 11.5f + k * 3.2f, 35.5f, y + 11.5f + k * 3.2f);
-            TextIn(g, UiIsEN() && s.todoLists[i].name == L"日常计划" ? L"Daily Plan" : (UiIsEN() && s.todoLists[i].name == L"工作计划" ? L"Work Plan" : (UiIsEN() && s.todoLists[i].name == L"新建列表" ? L"New List" : s.todoLists[i].name.c_str())), RectF(48.0f, y - 1.0f, sw - 110.0f, rh - 4.0f), 13.5f, Color(255, 48, 52, 60), cur ? 1 : 0, 0, 1);
+            TextIn(g, UiIsEN() && s.todoLists[i].name == L"日常计划" ? L"Daily Plan" : (UiIsEN() && s.todoLists[i].name == L"工作计划" ? L"Work Plan" : (UiIsEN() && s.todoLists[i].name == L"新建列表" ? L"New List" : s.todoLists[i].name.c_str())), RectF(48.0f, y - 1.0f, sw - 146.0f, rh - 4.0f), 13.5f, Color(255, 48, 52, 60), cur ? 1 : 0, 0, 1);
             wchar_t cnt[16];
             swprintf(cnt, 16, L"%d", (int)s.todoLists[i].items.size());
-            TextIn(g, cnt, RectF(sw - 60.0f, y - 1.0f, 34.0f, rh - 4.0f), 13.5f, Color(255, 110, 114, 122), 0, 2, 1);
+            TextIn(g, cnt, RectF(sw - 86.0f, y - 1.0f, 32.0f, rh - 4.0f), 13.0f, Color(255, 110, 114, 122), 0, 2, 1);
+            // 删除列表按钮（×）
+            const float dx = sw - 30.0f, dy = y + (rh - 4.0f) * 0.5f;
+            if (delHot) FillCircle(g, dx, dy, 9.0f, Color(255, 255, 226, 228));
+            Pen xp(delHot ? Color(255, 224, 64, 72) : Color(150, 150, 156, 166), 1.6f);
+            xp.SetStartCap(LineCapRound); xp.SetEndCap(LineCapRound);
+            g.DrawLine(&xp, dx - 3.6f, dy - 3.6f, dx + 3.6f, dy + 3.6f);
+            g.DrawLine(&xp, dx + 3.6f, dy - 3.6f, dx - 3.6f, dy + 3.6f);
         }
     }
     // 左下角 +
@@ -4389,6 +5034,7 @@ void PaintTodo(Graphics& g, St& s, int w, int h) {
             if (!s.todoSearch.empty() && it.text.find(s.todoSearch) == std::wstring::npos) continue;
             if (y + rh > h - 62.0f) break;
             const bool hot = s.hotKey == 200 + i;
+            const bool timeHot = s.hotKey == 500 + i;
             if (hot) FillRound(g, mx - 6.0f, y, (float)w - mx - 20.0f, rh - 2.0f, 8.0f, Color(255, 244, 247, 255));
             // 圆形勾选框
             const float ccx = mx + 12.0f, ccy = y + 23.0f, cr = 9.0f;
@@ -4403,17 +5049,48 @@ void PaintTodo(Graphics& g, St& s, int w, int h) {
                 Pen ring(Color(255, 188, 190, 198), 1.6f);
                 g.DrawEllipse(&ring, ccx - cr, ccy - cr, cr * 2.0f, cr * 2.0f);
             }
+            const float textMaxW = (float)w - mx - 200.0f;
             std::wstring tx = it.text;
-            if (MeasureW(g, tx, 15.0f, 0) > (float)w - mx - 80.0f) {
-                while (tx.size() > 1 && MeasureW(g, tx + L"…", 15.0f, 0) > (float)w - mx - 80.0f) tx.pop_back();
+            if (MeasureW(g, tx, 15.0f, 0) > textMaxW) {
+                while (tx.size() > 1 && MeasureW(g, tx + L"…", 15.0f, 0) > textMaxW) tx.pop_back();
                 tx += L"…";
             }
-            TextIn(g, tx, RectF(mx + 34.0f, y + 1.0f, (float)w - mx - 70.0f, rh - 4.0f), 15.0f,
+            TextIn(g, tx, RectF(mx + 34.0f, y + 1.0f, textMaxW + 10.0f, rh - 4.0f), 15.0f,
                    it.done ? Color(255, 170, 174, 182) : Color(255, 48, 52, 60), 0, 0, 1);
             if (it.done) {
                 const float lw = MeasureW(g, tx, 15.0f, 0);
                 Pen strike(Color(255, 176, 180, 188), 1.0f);
                 g.DrawLine(&strike, mx + 34.0f, ccy + 1.0f, mx + 34.0f + lw, ccy + 1.0f);
+            }
+            // 行右侧定时标签（可选；未设置时显示淡色「定时」提示，可点击设置）
+            {
+                const float chipR = (float)w - 24.0f;
+                const float cy = y + (rh - 4.0f) * 0.5f;
+                if (it.remindAt > 0) {
+                    const float chipL = chipR - 128.0f;
+                    const bool overdue = (!it.done && !it.reminded && it.remindAt <= (long long)time(nullptr));
+                    const Color fg = it.done ? Color(255, 168, 172, 180)
+                                             : (overdue ? Color(255, 224, 64, 72) : Color(255, 58, 116, 226));
+                    FillRound(g, chipL, y + 8.0f, 128.0f, rh - 18.0f, 8.0f,
+                              timeHot ? Color(255, 228, 236, 255)
+                                      : (it.done ? Color(255, 240, 240, 243) : (overdue ? Color(255, 255, 234, 235) : Color(255, 236, 241, 255))));
+                    Pen cp(fg, 1.5f);
+                    const float ckx = chipL + 14.0f;
+                    g.DrawEllipse(&cp, ckx - 5.2f, cy - 5.2f, 10.4f, 10.4f);
+                    g.DrawLine(&cp, ckx, cy, ckx, cy - 3.0f);
+                    g.DrawLine(&cp, ckx, cy, ckx + 2.6f, cy + 1.4f);
+                    TextIn(g, TodoFmtRemind(it.remindAt), RectF(chipL + 24.0f, y + 1.0f, 98.0f, rh - 4.0f), 12.5f, fg, 0, 0, 1);
+                } else {
+                    const float chipL = chipR - 48.0f;
+                    const Color fg = timeHot ? Color(255, 58, 116, 226) : Color(170, 136, 142, 154);
+                    if (timeHot) FillRound(g, chipL, y + 8.0f, 48.0f, rh - 18.0f, 8.0f, Color(255, 234, 240, 255));
+                    Pen cp(fg, 1.4f);
+                    const float ckx = chipL + 10.0f;
+                    g.DrawEllipse(&cp, ckx - 4.8f, cy - 4.8f, 9.6f, 9.6f);
+                    g.DrawLine(&cp, ckx, cy, ckx, cy - 2.8f);
+                    g.DrawLine(&cp, ckx, cy, ckx + 2.2f, cy + 1.2f);
+                    TextIn(g, Tr(L"定时", L"Time"), RectF(chipL + 18.0f, y + 1.0f, 34.0f, rh - 4.0f), 12.0f, fg, 0, 0, 1);
+                }
             }
             Separator(g, mx + 30.0f, (float)w - 24.0f, y + rh - 2.5f);
             y += rh;
@@ -4438,11 +5115,27 @@ void PaintTodo(Graphics& g, St& s, int w, int h) {
         g.DrawLine(&pp, bx + 14.0f, by + 27.0f, bx + 28.0f, by + 13.0f);
         g.DrawLine(&pp, bx + 14.0f, by + 27.0f, bx + 13.0f, by + 31.0f);
         g.DrawLine(&pp, bx + 13.0f, by + 31.0f, bx + 17.0f, by + 30.0f);
+        // 右侧：新待办的定时提醒（可选）
+        const float tW = 172.0f, tX = bx + bw - tW - 6.0f, tY = by + 4.0f, tH = bh - 8.0f;
+        const bool hasT = s.todoInputRemindAt > 0;
+        const bool tHot = s.hotKey == 68;
+        FillRound(g, tX, tY, tW, tH, 8.0f, hasT ? (tHot ? Color(255, 220, 232, 255) : Color(255, 230, 238, 255))
+                                                 : (tHot ? Color(255, 226, 228, 234) : Color(255, 248, 248, 250)));
+        if (hasT) StrokeRound(g, tX + 0.5f, tY + 0.5f, tW - 1.0f, tH - 1.0f, 8.0f, Color(90, 64, 124, 232));
+        Pen tp(hasT ? Color(255, 58, 116, 226) : Color(255, 132, 136, 146), 1.6f);
+        const float tcx = tX + 16.0f, tcy = tY + tH * 0.5f;
+        g.DrawEllipse(&tp, tcx - 5.8f, tcy - 5.8f, 11.6f, 11.6f);
+        g.DrawLine(&tp, tcx, tcy, tcx, tcy - 3.4f);
+        g.DrawLine(&tp, tcx, tcy, tcx + 2.8f, tcy + 1.6f);
+        const std::wstring tTxt = hasT ? TodoFmtRemind(s.todoInputRemindAt) : Tr(L"定时（可选）", L"Time (optional)");
+        TextIn(g, tTxt, RectF(tX + 28.0f, tY - 1.0f, tW - 36.0f, tH), hasT ? 13.5f : 13.0f,
+               hasT ? Color(255, 50, 104, 214) : Color(255, 122, 126, 136), hasT ? 1 : 0, 0, 1);
+        const float inputW = tX - (bx + 40.0f) - 8.0f;
         if (s.todoInput.empty() && !s.todoInputFocus) {
-            TextIn(g, Tr(L"添加待办", L"Add a to-do"), RectF(bx + 40.0f, by - 1.0f, bw - 52.0f, bh), 14.0f, Color(255, 156, 160, 168), 0, 0, 1);
+            TextIn(g, Tr(L"添加待办", L"Add a to-do"), RectF(bx + 40.0f, by - 1.0f, inputW, bh), 14.0f, Color(255, 156, 160, 168), 0, 0, 1);
         } else {
             std::wstring tx = s.todoInput + (s.todoInputFocus ? L"|" : L"");
-            TextIn(g, tx, RectF(bx + 40.0f, by - 1.0f, bw - 52.0f, bh), 14.5f, Color(255, 44, 48, 56), 0, 0, 1);
+            TextIn(g, tx, RectF(bx + 40.0f, by - 1.0f, inputW, bh), 14.5f, Color(255, 44, 48, 56), 0, 0, 1);
         }
     }
 }
@@ -5750,6 +6443,158 @@ void PollGpuUsage(St& s) {
     s.sysGpuOk = true;
 }
 
+static IWbemServices* WmiOpenNamespace(const wchar_t* ns) {
+    IWbemLocator* loc = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_WbemLocator, nullptr, CLSCTX_INPROC_SERVER, IID_IWbemLocator, (void**)&loc)) || !loc) return nullptr;
+    BSTR bns = SysAllocString(ns);
+    IWbemServices* svc = nullptr;
+    const HRESULT hr = loc->ConnectServer(bns, nullptr, nullptr, nullptr, 0, nullptr, nullptr, &svc);
+    SysFreeString(bns);
+    loc->Release();
+    if (FAILED(hr) || !svc) return nullptr;
+    CoSetProxyBlanket(svc, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE);
+    return svc;
+}
+
+// CPU 温度：优先 ACPI 热区（MSAcpi_ThermalZoneTemperature，单位 0.1K）；其次读取正在运行的 LibreHardwareMonitor / OpenHardwareMonitor 的温度传感器
+static bool ReadCpuTempWmi(float& out) {
+    out = 0.0f;
+    {
+        IWbemServices* svc = WmiOpenNamespace(L"ROOT\\WMI");
+        if (svc) {
+            IEnumWbemClassObject* en = nullptr;
+            BSTR lang = SysAllocString(L"WQL");
+            BSTR q = SysAllocString(L"SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature");
+            const HRESULT hr = svc->ExecQuery(lang, q, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, nullptr, &en);
+            SysFreeString(lang); SysFreeString(q);
+            double best = 0.0;
+            if (SUCCEEDED(hr) && en) {
+                for (;;) {
+                    IWbemClassObject* obj = nullptr;
+                    ULONG ret = 0;
+                    if (en->Next(1500, 1, &obj, &ret) != S_OK || ret != 1 || !obj) break;
+                    VARIANT v; VariantInit(&v);
+                    if (SUCCEEDED(obj->Get(L"CurrentTemperature", 0, &v, nullptr, nullptr))) {
+                        double raw = 0.0;
+                        if (v.vt == VT_I4) raw = (double)v.lVal;
+                        else if (v.vt == VT_UI4) raw = (double)v.ulVal;
+                        else if (v.vt == VT_R8) raw = v.dblVal;
+                        VariantClear(&v);
+                        const double c = raw / 10.0 - 273.15;
+                        if (c > 1.0 && c < 125.0 && c > best) best = c;
+                    }
+                    obj->Release();
+                }
+                en->Release();
+            }
+            svc->Release();
+            if (best > 0.0) { out = (float)best; return true; }
+        }
+    }
+    const wchar_t* namespaces[] = { L"root\\LibreHardwareMonitor", L"root\\OpenHardwareMonitor" };
+    for (const wchar_t* ns : namespaces) {
+        IWbemServices* svc = WmiOpenNamespace(ns);
+        if (!svc) continue;
+        IEnumWbemClassObject* en = nullptr;
+        BSTR lang = SysAllocString(L"WQL");
+        BSTR q = SysAllocString(L"SELECT Name, Value FROM Sensor");
+        const HRESULT hr = svc->ExecQuery(lang, q, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, nullptr, &en);
+        SysFreeString(lang); SysFreeString(q);
+        double best = 0.0;
+        if (SUCCEEDED(hr) && en) {
+            for (;;) {
+                IWbemClassObject* obj = nullptr;
+                ULONG ret = 0;
+                if (en->Next(1000, 1, &obj, &ret) != S_OK || ret != 1 || !obj) break;
+                VARIANT vn, vv; VariantInit(&vn); VariantInit(&vv);
+                std::wstring sname;
+                double val = 0.0; bool haveVal = false;
+                if (SUCCEEDED(obj->Get(L"Name", 0, &vn, nullptr, nullptr)) && vn.vt == VT_BSTR && vn.bstrVal) sname = vn.bstrVal;
+                if (SUCCEEDED(obj->Get(L"Value", 0, &vv, nullptr, nullptr))) {
+                    if (vv.vt == VT_R4) { val = vv.fltVal; haveVal = true; }
+                    else if (vv.vt == VT_R8) { val = vv.dblVal; haveVal = true; }
+                    else if (vv.vt == VT_I4) { val = (double)vv.lVal; haveVal = true; }
+                }
+                if (haveVal && val > 1.0 && val < 125.0) {
+                    std::wstring low = sname;
+                    for (wchar_t& c : low) if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+                    const bool isCpu = (low.find(L"cpu") != std::wstring::npos || low.find(L"tctl") != std::wstring::npos ||
+                                         low.find(L"tdie") != std::wstring::npos || low.find(L"package") != std::wstring::npos);
+                    const bool bad = (low.find(L"gpu") != std::wstring::npos || low.find(L"vrm") != std::wstring::npos || low.find(L"ssd") != std::wstring::npos);
+                    if (isCpu && !bad && val > best) best = val;
+                }
+                VariantClear(&vn); VariantClear(&vv);
+                obj->Release();
+            }
+            en->Release();
+        }
+        svc->Release();
+        if (best > 0.0) { out = (float)best; return true; }
+    }
+    return false;
+}
+
+// GPU 温度：调用系统自带 nvidia-smi（NVIDIA 显卡驱动附带），无窗口、带超时
+static bool ReadNvidiaGpuTemp(float& out) {
+    out = 0.0f;
+    wchar_t sys[MAX_PATH] = {};
+    const UINT n = GetSystemDirectoryW(sys, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return false;
+    const std::wstring exe = std::wstring(sys) + L"\\nvidia-smi.exe";
+    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), nullptr, TRUE };
+    HANDLE rd = nullptr, wr = nullptr;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) return false;
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = wr;
+    si.hStdError = wr;
+    PROCESS_INFORMATION pi = {};
+    wchar_t cmd[] = L"nvidia-smi.exe --query-gpu=temperature.gpu --format=csv,noheader,nounits";
+    const BOOL ok = CreateProcessW(exe.c_str(), cmd, nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    CloseHandle(wr);
+    if (!ok) { CloseHandle(rd); return false; }
+    bool got = false;
+    if (WaitForSingleObject(pi.hProcess, 1600) == WAIT_TIMEOUT) {
+        TerminateProcess(pi.hProcess, 1);
+    } else {
+        DWORD avail = 0;
+        char buf[256] = {};
+        if (PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+            DWORD rdBytes = 0;
+            if (ReadFile(rd, buf, min((DWORD)(sizeof(buf) - 1), avail), &rdBytes, nullptr) && rdBytes > 0) {
+                const int v = atoi(buf);
+                if (v > 0 && v < 130) { out = (float)v; got = true; }
+            }
+        }
+    }
+    CloseHandle(rd);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return got;
+}
+
+static volatile LONG g_tempBusy = 0;
+static ULONGLONG g_lastTempPoll = 0;
+static float g_cpuTempCached = 0.0f, g_gpuTempCached = 0.0f;
+static bool g_cpuTempOkCached = false, g_gpuTempOkCached = false;
+
+static DWORD WINAPI TempPollThread(LPVOID) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    float ct = 0.0f, gt = 0.0f;
+    const bool cok = ReadCpuTempWmi(ct);
+    const bool gok = ReadNvidiaGpuTemp(gt);
+    g_cpuTempCached = ct; g_cpuTempOkCached = cok;
+    g_gpuTempCached = gt; g_gpuTempOkCached = gok;
+    CoUninitialize();
+    InterlockedExchange(&g_tempBusy, 0);
+    return 0;
+}
+
 void UpdateSystemStatus(St& s) {
     FILETIME fi = {}, fk = {}, fu = {};
     if (GetSystemTimes(&fi, &fk, &fu)) {
@@ -5780,6 +6625,34 @@ void UpdateSystemStatus(St& s) {
         s.sysMemPct = max(0.0f, min(100.0f, pct));
     }
     PollGpuUsage(s);
+    // CPU / GPU 温度：后台线程读取，避免阻塞 UI；每 4 秒刷新一次
+    const ULONGLONG nowTick = GetTickCount64();
+    if (nowTick - g_lastTempPoll >= 4000) {
+        if (InterlockedCompareExchange(&g_tempBusy, 1, 0) == 0) {
+            g_lastTempPoll = nowTick;
+            HANDLE th = CreateThread(nullptr, 0, TempPollThread, nullptr, 0, nullptr);
+            if (th) CloseHandle(th);
+            else InterlockedExchange(&g_tempBusy, 0);
+        }
+    }
+    s.sysCpuTempOk = g_cpuTempOkCached;
+    s.sysCpuTemp = g_cpuTempCached;
+    s.sysGpuTempOk = g_gpuTempOkCached;
+    s.sysGpuTemp = g_gpuTempCached;
+}
+
+std::wstring SysTempText(bool ok, float v) {
+    if (!ok || v <= 0.0f) return L"--°C";
+    wchar_t b[20] = {};
+    swprintf(b, 20, L"%.0f°C", v);
+    return b;
+}
+
+Color SysTempColor(bool ok, float v, float warn, float hot) {
+    if (!ok || v <= 0.0f) return Color(255, 136, 140, 148);
+    if (v >= hot) return Color(255, 255, 104, 104);
+    if (v >= warn) return Color(255, 255, 190, 86);
+    return Color(255, 118, 226, 190);
 }
 
 std::wstring SysGb(double v, int dec) {
@@ -5912,7 +6785,9 @@ void PaintSysCpuCard(Graphics& g, const St& s, float x, float y, float w, float 
     const float iconSz = max(11.0f, fs * 1.12f);
     const float hy = y + 6.0f;
     DrawSysCpuIcon(g, x + 10.0f, hy, iconSz, ink);
-    TextIn(g, L"CPU", RectF(x + 12.0f + iconSz, hy, w - iconSz - 84.0f, 20.0f), fs, ink, 1, 0, 1);
+    TextIn(g, L"CPU", RectF(x + 12.0f + iconSz, hy, 38.0f, 20.0f), fs, ink, 1, 0, 1);
+    TextIn(g, SysTempText(s.sysCpuTempOk, s.sysCpuTemp), RectF(x + 12.0f + iconSz + 36.0f, hy - 0.5f, 56.0f, 20.0f), max(9.5f, fs - 1.0f),
+           SysTempColor(s.sysCpuTempOk, s.sysCpuTemp, 70.0f, 85.0f), 1, 0, 1);
     wchar_t pct[24] = {};
     swprintf(pct, 24, L"%.1f%%", s.sysCpu);
     TextIn(g, pct, RectF(x + w - 78.0f, hy, 68.0f, 20.0f), fs, ink, 0, 2, 1);
@@ -5950,7 +6825,9 @@ void PaintSysGpuCard(Graphics& g, const St& s, float x, float y, float w, float 
     const float hy = y + (h >= 54.0f ? 6.0f : 3.5f);
     const Color gc = SysGpuColor(s);
     DrawSysGpuIcon(g, x + 10.0f, hy, iconSz, ink);
-    TextIn(g, L"GPU", RectF(x + 14.0f + iconSz, hy, w - iconSz - 84.0f, 20.0f), fs, ink, 1, 0, 1);
+    TextIn(g, L"GPU", RectF(x + 14.0f + iconSz, hy, 38.0f, 20.0f), fs, ink, 1, 0, 1);
+    TextIn(g, SysTempText(s.sysGpuTempOk, s.sysGpuTemp), RectF(x + 14.0f + iconSz + 36.0f, hy - 0.5f, 52.0f, 20.0f), max(9.0f, fs - 1.2f),
+           SysTempColor(s.sysGpuTempOk, s.sysGpuTemp, 65.0f, 80.0f), 1, 0, 1);
     wchar_t pct[24] = {};
     if (s.sysGpuOk) swprintf(pct, 24, L"%.1f%%", s.sysGpu);
     else lstrcpyW(pct, L"--");
@@ -5978,8 +6855,10 @@ void PaintSystemStatus(Graphics& g, St& s, int w, int h) {
         TextIn(g, L"CPU", RectF(x0 + 19.0f, y0 + 3.0f, cw - 22.0f, 16.0f), 9.5f, ink, 1, 0, 1);
         wchar_t cpuT[24] = {};
         swprintf(cpuT, 24, L"%.1f%%", s.sysCpu);
-        TextIn(g, cpuT, RectF(x0 + 4.0f, y0 + 20.0f, cw - 8.0f, 18.0f), 12.0f, ink, 1, 0, 0);
-        DrawSysSpark(g, s, x0 + 5.0f, y0 + 39.0f, cw - 10.0f, max(4.0f, ch - 42.0f), Color(255, 86, 182, 240));
+        TextIn(g, cpuT, RectF(x0 + 4.0f, y0 + 19.0f, cw - 8.0f, 18.0f), 12.0f, ink, 1, 0, 0);
+        TextIn(g, SysTempText(s.sysCpuTempOk, s.sysCpuTemp), RectF(x0 + 4.0f, y0 + 36.0f, cw - 8.0f, 15.0f), 9.8f,
+               SysTempColor(s.sysCpuTempOk, s.sysCpuTemp, 70.0f, 85.0f), 1, 0, 0);
+        DrawSysSpark(g, s, x0 + 5.0f, y0 + 52.0f, cw - 10.0f, max(4.0f, ch - 55.0f), Color(255, 86, 182, 240));
         // 内存
         DrawSysMemIcon(g, x1 + 5.0f, y0 + 6.0f, 11.0f, ink);
         TextIn(g, Tr(L"内存", L"RAM"), RectF(x1 + 19.0f, y0 + 3.0f, cw - 21.0f, 16.0f), 9.5f, ink, 1, 0, 1);
@@ -5992,7 +6871,9 @@ void PaintSystemStatus(Graphics& g, St& s, int w, int h) {
         TextIn(g, L"GPU", RectF(x2 + 19.0f, y0 + 3.0f, cw - 21.0f, 16.0f), 9.5f, ink, 1, 0, 1);
         wchar_t gpuT[24] = {};
         if (s.sysGpuOk) swprintf(gpuT, 24, L"%.1f%%", s.sysGpu); else lstrcpyW(gpuT, L"--");
-        TextIn(g, gpuT, RectF(x2 + 4.0f, y0 + 20.0f, cw - 8.0f, 18.0f), 12.0f, ink, 1, 0, 0);
+        TextIn(g, gpuT, RectF(x2 + 4.0f, y0 + 19.0f, cw - 8.0f, 18.0f), 12.0f, ink, 1, 0, 0);
+        TextIn(g, SysTempText(s.sysGpuTempOk, s.sysGpuTemp), RectF(x2 + 4.0f, y0 + 36.0f, cw - 8.0f, 15.0f), 9.8f,
+               SysTempColor(s.sysGpuTempOk, s.sysGpuTemp, 65.0f, 80.0f), 1, 0, 0);
         DrawSysBar(g, x2 + 5.0f, y0 + ch - 15.0f, cw - 10.0f, 3.5f, s.sysGpuOk ? s.sysGpu : 0.0f, SysGpuColor(s));
         return;
     }
@@ -6047,7 +6928,9 @@ void PaintSystemStatus(Graphics& g, St& s, int w, int h) {
         const float x = 36.0f, y = 100.0f, cw = 460.0f, ch = 500.0f;
         DrawSysPanel(g, x, y, cw, ch, 14.0f, true);
         DrawSysCpuIcon(g, x + 24.0f, y + 22.0f, 26.0f, ink);
-        TextIn(g, L"CPU", RectF(x + 62.0f, y + 18.0f, 200.0f, 36.0f), 22.0f, ink, 1, 0, 1);
+        TextIn(g, L"CPU", RectF(x + 62.0f, y + 18.0f, 80.0f, 36.0f), 22.0f, ink, 1, 0, 1);
+        TextIn(g, SysTempText(s.sysCpuTempOk, s.sysCpuTemp), RectF(x + 142.0f, y + 18.0f, 130.0f, 36.0f), 22.0f,
+               SysTempColor(s.sysCpuTempOk, s.sysCpuTemp, 70.0f, 85.0f), 1, 0, 1);
         wchar_t pct[24] = {};
         swprintf(pct, 24, L"%.1f%%", s.sysCpu);
         TextIn(g, pct, RectF(x + cw - 190.0f, y + 14.0f, 164.0f, 44.0f), 32.0f, ink, 1, 2, 1);
@@ -6078,7 +6961,9 @@ void PaintSystemStatus(Graphics& g, St& s, int w, int h) {
         DrawSysPanel(g, x, y, cw, ch, 14.0f, true);
         const Color gc = SysGpuColor(s);
         DrawSysGpuIcon(g, x + 24.0f, y + 24.0f, 26.0f, ink);
-        TextIn(g, L"GPU", RectF(x + 64.0f, y + 20.0f, cw - 230.0f, 34.0f), 21.0f, ink, 1, 0, 1);
+        TextIn(g, L"GPU", RectF(x + 64.0f, y + 20.0f, 78.0f, 34.0f), 21.0f, ink, 1, 0, 1);
+        TextIn(g, SysTempText(s.sysGpuTempOk, s.sysGpuTemp), RectF(x + 142.0f, y + 20.0f, 130.0f, 34.0f), 20.0f,
+               SysTempColor(s.sysGpuTempOk, s.sysGpuTemp, 65.0f, 80.0f), 1, 0, 1);
         wchar_t pct[24] = {};
         if (s.sysGpuOk) swprintf(pct, 24, L"%.1f%%", s.sysGpu); else lstrcpyW(pct, L"--");
         TextIn(g, pct, RectF(x + cw - 160.0f, y + 16.0f, 136.0f, 42.0f), 30.0f, ink, 1, 2, 1);
@@ -6259,13 +7144,17 @@ int HitKeyExpanded(const St& s, int px, int py) {
         if (InRect(fx, fy, 12.0f, 102.0f, 142.0f, 66.0f)) return 66;
         if (InRect(fx, fy, 140.0f, 102.0f, 142.0f, 66.0f)) return 67;
         for (int i = 0; i < (int)s.todoLists.size() && i < 10; ++i)
-            if (InRect(fx, fy, 12.0f, 210.0f + 34.0f * i, 291.0f, 32.0f)) return 70 + i;
+            if (InRect(fx, fy, 12.0f, 210.0f + 34.0f * i, 291.0f, 32.0f)) {
+                if (fx >= 271.0f) return 400 + i;   // 删除列表 ×
+                return 70 + i;
+            }
         if (InRect(fx, fy, 12.0f, (float)s.h - 50.0f, 38.0f, 36.0f)) return 62;   // +
         if (InRect(fx, fy, 612.0f, 14.0f, 262.0f, 38.0f)) {
             if (fx > 690.0f) return 63;
         }
         if (InRect(fx, fy, (float)s.w - 140.0f, 14.0f, 78.0f, 38.0f)) return 64;  // 显示
-        if (InRect(fx, fy, 330.0f, (float)s.h - 60.0f, (float)s.w - 350.0f, 48.0f)) return 65;   // 添加待办
+        if (InRect(fx, fy, (float)s.w - 206.0f, (float)s.h - 56.0f, 178.0f, 36.0f)) return 68;   // 定时（可选）
+        if (InRect(fx, fy, 330.0f, (float)s.h - 60.0f, (float)s.w - 540.0f, 48.0f)) return 65;   // 添加待办
         // 列表行
         const float y0 = 74.0f, rh = 46.0f;
         float y = y0;
@@ -6276,6 +7165,7 @@ int HitKeyExpanded(const St& s, int px, int py) {
                 if (!s.todoShowDone && it.done) continue;
                 if (!s.todoSearch.empty() && it.text.find(s.todoSearch) == std::wstring::npos) continue;
                 if (y + rh > (float)s.h - 62.0f) break;
+                if (InRect(fx, fy, (float)s.w - 170.0f, y, 154.0f, rh)) return 500 + i;   // 行右侧定时标签
                 if (InRect(fx, fy, 330.0f, y, (float)s.w - 350.0f, rh)) return 200 + i;
                 y += rh;
             }
@@ -8829,8 +9719,9 @@ void TodoCommitInput(St& s) {
     while (!t.empty() && (t.back() == L' ' || t.back() == L'\t')) t.pop_back();
     if (t.empty() || s.todoLists.empty()) return;
     const int li = max(0, min(s.todoList, (int)s.todoLists.size() - 1));
-    s.todoLists[li].items.push_back({ t, false });
+    s.todoLists[li].items.push_back({ t, false, s.todoInputRemindAt, false });
     s.todoInput.clear();
+    s.todoInputRemindAt = 0;
     SaveTodoData(s);
 }
 
@@ -9053,7 +9944,36 @@ void OnKey(St& s, int key) {
             } else if (key == 62) {
                 s.todoLists.push_back({ Tr(L"新建列表 ", L"New List ") + std::to_wstring(s.todoLists.size() + 1), {} });
                 s.todoList = (int)s.todoLists.size() - 1;
+                s.todoInput.clear();
+                s.todoInputRemindAt = 0;
                 SaveTodoData(s);
+                if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+            } else if (key == 68) {
+                long long out = s.todoInputRemindAt;
+                if (PromptTodoRemind(s.hwnd, s.todoInputRemindAt, out)) {
+                    s.todoInputRemindAt = out;
+                    if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+                }
+            } else if (key >= 400 && key < 410) {
+                const int li = key - 400;
+                if (li >= 0 && li < (int)s.todoLists.size()) {
+                    bool doDel = true;
+                    if (!s.todoLists[li].items.empty()) {
+                        const std::wstring msg = Tr(L"确定删除列表「", L"Delete list \"") + s.todoLists[li].name + Tr(L"」？\n其中 ", L"\"?\nIts ") +
+                                                 std::to_wstring(s.todoLists[li].items.size()) + Tr(L" 条待办也会一并删除。", L" to-do(s) will also be deleted.");
+                        doDel = (MessageBoxW(s.hwnd, msg.c_str(), Tr(L"删除列表", L"Delete List"),
+                                             MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES);
+                    }
+                    if (doDel) {
+                        s.todoLists.erase(s.todoLists.begin() + li);
+                        if (s.todoList >= (int)s.todoLists.size()) s.todoList = max(0, (int)s.todoLists.size() - 1);
+                        s.todoSearch.clear();
+                        s.todoInput.clear();
+                        s.todoInputRemindAt = 0;
+                        SaveTodoData(s);
+                        if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+                    }
+                }
             } else if (key == 63) {
                 const int li = max(0, min(s.todoList, (int)s.todoLists.size() - 1));
                 if (!s.todoLists.empty()) {
@@ -9069,6 +9989,21 @@ void OnKey(St& s, int key) {
                     s.todoList = li;
                     s.todoSearch.clear();
                     s.todoInput.clear();
+                    s.todoInputRemindAt = 0;
+                }
+            } else if (key >= 500 && key < 600) {
+                const int li = max(0, min(s.todoList, (int)s.todoLists.size() - 1));
+                if (!s.todoLists.empty()) {
+                    const int i = key - 500;
+                    if (i < (int)s.todoLists[li].items.size()) {
+                        long long out = s.todoLists[li].items[i].remindAt;
+                        if (PromptTodoRemind(s.hwnd, s.todoLists[li].items[i].remindAt, out)) {
+                            s.todoLists[li].items[i].remindAt = out;
+                            s.todoLists[li].items[i].reminded = false;
+                            SaveTodoData(s);
+                            if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+                        }
+                    }
                 }
             } else if (key == 66) {
                 if (!s.todoLists.empty()) s.todoList = 0;
@@ -9456,6 +10391,8 @@ void OpenWidget(St& s) {
         LoadTodoData(s);
         s.todoInputFocus = false;
         s.todoSearchFocus = false;
+        SetTimer(h, kTimerTodo, 1000, nullptr);
+        TodoCheckReminders(s);
     } else if (s.id == kCountdown) {
         LoadCountdown(s);
     } else if (s.id == kTranslate) {
@@ -10540,6 +11477,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (s.id == kStatus && wp == kTimerStatus) {
             UpdateSystemStatus(s);
             InvalidateRect(h, nullptr, FALSE);
+        } else if (s.id == kNote && wp == kTimerTodo) {
+            TodoCheckReminders(s);
+            if (s.sizeLevel == 3) InvalidateRect(h, nullptr, FALSE);
         } else if (s.id == kMuyu && wp == kTimerMuyu) {
             s.muyuAnim = max(0.0f, s.muyuAnim - 0.075f);
             if (s.muyuAnim <= 0.001f) KillTimer(h, kTimerMuyu);
