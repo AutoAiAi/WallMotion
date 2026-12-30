@@ -6582,6 +6582,21 @@ struct AlignLines {
     std::vector<int> gx, gy;   // 210×90 桌面网格线
 };
 
+// 收集其它可见小组件的当前屏幕矩形（不含自己与展开面板）
+void CollectOtherWidgetRects(const St* self, std::vector<RECT>& out) {
+    out.clear();
+    auto add = [&](const St* o) {
+        if (!o || o == self) return;
+        if (!o->open || !o->hwnd || !IsWindow(o->hwnd) || !IsWindowVisible(o->hwnd)) return;
+        if (o->sizeLevel == 3) return;
+        RECT r = {};
+        if (!GetWindowRect(o->hwnd, &r)) return;
+        if (r.right <= r.left || r.bottom <= r.top) return;
+        out.push_back(r);
+    };
+    for (int i = 0; i < kWidgetCount; ++i) add(&g_w[i]);
+    for (St* n : g_notes) add(n);
+}
 // 收集对齐线：拖动时可以和其它小组件左/右/居中、格子边、工作区边以及桌面网格对齐
 void CollectAlignLines(const St* self, int w, int h, const std::vector<FenceSnapRect>& fs, const RECT& wa, AlignLines& out) {
     out.ex.clear(); out.ey.clear(); out.gx.clear(); out.gy.clear();
@@ -6603,23 +6618,17 @@ void CollectAlignLines(const St* self, int w, int h, const std::vector<FenceSnap
         out.ey.push_back(f.bottom - h);
         out.ey.push_back(f.top + (fh - h) / 2);
     }
-    auto addRect = [&](const St* o) {
-        if (!o || o == self) return;
-        if (!o->open || !o->hwnd || !IsWindow(o->hwnd) || !IsWindowVisible(o->hwnd)) return;
-        if (o->sizeLevel == 3) return;
-        RECT r = {};
-        if (!GetWindowRect(o->hwnd, &r)) return;
+    std::vector<RECT> oth;
+    CollectOtherWidgetRects(self, oth);
+    for (const RECT& r : oth) {
         const int rx = r.left, ry = r.top, rw = r.right - r.left, rh = r.bottom - r.top;
-        if (rw <= 0 || rh <= 0) return;
         out.ex.push_back(rx);
         out.ex.push_back(rx + rw - w);
         out.ex.push_back(rx + (rw - w) / 2);
         out.ey.push_back(ry);
         out.ey.push_back(ry + rh - h);
         out.ey.push_back(ry + (rh - h) / 2);
-    };
-    for (int i = 0; i < kWidgetCount; ++i) addRect(&g_w[i]);
-    for (St* n : g_notes) addRect(n);
+    }
     const int cols = std::max(1, (ww + kWGridW - 1) / kWGridW + 1);
     const int rows = std::max(1, (wh + kWGridH - 1) / kWGridH + 1);
     for (int i = 0; i <= cols; ++i) out.gx.push_back((int)wa.left + i * kWGridW);
@@ -6720,6 +6729,58 @@ bool TrySnapWidgetToFence(int w, int h, int x, int y, const std::vector<FenceSna
     return found;
 }
 
+// 拖动小组件接近其它小组件边缘时，按边贴靠并留 8px 间距（左/右/上/下四边），沿边自动对齐
+bool TrySnapWidgetToWidgets(int w, int h, int x, int y, const std::vector<RECT>& oth,
+                            const AlignLines& al, int& outX, int& outY) {
+    RECT rc = { x, y, x + w, y + h };
+    RECT wa = WidgetWorkArea(rc);
+    auto valid = [&](int nx, int ny) {
+        return nx >= wa.left && ny >= wa.top && nx + w <= wa.right && ny + h <= wa.bottom;
+    };
+    float best = (float)kFenceSnapReach + 0.01f;
+    bool found = false;
+    for (const RECT& o : oth) {
+        const int ow = o.right - o.left, oh = o.bottom - o.top;
+        if (ow <= 0 || oh <= 0) continue;
+        // 左右贴边：纵向有重叠
+        if (y + h > o.top - 4 && y < o.bottom + 4) {
+            const int lo = (int)o.top, hi = std::max(lo, (int)o.bottom - h);
+            int sy = ClampInt(y, lo, hi);
+            bool snapped = false;
+            const int ay = SnapAxis(sy, al.ey, al.gy, snapped);
+            if (snapped) sy = ClampInt(ay, lo, hi);
+            const int xl = o.left - w - kFenceSnapGap;
+            if (valid(xl, sy)) {
+                const float d = (float)abs(x - xl);
+                if (d < best) { best = d; found = true; outX = xl; outY = sy; }
+            }
+            const int xr = o.right + kFenceSnapGap;
+            if (valid(xr, sy)) {
+                const float d = (float)abs(x - xr);
+                if (d < best) { best = d; found = true; outX = xr; outY = sy; }
+            }
+        }
+        // 上下贴边：横向有重叠
+        if (x + w > o.left - 4 && x < o.right + 4) {
+            const int lo = (int)o.left, hi = std::max(lo, (int)o.right - w);
+            int sx = ClampInt(x, lo, hi);
+            bool snapped = false;
+            const int ax = SnapAxis(sx, al.ex, al.gx, snapped);
+            if (snapped) sx = ClampInt(ax, lo, hi);
+            const int yt = o.top - h - kFenceSnapGap;
+            if (valid(sx, yt)) {
+                const float d = (float)abs(y - yt);
+                if (d < best) { best = d; found = true; outX = sx; outY = yt; }
+            }
+            const int yb = o.bottom + kFenceSnapGap;
+            if (valid(sx, yb)) {
+                const float d = (float)abs(y - yb);
+                if (d < best) { best = d; found = true; outX = sx; outY = yb; }
+            }
+        }
+    }
+    return found;
+}
 // 根据记录的贴边关系计算组件应处位置（格子移动/缩放/折叠后联动跟随）
 void ApplyFenceAttachmentPos(St& s, const FenceSnapRect& f, int& x, int& y) {
     const int w = s.w, h = s.h;
@@ -6772,6 +6833,14 @@ void SnapWidgetWhileDragging(St& s, int& x, int& y) {
         return;
     }
     s.attachFence = -1; s.attachSide = -1; s.attachFenceName.clear();
+    // 其次按边贴靠其它小组件（8px 间距），保证并排/上下排列严丝合缝
+    std::vector<RECT> oth;
+    CollectOtherWidgetRects(&s, oth);
+    if (TrySnapWidgetToWidgets(s.w, s.h, x, y, oth, al, tx, ty)) {
+        x = tx; y = ty;
+        s.dragSnapped = true;
+        return;
+    }
     bool sx = false, sy = false;
     const int nx = SnapAxis(x, al.ex, al.gx, sx);
     const int ny = SnapAxis(y, al.ey, al.gy, sy);
