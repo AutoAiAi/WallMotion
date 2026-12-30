@@ -66,6 +66,7 @@ enum PrankAction {
     PRANK_NONE = 0,
     PRANK_KICK_AT = 2,   // 飞踢指定图标
     PRANK_RESTORE = 3,   // 把被踢飞的图标全部恢复原位
+    PRANK_RESTORE_ONE = 4, // 把指定下标的一个被踢飞图标摆回原位（小鲸鱼逐个整理）
 };
 PrankCommand PrankPoll();
 

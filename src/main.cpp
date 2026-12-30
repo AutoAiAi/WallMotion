@@ -11673,7 +11673,7 @@ static bool WaitLoop(double seconds)
 }
 
 // 鲸鱼娘捣蛋（真桌面模式）：把模型上的捣蛋偏移直接写进 explorer 真实图标位置
-static void ApplyPrankToRealDesktop()
+static void ApplyPrankToRealDesktop(int onlyIdx = -1)
 {
     HWND lv = FindDesktopListView();
     if (!lv) return;
@@ -11681,8 +11681,9 @@ static void ApplyPrankToRealDesktop()
     if (!LvReadItems(names, nullptr) || names.empty()) return;
     const int cnt = g.icons.Count();
     for (int i = 0; i < cnt; ++i) {
+        if (onlyIdx >= 0 && i != onlyIdx) continue;
         const float dx = g.icons.PrankTargetX(i), dy = g.icons.PrankTargetY(i);
-        if (dx == 0.0f && dy == 0.0f) continue;
+        if (dx == 0.0f && dy == 0.0f && onlyIdx < 0) continue;
         const std::wstring nm = g.icons.ItemName(i);
         if (nm.empty()) continue;
         int hit = -1;
@@ -11704,7 +11705,8 @@ static void SyncPrankIconTargets()
     last = now;
     std::vector<pet::PrankIconInfo> list;
     const bool visible = g.cfg.featTidy && !g.icons.IconsHidden() && !g.icons.LaunchpadOpen();
-    if (visible && pet::Anim().prank) {
+    // 一直同步（即使关闭捣蛋）：小鲸鱼 5 分钟轮换整理时需要知道哪些图标被踢乱、位置在哪
+    if (visible) {
         const int n = g.icons.Count();
         list.reserve((size_t)n);
         for (int i = 0; i < n; ++i) {
@@ -11732,6 +11734,10 @@ static void ApplyPetPrank()
     } else if (cmd.action == pet::PRANK_RESTORE) {
         if (nativeReal) { g.icons.PrankClear(); TidyRealDesktopIcons(); }
         else g.icons.PrankRestore();
+    } else if (cmd.action == pet::PRANK_RESTORE_ONE) {
+        if (cmd.index >= 0 && g.icons.PrankRestoreAt(cmd.index)) {
+            if (nativeReal) ApplyPrankToRealDesktop(cmd.index);
+        }
     }
 }
 

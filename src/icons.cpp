@@ -6794,7 +6794,10 @@ static float PrankEaseOutBack(float p, float s) {
     return 1.0f + q * q * ((s + 1.0f) * q + s);
 }
 static bool PrankItemMoved(const DeskIcon& it) {
-    return it.prankDX != 0.0f || it.prankDY != 0.0f || it.prankRot != 0.0f || it.prankKicked;
+    // 复原动画进行中（目标已归零、但还有 0.62s 回位过程）也算「捣蛋态」，
+    // 这样 DrawPrankOverlay 会继续按 PrankCur 的当前位置画它，不会瞬间跳回原位。
+    return it.prankDX != 0.0f || it.prankDY != 0.0f || it.prankRot != 0.0f || it.prankKicked ||
+           (it.prankAnimKind == 3 && it.prankDurTicks > 0);
 }
 
 void DesktopIcons::PrankCur(int idx, float& dx, float& dy, float& rot) const
@@ -6974,6 +6977,27 @@ bool DesktopIcons::PrankRestore()
     }
     if (any) { m_prankRestoring = true; m_prankRestoreEnd = maxEnd; }
     return any;
+}
+
+// 只把指定的一个图标动画摆回原位置（鲸鱼变身后逐个整理图标用；不影响其它还被踢乱的图标）
+bool DesktopIcons::PrankRestoreAt(int idx)
+{
+    if (idx < 0 || idx >= (int)m_items.size()) return false;
+    DeskIcon& it = m_items[(size_t)idx];
+    if (!PrankItemMoved(it)) return false;
+    const long long now = PrankNowQpc();
+    const double freq = PrankQpcFreq();
+    float cdx, cdy, crot; PrankCur(idx, cdx, cdy, crot);
+    crot = std::fmod(crot, 360.0f);
+    if (crot > 180.0f) crot -= 360.0f; else if (crot < -180.0f) crot += 360.0f;
+    it.prankX0 = cdx; it.prankY0 = cdy; it.prankR0 = crot;
+    it.prankDX = 0.0f; it.prankDY = 0.0f; it.prankRot = 0.0f;
+    it.prankLift = 0.0f; it.prankSpinDeg = 0.0f;
+    it.prankAnimKind = 3;
+    it.prankKicked = false;
+    it.prankStart = now;
+    it.prankDurTicks = (long long)(0.62 * freq);
+    return true;
 }
 
 bool DesktopIcons::PrankAnimating()

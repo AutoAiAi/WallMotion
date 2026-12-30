@@ -161,6 +161,8 @@ struct WhaleAnimCfg {
     bool roam = true;         // 平时在桌面上全屏自由溜达
 };
 
+static const float kWhaleCleanupInterval = 300.0f; // 每 5 分钟自动变身为小鲸鱼，把被踢乱的图标逐个摆回去
+
 struct AppState {
     HWND hwnd = nullptr;
     int winX = 0, winY = 0;
@@ -211,7 +213,12 @@ float playIdle = 0.0f;       // 距上次陪玩 / 奖励的秒数
     float whaleSwimAmp = 22.0f;       // 上下起伏幅度
     float whaleSwimPhase = 0.0f;      // 起伏相位
     int   whaleSwimDir = 1;           // 1 向右，-1 向左
-    float whaleNextSwim = 16.0f;      // 下次自动变身倒计时
+    float whaleNextSwim = kWhaleCleanupInterval;      // 下次自动变身倒计时（每 5 分钟一轮：变身小鲸鱼逐个整理图标）
+    bool  whaleCleanup = false;       // 本次小鲸鱼形态是「逐个摆回图标」整理模式
+    bool  whaleCleanupEnding = false; // 整理完成，收尾倒计时准备变回鲸鱼娘
+    int   whaleCleanupIdx = -1;       // 当前正在前往/复原的图标下标
+    float whaleCleanupWait = 0.0f;    // 整理模式停顿计时
+    std::vector<int> whaleRestoreQueue; // 待逐个摆回的图标下标队列
     bool  menuOpen = false;                  // 右键菜单开着时先别溜达
 
     // 拖动
@@ -282,6 +289,7 @@ static std::atomic<bool>  g_quit{ false };
 // 鲸鱼娘溜达/踢图标：宠物线程 → 主循环的单槽动作队列（主循环每帧 PrankPoll 取走）
 static std::atomic<int>    g_prankAction{ 0 };        // pet::PrankAction，0 = 无
 static std::atomic<int>    g_prankKickIdx{ -1 };      // 要踢飞的图标下标
+static std::atomic<int>    g_prankRestoreIdx{ -1 };   // 要单独复原的图标下标
 static std::atomic<float>  g_prankKickDirX{ 1.0f };   // 踢飞方向（鲸鱼娘脚边 → 图标）
 static std::atomic<float>  g_prankKickDirY{ 0.0f };
 static std::atomic<bool>   g_prankIconsDirty{ false }; // 发出过踢飞且尚未复原（宠物意外退出时主循环据此兜底复原）
@@ -295,6 +303,7 @@ static std::vector<pet::PrankIconInfo> SnapshotIconTargets() {
 using pet::PRANK_NONE;
 using pet::PRANK_KICK_AT;
 using pet::PRANK_RESTORE;
+using pet::PRANK_RESTORE_ONE;
 
 // WASAPI 接口 GUID（手写，避免 MinGW 下 __uuidof 兼容问题）
 static const CLSID kClsidMMDeviceEnumerator = { 0xbcde0395, 0xe52f, 0x467c, { 0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e } };
@@ -2023,6 +2032,16 @@ static void QueuePrankRestore() {
     g_prankIconsDirty.store(false);
 }
 
+// 逐个复原：只把指定下标的一个图标摆回原位；槽里有别的动作时返回 false（下一拍再试）
+static bool QueuePrankRestoreOne(int idx) {
+    if (idx < 0) return false;
+    if (g_prankAction.load() != PRANK_NONE) return false;
+    g_prankRestoreIdx.store(idx);
+    int expect = 0;
+    if (!g_prankAction.compare_exchange_strong(expect, PRANK_RESTORE_ONE)) return false;
+    return true;
+}
+
 // 踢飞指定图标；槽里若已经压着「复原」就丢弃这次踢（奖励优先）。返回是否成功入队
 static bool QueuePrankKick(int idx, float dirX, float dirY) {
     g_prankKickIdx.store(idx);
@@ -2272,7 +2291,7 @@ static void TickWhaleRoam(float dt)
         RoamStopWalk(dt, 20.0f);
     }
 
-    if (s.whaleForm) { s.whaleNextSwim = 900.0f; }
+    if (s.whaleForm) { s.whaleNextSwim = kWhaleCleanupInterval; }
     const bool active = wa.roam && !wa.paused && !s.sleeping;
     if (!active) {
         s.roamX = (float)s.winX; s.roamY = (float)s.winY;
@@ -2345,9 +2364,31 @@ static void TickWhaleRoam(float dt)
 
 
 // ---------------------------------------------------------------- 鲸鱼变身：开始 / 结束 / 逐帧游动
-static void StartWhaleSwim() {
+static void StartWhaleSwim(bool cleanup = false) {
     if (s.skin != 1 || s.whaleForm) return;
     if (s.sleeping) { s.sleeping = false; s.manualSleep = false; s.autoSleep = false; }
+    // 5 分钟自动轮换：变身小鲸鱼，把被鲸鱼娘踢乱的图标逐个摆回原位
+    s.whaleRestoreQueue.clear();
+    s.whaleCleanupIdx = -1;
+    s.whaleCleanupEnding = false;
+    s.whaleCleanupWait = 0.45f;
+    if (cleanup) {
+        std::vector<pet::PrankIconInfo> targets = SnapshotIconTargets();
+        for (const auto& t : targets) {
+            if (t.kicked) s.whaleRestoreQueue.push_back(t.index);
+        }
+        if (s.whaleRestoreQueue.empty()) cleanup = false;   // 没有乱的图标，就当作一次普通游动
+    }
+    if (cleanup) {
+        // 打断当前的捣蛋循环，收尾由小鲸鱼逐个整理
+        s.prankStage = 0;
+        s.prankCount = 0;
+        s.prankTimer = 0.0f;
+        s.prankRestoreT = 0.0f;
+        s.roamKickSent = false;
+        s.playIdle = 0.0f;
+    }
+    s.whaleCleanup = cleanup;
     RECT wa = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     const float minX = (float)wa.left, maxX = (float)std::max((int)wa.left, (int)wa.right - g_outW);
@@ -2375,7 +2416,7 @@ static void StartWhaleSwim() {
     s.roamTargetIdx = -1;
     s.roamWait = 0.0f;
     s.whaleJumpT = 9.0f;
-    ShowBubbleNow(L"变身小鲸鱼～");
+    ShowBubbleNow(cleanup ? L"变身小鲸鱼，去把图标摆好～" : L"变身小鲸鱼～");
     for (int i = 0; i < 8; ++i) {
         PushChar(L'o', 170.0f + (float)(rand() % 160 - 80), 140.0f + (float)(rand() % 100 - 50),
                  (float)(rand() % 20 - 10), -24.0f, 1.1f, 170, 230, 255);
@@ -2384,19 +2425,106 @@ static void StartWhaleSwim() {
 
 static void EndWhaleSwim(bool arrived) {
     if (!s.whaleForm) return;
+    const bool wasCleanup = s.whaleCleanup;
+    // 整理途中被拖动 / 被音乐打断：兜底把剩下的图标一次性摆回去
+    if (wasCleanup && (s.whaleCleanupIdx >= 0 || !s.whaleRestoreQueue.empty())) {
+        QueuePrankRestore();
+    }
     s.whaleForm = false;
+    s.whaleCleanup = false;
+    s.whaleCleanupEnding = false;
+    s.whaleCleanupIdx = -1;
+    s.whaleCleanupWait = 0.0f;
+    s.whaleRestoreQueue.clear();
     s.whaleFormT = 0.0f;
     s.roamX = (float)s.winX;
     s.roamY = (float)s.winY;
     s.roamMode = 0;
     s.roamTargetIdx = -1;
     s.roamWait = 1.4f;
-    s.whaleNextSwim = 20.0f + (float)(rand() % 130) / 10.0f;   // 20~33 秒后再变身
+    s.whaleNextSwim = kWhaleCleanupInterval;   // 每 5 分钟一轮自动变身整理
     RoamStopWalk(1.0f, 20.0f);
-    if (arrived) ShowBubbleNow(L"游回来啦～");
+    if (arrived) ShowBubbleNow(wasCleanup ? L"图标都摆好啦～" : L"游回来啦～");
     for (int i = 0; i < 6; ++i) {
         PushChar(L'o', 170.0f + (float)(rand() % 120 - 60), 160.0f + (float)(rand() % 80 - 40),
                  (float)(rand() % 16 - 8), -18.0f, 0.9f, 190, 236, 255);
+    }
+}
+
+// 小鲸鱼整理模式：一条一条游到被踢乱的图标处，把它单独动画摆回原位
+static void TickWhaleCleanup(float dt) {
+    if (s.dragging || s.menuOpen) return;
+    const float sp = 620.0f * ClampF(s.anim.speed, 0.55f, 1.6f);
+    std::vector<pet::PrankIconInfo> targets = SnapshotIconTargets();
+    auto findInfo = [&](int idx, pet::PrankIconInfo& out) -> bool {
+        for (const auto& t : targets) {
+            if (t.index == idx) { out = t; return true; }
+        }
+        return false;
+    };
+    if (s.whaleCleanupEnding) {
+        s.whaleCleanupWait -= dt;
+        if (s.whaleCleanupWait <= 0.0f) EndWhaleSwim(true);
+        return;
+    }
+    if (s.whaleCleanupWait > 0.0f) { s.whaleCleanupWait -= dt; return; }
+    if (s.whaleCleanupIdx < 0) {
+        bool picked = false;
+        while (!s.whaleRestoreQueue.empty()) {
+            int idx = s.whaleRestoreQueue.front();
+            s.whaleRestoreQueue.erase(s.whaleRestoreQueue.begin());
+            pet::PrankIconInfo info;
+            if (findInfo(idx, info) && info.kicked) {
+                s.whaleCleanupIdx = idx;
+                picked = true;
+                break;
+            }
+        }
+        if (!picked) {
+            // 全部逐个摆好了：做一次整体兜底（清理脏标记 / 处理隐藏图标），然后游回去
+            s.whaleCleanupEnding = true;
+            s.whaleCleanupWait = 0.95f;
+            QueuePrankRestore();
+            ShowBubbleNow(L"图标都摆好啦～");
+            return;
+        }
+    }
+    pet::PrankIconInfo info;
+    if (!findInfo(s.whaleCleanupIdx, info) || !info.kicked) {
+        s.whaleCleanupIdx = -1;
+        s.whaleCleanupWait = 0.08f;
+        return;
+    }
+    RECT wa = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    const float minX = (float)wa.left, maxX = (float)std::max((int)wa.left, (int)wa.right - g_outW);
+    const float minY = (float)wa.top, maxY = (float)std::max((int)wa.top, (int)wa.bottom - g_outH);
+    // 小鲸鱼视觉中心在窗口本地 (170,155) 附近，让中心对准图标
+    const float tx = ClampF(info.cx - 170.0f * g_petScale, minX, maxX);
+    const float ty = ClampF(info.cy - 155.0f * g_petScale, minY, maxY);
+    const float dx = tx - s.roamX, dy = ty - s.roamY;
+    const float dist = std::sqrt(dx * dx + dy * dy);
+    const float step = sp * dt;
+    if (dist <= step + 12.0f) {
+        RoamApplyPos(tx, ty, false);
+        s.roamX = tx; s.roamY = ty;
+        if (QueuePrankRestoreOne(s.whaleCleanupIdx)) {
+            s.whaleSwimDir = (info.cx >= tx + 170.0f * g_petScale) ? 1 : -1;
+            s.whaleCleanupIdx = -1;
+            s.whaleCleanupWait = 0.55f;
+            ShowBubbleNow(L"这个摆回去～");
+            for (int i = 0; i < 5; ++i) {
+                PushChar(L'★', 170.0f + (float)(rand() % 60 - 30), 150.0f + (float)(rand() % 44 - 22),
+                         (float)(rand() % 26 - 13), -22.0f, 0.7f, 255, 232, 150);
+            }
+        } else {
+            s.whaleCleanupWait = 0.08f;   // 动作槽忙，稍等再发
+        }
+    } else {
+        s.whaleSwimDir = (dx >= 0.0f) ? 1 : -1;
+        const float nx = ClampF(s.roamX + dx / dist * step, minX, maxX);
+        const float ny = ClampF(s.roamY + dy / dist * step, minY, maxY);
+        RoamApplyPos(nx, ny, false);
     }
 }
 
@@ -2408,6 +2536,7 @@ static void TickWhaleSwim(float dt) {
         s.whaleSwimBaseY = (float)s.winY;
         return;
     }
+    if (s.whaleCleanup) { TickWhaleCleanup(dt); return; }
     const float sp = ClampF(s.anim.speed, 0.6f, 1.6f);
     s.whaleFormT += dt * sp;
     const float u = ClampF(s.whaleFormT / s.whaleFormDur, 0.0f, 1.0f);
@@ -2571,19 +2700,18 @@ static void Tick(float dt) {
                     s.whaleJumpKind = (r < 34) ? 0 : (r < 68 ? 1 : 6);
                 }
             }
-            // ---- 鲸鱼变身：每 20~33 秒自动变成小鲸鱼在桌面上游一圈；用户拖动时立即变回鲸鱼娘
+            // ---- 鲸鱼变身：每 5 分钟自动变成小鲸鱼，把被踢乱的图标逐个摆回原位；用户拖动时立即变回鲸鱼娘
             if (s.musicW > 0.25f && s.whaleForm) EndWhaleSwim(false);   // 音乐响起：先变回鲸鱼娘跳舞
             if (s.whaleForm) {
                 TickWhaleSwim(dt);
                 if (s.dragging) EndWhaleSwim(false);
-            } else if (!wa.paused && wa.roam && !s.sleeping && s.musicW < 0.35f &&
-                       (s.prankStage == 0 || s.prankStage == 5) &&
-                       s.playIdle < kPrankIdleSec - 14.0f &&   // 快到她无聊闹脾气去踢图标了，先别变身打断
-                       s.petTimer <= 0.0f && s.feedTimer <= 0.0f && s.whaleJumpT >= 1.0f && !s.dragging && !s.menuOpen) {
+            } else if (!wa.paused && wa.roam && !s.sleeping && s.musicW < 0.35f && !mediaCalm &&
+                       s.petTimer <= 0.0f && s.feedTimer <= 0.0f && !s.dragging && !s.menuOpen) {
                 s.whaleNextSwim -= dt * actSpd;
-                if (s.whaleNextSwim <= 0.0f) {
-                    s.whaleNextSwim = 900.0f;   // 游动结束后再重置倒计时
-                    StartWhaleSwim();
+                // 捣蛋状态机里也照常倒计时：到点就变身打断捣蛋循环，逐个整理图标（奖励复原动画 stage4 时先让路）
+                if (s.whaleNextSwim <= 0.0f && s.whaleJumpT >= 1.0f && s.prankStage != 4) {
+                    s.whaleNextSwim = kWhaleCleanupInterval;
+                    StartWhaleSwim(true);   // 5 分钟一轮：小鲸鱼逐个把被踢乱的图标摆回去
                 }
             }
             // ---- 捣蛋状态机：没人陪她玩 → 闹别扭 → 走到图标面前飞踢（每轮 3 个）→ 歇一会儿再继续踢 → 奖励后才摆回原位
@@ -2606,8 +2734,8 @@ static void Tick(float dt) {
             if (!wa.paused) {
                 const bool away = s.sleeping || mediaCalm;   // 睡着了 / 在看视频 / 听音乐 / 被全屏盖住：不算“不陪她玩”
                 if (away) s.playIdle = 0.0f;                  // 音乐/全屏结束后重新计时，避免刚停就立刻闹脾气
-                // 无聊计时按真实时间累计：变身小鲸鱼游一圈期间也照常计时，不再被自动变身清零（之前 20~33s 一次变身会把 45s 计时永远打断）
-                if (wa.prank && !away && s.prankStage == 0) s.playIdle += dt;
+                // 无聊计时按真实时间累计（变身小鲸鱼的 9 秒游动期间除外）；5 分钟整理结束变回鲸鱼娘后重新累计 45 秒
+                if (wa.prank && !away && s.prankStage == 0 && !s.whaleForm) s.playIdle += dt;
                 if (wa.prank && !away && !s.whaleForm) {
                     if (s.prankStage == 0) {
                         if (s.playIdle >= kPrankIdleSec) {
@@ -3253,7 +3381,7 @@ static void HandleCommand(int cmd) {
     case CMD_SKIN_WHALE:
         s.prankStage = 0; s.prankCount = 0; s.prankTimer = 0.0f; s.playIdle = 0.0f;
         s.skin = 1;
-        s.whaleForm = false; s.whaleNextSwim = 16.0f; s.whaleJumpT = 0.0f;      // 切换过来先转圈跳一下打招呼
+        s.whaleForm = false; s.whaleNextSwim = kWhaleCleanupInterval; s.whaleJumpT = 0.0f;      // 切换过来先转圈跳一下打招呼
         s.whaleJumpKind = 0;
         s.whaleNextAct = 4.0f;
         SaveIni();
@@ -3694,6 +3822,10 @@ pet::PrankCommand PrankPoll() {
     } else if (act == PRANK_RESTORE) {
         c.action = PRANK_RESTORE;
         g_prankIconsDirty.store(false);
+    } else if (act == PRANK_RESTORE_ONE) {
+        c.action = PRANK_RESTORE_ONE;
+        c.index = g_prankRestoreIdx.load();
+        if (c.index < 0) c.action = PRANK_NONE;
     }
     return c;
 }

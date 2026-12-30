@@ -155,6 +155,7 @@ public:
     // 只有被鲸鱼娘走到面前飞踢的那一个图标会腾空旋转飞出去，其余图标保持原位
     bool  PrankKickAt(int idx, float dirX, float dirY);  // 踢飞第 idx 个图标（dir：从她脚边指向图标的方向向量）；成功返回 true
     bool  PrankRestore();               // 把被踢飞的图标动画摆回原位置；成功返回 true
+    bool  PrankRestoreAt(int idx);      // 只把第 idx 个被踢飞的图标动画摆回原位（逐个复原用）
     void  PrankClear();                 // 立即清零所有捣蛋偏移（真桌面模式复原用）
     bool  PrankHasAny() const;          // 当前有图标被弄乱（还没复原）
     bool  PrankAnimating();             // 捣蛋 / 复原动画进行中（主循环据此保持出帧）
