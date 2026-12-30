@@ -29,7 +29,8 @@ enum WidgetId {
     kMuyu       = 15,  // 赛博木鱼
     kBook       = 16,  // 家庭记账
     kPomo       = 17,  // 番茄时钟
-    kWidgetCount = 18,
+    kMusic      = 18,  // 音乐播放（本地音频：列表 / 播放控制 / 进度 / 音量）
+    kWidgetCount = 19,
 };
 
 // 在主线程调用：注册窗口类、初始化 GDI+、读取当前桌面配置档（Windows = widgets.ini / macOS = widgets_mac.ini）

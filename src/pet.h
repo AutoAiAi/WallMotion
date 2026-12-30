@@ -26,6 +26,9 @@ bool Start();
 // 退出桌面宠物并等待其线程结束（不改变「开机随主程序启动」的开关）。
 void Stop();
 
+// 主程序轮询：用户在桌宠右键菜单点了「退出」时返回一次 true，用于把主程序「桌面宠物」开关同步关闭
+bool ConsumeExitRequest();
+
 // 桌面宠物当前是否在运行。
 bool IsRunning();
 

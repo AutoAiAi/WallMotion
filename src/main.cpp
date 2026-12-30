@@ -746,7 +746,7 @@ enum {
     IDM_LANG_ZH = 1062, IDM_LANG_EN = 1063, IDM_LANG_MENU = 1064,
 IDM_WIDGET_TRANSLATE = 1065, IDM_WIDGET_CHECKLIST = 1066,
     IDM_WIDGET_STATUS = 1200, IDM_WIDGET_ANNI, IDM_WIDGET_FESTIVAL, IDM_WIDGET_STOCK, IDM_WIDGET_FOREX,
-    IDM_WIDGET_HABIT, IDM_WIDGET_MUYU, IDM_WIDGET_BOOK, IDM_WIDGET_POMO,
+    IDM_WIDGET_HABIT, IDM_WIDGET_MUYU, IDM_WIDGET_BOOK, IDM_WIDGET_POMO, IDM_WIDGET_MUSIC,
     IDM_RECORDER = 1060,
     IDM_FEAT_WALLPAPER = 1070, IDM_FEAT_TRANSFER = 1071, IDM_FEAT_TIDY = 1072,
     IDM_FEAT_PET = 1073, IDM_FEAT_WIDGETS = 1074, IDM_FEAT_NAV = 1075, IDM_FEAT_TOOLS = 1076,
@@ -2524,6 +2524,8 @@ static HMENU BuildWidgetSubMenu()
                 IDM_WIDGET_BOOK, Tr(L"家庭记账", L"Family Book"));
     AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kPomo) ? MF_CHECKED : 0),
                 IDM_WIDGET_POMO, Tr(L"番茄时钟", L"Pomodoro"));
+    AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kMusic) ? MF_CHECKED : 0),
+                IDM_WIDGET_MUSIC, Tr(L"音乐播放", L"Music Player"));
     {
         // 截图项右侧显示当前生效的全局快捷键（\t 让菜单右对齐显示，如「截图    Ctrl+Alt+A」）
         const std::wstring shotItem = std::wstring(Tr(L"截图", L"Screenshot")) + L"\t" + widgets::ShotHotkey();
@@ -6253,8 +6255,8 @@ enum PetAnimCtl {
 static void PetAnimRect(const GLayout& L, int ctl, float& x, float& y, float& w, float& h);
 static void PetAnimClick(const GLayout& L, float mx, float my);
 static const float kWidgetCardsOff = 24.0f, kWidgetCardH = 98.0f;
-static const int kWidgetCols = 4;   // 小组件面板：一排 4 个横向卡片（共 16 个卡片，4 行排布，尺寸用下拉菜单）
-static const int kWidgetCardCount = 16;
+static const int kWidgetCols = 4;   // 小组件面板：一排 4 个横向卡片（共 17 个卡片，5 行排布，尺寸用下拉菜单）
+static const int kWidgetCardCount = 17;
 static const float kPauseCardsOff = 128.0f, kPauseCardH = 280.0f, kPauseCardW = 440.0f, kPauseGap = 28.0f;
 
 // 小组件页自适应网格：面板高度较小时自动压缩卡片高度和行距，避免与透明度条重叠
@@ -6980,6 +6982,16 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
         TextAtTint(r, Tr(L"专注", L"Focus"), 8, x + 41.0f, y + 26.0f, 0.72f * dim, 150, 104, 96, false);
         r.DrawRoundRect(x + 41.0f, y + 43.0f, 28.0f, 14.0f, 5.0f, 0.90f, 0.34f, 0.30f, 0.95f * dim, 0.82f, 0.26f, 0.24f, 0.95f * dim);
         TextCenterTint(r, Tr(L"开始", L"Start"), 7, x + 55.0f, y + 50.0f, 0.96f * dim, 255, 255, 255, true);
+    } else if (id == widgets::kMusic) {
+        base(0.96f, 0.97f, 1.0f, 0.91f, 0.92f, 0.99f, 1, 1, 1, 0.30f);
+        const float cx = x + 21.0f, cy = y + 36.0f;
+        MiniCircle(r, cx, cy, 16.0f, 0.39f, 0.41f, 0.89f, 0.90f * dim);
+        MiniCircle(r, cx, cy, 11.0f, 0.99f, 0.99f, 1.0f, 0.98f * dim);
+        MiniCircle(r, cx, cy, 3.5f, 0.39f, 0.41f, 0.89f, 0.95f * dim);
+        TextAtTint(r, Tr(L"音乐播放", L"Music Player"), 8, x + 41.0f, y + 8.0f, 0.90f * dim, 48, 52, 84, true);
+        TextAtTint(r, Tr(L"正在播放", L"Now playing"), 7, x + 41.0f, y + 24.0f, 0.72f * dim, 110, 114, 160, false);
+        r.DrawRoundRect(x + 41.0f, y + 40.0f, 28.0f, 14.0f, 5.0f, 0.39f, 0.41f, 0.89f, 0.95f * dim, 0.32f, 0.34f, 0.82f, 0.95f * dim);
+        TextCenterTint(r, L"▶", 7, x + 55.0f, y + 47.0f, 0.98f * dim, 255, 255, 255, true);
     } else {
         // 倒计时：深色卡片
         base(0.20f, 0.26f, 0.20f, 0.08f, 0.12f, 0.10f, 1, 1, 1, 0.25f);
@@ -7080,6 +7092,7 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
         { widgets::kMuyu,       Tr(L"鱼", L"M"), Tr(L"赛博木鱼", L"Cyber Muyu") },
         { widgets::kBook,       Tr(L"账", L"B"), Tr(L"家庭记账", L"Family Book") },
         { widgets::kPomo,       Tr(L"茄", L"P"), Tr(L"番茄时钟", L"Pomodoro") },
+        { widgets::kMusic,      Tr(L"乐", L"M"), Tr(L"音乐播放", L"Music Player") },
     };
     const int kWCount = (int)(sizeof(kW) / sizeof(kW[0]));
     const WidgetGridMetrics M = WidgetGrid(L);
@@ -7234,17 +7247,17 @@ static void WidgetsClick(const GLayout& L, float mx, float my)
     static const int kW[] = {
         widgets::kWeather, widgets::kCalendar, widgets::kCalculator, widgets::kNote, widgets::kCountdown, widgets::kNav,
         widgets::kTranslate, widgets::kStatus, widgets::kAnni, widgets::kFestival, widgets::kStock, widgets::kForex,
-        widgets::kHabit, widgets::kMuyu, widgets::kBook, widgets::kPomo,
+        widgets::kHabit, widgets::kMuyu, widgets::kBook, widgets::kPomo, widgets::kMusic,
     };
     static const wchar_t* kNames[] = {
         L"天气", L"日历", L"换算器", L"待办", L"倒计时", L"网址导航",
         L"AI 翻译", L"系统状态", L"纪念日", L"节日", L"股票", L"汇率",
-        L"习惯养成", L"赛博木鱼", L"家庭记账", L"番茄时钟",
+        L"习惯养成", L"赛博木鱼", L"家庭记账", L"番茄时钟", L"音乐播放",
     };
     static const wchar_t* kNamesEn[] = {
         L"Weather", L"Calendar", L"Converter", L"To-Do", L"Countdown", L"Quick Links",
         L"AI Translate", L"System Status", L"Anniversary", L"Festivals", L"Stocks", L"Exchange Rate",
-        L"Habits", L"Cyber Muyu", L"Family Book", L"Pomodoro",
+        L"Habits", L"Cyber Muyu", L"Family Book", L"Pomodoro", L"Music Player",
     };
     static const wchar_t* kLvZh[3] = { L"小尺寸", L"中尺寸", L"大尺寸" };
     static const wchar_t* kLvEn[3] = { L"Small", L"Medium", L"Large" };
@@ -9328,6 +9341,7 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         case IDM_WIDGET_MUYU:     if (g.cfg.featWidgets) widgets::Toggle(widgets::kMuyu); break;
         case IDM_WIDGET_BOOK:     if (g.cfg.featWidgets) widgets::Toggle(widgets::kBook); break;
         case IDM_WIDGET_POMO:     if (g.cfg.featWidgets) widgets::Toggle(widgets::kPomo); break;
+        case IDM_WIDGET_MUSIC:    if (g.cfg.featWidgets) widgets::Toggle(widgets::kMusic); break;
         case IDM_WIDGET_SHOT:     if (g.cfg.featWidgets) widgets::Toggle(widgets::kShot); break;
         case IDM_TOOL_NEWNOTE:  if (!g.cfg.featWidgets) FeatureWidgetsSet(true); widgets::AddNote(); break;
         case IDM_TOOL_SHOT:     if (!g.cfg.featWidgets) FeatureWidgetsSet(true); widgets::Toggle(widgets::kShot); break;
@@ -10841,6 +10855,14 @@ static void FeaturePetSet(bool on)
     WakeUi();
 }
 
+// 桌宠右键菜单点了「退出」：把主程序功能菜单里的「桌面宠物」总开关同步关掉
+static void PollPetExitRequest()
+{
+    if (!pet::ConsumeExitRequest()) return;
+    LogA("pet: exit requested from pet menu");
+    if (g.cfg.featPet) FeaturePetSet(false);
+}
+
 static void FeatureWidgetsSet(bool on)
 {
     if (g.cfg.featWidgets == on) return;
@@ -11820,6 +11842,7 @@ static void Frame(float dt, bool renderFrame)
     if (g_sceneDtAccum > 0.25f) g_sceneDtAccum = 0.25f;
     UpdateMouse();
     ApplyPetPrank();
+    PollPetExitRequest();
     SyncPrankIconTargets();
     GuardRealDesktopIconList();
     PollNativeIconMenu();
@@ -14984,6 +15007,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (g_uiWakeEv && WaitForSingleObject(g_uiWakeEv, 0) == WAIT_OBJECT_0) wokeInput = true;
         if (!g.cfg.featWallpaper) {
             // 动态壁纸已关闭：不渲染壁纸，但桌面整理等桌面层功能保持独立运行
+            PollPetExitRequest();   // 桌宠右键「退出」在这里也同步关闭桌面宠物开关（不依赖 Frame 是否运行）
             if (g.cfg.featTidy) {
                 static LARGE_INTEGER offPrev = {};
                 LARGE_INTEGER nowOff;

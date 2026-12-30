@@ -285,6 +285,7 @@ static std::atomic<int>   g_hookY{ 0 };
 static std::atomic<int>   g_audioPeak{ 0 };   // 0..10000
 static std::atomic<int>   g_watching{ 0 };
 static std::atomic<bool>  g_quit{ false };
+static std::atomic<bool>  g_exitRequested{ false };   // 桌宠右键菜单点了「退出」→ 通知主程序关闭「桌面宠物」总开关
 
 // 鲸鱼娘溜达/踢图标：宠物线程 → 主循环的单槽动作队列（主循环每帧 PrankPoll 取走）
 static std::atomic<int>    g_prankAction{ 0 };        // pet::PrankAction，0 = 无
@@ -3427,6 +3428,7 @@ static void HandleCommand(int cmd) {
         break;
     case CMD_EXIT:
         WriteEnabled(false);     // 用户关闭宠物：下次启动主程序不再自动打开，需从托盘手动启动
+        g_exitRequested.store(true);   // 同步关闭主程序功能菜单里的「桌面宠物」开关
         DestroyWindow(s.hwnd);
         break;
     }
@@ -3508,7 +3510,7 @@ static void ShowMenu() {
     // 「设置办公桌 Logo… / 清除办公桌 Logo」已按用户要求取消（不再出现在右键菜单）
     if (s.skin == 1 && !s.whaleForm)
         AppendMenuW(m, MF_STRING, CMD_WHALE_SWIM, Tr(L"变身鲸鱼游一圈", L"Turn into a Whale & Swim"));
-    AppendMenuW(m, MF_STRING, CMD_ABOUT, Tr(L"关于桌面宠物", L"About Desktop Pet"));
+    AppendMenuW(m, MF_STRING, CMD_EXIT, Tr(L"退出", L"Exit"));
     POINT pt = {};
     GetCursorPos(&pt);
     HWND prev = GetForegroundWindow();
@@ -3809,6 +3811,10 @@ void SetAnim(const AnimCfg& cfg) {
 }
 
 // 主循环每帧调用：取走一个待执行的捣蛋动作（在指定图标处踢飞 / 复原）
+bool ConsumeExitRequest() {
+    return g_exitRequested.exchange(false);
+}
+
 pet::PrankCommand PrankPoll() {
     pet::PrankCommand c;
     const int act = g_prankAction.exchange(0);

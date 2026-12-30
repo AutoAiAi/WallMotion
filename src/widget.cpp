@@ -9,6 +9,7 @@
 #include <pdh.h>
 #include <shlobj.h>
 #include <commdlg.h>
+#include <mmsystem.h>
 #include <gdiplus.h>
 #include <algorithm>
 #include <cmath>
@@ -49,6 +50,7 @@ const UINT_PTR kTimerMuyu = 9;      // 赛博木鱼：敲击动效
 const UINT_PTR kTimerPomo = 10;     // 番茄时钟：倒计时
 const UINT_PTR kTimerStock = 11;    // 股票：定时刷新行情
 const UINT_PTR kTimerForex = 12;    // 汇率：定时刷新
+const UINT_PTR kTimerMusic = 13;    // 音乐播放：进度刷新 / 播完自动下一首
 const UINT kMsgQuoteDone = WM_APP + 60;   // 股票/汇率后台拉取完成
 const int kNoteEditId = 101;
 const float kRadius = 8.0f;  // 与 Win11 DWM 圆角一致，避免亚克力底在四角露出方角
@@ -293,6 +295,16 @@ struct St {
     int pomoDone = 0;
     int pomoDate = 0;
 
+    // 音乐播放
+    bool musicLoaded = false;
+    bool musicPlaying = false;
+    int musicIdx = -1;
+    int musicVol = 70;          // 0..100
+    int musicPosMs = 0;
+    int musicLenMs = 0;
+    std::wstring musicErr;
+    std::vector<std::wstring> musicList;
+
     // 缩放
     bool hotGrip = false;
     bool resizing = false;
@@ -352,7 +364,7 @@ const wchar_t* kCalcKeys[20] = {
 };
 
 // 支持「小/中/大/展开」四级视图的小组件（截图保持原样；网址导航的「展开」= 弹出网址导航面板）
-inline bool HasLevels(int id) { return id == kWeather || id == kCalendar || id == kCalculator || id == kNote || id == kCountdown || id == kNav || id == kTranslate || id == kChecklist || id == kStatus || id == kAnni || id == kFestival || id == kStock || id == kForex || id == kHabit || id == kMuyu || id == kBook || id == kPomo; }
+inline bool HasLevels(int id) { return id == kWeather || id == kCalendar || id == kCalculator || id == kNote || id == kCountdown || id == kNav || id == kTranslate || id == kChecklist || id == kStatus || id == kAnni || id == kFestival || id == kStock || id == kForex || id == kHabit || id == kMuyu || id == kBook || id == kPomo || id == kMusic; }
 
 // ---------------------------------------------------------------- 绘制基础
 void RoundPath(GraphicsPath& p, float x, float y, float w, float h, float r) {
@@ -6084,6 +6096,7 @@ void PaintWidget(Graphics& g, St& s, int lw, int lh) {
     else if (s.id == kMuyu) PaintMuyu(g, s, lw, lh);
     else if (s.id == kBook) PaintBook(g, s, lw, lh);
     else if (s.id == kPomo) PaintPomo(g, s, lw, lh);
+    else if (s.id == kMusic) PaintMusic(g, s, lw, lh);
     else PaintCalc(g, s, lw, lh);
 }
 
@@ -6398,6 +6411,24 @@ int HitKeyExpanded(const St& s, int px, int py) {
         if (InRect(fx, fy, (float)s.w * 0.5f + 8.0f, 512.0f, 130.0f, 50.0f)) return 2;
         return -1;
     }
+    if (s.id == kMusic) {
+        if (InRect(fx, fy, (float)s.w - 44.0f, 4.0f, 40.0f, 38.0f)) return 0;
+        if (InRect(fx, fy, 70.0f, 330.0f, 690.0f, 36.0f)) return 4;        // 进度条
+        if (InRect(fx, fy, 270.0f, 396.0f, 72.0f, 52.0f)) return 2;        // 上一首
+        if (InRect(fx, fy, 360.0f, 384.0f, 88.0f, 72.0f)) return 1;        // 播放/暂停
+        if (InRect(fx, fy, 466.0f, 396.0f, 72.0f, 52.0f)) return 3;        // 下一首
+        if (InRect(fx, fy, 140.0f, 470.0f, 36.0f, 36.0f)) return 5;        // 音量 −
+        if (InRect(fx, fy, 350.0f, 470.0f, 36.0f, 36.0f)) return 6;        // 音量 +
+        if (InRect(fx, fy, 80.0f, 548.0f, 190.0f, 48.0f)) return 7;        // 添加音乐
+        if (InRect(fx, fy, 286.0f, 548.0f, 140.0f, 48.0f)) return 8;       // 清空列表
+        const int start = ExMusicPageStart(s);
+        for (int r = 0; r < 8; ++r) {
+            const int idx = start + r;
+            if (idx >= (int)s.musicList.size()) break;
+            if (InRect(fx, fy, 790.0f, 166.0f + r * 48.0f, 196.0f, 42.0f)) return 100 + idx;
+        }
+        return -1;
+    }
     return -1;
 }
 
@@ -6512,6 +6543,26 @@ int HitKey(const St& s, int px, int py) {
                 if (InRect(fx, fy, 168.0f + i * 76.0f, 24.0f, 68.0f, 30.0f)) return 3 + i;
             if (InRect(fx, fy, 168.0f, 78.0f, 132.0f, 42.0f)) return 1;
             if (InRect(fx, fy, 312.0f, 78.0f, 82.0f, 42.0f)) return 2;
+        }
+        return -1;
+    }
+    if (s.id == kMusic) {
+        if (s.sizeLevel == 0) {
+            if (InRect(fx, fy, (float)s.w - 36.0f, 8.0f, 26.0f, 22.0f)) return 7;     // +
+            if (InRect(fx, fy, (float)s.w - 50.0f, 34.0f, 32.0f, 32.0f)) return 1;    // 播放/暂停
+            if (InRect(fx, fy, 8.0f, 68.0f, (float)s.w - 16.0f, 16.0f)) return 4;      // 进度条
+        } else if (s.sizeLevel == 1) {
+            if (InRect(fx, fy, (float)s.w - 40.0f, 4.0f, 34.0f, 34.0f)) return 7;
+            if (InRect(fx, fy, 8.0f, 92.0f, (float)s.w - 16.0f, 20.0f)) return 4;
+            if (InRect(fx, fy, 18.0f, 124.0f, 52.0f, 46.0f)) return 2;
+            if (InRect(fx, fy, 78.0f, 122.0f, 54.0f, 52.0f)) return 1;
+            if (InRect(fx, fy, 140.0f, 124.0f, 52.0f, 46.0f)) return 3;
+        } else if (s.sizeLevel == 2) {
+            if (InRect(fx, fy, (float)s.w - 94.0f, 16.0f, 76.0f, 30.0f)) return 7;
+            if (InRect(fx, fy, 150.0f, 96.0f, (float)s.w - 168.0f, 26.0f)) return 4;
+            if (InRect(fx, fy, 150.0f, 128.0f, 56.0f, 46.0f)) return 2;
+            if (InRect(fx, fy, 214.0f, 122.0f, 60.0f, 54.0f)) return 1;
+            if (InRect(fx, fy, 282.0f, 128.0f, 56.0f, 46.0f)) return 3;
         }
         return -1;
     }
@@ -7171,6 +7222,7 @@ void DefaultPos(int id, int& x, int& y, int noteIdx = 0) {
     else if (id == kMuyu)     { x = gx(c1); y = gy(rows - 12); }
     else if (id == kBook)     { x = gx(c2); y = gy(rows - 12); }
     else if (id == kPomo)     { x = gx(c3); y = gy(rows - 12); }
+    else if (id == kMusic)    { x = gx(c2); y = gy(rows - 14); }
     else                      { x = gx(c3); y = gy(rows - 2); }
 }
 
@@ -7241,6 +7293,9 @@ void SaveIni() {
     line("muyu", g_w[kMuyu]);
     line("book", g_w[kBook]);
     line("pomo", g_w[kPomo]);
+    line("music", g_w[kMusic]);
+    fprintf(f, "musicvol=%d\n", g_w[kMusic].musicVol);
+    fprintf(f, "musicidx=%d\n", g_w[kMusic].musicIdx);
     fprintf(f, "opacity=%d\n", g_opacity);
     fclose(f);
     SaveTodoData(g_w[kNote]);
@@ -7263,6 +7318,14 @@ void LoadIni() {
         *eq = 0;
         if (!strcmp(line, "opacity")) {
             g_opacity = max(0, min(100, atoi(eq + 1)));
+            continue;
+        }
+        if (!strcmp(line, "musicvol")) {
+            g_w[kMusic].musicVol = max(0, min(100, atoi(eq + 1)));
+            continue;
+        }
+        if (!strcmp(line, "musicidx")) {
+            g_w[kMusic].musicIdx = atoi(eq + 1);
             continue;
         }
         if (!strcmp(line, "wcity")) {
@@ -7312,6 +7375,7 @@ void LoadIni() {
         else if (!strcmp(line, "muyu")) id = kMuyu;
         else if (!strcmp(line, "book")) id = kBook;
         else if (!strcmp(line, "pomo")) id = kPomo;
+        else if (!strcmp(line, "music")) id = kMusic;
         else if (!strcmp(line, "todo") || !strcmp(line, "note")) { id = kNote; nidx = 1; }
         else if (!strncmp(line, "note", 4) && line[4] >= '1' && line[4] <= '9') { continue; }   // 旧版多便签：已合并为单个待办
         if (id < 0) continue;
@@ -9084,6 +9148,17 @@ void OnKey(St& s, int key) {
             else if (key == 1) ExPomoToggle(s);
             else if (key == 2) ExPomoReset(s);
             else if (key >= 3 && key <= 5) ExPomoSetMode(s, key - 3);
+        } else if (s.id == kMusic) {
+            if (key == 0) CollapseExpand(s);
+            else if (key == 1) ExMusicToggle(s);
+            else if (key == 2) ExMusicStep(s, -1);
+            else if (key == 3) ExMusicStep(s, 1);
+            else if (key == 4) ExMusicSeekAt(s, s.pressPt.x);
+            else if (key == 5) ExMusicSetVolume(s, s.musicVol - 5);
+            else if (key == 6) ExMusicSetVolume(s, s.musicVol + 5);
+            else if (key == 7) ExMusicAddFiles(s);
+            else if (key == 8) ExMusicClear(s);
+            else if (key >= 100 && key < 200) ExMusicStep(s, key - 100 - max(0, s.musicIdx));
         }
         return;
     }
@@ -9171,6 +9246,14 @@ void OnKey(St& s, int key) {
         else if (s.sizeLevel == 2 && key >= 3 && key <= 5) ExPomoSetMode(s, key - 3);
         return;
     }
+    if (s.id == kMusic) {
+        if (key == 1) ExMusicToggle(s);
+        else if (key == 2) ExMusicStep(s, -1);
+        else if (key == 3) ExMusicStep(s, 1);
+        else if (key == 4) ExMusicSeekAt(s, s.pressPt.x);
+        else if (key == 7) { if (s.musicList.empty()) ExMusicAddFiles(s); else ExMusicAddFiles(s); }
+        return;
+    }
 }
 
 // ---------------------------------------------------------------- 窗口
@@ -9216,6 +9299,7 @@ void OpenWidget(St& s) {
     else if (s.id == kMuyu) lstrcpyW(title, Tr(L"桌面小组件 · 赛博木鱼", L"Desktop Widget · Cyber Muyu"));
     else if (s.id == kBook) lstrcpyW(title, Tr(L"桌面小组件 · 家庭记账", L"Desktop Widget · Family Book"));
     else if (s.id == kPomo) lstrcpyW(title, Tr(L"桌面小组件 · 番茄时钟", L"Desktop Widget · Pomodoro"));
+    else if (s.id == kMusic) lstrcpyW(title, Tr(L"桌面小组件 · 音乐播放", L"Desktop Widget · Music Player"));
     else lstrcpyW(title, Tr(L"桌面小组件 · 换算器", L"Desktop Widget · Converter"));
 
     HWND h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, kClass, title, WS_POPUP | WS_CLIPCHILDREN,
@@ -9283,6 +9367,10 @@ void OpenWidget(St& s) {
         s.bookFocus = false;
     } else if (s.id == kPomo) {
         ExLoadPomo(s);
+        SetTimer(h, kTimerPomo, 250, nullptr);
+    } else if (s.id == kMusic) {
+        ExMusicLoad(s);
+        SetTimer(h, kTimerMusic, 500, nullptr);
     } else {
         s.expr.clear();
         s.result.clear();
@@ -9311,6 +9399,7 @@ void CloseWidget(St& s) {
     if (s.id == kBook && s.bookLoaded) ExSaveBooks(s);
     if (s.id == kPomo && s.pomoLoaded) ExSavePomo(s);
     if (s.id == kStock && s.stockLoaded) ExSaveStocks(s);
+    if (s.id == kMusic) { ExMusicCloseMci(); s.musicPlaying = false; }
     if (s.editHost) {
         HWND eh = s.editHost;
         s.editHost = nullptr;
@@ -9375,6 +9464,10 @@ void ShowWidgetMenu(St& s, POINT pt) {
     if (s.id == kStock || s.id == kForex) AppendMenuW(m, MF_STRING, 15, Tr(L"立即刷新数据", L"Refresh Data Now"));
     if (s.id == kMuyu) AppendMenuW(m, MF_STRING | (s.muyuSound ? MF_CHECKED : 0), 16, Tr(L"木鱼音效", L"Wooden Fish Sound"));
     if (s.id == kPomo) AppendMenuW(m, MF_STRING, 17, Tr(L"重置番茄计时", L"Reset Pomodoro Timer"));
+    if (s.id == kMusic) {
+        AppendMenuW(m, MF_STRING, 18, Tr(L"添加音乐…", L"Add Music…"));
+        AppendMenuW(m, MF_STRING, 19, Tr(L"清空播放列表", L"Clear Playlist"));
+    }
     AppendMenuW(m, MF_STRING, 1, Tr(L"移到默认位置", L"Move to Default Position"));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, 2, Tr(L"移除小组件", L"Remove Widget"));
@@ -9424,6 +9517,10 @@ void ShowWidgetMenu(St& s, POINT pt) {
     } else if (cmd == 17) {
         ExPomoReset(s);
         if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+    } else if (cmd == 18) {
+        ExMusicAddFiles(s);
+    } else if (cmd == 19) {
+        ExMusicClear(s);
     }
 }
 
@@ -10230,6 +10327,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             InvalidateRect(h, nullptr, FALSE);
         } else if (s.id == kPomo && wp == kTimerPomo) {
             ExPomoTick(s);
+        } else if (s.id == kMusic && wp == kTimerMusic) {
+            ExMusicPoll(s);
+            if (s.musicPlaying) InvalidateRect(h, nullptr, FALSE);
         } else if (s.id == kStock && wp == kTimerStock) {
             if (!s.stockBusy && GetTickCount() - s.stockLastTry >= 14000) {
                 s.stockLastTry = GetTickCount();
@@ -10526,6 +10626,7 @@ void OnLanguageChanged() {
         else if (s.id == kMuyu) title = Tr(L"桌面小组件 · 赛博木鱼", L"Desktop Widget · Cyber Muyu");
         else if (s.id == kBook) title = Tr(L"桌面小组件 · 家庭记账", L"Desktop Widget · Family Book");
         else if (s.id == kPomo) title = Tr(L"桌面小组件 · 番茄时钟", L"Desktop Widget · Pomodoro");
+        else if (s.id == kMusic) title = Tr(L"桌面小组件 · 音乐播放", L"Desktop Widget · Music Player");
         else title = Tr(L"桌面小组件 · 换算器", L"Desktop Widget · Converter");
         SetWindowTextW(s.hwnd, title);
         InvalidateRect(s.hwnd, nullptr, FALSE);
