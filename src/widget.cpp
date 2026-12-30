@@ -37,6 +37,8 @@ const wchar_t* kEditHostClass = L"WmNoteEditHost";
 const UINT kMsgWeatherDone = WM_APP + 58;
 const UINT_PTR kTimerWeather = 1;
 const DWORD kWeatherRefreshMs = 2u * 60u * 60u * 1000u;   // 天气后台自动刷新间隔：每 2 小时一次
+void KeepOtherDesktopWidgetsAbove(HWND expanded);
+bool AnyOtherDesktopWidgetBelow(HWND h);
 const UINT_PTR kTimerClock = 2;
 const UINT_PTR kTimerSpin = 3;
 const UINT_PTR kTimerSave = 4;
@@ -7026,7 +7028,7 @@ void ApplyLevel(St& s, int lv) {
     }
     SetWindowPos(s.hwnd, nullptr, s.x, s.y, s.w, s.h, SWP_NOZORDER | SWP_NOACTIVATE);
     ApplyWindowRegion(s.hwnd, s.w, s.h);
-    if (lv == 3) RaiseDesktopLayerWindow(s.hwnd);   // 展开面板置于其他桌面小组件上层
+    if (lv == 3) KeepOtherDesktopWidgetsAbove(s.hwnd);   // 展开面板不盖住其它桌面小组件
     if (s.id == kNote) SyncNoteEdit(s);
     InvalidateRect(s.hwnd, nullptr, TRUE);
     SaveIni();
@@ -9303,7 +9305,7 @@ void OpenWidget(St& s) {
         if (g == h) SetWindowPos(h, nullptr, s.x, s.y, s.w, s.h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         else SetWindowPos(h, g, s.x, s.y, s.w, s.h, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
     }
-    if (s.sizeLevel == 3) RaiseDesktopLayerWindow(h);
+    if (s.sizeLevel == 3) KeepOtherDesktopWidgetsAbove(h);
     if (s.id == kNote) SyncNoteEdit(s);
     InvalidateRect(h, nullptr, TRUE);
 }
@@ -9602,19 +9604,35 @@ void PaintToWindow(HWND h, St& s) {
     if (screen) ReleaseDC(nullptr, screen);
 }
 
-bool OtherDesktopWidgetAbove(HWND h) {
-    // GW_HWNDPREV = 更靠前/更上层；只往上扫，不能把自身也算进去
-    for (HWND w = GetWindow(h, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV)) {
-        if (!IsWindowVisible(w)) continue;
-        wchar_t cls[64] = {};
-        if (GetClassNameW(w, cls, 63) &&
-            (!wcscmp(cls, L"WmDesktopWidget") || !wcscmp(cls, L"WmDesktopNav"))) {
-            // 两个同时展开的面板互相看见对方在上层时，若各自定时置顶会每 40ms 来回抢 z 序导致不停闪烁：
-            // 对方也是展开状态就视为“同级”，不再触发自动置顶；只有点击/展开瞬间才主动置顶一次。
-            St* ow = (St*)GetWindowLongPtrW(w, GWLP_USERDATA);
-            if (ow && HasLevels(ow->id) && ow->sizeLevel == 3) continue;
-            return true;
-        }
+bool IsOwnDesktopWidgetWindow(HWND w) {
+    if (!w || !IsWindowVisible(w)) return false;
+    wchar_t cls[64] = {};
+    if (!GetClassNameW(w, cls, 63)) return false;
+    if (wcscmp(cls, L"WmDesktopWidget") && wcscmp(cls, L"WmDesktopNav")) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    return pid == GetCurrentProcessId();
+}
+
+// 展开面板时保持其它桌面小组件可见：展开窗保持在桌面层，把其它桌面小组件/网址导航抬到它上面，
+// 避免 1024×640 的展开面板把桌面上其它小组件盖住（用户要求“小组件展开时桌面小组件不隐藏”）。
+void KeepOtherDesktopWidgetsAbove(HWND expanded) {
+    struct Ctx { HWND self; std::vector<HWND>* others; } ctx{ expanded, nullptr };
+    std::vector<HWND> others;
+    ctx.others = &others;
+    EnumWindows([](HWND w, LPARAM lp) -> BOOL {
+        Ctx* c = (Ctx*)lp;
+        if (w == c->self || !IsOwnDesktopWidgetWindow(w)) return TRUE;
+        c->others->push_back(w);
+        return TRUE;
+    }, (LPARAM)&ctx);
+    for (HWND w : others) RaiseDesktopLayerWindow(w);
+}
+
+// 展开窗下方是否还有其它桌面小组件（GW_HWNDNEXT = 更下层）
+bool AnyOtherDesktopWidgetBelow(HWND h) {
+    for (HWND w = GetWindow(h, GW_HWNDNEXT); w; w = GetWindow(w, GW_HWNDNEXT)) {
+        if (IsOwnDesktopWidgetWindow(w)) return true;
     }
     return false;
 }
@@ -9747,7 +9765,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_LBUTTONDOWN: {
         int mx = GET_X_LPARAM(lp), my = GET_Y_LPARAM(lp);
-        if (HasLevels(s.id) && s.sizeLevel == 3 && OtherDesktopWidgetAbove(h)) RaiseDesktopLayerWindow(h);
+        if (HasLevels(s.id) && s.sizeLevel == 3 && AnyOtherDesktopWidgetBelow(h)) KeepOtherDesktopWidgetsAbove(h);
         if (InGrip(s, mx, my) && !HasLevels(s.id)) {
             s.resizing = true;
             s.rzStartW = s.w;
@@ -10187,9 +10205,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (!IsWindowVisible(h)) {
                 ShowWindow(h, SW_SHOWNA);
                 InvalidateRect(h, nullptr, FALSE);
-            } else if (s.sizeLevel == 3 && OtherDesktopWidgetAbove(h)) {
-                // 展开面板必须始终压在其他桌面小组件上面（例如其他组件被点击/重排后）
-                RaiseDesktopLayerWindow(h);
+            } else if (s.sizeLevel == 3 && AnyOtherDesktopWidgetBelow(h)) {
+                // 展开面板不能盖住其它桌面小组件：始终让其它小组件浮在展开面板之上
+                KeepOtherDesktopWidgetsAbove(h);
             } else {
                 POINT c = { s.w / 2, s.h / 2 };
                 ClientToScreen(h, &c);
