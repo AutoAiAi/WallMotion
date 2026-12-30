@@ -1411,13 +1411,38 @@ std::wstring ExMusicCurTitle(const St& s) {
     const int i = max(0, min(s.musicIdx, (int)s.musicList.size() - 1));
     return ExMusicStem(s.musicList[i]);
 }
-int ExMusicPageStart(const St& s) {
+const int kMusicListRows = 9;              // 展开面板右侧列表可见行数
+const float kMusicListY = 166.0f;
+const float kMusicListTrackH = 432.0f;
+int ExMusicListMaxScroll(const St& s) {
+    return max(0, (int)s.musicList.size() - kMusicListRows);
+}
+int ExMusicScrollTop(const St& s) {
+    return max(0, min(s.musicListScroll, ExMusicListMaxScroll(s)));
+}
+void ExMusicEnsureVisible(St& s, int idx) {
+    if (idx < 0) return;
+    if (idx < s.musicListScroll) s.musicListScroll = idx;
+    else if (idx >= s.musicListScroll + kMusicListRows) s.musicListScroll = idx - kMusicListRows + 1;
+    s.musicListScroll = max(0, min(s.musicListScroll, ExMusicListMaxScroll(s)));
+}
+float ExMusicThumbH(const St& s) {
     const int total = (int)s.musicList.size();
-    if (total <= 8) return 0;
-    int cur = max(0, min(s.musicIdx, total - 1));
-    int st = (cur / 8) * 8;
-    if (st + 8 > total) st = max(0, total - 8);
-    return st;
+    if (total <= kMusicListRows) return kMusicListTrackH;
+    return max(28.0f, kMusicListTrackH * (float)kMusicListRows / (float)total);
+}
+float ExMusicThumbY(const St& s) {
+    const int maxSc = ExMusicListMaxScroll(s);
+    if (maxSc <= 0) return kMusicListY;
+    const float th = ExMusicThumbH(s);
+    return kMusicListY + (kMusicListTrackH - th) * (float)ExMusicScrollTop(s) / (float)maxSc;
+}
+void ExMusicScrollToY(St& s, int py) {
+    const int maxSc = ExMusicListMaxScroll(s);
+    if (maxSc <= 0) return;
+    const float th = ExMusicThumbH(s);
+    const float frac = ((float)py - th * 0.5f - kMusicListY) / max(1.0f, kMusicListTrackH - th);
+    s.musicListScroll = max(0, min(maxSc, (int)(max(0.0f, min(1.0f, frac)) * maxSc + 0.5f)));
 }
 void ExMusicCmd(const std::wstring& cmd) {
     if (!g_musicMciOpen) return;
@@ -1589,6 +1614,7 @@ bool ExMusicOpen(St& s, int idx, bool autoplay) {
     const int n = (int)s.musicList.size();
     idx = ((idx % n) + n) % n;
     s.musicIdx = idx;
+    ExMusicEnsureVisible(s, idx);
     const std::wstring& path = s.musicList[idx];
     ExMusicLoadLyrics(s, path);
     ExMusicLoadArt(s, path);
@@ -1667,12 +1693,29 @@ void ExMusicToggle(St& s) {
         ExMusicQuery(s, s.musicPosMs, s.musicLenMs);
     } else {
         const std::wstring mode = ExMusicMode();
-        if (mode == L"stopped") ExMusicCmd(std::wstring(L"seek ") + kMusicAlias + L" to 0");
-        ExMusicCmd(std::wstring(L"resume ") + kMusicAlias);
-        const std::wstring m2 = ExMusicMode();
-        if (m2 != L"paused" && m2 != L"playing") {
-            // 某些设备从 stopped 无法 resume：重新 play
-            ExMusicCmd(std::wstring(L"play ") + kMusicAlias);
+        if (mode == L"stopped") {
+            // 拖动进度条后（首次播放前）位置可能停在中间，从该位置开始播放；播完则从头重播
+            int from = 0;
+            if (s.musicLenMs > 0 && s.musicPosMs > 0 && s.musicPosMs < s.musicLenMs - 100) from = s.musicPosMs;
+            wchar_t cmd[128];
+            swprintf(cmd, 128, L"play %s from %d", kMusicAlias, from);
+            mciSendStringW(cmd, nullptr, 0, nullptr);
+            const std::wstring m2 = ExMusicMode();
+            if (m2 != L"paused" && m2 != L"playing") {
+                // 某些设备无法直接 play from：先 seek 再 resume/play
+                swprintf(cmd, 128, L"seek %s to %d", kMusicAlias, from);
+                mciSendStringW(cmd, nullptr, 0, nullptr);
+                ExMusicCmd(std::wstring(L"resume ") + kMusicAlias);
+                const std::wstring m3 = ExMusicMode();
+                if (m3 != L"paused" && m3 != L"playing") ExMusicCmd(std::wstring(L"play ") + kMusicAlias);
+            }
+        } else {
+            ExMusicCmd(std::wstring(L"resume ") + kMusicAlias);
+            const std::wstring m2 = ExMusicMode();
+            if (m2 != L"paused" && m2 != L"playing") {
+                // 某些设备从 stopped 无法 resume：重新 play
+                ExMusicCmd(std::wstring(L"play ") + kMusicAlias);
+            }
         }
         s.musicPlaying = true;
         ExMusicQuery(s, s.musicPosMs, s.musicLenMs);
@@ -1851,6 +1894,8 @@ void ExMusicClear(St& s) {
     s.musicArt.reset();
     s.musicSeeking = false;
     s.musicSeekMs = 0;
+    s.musicListScroll = 0;
+    s.musicListScrolling = false;
     ExMusicSaveList(s);
     SaveIni();
     if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
@@ -2183,19 +2228,26 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
         TextIn(g, Tr(L"还没有歌曲\n点击下方添加音乐", L"No tracks yet\nClick Add Music below"),
                RectF(798.0f, 250.0f, 184.0f, 100.0f), 13.0f, sub, 0, 1, 1);
     } else {
-        const int start = ExMusicPageStart(s);
-        for (int r = 0; r < 8; ++r) {
+        const int start = ExMusicScrollTop(s);
+        const int total = (int)s.musicList.size();
+        const int maxSc = ExMusicListMaxScroll(s);
+        for (int r = 0; r < kMusicListRows; ++r) {
             const int idx = start + r;
-            if (idx >= (int)s.musicList.size()) break;
-            const float ry = 166.0f + r * 48.0f;
+            if (idx >= total) break;
+            const float ry = kMusicListY + r * 48.0f;
             const bool cur = (idx == s.musicIdx);
-            if (cur) FillRound(g, 790.0f, ry, 196.0f, 42.0f, 10.0f, Color(255, 234, 236, 253));
+            if (cur) FillRound(g, 790.0f, ry, 184.0f, 42.0f, 10.0f, Color(255, 234, 236, 253));
             TextIn(g, std::to_wstring(idx + 1), RectF(798.0f, ry, 24.0f, 42.0f), 11.0f, cur ? ac : sub, 1, 0, 1);
-            TextIn(g, ExMusicStem(s.musicList[idx]), RectF(826.0f, ry, 152.0f, 42.0f), 12.5f, cur ? ac : ink, cur ? 1 : 0, 0, 1);
+            TextIn(g, ExMusicStem(s.musicList[idx]), RectF(824.0f, ry, 142.0f, 42.0f), 12.0f, cur ? ac : ink, cur ? 1 : 0, 0, 1);
             if (cur && s.musicPlaying) {
                 SolidBrush d(ac);
-                g.FillEllipse(&d, 966.0f, ry + 17.0f, 8.0f, 8.0f);
+                g.FillEllipse(&d, 952.0f, ry + 17.0f, 8.0f, 8.0f);
             }
+        }
+        // 右侧滚动条：总计超过 9 首时显示，可滚轮或拖动查看全部歌曲
+        if (maxSc > 0) {
+            FillRound(g, 978.0f, kMusicListY, 8.0f, kMusicListTrackH, 4.0f, Color(255, 232, 235, 248));
+            FillRound(g, 978.0f, ExMusicThumbY(s), 8.0f, ExMusicThumbH(s), 4.0f, Color(210, 100, 104, 226));
         }
     }
 }

@@ -309,6 +309,8 @@ struct St {
     int musicSeekMs = 0;
     int musicPosMs = 0;
     int musicLenMs = 0;
+    int musicListScroll = 0;    // 播放列表滚动到第几首（顶部）
+    bool musicListScrolling = false; // 正在拖动播放列表滚动条
     std::wstring musicErr;
     std::vector<std::wstring> musicList;
     std::wstring musicLrcTrack;           // 已加载歌词对应的音频路径
@@ -6425,7 +6427,7 @@ int HitKeyExpanded(const St& s, int px, int py) {
     }
     if (s.id == kMusic) {
         if (InRect(fx, fy, (float)s.w - 44.0f, 4.0f, 40.0f, 38.0f)) return 0;
-        if (InRect(fx, fy, 70.0f, 330.0f, 690.0f, 36.0f)) return 4;        // 进度条
+        if (InRect(fx, fy, 70.0f, 324.0f, 690.0f, 64.0f)) return 4;        // 进度条（含下方时间行，便于拖动）
         if (InRect(fx, fy, 270.0f, 396.0f, 72.0f, 52.0f)) return 2;        // 上一首
         if (InRect(fx, fy, 360.0f, 384.0f, 88.0f, 72.0f)) return 1;        // 播放/暂停
         if (InRect(fx, fy, 466.0f, 396.0f, 72.0f, 52.0f)) return 3;        // 下一首
@@ -6437,11 +6439,12 @@ int HitKeyExpanded(const St& s, int px, int py) {
         if (InRect(fx, fy, 80.0f, 548.0f, 176.0f, 48.0f)) return 9;        // 添加文件夹
         if (InRect(fx, fy, 268.0f, 548.0f, 170.0f, 48.0f)) return 7;      // 添加音乐
         if (InRect(fx, fy, 450.0f, 548.0f, 120.0f, 48.0f)) return 8;      // 清空列表
-        const int start = ExMusicPageStart(s);
-        for (int r = 0; r < 8; ++r) {
+        if (ExMusicListMaxScroll(s) > 0 && InRect(fx, fy, 974.0f, 162.0f, 16.0f, 440.0f)) return 13;  // 滚动条
+        const int start = ExMusicScrollTop(s);
+        for (int r = 0; r < kMusicListRows; ++r) {
             const int idx = start + r;
             if (idx >= (int)s.musicList.size()) break;
-            if (InRect(fx, fy, 790.0f, 166.0f + r * 48.0f, 196.0f, 42.0f)) return 100 + idx;
+            if (InRect(fx, fy, 790.0f, 166.0f + r * 48.0f, 184.0f, 42.0f)) return 100 + idx;
         }
         return -1;
     }
@@ -9396,6 +9399,9 @@ void OpenWidget(St& s) {
         if (s.musicIdx >= 0 && s.musicIdx < (int)s.musicList.size()) {
             ExMusicLoadLyrics(s, s.musicList[s.musicIdx]);
             ExMusicLoadArt(s, s.musicList[s.musicIdx]);
+            ExMusicEnsureVisible(s, s.musicIdx);
+            // 预加载当前曲目（不自动播放），让暂停状态也能显示总时长并支持拖动进度条
+            if (!g_musicMciOpen) ExMusicOpen(s, s.musicIdx, false);
         }
         SetTimer(h, kTimerMusic, 500, nullptr);
         SetTimer(h, kTimerMusicSpin, 40, nullptr);
@@ -9855,6 +9861,11 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (pct != s.cdMask) { s.cdMask = pct; InvalidateRect(h, nullptr, FALSE); }
             return 0;
         }
+        if (s.musicListScrolling && s.id == kMusic) {
+            ExMusicScrollToY(s, GET_Y_LPARAM(lp));
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
         if (s.musicSeeking && s.id == kMusic) {
             const int ms = ExMusicSeekMsAtX(s, GET_X_LPARAM(lp));
             if (ms != s.musicSeekMs) { s.musicSeekMs = ms; InvalidateRect(h, nullptr, FALSE); }
@@ -9914,6 +9925,14 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             s.pressPt.y = my;
             SetForegroundWindow(h);
             SetFocus(h);
+            if (s.id == kMusic && k == 13 && s.sizeLevel == 3) {
+                // 播放列表滚动条：按下即定位并进入拖动
+                s.musicListScrolling = true;
+                ExMusicScrollToY(s, my);
+                SetCapture(h);
+                InvalidateRect(h, nullptr, FALSE);
+                break;
+            }
             if (s.id == kMusic && k == 4 && s.musicLenMs > 0) {
                 // 音乐进度条：按下即进入拖动状态，松开时提交 seek
                 s.musicSeeking = true;
@@ -9955,6 +9974,13 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             s.cdDraggingMask = false;
             if (GetCapture() == h) ReleaseCapture();
             SaveCountdown(s);
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
+        if (s.musicListScrolling && s.id == kMusic) {
+            s.musicListScrolling = false;
+            s.pressKey = -1;
+            if (GetCapture() == h) ReleaseCapture();
             InvalidateRect(h, nullptr, FALSE);
             return 0;
         }
@@ -10009,6 +10035,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         s.dragSnapped = false;
         s.cdDraggingMask = false;
         s.musicSeeking = false;
+        s.musicListScrolling = false;
         break;
     case WM_RBUTTONUP: {
         POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -10058,6 +10085,15 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                         return 0;
                     }
                 }
+            }
+        }
+        if (s.id == kMusic && s.sizeLevel == 3) {
+            const int maxSc = ExMusicListMaxScroll(s);
+            if (maxSc > 0) {
+                const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+                s.musicListScroll = max(0, min(maxSc, s.musicListScroll + (delta > 0 ? -3 : 3)));
+                InvalidateRect(h, nullptr, FALSE);
+                return 0;
             }
         }
         break;
