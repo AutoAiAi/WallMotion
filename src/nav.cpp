@@ -730,7 +730,7 @@ void PaintNav(Graphics& g) {
     RoundPath(card, 0.5f, 0.5f, (float)g_w - 1.0f, (float)g_h - 1.0f, rad);
     {
         LinearGradientBrush lg(PointF(0, 0), PointF((float)g_w, (float)g_h),
-                               C(108, 250, 252, 255), C(70, 238, 243, 252));
+                               C(255, 250, 252, 255), C(255, 240, 245, 253));
         g.FillPath(&lg, &card);
         LinearGradientBrush sheen(PointF(0, 0), PointF((float)g_w, (float)g_h),
                                   C(64, 255, 255, 255), C(4, 255, 255, 255));
@@ -745,7 +745,7 @@ void PaintNav(Graphics& g) {
 
     // 2. 左侧分类栏：浅色半透明圆角窄条，图标只放在框内，分类文字在框外右侧
     float railH = (float)(g_h - 32);
-    FillRound(g, (float)kRailX, (float)kRailY, (float)kRailW, railH, 22, C(170, 236, 241, 250));
+    FillRound(g, (float)kRailX, (float)kRailY, (float)kRailW, railH, 22, C(255, 238, 243, 251));
     // 顶部柔光
     {
         float bx0 = (float)kRailX, by0 = (float)kRailY;
