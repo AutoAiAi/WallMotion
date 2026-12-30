@@ -1458,7 +1458,7 @@ void ExMusicCloseMci() {
 void ExMusicApplyVolume(const St& s) {
     if (!g_musicMciOpen) return;
     wchar_t cmd[128];
-    swprintf(cmd, 128, L"setaudio %s volume to %d", kMusicAlias, max(0, min(100, s.musicVol)) * 10);
+    swprintf(cmd, 128, L"setaudio %ls volume to %d", kMusicAlias, max(0, min(100, s.musicVol)) * 10);
     mciSendStringW(cmd, nullptr, 0, nullptr);
 }
 std::wstring ExMusicMciText(const std::wstring& cmd) {
@@ -1698,12 +1698,12 @@ void ExMusicToggle(St& s) {
             int from = 0;
             if (s.musicLenMs > 0 && s.musicPosMs > 0 && s.musicPosMs < s.musicLenMs - 100) from = s.musicPosMs;
             wchar_t cmd[128];
-            swprintf(cmd, 128, L"play %s from %d", kMusicAlias, from);
+            swprintf(cmd, 128, L"play %ls from %d", kMusicAlias, from);
             mciSendStringW(cmd, nullptr, 0, nullptr);
             const std::wstring m2 = ExMusicMode();
             if (m2 != L"paused" && m2 != L"playing") {
                 // 某些设备无法直接 play from：先 seek 再 resume/play
-                swprintf(cmd, 128, L"seek %s to %d", kMusicAlias, from);
+                swprintf(cmd, 128, L"seek %ls to %d", kMusicAlias, from);
                 mciSendStringW(cmd, nullptr, 0, nullptr);
                 ExMusicCmd(std::wstring(L"resume ") + kMusicAlias);
                 const std::wstring m3 = ExMusicMode();
@@ -1740,17 +1740,20 @@ int ExMusicSeekMsAtX(const St& s, int px) {
 void ExMusicCommitSeek(St& s, int ms) {
     if (!g_musicMciOpen || s.musicLenMs <= 0) return;
     ms = max(0, min(s.musicLenMs, ms));
-    wchar_t cmd[128];
     // 拖动/点击进度条后直接从目标位置开始播放（暂停状态也会开始播放）
-    swprintf(cmd, 128, L"play %s from %d", kMusicAlias, ms);
+    wchar_t cmd[128];
+    swprintf(cmd, 128, L"play %ls from %d", kMusicAlias, ms);
     MCIERROR e = mciSendStringW(cmd, nullptr, 0, nullptr);
     if (e) {
-        swprintf(cmd, 128, L"seek %s to %d", kMusicAlias, ms);
-        mciSendStringW(cmd, nullptr, 0, nullptr);
-        swprintf(cmd, 128, L"play %s from %d", kMusicAlias, ms);
-        mciSendStringW(cmd, nullptr, 0, nullptr);
+        swprintf(cmd, 128, L"seek %ls to %d", kMusicAlias, ms);
+        e = mciSendStringW(cmd, nullptr, 0, nullptr);
+        if (!e) {
+            swprintf(cmd, 128, L"play %ls", kMusicAlias);
+            e = mciSendStringW(cmd, nullptr, 0, nullptr);
+        }
     }
-    s.musicPlaying = true;
+    const std::wstring mode = ExMusicMode();
+    s.musicPlaying = (e == 0 && (mode == L"playing" || mode == L"paused" || mode == L"not ready"));
     s.musicPosMs = ms;
     s.musicSeekMs = ms;
     if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
