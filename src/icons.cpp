@@ -6452,6 +6452,40 @@ static bool RunIconMenu(const std::vector<std::wstring>& paths, int itemIdx, HWN
             children.clear();
         }
     }
+    // 桌面图标可能同时来自「当前用户桌面」和「公共桌面」两个物理目录：物理 PIDL 的父目录不同，
+    // 直接按第一个路径的父目录建菜单只会带上第一个文件（压缩 / 删除只作用于一个）。
+    // 改用虚拟桌面根文件夹，按桌面显示名解析每个文件，让整组选中项挂在同一个父目录下。
+    std::vector<PIDLIST_RELATIVE> deskParsed;
+    if (parent && paths.size() > 1 && children.size() < pidls.size()) {
+        IShellFolder* desk = nullptr;
+        if (SUCCEEDED(SHGetDesktopFolder(&desk)) && desk) {
+            std::vector<PCUITEMID_CHILD> deskChildren;
+            bool allOk = true;
+            for (const auto& p : paths) {
+                if (IsNamespacePath(p)) { allOk = false; break; }
+                const wchar_t* fn = PathFindFileNameW(p.c_str());
+                if (!fn || !*fn) { allOk = false; break; }
+                PIDLIST_RELATIVE ch = nullptr;
+                DWORD eaten = 0, attr = 0;
+                std::wstring name(fn);
+                if (FAILED(desk->ParseDisplayName(nullptr, nullptr, &name[0], &eaten, &ch, &attr)) || !ch) {
+                    allOk = false; break;
+                }
+                deskParsed.push_back(ch);
+                deskChildren.push_back(ch);
+            }
+            if (allOk && deskChildren.size() == paths.size()) {
+                parent->Release();
+                parent = desk;
+                desk = nullptr;      // 所有权转给 parent
+                children = deskChildren;
+            } else {
+                for (auto* ch : deskParsed) if (ch) CoTaskMemFree(ch);
+                deskParsed.clear();
+            }
+            if (desk) desk->Release();
+        }
+    }
     IContextMenu* cm = nullptr;
     if (parent && !children.empty()) {
         if (FAILED(parent->GetUIObjectOf(host, (UINT)children.size(), children.data(),
@@ -6628,6 +6662,7 @@ static bool RunIconMenu(const std::vector<std::wstring>& paths, int itemIdx, HWN
     if (hd.cm2) hd.cm2->Release();
     if (cm) cm->Release();
     if (parent) parent->Release();
+    for (PIDLIST_RELATIVE ch : deskParsed) if (ch) CoTaskMemFree(ch);
     for (PIDLIST_ABSOLUTE d : pidls) if (d) CoTaskMemFree(d);
     DestroyWindow(host);
     if (coOk) { if (SUCCEEDED(hOle)) OleUninitialize(); else CoUninitialize(); }

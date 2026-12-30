@@ -10082,10 +10082,47 @@ static bool LvGetItemRect(HWND lv, int idx, RECT* outScreen)
     return true;
 }
 
+// 同步 explorer 真桌面列表的选中状态（自绘桌面多选后弹原版现代菜单时，菜单命令如「压缩 / 删除 / 复制」
+// 作用于 explorer 自己的选中项；不同步的话它只认刚右键的那一个图标）
+static bool LvSyncSelection(HWND lv, const std::vector<int>& sel, int focusIdx)
+{
+    if (!lv) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(lv, &pid);
+    if (!pid) return false;
+    HANDLE hp = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_QUERY_INFORMATION,
+                            FALSE, pid);
+    if (!hp) return false;
+    LVITEMW* buf = (LVITEMW*)VirtualAllocEx(hp, nullptr, sizeof(LVITEMW) + 16, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!buf) { CloseHandle(hp); return false; }
+    LRESULT cntRes = LvSendTimeout(lv, LVM_GETITEMCOUNT, 0, 0, 40);
+    const int n = (cntRes > 0) ? (int)cntRes : 0;
+    bool ok = (n > 0);
+    for (int i = 0; i < n && ok; ++i) {
+        const bool s = std::find(sel.begin(), sel.end(), i) != sel.end();
+        LVITEMW li = {};
+        li.mask = LVIF_STATE;
+        li.iItem = i;
+        li.iSubItem = 0;
+        li.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+        li.state = s ? (LVIS_SELECTED | (i == focusIdx ? LVIS_FOCUSED : 0)) : 0;
+        if (!WriteProcessMemory(hp, buf, &li, sizeof(li), nullptr)) { ok = false; break; }
+        const LRESULT r = LvSendTimeout(lv, LVM_SETITEMSTATE, (WPARAM)i, (LPARAM)buf, 40);
+        if (r != TRUE) ok = false;
+    }
+    VirtualFreeEx(hp, buf, 0, MEM_RELEASE);
+    CloseHandle(hp);
+    return ok;
+}
+
 // 自绘图标右键 → 交给 explorer 弹原版现代菜单。返回 false = 没走通（调用方回退到经典 shell 菜单）
 static bool TryShowNativeDesktopIconMenu(int idx, POINT screenPt)
 {
     if (g.cfg.nativeDesk) return false;
+    // 关闭动态壁纸后自绘桌面跑在 Chrome 透明层上：绝不能借 explorer 真图标列表弹菜单——
+    // 那会把真列表里的图标挪位 / 恢复自动排列，桌面壳一被激活露出真图标就整片错乱。
+    // 这种情况直接回退到 --icon-menu 经典 shell 菜单子进程，不碰真桌面列表。
+    if (TidyOnChromeOverlay()) return false;
     if (InterlockedCompareExchange(&g_nativeIconMenuActive, 0, 0)) return false;
     HWND lv = FindDesktopListView();
     if (!lv) return false;
@@ -10097,6 +10134,37 @@ static bool TryShowNativeDesktopIconMenu(int idx, POINT screenPt)
     int ri = -1;
     for (size_t i = 0; i < names.size(); ++i) if (names[i] == want) { ri = (int)i; break; }
     if (ri < 0) return false;
+
+    // 多选同步：把自绘桌面的整组选中项映射到 explorer 真列表并设为选中，
+    // 这样原版菜单里的「压缩为 ZIP / 删除 / 复制」等命令才会拿到全部选中文件，而不是只有右键的那一个
+    {
+        std::vector<std::wstring> wantNames;
+        const int oc = g.icons.Count();
+        for (int k = 0; k < oc; ++k) {
+            if (!g.icons.IsSelected(k)) continue;
+            std::wstring nm = g.icons.ItemName(k);
+            if (!nm.empty()) wantNames.push_back(std::move(nm));
+        }
+        std::vector<int> realSel;
+        for (const auto& nm : wantNames) {
+            for (size_t j = 0; j < names.size(); ++j) {
+                if (names[j] == nm) { realSel.push_back((int)j); break; }
+            }
+        }
+        if (std::find(realSel.begin(), realSel.end(), ri) == realSel.end()) realSel.push_back(ri);
+        if (wantNames.size() > 1 && realSel.size() < wantNames.size()) {
+            LogA("native icon menu: multi-select map incomplete -> fallback classic menu");
+            return false;
+        }
+        if (!LvSyncSelection(lv, realSel, ri)) {
+            LogA("native icon menu: selection sync failed -> fallback classic menu");
+            return false;
+        }
+        char sb[160];
+        sprintf_s(sb, sizeof(sb), "native icon menu: selection synced overlay=%d real=%d focus=%d",
+                  (int)wantNames.size(), (int)realSel.size(), ri);
+        LogA(sb);
+    }
 
     POINT c = screenPt;
     MapWindowPoints(nullptr, lv, &c, 1);
