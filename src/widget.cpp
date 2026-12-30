@@ -306,6 +306,7 @@ struct St {
     // 自管拖动（HasLevels 小组件整卡都是 HTCLIENT）：拖超阈值算移动，没拖算点击→切换级别
     bool dragPending = false;
     bool dragMoved = false;
+    bool dragSnapped = false;       // 拖动中已吸附到网格/其它小组件/格子对齐线，松手保持对齐不再二次跳位
     POINT dragStartCursor = {0, 0};
     POINT dragStartPos = {0, 0};
 
@@ -449,10 +450,10 @@ void DrawCardBase(Graphics& g, int w, int h, const Color& top, const Color& bot,
     GraphicsPath clip;
     RoundPath(clip, 0.0f, 0.0f, (float)w, (float)h, rad);
     LinearGradientBrush lg(PointF(0, 0), PointF((float)w, (float)h),
-                           Color(152, top.GetR(), top.GetG(), top.GetB()),
-                           Color(108, bot.GetR(), bot.GetG(), bot.GetB()));
+                           Color(255, top.GetR(), top.GetG(), top.GetB()),
+                           Color(255, bot.GetR(), bot.GetG(), bot.GetB()));
     g.FillPath(&lg, &clip);
-    // 玻璃斜向反光（左上更亮）
+    // 仅在完全遮挡桌面的实底上叠加玻璃高光；整体通透度统一由窗口级透明度滑杆控制
     LinearGradientBrush sheen(PointF(0, 0), PointF((float)w, (float)h),
                               Color(36, 255, 255, 255), Color(4, 255, 255, 255));
     g.FillPath(&sheen, &clip);
@@ -1031,8 +1032,8 @@ void DrawPanelBase(Graphics& g, int w, int h, const Color& top, const Color& bot
     GraphicsPath clip;
     RoundPath(clip, 0.0f, 0.0f, (float)w, (float)h, rad);
     LinearGradientBrush lg(PointF(0, 0), PointF((float)w, (float)h),
-                           Color(aTop, top.GetR(), top.GetG(), top.GetB()),
-                           Color(aBot, bot.GetR(), bot.GetG(), bot.GetB()));
+                           Color(255, top.GetR(), top.GetG(), top.GetB()),
+                           Color(255, bot.GetR(), bot.GetG(), bot.GetB()));
     g.FillPath(&lg, &clip);
     LinearGradientBrush sheen(PointF(0, 0), PointF((float)w, (float)h),
                               Color(36, 255, 255, 255), Color(4, 255, 255, 255));
@@ -6574,10 +6575,77 @@ void FetchFenceRects(std::vector<FenceSnapRect>& out) {
 }
 
 int ClampInt(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+const int kAlignSnap = 8;
 
-// 拖动小组件接近桌面整理格子边缘时，吸附到格子外侧 8px，并沿边自动对齐顶/底/居中
+struct AlignLines {
+    std::vector<int> ex, ey;   // 其它小组件/格子/工作区给出的对齐目标（左上角坐标）
+    std::vector<int> gx, gy;   // 210×90 桌面网格线
+};
+
+// 收集对齐线：拖动时可以和其它小组件左/右/居中、格子边、工作区边以及桌面网格对齐
+void CollectAlignLines(const St* self, int w, int h, const std::vector<FenceSnapRect>& fs, const RECT& wa, AlignLines& out) {
+    out.ex.clear(); out.ey.clear(); out.gx.clear(); out.gy.clear();
+    const int ww = (int)wa.right - (int)wa.left;
+    const int wh = (int)wa.bottom - (int)wa.top;
+    out.ex.push_back((int)wa.left);
+    out.ex.push_back((int)wa.right - w);
+    out.ex.push_back((int)wa.left + (ww - w) / 2);
+    out.ey.push_back((int)wa.top);
+    out.ey.push_back((int)wa.bottom - h);
+    out.ey.push_back((int)wa.top + (wh - h) / 2);
+    for (const auto& f : fs) {
+        const int fw = f.right - f.left, fh = f.bottom - f.top;
+        if (fw <= 0 || fh <= 0) continue;
+        out.ex.push_back(f.left);
+        out.ex.push_back(f.right - w);
+        out.ex.push_back(f.left + (fw - w) / 2);
+        out.ey.push_back(f.top);
+        out.ey.push_back(f.bottom - h);
+        out.ey.push_back(f.top + (fh - h) / 2);
+    }
+    auto addRect = [&](const St* o) {
+        if (!o || o == self) return;
+        if (!o->open || !o->hwnd || !IsWindow(o->hwnd) || !IsWindowVisible(o->hwnd)) return;
+        if (o->sizeLevel == 3) return;
+        RECT r = {};
+        if (!GetWindowRect(o->hwnd, &r)) return;
+        const int rx = r.left, ry = r.top, rw = r.right - r.left, rh = r.bottom - r.top;
+        if (rw <= 0 || rh <= 0) return;
+        out.ex.push_back(rx);
+        out.ex.push_back(rx + rw - w);
+        out.ex.push_back(rx + (rw - w) / 2);
+        out.ey.push_back(ry);
+        out.ey.push_back(ry + rh - h);
+        out.ey.push_back(ry + (rh - h) / 2);
+    };
+    for (int i = 0; i < kWidgetCount; ++i) addRect(&g_w[i]);
+    for (St* n : g_notes) addRect(n);
+    const int cols = std::max(1, (ww + kWGridW - 1) / kWGridW + 1);
+    const int rows = std::max(1, (wh + kWGridH - 1) / kWGridH + 1);
+    for (int i = 0; i <= cols; ++i) out.gx.push_back((int)wa.left + i * kWGridW);
+    for (int i = 0; i <= rows; ++i) out.gy.push_back((int)wa.top + i * kWGridH);
+}
+
+int SnapToLines(int v, const std::vector<int>& lines, int thresh, bool& snapped) {
+    int best = v, bd = thresh + 1;
+    for (int c : lines) {
+        const int d = abs(v - c);
+        if (d < bd) { bd = d; best = c; }
+    }
+    snapped = (bd <= thresh);
+    return best;
+}
+
+int SnapAxis(int v, const std::vector<int>& ent, const std::vector<int>& grid, bool& snapped) {
+    snapped = false;
+    int r = SnapToLines(v, ent, kAlignSnap, snapped);
+    if (snapped) return r;
+    return SnapToLines(v, grid, 6, snapped);
+}
+
+// 拖动小组件接近桌面整理格子边缘时，吸附到格子外侧 8px，并沿边自动对齐网格/其它组件/格子端点
 bool TrySnapWidgetToFence(int w, int h, int x, int y, const std::vector<FenceSnapRect>& fs,
-                          int& outX, int& outY, FenceSnapRect& hit, int& hitSide, int& hitOff) {
+                          const AlignLines& al, int& outX, int& outY, FenceSnapRect& hit, int& hitSide, int& hitOff) {
     RECT rc = { x, y, x + w, y + h };
     RECT wa = WidgetWorkArea(rc);
     auto valid = [&](int nx, int ny) {
@@ -6591,17 +6659,16 @@ bool TrySnapWidgetToFence(int w, int h, int x, int y, const std::vector<FenceSna
         if (fw <= 0 || fh <= 0) continue;
         // 左右贴边：组件与格子纵向有重叠
         if (y + h > f.top - 4 && y < f.bottom + 4) {
-            int sy = y;
             const int lo = f.top, hi = std::max(lo, f.bottom - h);
-            if (sy < lo) sy = lo;
-            else if (sy > hi) sy = hi;
-            else {
-                const int cand[3] = { f.top, hi, f.top + (fh - h) / 2 };
-                int bd = 13;
-                for (int c : cand) {
-                    const int d = abs(c - y);
-                    if (d < bd) { bd = d; sy = c; }
-                }
+            int sy = ClampInt(y, lo, hi);
+            bool snapped = false;
+            const int ax = SnapAxis(sy, al.ey, al.gy, snapped);
+            if (snapped) sy = ClampInt(ax, lo, hi);
+            // 再尝试贴齐格子顶部锚定的 90px 行距（多个组件沿同一格子边排齐）
+            if (!snapped) {
+                const int k = (int)((float)(y - f.top) / (float)kWGridH + 0.5f);
+                const int c = f.top + k * kWGridH;
+                if (abs(c - y) <= kAlignSnap) sy = ClampInt(c, lo, hi);
             }
             const int xr = f.right + kFenceSnapGap;
             if (valid(xr, sy)) {
@@ -6622,17 +6689,15 @@ bool TrySnapWidgetToFence(int w, int h, int x, int y, const std::vector<FenceSna
         }
         // 上下贴边：组件与格子横向有重叠
         if (x + w > f.left - 4 && x < f.right + 4) {
-            int sx = x;
             const int lo = f.left, hi = std::max(lo, f.right - w);
-            if (sx < lo) sx = lo;
-            else if (sx > hi) sx = hi;
-            else {
-                const int cand[3] = { f.left, hi, f.left + (fw - w) / 2 };
-                int bd = 13;
-                for (int c : cand) {
-                    const int d = abs(c - x);
-                    if (d < bd) { bd = d; sx = c; }
-                }
+            int sx = ClampInt(x, lo, hi);
+            bool snapped = false;
+            const int ax = SnapAxis(sx, al.ex, al.gx, snapped);
+            if (snapped) sx = ClampInt(ax, lo, hi);
+            if (!snapped) {
+                const int k = (int)((float)(x - f.left) / (float)kWGridW + 0.5f);
+                const int c = f.left + k * kWGridW;
+                if (abs(c - x) <= kAlignSnap) sx = ClampInt(c, lo, hi);
             }
             const int yb = f.bottom + kFenceSnapGap;
             if (valid(sx, yb)) {
@@ -6691,21 +6756,31 @@ bool FindFenceByIdName(const std::vector<FenceSnapRect>& fs, int id, const std::
     return false;
 }
 
-// 拖动过程中实时吸附；命中时记下将绑定的格子，松手后保持联动
+// 拖动过程中实时吸附：优先贴格子边，其次对齐其它小组件/格子/网格线；命中后松手保持对齐不跳位
 void SnapWidgetWhileDragging(St& s, int& x, int& y) {
     std::vector<FenceSnapRect> fs;
     FetchFenceRects(fs);
+    RECT wa = WidgetWorkArea({ x, y, x + s.w, y + s.h });
+    AlignLines al;
+    CollectAlignLines(&s, s.w, s.h, fs, wa, al);
     int tx = x, ty = y, side = 0, off = 0;
     FenceSnapRect hit;
-    if (TrySnapWidgetToFence(s.w, s.h, x, y, fs, tx, ty, hit, side, off)) {
+    if (TrySnapWidgetToFence(s.w, s.h, x, y, fs, al, tx, ty, hit, side, off)) {
         x = tx; y = ty;
         s.attachFence = hit.id; s.attachSide = side; s.attachOff = off; s.attachFenceName = hit.name;
-    } else {
-        s.attachFence = -1; s.attachSide = -1; s.attachFenceName.clear();
+        s.dragSnapped = true;
+        return;
     }
+    s.attachFence = -1; s.attachSide = -1; s.attachFenceName.clear();
+    bool sx = false, sy = false;
+    const int nx = SnapAxis(x, al.ex, al.gx, sx);
+    const int ny = SnapAxis(y, al.ey, al.gy, sy);
+    if (sx) x = nx;
+    if (sy) y = ny;
+    s.dragSnapped = sx || sy;
 }
 
-// 松手：若吸附在格子边上则继续保持联动，否则清除绑定并吸附回 210×90 桌面格网
+// 松手：若吸附在格子边上则继续保持联动；已对齐网格/其它组件的保持当前对齐位置；否则兜底吸附回 210×90 网格
 void FinishWidgetDrag(St& s, int& x, int& y) {
     std::vector<FenceSnapRect> fs;
     FetchFenceRects(fs);
@@ -6717,11 +6792,11 @@ void FinishWidgetDrag(St& s, int& x, int& y) {
         }
         s.attachFence = -1; s.attachSide = -1; s.attachFenceName.clear();
     }
+    if (s.dragSnapped) return;
     RECT rc = { x, y, x + s.w, y + s.h };
     RECT wa = WidgetWorkArea(rc);
     SnapWidgetPos(s.w, s.h, x, y, &wa);
 }
-
 // 首次/重启后：位置已经紧贴格子边缘则自动识别为已绑定，之后移动格子即可联动
 bool DetectFenceAttachmentAt(const St& s, int x, int y, const std::vector<FenceSnapRect>& fs,
                              FenceSnapRect& hit, int& side, int& off) {
@@ -9655,6 +9730,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             // 整卡可点可拖：按下时先记，移动超 3px 才算拖动，否则松手算“点一下”
             s.dragPending = true;
             s.dragMoved = false;
+            s.dragSnapped = false;
             s.dragStartPos.x = s.x;
             s.dragStartPos.y = s.y;
             GetCursorPos(&s.dragStartCursor);
@@ -9719,6 +9795,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         s.dragPending = false;
         s.dragMoved = false;
+        s.dragSnapped = false;
         s.cdDraggingMask = false;
         break;
     case WM_RBUTTONUP: {
