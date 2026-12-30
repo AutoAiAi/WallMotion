@@ -695,6 +695,7 @@ static void DrawWhalePet(Graphics& g) {
     float squash = 0.0f;
     float spinScale = 1.0f;
     float kickDeg = 0.0f;        // 飞踢：右腿踢出角度（度）
+    float kickLDeg = 0.0f;       // 飞踢：左腿踢出角度（度）
     float legActL = 0.0f, legActR = 0.0f;       // 表演动作里的腿部摆动（度）
     float legActLiftL = 0.0f, legActLiftR = 0.0f; // 表演动作里的抬脚高度（像素）
     float happyOverride = -1.0f; // >=0 时强制开心（眯眼）表情
@@ -752,9 +753,16 @@ static void DrawWhalePet(Graphics& g) {
             else if (jp >= 0.80f) outK = std::max(0.0f, 1.0f - (jp - 0.80f) / 0.20f);
             outK = ClampF(outK, 0.0f, 1.0f);
             const float sm = outK * outK * (3.0f - 2.0f * outK);
-            kickDeg = -96.0f * sm * min(amp, 1.25f);
-            if (jp < 0.22f) danceDeg = -30.0f * std::sin(kPi * 0.5f * (jp / 0.22f)) * min(amp, 1.3f);
-            else            danceDeg = 26.0f * outK * min(amp, 1.3f);
+            const bool kickLeft = (s.roamKickDX < 0.0f);
+            if (kickLeft) {
+                kickLDeg = 96.0f * sm * min(amp, 1.25f);   // 左腿向左踢出（换腿，不镜像角色）
+                if (jp < 0.22f) danceDeg = 30.0f * std::sin(kPi * 0.5f * (jp / 0.22f)) * min(amp, 1.3f);
+                else            danceDeg = -26.0f * outK * min(amp, 1.3f);
+            } else {
+                kickDeg = -96.0f * sm * min(amp, 1.25f);
+                if (jp < 0.22f) danceDeg = -30.0f * std::sin(kPi * 0.5f * (jp / 0.22f)) * min(amp, 1.3f);
+                else            danceDeg = 26.0f * outK * min(amp, 1.3f);
+            }
             jumpY = -(5.0f + 7.0f * outK) * arc * jumpAmp;
             squash = -0.05f * arc * jumpAmp;
             armOverride = 0.9f * outK + 0.15f * std::sin(t * 2.8f) * amp;
@@ -898,7 +906,8 @@ static void DrawWhalePet(Graphics& g) {
     p.arm = ClampF(p.arm, -1.4f, 1.4f);
     // 捣蛋表情：闹别扭 / 捣蛋 / 等你哄时鼓脸生气；飞踢时尾巴甩得更凶
     p.angry = (s.prankStage >= 1 && s.prankStage <= 3 && !s.sleeping && !paused) ? 1.0f : 0.0f;
-    p.kick = (acting && s.whaleJumpKind == 4) ? kickDeg : 0.0f;
+    p.kick = (acting && s.whaleJumpKind == 4 && s.roamKickDX >= 0.0f) ? kickDeg : 0.0f;
+    p.kickL = (acting && s.whaleJumpKind == 4 && s.roamKickDX < 0.0f) ? kickLDeg : 0.0f;
     p.legL = legLDeg;
     p.legR = legRDeg;
     p.legLiftL = legLiftL;
@@ -935,9 +944,6 @@ static void DrawWhalePet(Graphics& g) {
     GraphicsState gs = g.Save();
     g.TranslateTransform(170.0f + dx, 297.0f + bob + tapBounce + happyBounce + jumpY);
     g.RotateTransform(swayDeg);
-    // 朝左飞踢：把角色整体沿中线镜像，右腿踢变成左脚向左踢
-    if (s.roamMode == 3 && s.whaleJumpKind == 4 && s.roamKickDX < 0.0f)
-        g.ScaleTransform(-1.0f, 1.0f);
     if (spinDeg != 0.0f) {      // 绕身体中部转圈，不绕脚底甩出去
         g.TranslateTransform(0.0f, -H * 0.53f);
         g.RotateTransform(spinDeg);
@@ -985,19 +991,19 @@ static void DrawWhalePet(Graphics& g) {
             else if (jp >= 0.80f) outK = std::max(0.0f, 1.0f - (jp - 0.80f) / 0.20f);
             outK = ClampF(outK, 0.0f, 1.0f);
             if (outK > 0.05f) {
-                GraphicsState ks = g.Save();
-                if (s.roamKickDX < 0.0f) {           // 左踢：弧线镜像到左脚一侧
-                    g.TranslateTransform(340.0f, 0.0f);
-                    g.ScaleTransform(-1.0f, 1.0f);
-                }
                 const int a = (int)(220.0f * std::sin(kPi * outK));
                 Pen kp(Col(a, 255, 226, 132), 4.4f);
                 kp.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
-                g.DrawArc(&kp, 206.0f, 230.0f, 98.0f, 58.0f, 200.0f, 118.0f);
                 Pen kp2(Col((int)(a * 0.7f), 255, 255, 255), 2.2f);
                 kp2.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
-                g.DrawArc(&kp2, 214.0f, 236.0f, 82.0f, 46.0f, 204.0f, 108.0f);
-                g.Restore(ks);
+                if (s.roamKickDX < 0.0f) {
+                    // 左踢：弧线直接画在左脚一侧（不镜像角色）
+                    g.DrawArc(&kp, 36.0f, 230.0f, 98.0f, 58.0f, 340.0f, -118.0f);
+                    g.DrawArc(&kp2, 44.0f, 236.0f, 82.0f, 46.0f, 336.0f, -108.0f);
+                } else {
+                    g.DrawArc(&kp, 206.0f, 230.0f, 98.0f, 58.0f, 200.0f, 118.0f);
+                    g.DrawArc(&kp2, 214.0f, 236.0f, 82.0f, 46.0f, 204.0f, 108.0f);
+                }
             }
         } else if (kind == 5) {
             // 复原魔法：四颗小星星绕着转
@@ -2107,7 +2113,7 @@ static void TickWhaleRoamToIcon(float dt)
         if (!s.roamKickSent && s.whaleJumpT >= 0.46f && ok) {
             float dirX = s.roamKickDX, dirY = s.roamKickDY;
             // 用踢出去的脚 → 图标 实时方向再校一次（图标被踢飞的方向自然远离她）
-            const float footLocalX = (s.roamKickDX < 0.0f) ? (340.0f - 242.0f) : 242.0f;
+            const float footLocalX = (s.roamKickDX < 0.0f) ? 116.0f : 242.0f;
             const float footX = (float)s.winX + footLocalX * g_petScale;
             const float footY = (float)s.winY + 268.0f * g_petScale;
             const float vx = info.cx - footX, vy = info.cy - footY;
@@ -2119,8 +2125,8 @@ static void TickWhaleRoamToIcon(float dt)
             ShowBubbleNow(L"看我的飞踢！");
             // 脚尖处炸开一圈小星星 + “啪”，让踢中的反馈更明显（左踢时整体镜像到角色左侧）
             const float kDir = (s.roamKickDX < 0.0f) ? -1.0f : 1.0f;
-            const float kEffectX = (s.roamKickDX < 0.0f) ? (340.0f - 268.0f) : 268.0f;
-            const float kStarX = (s.roamKickDX < 0.0f) ? (340.0f - 238.0f) : 238.0f;
+            const float kEffectX = (s.roamKickDX < 0.0f) ? 79.0f : 268.0f;   // 左脚中心本地 x≈116，向外偏移
+            const float kStarX = (s.roamKickDX < 0.0f) ? 109.0f : 238.0f;
             PushChar(L'啪', kEffectX + (float)(rand() % 16 - 8), 236.0f, -12.0f * kDir, 16.0f, 0.8f, 255, 196, 96);
             for (int k = 0; k < 7; ++k) {
                 const float ang = (float)k / 7.0f * 2.0f * kPi + 0.25f;
@@ -2182,7 +2188,7 @@ static void TickWhaleRoamToIcon(float dt)
                 auto trySide = [&](float sideX, float dir) {
                     if (sideX < sxMin0 - 6.0f || sideX > maxStanceX + 6.0f) return;   // 这一侧超出可站位范围
                     const float sx = ClampF(sideX, sxMin0, maxStanceX);
-                    const float footLocal = (dir > 0.0f) ? 242.0f : (340.0f - 242.0f); // 镜像后左脚在本地 x≈98
+                    const float footLocal = (dir > 0.0f) ? 242.0f : 116.0f; // 右脚在本地 x≈242，左脚在本地 x≈116
                     if (std::fabs(sx + footLocal * g_petScale - t.cx) > 24.0f) return; // 脚尖够不到图标中心
                     const float stanceCx = sx + 170.0f * g_petScale;
                     const float stanceCy = stanceY + 155.0f * g_petScale;
@@ -2191,8 +2197,8 @@ static void TickWhaleRoamToIcon(float dt)
                     const float score = d + (float)(rand() % 120);
                     if (!has || score < best.score) { best = { score, t.index, sx }; has = true; }
                 };
-                trySide(t.cx - 242.0f * g_petScale, +1.0f);              // 站左边，向右踢
-                trySide(t.cx - (340.0f - 242.0f) * g_petScale, -1.0f);   // 站右边，向左踢
+                trySide(t.cx - 242.0f * g_petScale, +1.0f);              // 站左边，右腿向右踢
+                trySide(t.cx - 116.0f * g_petScale, -1.0f);              // 站右边，左腿向左踢（不用镜像，换左腿）
                 if (has) cand.push_back(best);
             }
         };

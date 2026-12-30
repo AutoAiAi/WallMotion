@@ -36,6 +36,7 @@ struct Pose {
     float mouth = 0.0f;      // 额外张嘴 0 ～ 1
     float arm = 0.0f;        // 双手上下（-1 ～ 1）
     float kick = 0.0f;       // 右腿踢出角度（度，0 = 站立，负值向右踢出）
+    float kickL = 0.0f;      // 左腿踢出角度（度，0 = 站立，正值向左踢出）
     float legL = 0.0f;       // 左腿摆动（度，绕胯部；正 = 向外摆，负 = 向内收）
     float legR = 0.0f;       // 右腿摆动（度，绕胯部；负 = 向外摆，正 = 向内收；飞踢时忽略）
     float legLiftL = 0.0f;   // 左脚抬起高度（逻辑像素，0 = 落地；抬起时腿被裙子遮短，像抬脚小碎步）
@@ -1378,8 +1379,9 @@ inline void Draw(Graphics& g, const Pose& pose) {
         DrawLeg(g, cx, right);
         g.Restore(st);
     };
-    drawLegAnimated(155.0f, false, p.legL, p.legLiftL);
     const bool kicking = std::fabs(p.kick) > 0.05f;
+    const bool kickingL = std::fabs(p.kickL) > 0.05f;
+    if (!kickingL) drawLegAnimated(155.0f, false, p.legL, p.legLiftL);
     if (!kicking) drawLegAnimated(192.5f, true, p.legR, p.legLiftR);
 
     // ---- 4. 身体（呼吸时腰腹轻微鼓起）
@@ -1396,13 +1398,21 @@ inline void Draw(Graphics& g, const Pose& pose) {
         g.Restore(st);
     }
 
-    // ---- 4c. 飞踢：右腿从裙下向右踢出（洋红色鞋底朝前）
+    // ---- 4c. 飞踢：右腿向右踢出 / 左腿向左踢出（不用镜像，换一条腿踢）
     if (kicking) {
         GraphicsState ks = g.Save();
         g.TranslateTransform(192.5f, 258.0f);
         g.RotateTransform(p.kick);
         g.TranslateTransform(-192.5f, -258.0f);
         DrawLeg(g, 192.5f, true);
+        g.Restore(ks);
+    }
+    if (kickingL) {
+        GraphicsState ks = g.Save();
+        g.TranslateTransform(155.0f, 258.0f);
+        g.RotateTransform(p.kickL);
+        g.TranslateTransform(-155.0f, -258.0f);
+        DrawLeg(g, 155.0f, false);
         g.Restore(ks);
     }
 
