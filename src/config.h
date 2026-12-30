@@ -26,6 +26,8 @@ std::string interactive;    // 交互壁纸入口 HTML 路径（UTF-8，scene=11
     std::string logoImage;       // Logo 图片路径（UTF-8，建议 PNG 透明底）
     int   logoPos     = 8;       // 九宫格位置：0 左上 1 上中 2 右上 3 左中 4 居中 5 右中 6 左下 7 下中 8 右下
     int   logoSize    = 100;     // Logo 大小百分比 50 ~ 200
+    float logoX       = -1.0f;   // 手动摆放：Logo 中心在屏幕上的归一化坐标 0~1；<0 = 使用九宫格 logoPos
+    float logoY       = -1.0f;
     // 截图保存位置（空 = 默认 图片\Screenshots）
     std::string shotDir;
     // 功能开关：每个功能独立，开启才激活，关闭即停用（托盘「功能开关」）

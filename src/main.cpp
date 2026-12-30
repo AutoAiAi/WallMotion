@@ -5192,6 +5192,10 @@ static int    s_gx = 0, s_gy = 0, s_gw = 1180, s_gh = 760;
 static bool   s_geoLoaded = false;
 static bool   s_dragging = false, s_resizing = false;
 static bool   s_opacityDrag = false;   // 小组件面板：正在拖动透明度滑杆
+// 壁纸 LOGO 设置页：在预览区里按住 Logo 自由拖动摆放
+static bool   s_logoDrag = false, s_logoDragMoved = false;
+static float  s_logoDragOffX = 0.0f, s_logoDragOffY = 0.0f;
+static float  s_logoDragCx = 0.0f, s_logoDragCy = 0.0f;
 static int    s_dragOffX = 0, s_dragOffY = 0;
 static int    s_rsW = 0, s_rsH = 0, s_rsX = 0, s_rsY = 0;
 static const int kGalMinW = 980, kGalMinH = 720, kGalGrip = 24;
@@ -5766,6 +5770,8 @@ static void Finish(bool applied)
     s_dlFile.clear();
     s_msg.clear();
     s_opacityDrag = false;
+    s_logoDrag = false;
+    s_logoDragMoved = false;
     ReleaseTextCache();
     nav::SetModalOpen(false);
     chrome::SetFloating(false);
@@ -5925,6 +5931,21 @@ static void LocalClick(int kind)
 }
 
 // ---------------------------------------------------------------- 壁纸 Logo 设置页逻辑
+// 预览区里的整屏壁纸映射（与 walllogo::DrawPreview 的内部矩形一致，供 LOGO 拖动坐标换算）
+static bool LogoPreviewMap(const GLayout& L, int W, int H,
+                           float& px, float& py, float& pw, float& ph,
+                           float& k, float& ox, float& oy)
+{
+    if (W <= 0 || H <= 0) return false;
+    LogoPreviewRect(L, px, py, pw, ph);
+    const float ix = px + 1.0f, iy = py + 1.0f, iw = pw - 2.0f, ih = ph - 2.0f;
+    k = std::min(iw / (float)W, ih / (float)H);
+    if (k <= 0.0f) return false;
+    ox = ix + (iw - (float)W * k) * 0.5f;
+    oy = iy + (ih - (float)H * k) * 0.5f;
+    return true;
+}
+
 static void LogoCommit()
 {
     // 同步「预览取消」用的快照，避免退出实时预览时把 Logo 设置一并回滚
@@ -5932,6 +5953,8 @@ static void LogoCommit()
     s_savedCfg.logoImage = g.cfg.logoImage;
     s_savedCfg.logoPos = g.cfg.logoPos;
     s_savedCfg.logoSize = g.cfg.logoSize;
+    s_savedCfg.logoX = g.cfg.logoX;
+    s_savedCfg.logoY = g.cfg.logoY;
     SaveConfig(g.cfgPath, g.cfg);
     LogA("logo: config updated");
 }
@@ -6009,17 +6032,43 @@ static void LogoTabClick(const GLayout& L, float mx, float my)
             return;
         }
     }
-    // 九宫格位置
+    // 九宫格位置（点任意宫格 = 回到预设位置；手动摆放状态自动取消）
     for (int i = 0; i < 9; ++i) {
         float x = 0, y = 0;
         LogoPosBtnRect(L, i, x, y);
         if (InRect(mx, my, x, y, kLogoPosBtnW, kLogoPosBtnH)) {
-            if (g.cfg.logoPos != i) {
+            s_logoDrag = false;
+            if (g.cfg.logoPos != i || g.cfg.logoX >= 0.0f || g.cfg.logoY >= 0.0f) {
                 g.cfg.logoPos = i;
+                g.cfg.logoX = -1.0f;
+                g.cfg.logoY = -1.0f;
                 LogoCommit();
                 SetMsg(std::wstring(Tr(L"Logo 位置：", L"Logo position: ")) + LogoPosName(i));
             }
             return;
+        }
+    }
+    // 右侧预览区：按住 Logo 直接拖动，自由调整位置（松手后保存）
+    if (walllogo::HasLogo(g.cfg)) {
+        float px = 0, py = 0, pw = 0, ph = 0, k = 1.0f, ox = 0, oy = 0;
+        if (LogoPreviewMap(L, g.width, g.height, px, py, pw, ph, k, ox, oy) &&
+            InRect(mx, my, px, py, pw, ph)) {
+            float bx = 0, by = 0, bw = 0, bh = 0;
+            if (walllogo::Bounds(g.renderer, g.width, g.height, g.cfg, bx, by, bw, bh)) {
+                const float lx = ox + bx * k, ly = oy + by * k;
+                const float lw = bw * k, lh = bh * k;
+                const float tol = 16.0f;   // 小 Logo 也容易按住
+                if (InRect(mx, my, lx - tol, ly - tol, lw + tol * 2.0f, lh + tol * 2.0f)) {
+                    const float sx = (mx - ox) / k, sy = (my - oy) / k;
+                    s_logoDrag = true;
+                    s_logoDragMoved = false;
+                    s_logoDragOffX = (bx + bw * 0.5f) - sx;
+                    s_logoDragOffY = (by + bh * 0.5f) - sy;
+                    s_logoDragCx = bx + bw * 0.5f;
+                    s_logoDragCy = by + bh * 0.5f;
+                    return;
+                }
+            }
         }
     }
     // 大小 − / + / 复位
@@ -7668,6 +7717,33 @@ void UpdateFrame(float dt)
         }
     }
 
+    // 壁纸 LOGO 拖动摆放：按住预览里的 Logo 实时跟随鼠标，松手保存自定义位置
+    if (s_logoDrag) {
+        if (!g.mouseDown || s_page != 0 || s_tab != 3 || s_preview || s_minimized || !walllogo::HasLogo(g.cfg)) {
+            if (s_logoDragMoved) {
+                LogoCommit();
+                SetMsg(Tr(L"Logo 位置已保存，可继续拖动微调", L"Logo position saved. Drag again to fine-tune."));
+            }
+            s_logoDrag = false;
+            s_logoDragMoved = false;
+        } else {
+            const GLayout L = CalcLayout(g.width, g.height);
+            float px = 0, py = 0, pw = 0, ph = 0, k = 1.0f, ox = 0, oy = 0;
+            if (LogoPreviewMap(L, g.width, g.height, px, py, pw, ph, k, ox, oy)) {
+                const float sxRaw = ((float)g.mousePos.x - ox) / k;
+                const float syRaw = ((float)g.mousePos.y - oy) / k;
+                const float sx = std::max(0.0f, std::min(sxRaw, (float)g.width));
+                const float sy = std::max(0.0f, std::min(syRaw, (float)g.height));
+                const float cx = sx + s_logoDragOffX, cy = sy + s_logoDragOffY;
+                if (s_logoDragMoved || std::fabs(cx - s_logoDragCx) > 0.5f || std::fabs(cy - s_logoDragCy) > 0.5f) {
+                    g.cfg.logoX = std::max(0.0f, std::min(cx / (float)g.width, 1.0f));
+                    g.cfg.logoY = std::max(0.0f, std::min(cy / (float)g.height, 1.0f));
+                    s_logoDragMoved = true;
+                }
+            }
+        }
+    }
+
     // 拖动 / 缩放面板窗口（松开左键时记住位置大小）
     if (s_dragging || s_resizing) {
         POINT pt = {};
@@ -8107,13 +8183,14 @@ static void DrawLogoTab(Renderer& r, const GLayout& L, float mx, float my)
         TextAt(r, Cut(name, 24), 12, bx, by + bh + 8.0f, 0.56f);
     }
 
-    // ---- 九宫格位置
+    // ---- 九宫格位置 / 手动自由摆放
     TextAt(r, Tr(L"显示位置", L"Display Position"), 14, L.cx, L.cy + 199.0f, 0.82f, true);
+    const bool customPos = (g.cfg.logoX >= 0.0f && g.cfg.logoY >= 0.0f);
     const int curPos = (g.cfg.logoPos >= 0 && g.cfg.logoPos <= 8) ? g.cfg.logoPos : 8;
     for (int i = 0; i < 9; ++i) {
         float x = 0, y = 0;
         LogoPosBtnRect(L, i, x, y);
-        const bool sel = (i == curPos);
+        const bool sel = (!customPos && i == curPos);
         const bool hot = InRect(mx, my, x, y, kLogoPosBtnW, kLogoPosBtnH);
         if (sel)
             r.DrawRoundRect(x, y, kLogoPosBtnW, kLogoPosBtnH, 8.0f,
@@ -8137,7 +8214,9 @@ static void DrawLogoTab(Renderer& r, const GLayout& L, float mx, float my)
         if (sel) r.DrawRoundRect(dx, dy, dotW, dotH, 2.0f, 0.94f, 0.98f, 1.0f, 1.0f, 0.94f, 0.98f, 1.0f, 1.0f);
         else     r.DrawRoundRect(dx, dy, dotW, dotH, 2.0f, 1, 1, 1, hot ? 0.85f : 0.50f, 1, 1, 1, hot ? 0.85f : 0.50f);
     }
-    TextAt(r, std::wstring(Tr(L"当前位置：", L"Current position: ")) + LogoPosName(curPos), 13,
+    TextAt(r, customPos
+               ? Tr(L"当前位置：自由摆放（可拖动右侧预览中的 Logo）", L"Current position: Custom (drag the LOGO in the preview)")
+               : std::wstring(Tr(L"当前位置：", L"Current position: ")) + LogoPosName(curPos), 13,
            L.cx + 96.0f + 3.0f * (kLogoPosBtnW + kLogoPosGapX) + 12.0f, L.cy + 236.0f, 0.68f);
 
     // ---- 大小
@@ -8166,10 +8245,24 @@ static void DrawLogoTab(Renderer& r, const GLayout& L, float mx, float my)
         if (walllogo::HasLogo(g.cfg)) {
             walllogo::DrawPreview(g.renderer, x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f,
                                   g.width, g.height, g.cfg);
+            // 可拖动提示：鼠标移到预览上或正在拖动时，给 Logo 套一圈细虚线框
+            float px = 0, py = 0, pw = 0, ph = 0, k = 1.0f, ox = 0, oy = 0;
+            float bx = 0, by = 0, bw = 0, bh = 0;
+            if (LogoPreviewMap(L, g.width, g.height, px, py, pw, ph, k, ox, oy) &&
+                walllogo::Bounds(g.renderer, g.width, g.height, g.cfg, bx, by, bw, bh)) {
+                const float lx = ox + bx * k, ly = oy + by * k, lw = bw * k, lh = bh * k;
+                const bool hot = InRect(mx, my, px, py, pw, ph);
+                if (s_logoDrag || hot)
+                    r.DrawRoundRect(lx - 7.0f, ly - 7.0f, lw + 14.0f, lh + 14.0f, 7.0f,
+                                    0, 0, 0, 0.0f, 0, 0, 0, 0.0f,
+                                    1.2f, 1, 1, 1, s_logoDrag ? 0.92f : 0.38f);
+            }
         } else {
             TextCenterAt(r, Tr(L"设置文字或图片后，这里会预览效果", L"Set text or an image to preview the effect here"), 14, x + w * 0.5f, y + h * 0.5f, 0.52f);
         }
-        TextAt(r, Tr(L"壁纸效果预览（按当前屏幕比例缩小）", L"Wallpaper preview (scaled to screen aspect ratio)"), 12, x, y + h + 10.0f, 0.52f);
+        TextAt(r, walllogo::HasLogo(g.cfg)
+                      ? Tr(L"壁纸效果预览（在预览里拖动 Logo 可自由调整位置）", L"Wallpaper preview (drag the LOGO here to reposition freely)")
+                      : Tr(L"壁纸效果预览（按当前屏幕比例缩小）", L"Wallpaper preview (scaled to screen aspect ratio)"), 12, x, y + h + 10.0f, 0.52f);
     }
 }
 

@@ -160,12 +160,23 @@ Layout ComputeLayout(Renderer& r, int W, int H, const Config& cfg)
     totalW = iw + gap + tw;
     totalH = std::max(ih, th);
 
-    int pos = cfg.logoPos;
-    if (pos < 0) pos = 0;
-    if (pos > 8) pos = 8;
-    const int col = pos % 3, row = pos / 3;
-    const float bx = (col == 0) ? margin : (col == 1 ? ((float)W - totalW) * 0.5f : (float)W - margin - totalW);
-    const float by = (row == 0) ? margin : (row == 1 ? ((float)H - totalH) * 0.5f : (float)H - margin - totalH);
+    // 手动摆放（设置页预览区拖动）：logoX/logoY 是 Logo 整体中心的归一化屏幕坐标
+    float bx = 0, by = 0;
+    if (cfg.logoX >= 0.0f && cfg.logoY >= 0.0f) {
+        bx = cfg.logoX * (float)W - totalW * 0.5f;
+        by = cfg.logoY * (float)H - totalH * 0.5f;
+        const float maxX = std::max(0.0f, (float)W - totalW);
+        const float maxY = std::max(0.0f, (float)H - totalH);
+        bx = std::max(0.0f, std::min(bx, maxX));
+        by = std::max(0.0f, std::min(by, maxY));
+    } else {
+        int pos = cfg.logoPos;
+        if (pos < 0) pos = 0;
+        if (pos > 8) pos = 8;
+        const int col = pos % 3, row = pos / 3;
+        bx = (col == 0) ? margin : (col == 1 ? ((float)W - totalW) * 0.5f : (float)W - margin - totalW);
+        by = (row == 0) ? margin : (row == 1 ? ((float)H - totalH) * 0.5f : (float)H - margin - totalH);
+    }
 
     if (L.hasImg) {
         L.imgX = bx;
@@ -225,6 +236,24 @@ void DrawPreview(Renderer& r, float x, float y, float w, float h, int W, int H, 
     r.SetClip(x, y, w, h);
     DrawLayout(r, L, ox, oy, k);
     r.ClearClip();
+}
+
+bool Bounds(Renderer& r, int W, int H, const Config& cfg, float& x, float& y, float& w, float& h)
+{
+    if (!r.Ready() || !HasLogo(cfg)) return false;
+    const Layout L = ComputeLayout(r, W, H, cfg);
+    if (!L.hasImg && !L.hasText) return false;
+    float l = 1e9f, t = 1e9f, rr = -1e9f, bb = -1e9f;
+    if (L.hasImg) {
+        l = std::min(l, L.imgX); t = std::min(t, L.imgY);
+        rr = std::max(rr, L.imgX + L.imgW); bb = std::max(bb, L.imgY + L.imgH);
+    }
+    if (L.hasText) {
+        l = std::min(l, L.txtX); t = std::min(t, L.txtY);
+        rr = std::max(rr, L.txtX + L.txtW); bb = std::max(bb, L.txtY + L.txtH);
+    }
+    x = l; y = t; w = rr - l; h = bb - t;
+    return true;
 }
 
 bool LoadImage(Renderer& r, const std::wstring& path, int* outW, int* outH)

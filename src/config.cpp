@@ -117,6 +117,8 @@ bool LoadConfig(const std::wstring& path, Config& c)
         else if (!strcmp(key, "logo_image"))  c.logoImage = val;
         else if (!strcmp(key, "logo_pos"))    { int v = atoi(val); c.logoPos = (v >= 0 && v <= 8) ? v : 8; }
         else if (!strcmp(key, "logo_size"))   { int v = atoi(val); c.logoSize = (v >= 50 && v <= 200) ? v : 100; }
+        else if (!strcmp(key, "logo_x"))      { float v = (float)atof(val); c.logoX = (v >= 0.0f && v <= 1.0f) ? v : -1.0f; }
+        else if (!strcmp(key, "logo_y"))      { float v = (float)atof(val); c.logoY = (v >= 0.0f && v <= 1.0f) ? v : -1.0f; }
         else if (!strcmp(key, "shot_dir"))    c.shotDir = val;
         else if (!strcmp(key, "feat_wallpaper")) c.featWallpaper = atoi(val) != 0;
         else if (!strcmp(key, "feat_transfer"))  c.featTransfer  = atoi(val) != 0;
@@ -162,6 +164,8 @@ void SaveConfig(const std::wstring& path, const Config& c)
     if (!c.logoImage.empty()) fprintf(f, "logo_image=%s\n", c.logoImage.c_str());
     fprintf(f, "logo_pos=%d\n", c.logoPos);
     fprintf(f, "logo_size=%d\n", c.logoSize);
+    if (c.logoX >= 0.0f && c.logoY >= 0.0f)
+        fprintf(f, "logo_x=%.4f\nlogo_y=%.4f\n", c.logoX, c.logoY);
     if (!c.shotDir.empty()) fprintf(f, "shot_dir=%s\n", c.shotDir.c_str());
     fprintf(f, "feat_wallpaper=%d\n", c.featWallpaper ? 1 : 0);
     fprintf(f, "feat_transfer=%d\n",  c.featTransfer ? 1 : 0);
