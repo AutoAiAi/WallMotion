@@ -9,7 +9,7 @@
 - **Source & Releases**: https://github.com/AutoAiAi/WallMotion
 - **Issues & Feedback**: https://github.com/AutoAiAi/WallMotion/issues
 - **License**: [GNU AGPLv3](./LICENSE)
-- **Current Version**: v1.4.2
+- **Current Version**: v1.4.3
 - **Language / 语言**: English (primary) · 简体中文（见文末中文说明）
 
 ---
