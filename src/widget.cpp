@@ -51,6 +51,7 @@ const UINT_PTR kTimerPomo = 10;     // 番茄时钟：倒计时
 const UINT_PTR kTimerStock = 11;    // 股票：定时刷新行情
 const UINT_PTR kTimerForex = 12;    // 汇率：定时刷新
 const UINT_PTR kTimerMusic = 13;    // 音乐播放：进度刷新 / 播完自动下一首
+const UINT_PTR kTimerMusicSpin = 14;// 音乐播放：光盘旋转动画
 const UINT kMsgQuoteDone = WM_APP + 60;   // 股票/汇率后台拉取完成
 const int kNoteEditId = 101;
 const float kRadius = 8.0f;  // 与 Win11 DWM 圆角一致，避免亚克力底在四角露出方角
@@ -300,6 +301,8 @@ struct St {
     bool musicPlaying = false;
     int musicIdx = -1;
     int musicVol = 70;          // 0..100
+    int musicLoop = 0;          // 0 顺序播放 / 1 单曲循环 / 2 列表循环
+    float musicSpin = 0.0f;     // 光盘旋转角度
     int musicPosMs = 0;
     int musicLenMs = 0;
     std::wstring musicErr;
@@ -6422,6 +6425,7 @@ int HitKeyExpanded(const St& s, int px, int py) {
         if (InRect(fx, fy, 466.0f, 396.0f, 72.0f, 52.0f)) return 3;        // 下一首
         if (InRect(fx, fy, 140.0f, 470.0f, 36.0f, 36.0f)) return 5;        // 音量 −
         if (InRect(fx, fy, 350.0f, 470.0f, 36.0f, 36.0f)) return 6;        // 音量 +
+        if (InRect(fx, fy, 486.0f, 472.0f, 204.0f, 36.0f)) return 10;      // 播放模式
         if (InRect(fx, fy, 80.0f, 548.0f, 176.0f, 48.0f)) return 9;        // 添加文件夹
         if (InRect(fx, fy, 268.0f, 548.0f, 170.0f, 48.0f)) return 7;      // 添加音乐
         if (InRect(fx, fy, 450.0f, 548.0f, 120.0f, 48.0f)) return 8;      // 清空列表
@@ -7300,6 +7304,7 @@ void SaveIni() {
     line("music", g_w[kMusic]);
     fprintf(f, "musicvol=%d\n", g_w[kMusic].musicVol);
     fprintf(f, "musicidx=%d\n", g_w[kMusic].musicIdx);
+    fprintf(f, "musicloop=%d\n", g_w[kMusic].musicLoop);
     fprintf(f, "opacity=%d\n", g_opacity);
     fclose(f);
     SaveTodoData(g_w[kNote]);
@@ -7330,6 +7335,10 @@ void LoadIni() {
         }
         if (!strcmp(line, "musicidx")) {
             g_w[kMusic].musicIdx = atoi(eq + 1);
+            continue;
+        }
+        if (!strcmp(line, "musicloop")) {
+            g_w[kMusic].musicLoop = max(0, min(2, atoi(eq + 1)));
             continue;
         }
         if (!strcmp(line, "wcity")) {
@@ -9163,6 +9172,7 @@ void OnKey(St& s, int key) {
             else if (key == 7) ExMusicAddFiles(s);
             else if (key == 8) ExMusicClear(s);
             else if (key == 9) ExMusicAddFolder(s);
+            else if (key == 10) ExMusicSetLoop(s, (s.musicLoop + 1) % 3);
             else if (key >= 100 && key < 200) ExMusicStep(s, key - 100 - max(0, s.musicIdx));
         }
         return;
@@ -9377,6 +9387,7 @@ void OpenWidget(St& s) {
         ExMusicLoad(s);
         if (s.musicIdx >= 0 && s.musicIdx < (int)s.musicList.size()) ExMusicLoadLyrics(s, s.musicList[s.musicIdx]);
         SetTimer(h, kTimerMusic, 500, nullptr);
+        SetTimer(h, kTimerMusicSpin, 40, nullptr);
     } else {
         s.expr.clear();
         s.result.clear();
@@ -9471,6 +9482,12 @@ void ShowWidgetMenu(St& s, POINT pt) {
     if (s.id == kMuyu) AppendMenuW(m, MF_STRING | (s.muyuSound ? MF_CHECKED : 0), 16, Tr(L"木鱼音效", L"Wooden Fish Sound"));
     if (s.id == kPomo) AppendMenuW(m, MF_STRING, 17, Tr(L"重置番茄计时", L"Reset Pomodoro Timer"));
     if (s.id == kMusic) {
+        HMENU loopMenu = CreatePopupMenu();
+        AppendMenuW(loopMenu, MF_STRING | (s.musicLoop == 0 ? MF_CHECKED : 0), 21, Tr(L"顺序播放", L"Sequential Play"));
+        AppendMenuW(loopMenu, MF_STRING | (s.musicLoop == 1 ? MF_CHECKED : 0), 22, Tr(L"单曲循环", L"Repeat One"));
+        AppendMenuW(loopMenu, MF_STRING | (s.musicLoop == 2 ? MF_CHECKED : 0), 23, Tr(L"列表循环", L"Repeat All"));
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)loopMenu, Tr(L"播放模式", L"Play Mode"));
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m, MF_STRING, 18, Tr(L"添加音乐…", L"Add Music…"));
         AppendMenuW(m, MF_STRING, 20, Tr(L"添加音乐文件夹…", L"Add Music Folder…"));
         AppendMenuW(m, MF_STRING, 19, Tr(L"清空播放列表", L"Clear Playlist"));
@@ -9530,6 +9547,12 @@ void ShowWidgetMenu(St& s, POINT pt) {
         ExMusicClear(s);
     } else if (cmd == 20) {
         ExMusicAddFolder(s);
+    } else if (cmd == 21) {
+        ExMusicSetLoop(s, 0);
+    } else if (cmd == 22) {
+        ExMusicSetLoop(s, 1);
+    } else if (cmd == 23) {
+        ExMusicSetLoop(s, 2);
     }
 }
 
@@ -10339,6 +10362,12 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (s.id == kMusic && wp == kTimerMusic) {
             ExMusicPoll(s);
             if (s.musicPlaying) InvalidateRect(h, nullptr, FALSE);
+        } else if (s.id == kMusic && wp == kTimerMusicSpin) {
+            if (s.musicPlaying) {
+                s.musicSpin += 6.0f;
+                if (s.musicSpin >= 360.0f) s.musicSpin -= 360.0f;
+                InvalidateRect(h, nullptr, FALSE);
+            }
         } else if (s.id == kStock && wp == kTimerStock) {
             if (!s.stockBusy && GetTickCount() - s.stockLastTry >= 14000) {
                 s.stockLastTry = GetTickCount();
