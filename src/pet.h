@@ -32,6 +32,9 @@ bool IsRunning();
 // 前置宠物窗口（不抢焦点）。
 void Show();
 
+// 桌面刷新 / 桌面壳被抬起时，立刻把宠物重新同步到桌面层（置顶时维持置顶，非置顶时保持在桌面壳与壁纸之上、应用窗口之下）。
+void KeepOnDesktop();
+
 // 主程序启动时是否自动带出桌面宠物（保存在 pet.ini 的 enabled，默认开启）。
 bool Enabled();
 void SetEnabled(bool on);

@@ -2738,7 +2738,91 @@ static void Tick(float dt) {
     s.bubbleA += (bTarget - s.bubbleA) * (1.0f - std::exp(-dt * 6.0f));
 }
 
+// ---------------------------------------------------------------- 桌面层 z 序守护
+// Win10 桌面刷新会把桌面壳（Progman / WorkerW）临时抬到最前：
+// 置顶宠物会被短暂盖住；非置顶宠物则可能被压到桌面壳 / 壁纸下面，看起来“隐藏了一下”。
+static bool PetIsShellClass(const wchar_t* cls) {
+    return !wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") || !wcscmp(cls, L"SHELLDLL_DefView");
+}
+
+static bool PetIsOwnDesktopWindow(HWND w) {
+    if (!w || w == s.hwnd) return true;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    if (pid != GetCurrentProcessId()) return false;
+    wchar_t cls[64] = {};
+    if (!GetClassNameW(w, cls, 63)) return false;
+    return !wcscmp(cls, L"DesktopPetCat") || !wcscmp(cls, L"DynamicWallpaperWnd") ||
+           !wcscmp(cls, L"WmDesktopWidget") || !wcscmp(cls, L"WmDesktopNav") ||
+           !wcscmp(cls, L"WmNoteEditHost") || !wcscmp(cls, L"WallMotionChrome");
+}
+
+// 桌面层基准：取 z 序最高的可见“壁纸窗口 / 桌面壳”，不能无条件用壁纸窗口——
+// 桌面刷新期间桌面壳可能暂时压到壁纸上方，这时应把基准当成壳，宠物才会被放回壳和壁纸之上。
+static HWND PetDesktopBase() {
+    const int scrW = GetSystemMetrics(SM_CXSCREEN), scrH = GetSystemMetrics(SM_CYSCREEN);
+    for (HWND w = GetTopWindow(nullptr); w; w = GetWindow(w, GW_HWNDNEXT)) {
+        if (!IsWindowVisible(w)) continue;
+        wchar_t cls[64] = {};
+        if (!GetClassNameW(w, cls, 63)) continue;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(w, &pid);
+        if (!wcscmp(cls, L"DynamicWallpaperWnd")) {
+            if (pid == GetCurrentProcessId() && !GetParent(w)) return w;
+            continue;
+        }
+        if (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW")) {
+            if (pid == GetCurrentProcessId()) continue;
+            const bool hasDef = FindWindowExW(w, nullptr, L"SHELLDLL_DefView", nullptr) != nullptr;
+            RECT r = {};
+            if (!GetWindowRect(w, &r)) continue;
+            const bool full = (r.right - r.left) >= scrW && (r.bottom - r.top) >= scrH * 9 / 10;
+            if (hasDef || full) return w;
+        }
+    }
+    return nullptr;
+}
+
+static void SyncPetDesktopLayer() {
+    if (!s.hwnd || !IsWindow(s.hwnd) || !IsWindowVisible(s.hwnd)) return;
+    LONG_PTR ex = GetWindowLongPtrW(s.hwnd, GWL_EXSTYLE);
+    if (s.topmost) {
+        if (!(ex & WS_EX_TOPMOST)) {
+            SetWindowPos(s.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            return;
+        }
+        // 置顶状态一般不会被普通窗口盖住；只有桌面壳 / 壁纸被系统顶到 pet 上面时才重新置顶。
+        for (HWND w = GetWindow(s.hwnd, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV)) {
+            if (!IsWindowVisible(w)) continue;
+            wchar_t cls[64] = {};
+            if (!GetClassNameW(w, cls, 63)) break;
+            if (!wcscmp(cls, L"DynamicWallpaperWnd") || PetIsShellClass(cls))
+                SetWindowPos(s.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            break;
+        }
+        return;
+    }
+    // 非置顶：保持「桌面壳 / 壁纸之上、普通应用之下」的桌面层位置（与小组件同一层）。
+    HWND base = PetDesktopBase();
+    if (!base) return;
+    HWND ceiling = nullptr;
+    bool aboveBase = false;
+    for (HWND w = GetWindow(base, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV)) {
+        if (w == s.hwnd) { aboveBase = true; break; }
+        if (!IsWindowVisible(w)) continue;
+        if (PetIsOwnDesktopWindow(w)) continue;
+        ceiling = w;
+        break;
+    }
+    if (aboveBase) return;
+    SetWindowPos(s.hwnd, ceiling ? ceiling : HWND_TOP, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
+
 static void TickAndRender() {
+    SyncPetDesktopLayer();
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     float dt = 1.0f / 30.0f;
@@ -3325,6 +3409,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         s.heartSpawn = 0.0f;
         return 0;
     }
+    case WM_APP + 104: {       // 主程序桌面刷新 / 桌面壳抬起：立刻把宠物同步回桌面层
+        SyncPetDesktopLayer();
+        return 0;
+    }
     case WM_APP + 102: {       // 主程序改了动画参数：立刻重读 pet.ini 生效
         s.anim = ReadAnim();
         if (!s.anim.blink || s.anim.paused) s.blinkT = 0.0f;
@@ -3426,6 +3514,10 @@ bool IsRunning() {
 
 void Show() {
     if (HWND ex = FindWindowW(kClass, nullptr)) PostMessageW(ex, WM_APP + 101, 0, 0);
+}
+
+void KeepOnDesktop() {
+    if (HWND ex = FindWindowW(kClass, nullptr)) PostMessageW(ex, WM_APP + 104, 0, 0);
 }
 
 bool Start() {

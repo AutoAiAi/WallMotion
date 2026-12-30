@@ -480,12 +480,13 @@ static bool IsDesktopLayerOwnWindow(HWND w)
 // 取 z 序最靠前的可见桌面壳（Progman，或铺满屏幕/内含 SHELLDLL_DefView 的 WorkerW）。
 static HWND DesktopLayerBase()
 {
-    if (g.hwnd && IsWindow(g.hwnd) && IsWindowVisible(g.hwnd) && !GetParent(g.hwnd)) return g.hwnd;
-    // 取 z 序最靠前的可见桌面壳：Win10 可能是内含 SHELLDLL_DefView 的 WorkerW，
-    // 也可能是铺满屏幕的 Progman/WorkerW；不取更低的背景层，否则小组件会被桌面盖住。
+    // 按 z 序从上往下找最高的可见基准：壁纸窗口或桌面壳，谁在上面就以谁为基准。
+    // 不能无条件返回壁纸窗口：Win10 桌面刷新时桌面壳会短暂压到壁纸上方，此时仍以壁纸为基准
+    // 会把小组件 / 桌宠插到壳下面，看起来刷新时闪隐藏一下。
     const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
     for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
         if (!IsWindowVisible(h)) continue;
+        if (g.hwnd && h == g.hwnd && !GetParent(h)) return h;
         wchar_t cls[32] = {};
         if (!GetClassNameW(h, cls, 32)) continue;
         if (wcscmp(cls, L"Progman") && wcscmp(cls, L"WorkerW")) continue;
@@ -493,11 +494,10 @@ static HWND DesktopLayerBase()
         GetWindowThreadProcessId(h, &pid);
         if (pid == GetCurrentProcessId()) continue;
         const bool hasDef = FindWindowExW(h, nullptr, L"SHELLDLL_DefView", nullptr) != nullptr;
-        if (hasDef) return h;
         RECT r = {};
         if (!GetWindowRect(h, &r)) continue;
-        const bool full = (r.right - r.left) >= sw && (r.bottom - r.top) >= sh;
-        if (full) return h;
+        const bool full = (r.right - r.left) >= sw && (r.bottom - r.top) >= sh * 9 / 10;
+        if (hasDef || full) return h;
     }
     return nullptr;
 }
@@ -10747,6 +10747,7 @@ static BOOL CALLBACK LiftDesktopLayerEnumProc(HWND w, LPARAM) {
 
 static void FastLiftDesktopLayer() {
     EnumWindows(LiftDesktopLayerEnumProc, 0);
+    pet::KeepOnDesktop();     // 桌宠也在桌面层：刷新 / 桌面壳抬起时同步校正层级，避免闪隐藏
 }
 
 // Win10 桌面右键菜单是经典 #32768 菜单窗：用键盘 E 打开刷新已被 RefreshKeyProc 截下，
