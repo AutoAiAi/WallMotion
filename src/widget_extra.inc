@@ -1435,14 +1435,148 @@ void ExMusicApplyVolume(const St& s) {
     swprintf(cmd, 128, L"setaudio %s volume to %d", kMusicAlias, max(0, min(100, s.musicVol)) * 10);
     mciSendStringW(cmd, nullptr, 0, nullptr);
 }
+std::wstring ExMusicMciText(const std::wstring& cmd) {
+    if (!g_musicMciOpen) return L"";
+    wchar_t ret[256] = {};
+    if (mciSendStringW(cmd.c_str(), ret, 255, nullptr) != 0) return L"";
+    std::wstring r(ret);
+    while (!r.empty() && (r.back() == L' ' || r.back() == L'\r' || r.back() == L'\n')) r.pop_back();
+    return r;
+}
+std::wstring ExMusicMode() { return ExMusicMciText(std::wstring(L"status ") + kMusicAlias + L" mode"); }
 void ExMusicQuery(const St& s, int& pos, int& len) {
     pos = s.musicPosMs; len = s.musicLenMs;
     if (!g_musicMciOpen) return;
-    wchar_t buf[64] = {};
-    swprintf(buf, 64, L"status %s length", kMusicAlias);
-    if (mciSendStringW(buf, buf, 63, nullptr) == 0) { int v = _wtoi(buf); if (v > 0) len = v; }
-    swprintf(buf, 64, L"status %s position", kMusicAlias);
-    if (mciSendStringW(buf, buf, 63, nullptr) == 0) pos = _wtoi(buf);
+    // 注意：MCI 的命令串与返回缓冲必须分开，复用同一个 buffer 会导致 status 返回空、进度条一直为 0
+    std::wstring sl = ExMusicMciText(std::wstring(L"status ") + kMusicAlias + L" length");
+    if (!sl.empty()) { int v = _wtoi(sl.c_str()); if (v > 0) len = v; }
+    std::wstring sp = ExMusicMciText(std::wstring(L"status ") + kMusicAlias + L" position");
+    if (!sp.empty()) { int v = _wtoi(sp.c_str()); if (v >= 0) pos = v; }
+}
+// ---- 同名 .lrc 歌词：自动读取（UTF-8 / UTF-16 / 本地编码），解析时间轴 ----
+std::wstring ExMusicReadTextAuto(const std::wstring& path) {
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) return L"";
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    if (n <= 0 || n > 1024 * 1024) { fclose(f); return L""; }
+    std::string b((size_t)n, '\0');
+    fread(&b[0], 1, (size_t)n, f);
+    fclose(f);
+    std::wstring out;
+    if (b.size() >= 2 && (unsigned char)b[0] == 0xFF && (unsigned char)b[1] == 0xFE) {
+        size_t cnt = (b.size() - 2) / 2;
+        out.resize(cnt);
+        memcpy(&out[0], b.data() + 2, cnt * 2);
+        return out;
+    }
+    if (b.size() >= 2 && (unsigned char)b[0] == 0xFE && (unsigned char)b[1] == 0xFF) {
+        size_t cnt = (b.size() - 2) / 2; out.resize(cnt);
+        for (size_t i = 0; i < cnt; ++i) {
+            unsigned char hi = (unsigned char)b[2 + i * 2], lo = (unsigned char)b[3 + i * 2];
+            out[i] = (wchar_t)((hi << 8) | lo);
+        }
+        return out;
+    }
+    const char* p = b.data(); int len = (int)b.size();
+    if (len >= 3 && (unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB && (unsigned char)p[2] == 0xBF) { p += 3; len -= 3; }
+    int wn = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, p, len, nullptr, 0);
+    UINT cp = CP_UTF8; DWORD fl = MB_ERR_INVALID_CHARS;
+    if (wn <= 0) { cp = CP_ACP; fl = 0; wn = MultiByteToWideChar(cp, fl, p, len, nullptr, 0); }
+    if (wn > 0) {
+        out.resize((size_t)wn);
+        MultiByteToWideChar(cp, fl, p, len, &out[0], wn);
+    }
+    return out;
+}
+void ExMusicLoadLyrics(St& s, const std::wstring& audioPath) {
+    s.musicLrcTrack = audioPath;
+    s.musicLrcMs.clear();
+    s.musicLrcText.clear();
+    if (audioPath.empty()) return;
+    size_t sl = audioPath.find_last_of(L"\\/");
+    size_t dot = audioPath.find_last_of(L'.');
+    if (dot == std::wstring::npos || (sl != std::wstring::npos && dot < sl)) dot = audioPath.size();
+    const std::wstring base = audioPath.substr(0, dot);
+    std::wstring lrc = base + L".lrc";
+    if (GetFileAttributesW(lrc.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        std::wstring up = base + L".LRC";
+        if (GetFileAttributesW(up.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+        lrc = up;
+    }
+    std::wstring txt = ExMusicReadTextAuto(lrc);
+    if (txt.empty()) return;
+    struct RawLrc { int ms; std::wstring text; };
+    std::vector<RawLrc> raw;
+    int offsetMs = 0;
+    size_t p = 0;
+    while (p <= txt.size()) {
+        size_t e = txt.find(L'\n', p);
+        if (e == std::wstring::npos) e = txt.size();
+        std::wstring line = txt.substr(p, e - p);
+        if (!line.empty() && line.back() == L'\r') line.pop_back();
+        p = (e == txt.size()) ? txt.size() + 1 : e + 1;
+        if (line.empty()) continue;
+        if (line[0] == L'[') {
+            std::wstring low = line.substr(0, min<size_t>(line.size(), 10));
+            for (auto& c : low) c = (wchar_t)towlower(c);
+            if (low.rfind(L"[offset:", 0) == 0) {
+                offsetMs = _wtoi(line.c_str() + 8);
+                continue;
+            }
+        }
+        std::vector<int> stamps;
+        size_t pos = 0;
+        while (pos < line.size() && line[pos] == L'[') {
+            size_t close = line.find(L']', pos);
+            if (close == std::wstring::npos) break;
+            std::wstring tag = line.substr(pos + 1, close - pos - 1);
+            size_t colon = tag.find(L':');
+            if (colon == std::wstring::npos) break;
+            std::wstring a = tag.substr(0, colon), b = tag.substr(colon + 1);
+            bool ok = !a.empty() && !b.empty();
+            for (wchar_t c : a) if (c < L'0' || c > L'9') { ok = false; break; }
+            for (wchar_t c : b) if (!((c >= L'0' && c <= L'9') || c == L'.' || c == L':')) { ok = false; break; }
+            if (!ok) break;
+            int mm = _wtoi(a.c_str());
+            int ss = 0, frac = 0;
+            size_t sep = b.find_first_of(L".:");
+            if (sep == std::wstring::npos) ss = _wtoi(b.c_str());
+            else {
+                ss = _wtoi(b.substr(0, sep).c_str());
+                std::wstring fr = b.substr(sep + 1);
+                while (fr.size() > 3) fr.pop_back();
+                frac = _wtoi(fr.c_str());
+                if (fr.size() == 2) frac *= 10;
+                else if (fr.size() == 1) frac *= 100;
+            }
+            stamps.push_back(mm * 60000 + ss * 1000 + frac);
+            pos = close + 1;
+            while (pos < line.size() && line[pos] == L' ') ++pos;
+        }
+        if (stamps.empty()) continue;
+        std::wstring text = line.substr(pos);
+        while (!text.empty() && (text.front() == L' ' || text.front() == L'\t')) text.erase(text.begin());
+        while (!text.empty() && (text.back() == L' ' || text.back() == L'\t')) text.pop_back();
+        for (int st : stamps) {
+            RawLrc r; r.ms = max(0, st + offsetMs); r.text = text;
+            raw.push_back(r);
+        }
+    }
+    std::sort(raw.begin(), raw.end(), [](const RawLrc& a, const RawLrc& b) { return a.ms < b.ms; });
+    for (const auto& r : raw) {
+        if (r.text.empty()) continue;
+        s.musicLrcMs.push_back(r.ms);
+        s.musicLrcText.push_back(r.text);
+    }
+}
+int ExMusicLyricIndex(const St& s) {
+    int cur = -1;
+    const int pos = s.musicPosMs + 80;
+    for (size_t i = 0; i < s.musicLrcMs.size(); ++i) {
+        if (s.musicLrcMs[i] <= pos) cur = (int)i;
+        else break;
+    }
+    return cur;
 }
 bool ExMusicOpen(St& s, int idx, bool autoplay) {
     ExMusicCloseMci();
@@ -1455,6 +1589,7 @@ bool ExMusicOpen(St& s, int idx, bool autoplay) {
     idx = ((idx % n) + n) % n;
     s.musicIdx = idx;
     const std::wstring& path = s.musicList[idx];
+    ExMusicLoadLyrics(s, path);
     if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
         s.musicErr = Tr(L"文件不存在", L"File not found");
         return false;
@@ -1481,10 +1616,9 @@ bool ExMusicOpen(St& s, int idx, bool autoplay) {
     ExMusicQuery(s, s.musicPosMs, s.musicLenMs);
     if (autoplay) {
         ExMusicCmd(std::wstring(L"play ") + kMusicAlias);
-        wchar_t mode[32] = {};
-        swprintf(mode, 32, L"status %s mode", kMusicAlias);
-        mciSendStringW(mode, mode, 31, nullptr);
-        s.musicPlaying = (lstrcmpiW(mode, L"playing") == 0 || lstrcmpiW(mode, L"not ready") == 0);
+        const std::wstring mode = ExMusicMode();
+        s.musicPlaying = (mode == L"playing" || mode == L"not ready");
+        ExMusicQuery(s, s.musicPosMs, s.musicLenMs);
     }
     if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
     return true;
@@ -1494,9 +1628,8 @@ void ExMusicPoll(St& s) {
     if (!g_musicMciOpen) return;
     ExMusicQuery(s, s.musicPosMs, s.musicLenMs);
     if (s.musicPlaying) {
-        wchar_t mode[32] = {};
-        swprintf(mode, 32, L"status %s mode", kMusicAlias);
-        if (mciSendStringW(mode, mode, 31, nullptr) == 0 && !lstrcmpiW(mode, L"stopped")) {
+        const std::wstring mode = ExMusicMode();
+        if (mode == L"stopped") {
             // 当前曲目播完：自动切下一首（列表循环）
             if (!s.musicList.empty()) {
                 const int n = (int)s.musicList.size();
@@ -1517,15 +1650,11 @@ void ExMusicToggle(St& s) {
         s.musicPlaying = false;
         ExMusicQuery(s, s.musicPosMs, s.musicLenMs);
     } else {
-        wchar_t mode[32] = {};
-        swprintf(mode, 32, L"status %s mode", kMusicAlias);
-        mciSendStringW(mode, mode, 31, nullptr);
-        if (!lstrcmpiW(mode, L"stopped")) ExMusicCmd(std::wstring(L"seek ") + kMusicAlias + L" to 0");
+        const std::wstring mode = ExMusicMode();
+        if (mode == L"stopped") ExMusicCmd(std::wstring(L"seek ") + kMusicAlias + L" to 0");
         ExMusicCmd(std::wstring(L"resume ") + kMusicAlias);
-        wchar_t m2[32] = {};
-        swprintf(m2, 32, L"status %s mode", kMusicAlias);
-        mciSendStringW(m2, m2, 31, nullptr);
-        if (lstrcmpiW(m2, L"paused") != 0 && lstrcmpiW(m2, L"playing") != 0) {
+        const std::wstring m2 = ExMusicMode();
+        if (m2 != L"paused" && m2 != L"playing") {
             // 某些设备从 stopped 无法 resume：重新 play
             ExMusicCmd(std::wstring(L"play ") + kMusicAlias);
         }
@@ -1627,6 +1756,62 @@ void ExMusicAddFiles(St& s) {
         if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
     }
 }
+void ExMusicScanFolder(const std::wstring& dir, std::vector<std::wstring>& out, int depth) {
+    if ((int)out.size() >= 2000) return;
+    WIN32_FIND_DATAW fd = {};
+    HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.cFileName[0] == L'.' && (fd.cFileName[1] == 0 || (fd.cFileName[1] == L'.' && fd.cFileName[2] == 0))) continue;
+        std::wstring full = dir;
+        if (!full.empty() && full.back() != L'\\') full += L"\\";
+        full += fd.cFileName;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (depth < 2 && !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) ExMusicScanFolder(full, out, depth + 1);
+            continue;
+        }
+        std::wstring low = fd.cFileName;
+        for (auto& c : low) c = (wchar_t)towlower(c);
+        const bool audio = (low.size() > 4 && (low.substr(low.size() - 4) == L".mp3" || low.substr(low.size() - 4) == L".wav" || low.substr(low.size() - 4) == L".wma"));
+        if (audio) out.push_back(full);
+        if ((int)out.size() >= 2000) break;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+void ExMusicAddFolder(St& s) {
+    BROWSEINFOW bi = {};
+    bi.hwndOwner = s.hwnd;
+    bi.lpszTitle = Tr(L"选择要添加音乐的文件夹（包含子文件夹）", L"Choose a folder with music (includes subfolders)");
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
+    if (!pidl) return;
+    wchar_t folder[MAX_PATH] = {};
+    const bool ok = SHGetPathFromIDListW(pidl, folder) != FALSE;
+    CoTaskMemFree(pidl);
+    if (!ok) return;
+    std::vector<std::wstring> add;
+    ExMusicScanFolder(folder, add, 0);
+    if (add.empty()) {
+        s.musicErr = Tr(L"该文件夹里没有找到 mp3 / wav / wma 音乐文件", L"No mp3 / wav / wma files found in this folder");
+        if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+        return;
+    }
+    std::sort(add.begin(), add.end(), [](const std::wstring& a, const std::wstring& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; });
+    int firstNew = -1;
+    for (const auto& f : add) {
+        bool dup = false;
+        for (const auto& e : s.musicList) if (_wcsicmp(e.c_str(), f.c_str()) == 0) { dup = true; break; }
+        if (dup) continue;
+        if (firstNew < 0) firstNew = (int)s.musicList.size();
+        s.musicList.push_back(f);
+    }
+    if (firstNew >= 0) {
+        ExMusicSaveList(s);
+        if (s.musicIdx < 0 || !g_musicMciOpen) ExMusicOpen(s, firstNew, true);
+        SaveIni();
+    }
+    if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+}
 void ExMusicClear(St& s) {
     ExMusicCloseMci();
     s.musicPlaying = false;
@@ -1635,6 +1820,9 @@ void ExMusicClear(St& s) {
     s.musicPosMs = 0;
     s.musicLenMs = 0;
     s.musicErr.clear();
+    s.musicLrcTrack.clear();
+    s.musicLrcMs.clear();
+    s.musicLrcText.clear();
     ExMusicSaveList(s);
     SaveIni();
     if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
@@ -1669,6 +1857,13 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
     else if (s.musicList.empty()) state = Tr(L"点击添加音乐", L"Add music to start");
     else if (s.musicPlaying) state = Tr(L"正在播放", L"Now playing");
     else state = Tr(L"已暂停", L"Paused");
+    const int lrcCur = ExMusicLyricIndex(s);
+    std::wstring lrcLine, lrcNext;
+    if (!s.musicLrcText.empty()) {
+        const int li = (lrcCur >= 0) ? lrcCur : 0;
+        lrcLine = s.musicLrcText[li];
+        if (lrcCur >= 0 && lrcCur + 1 < (int)s.musicLrcText.size()) lrcNext = s.musicLrcText[lrcCur + 1];
+    }
 
     if (lv == 0) {
         ExMusicDisc(g, 36.0f, 45.0f, 21.0f, ac, s.musicPlaying);
@@ -1681,16 +1876,16 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
         g.FillEllipse(&pb, (float)w - 50.0f, 34.0f, 32.0f, 32.0f);
         TextIn(g, s.musicPlaying ? L"||" : L"▶", RectF((float)w - 50.0f, 33.0f, 32.0f, 32.0f),
                s.musicPlaying ? 13.0f : 14.0f, white, 1, 1, 1);
-        FillRound(g, 16.0f, 76.0f, (float)w - 32.0f, 3.0f, 1.5f, soft);
-        if (prog > 0.004f) FillRound(g, 16.0f, 76.0f, max(4.0f, ((float)w - 32.0f) * prog), 3.0f, 1.5f, ac);
+        FillRound(g, 16.0f, 75.0f, (float)w - 32.0f, 4.0f, 2.0f, soft);
+        if (prog > 0.001f) FillRound(g, 16.0f, 75.0f, max(4.0f, ((float)w - 32.0f) * prog), 4.0f, 2.0f, ac);
         return;
     }
     if (lv == 1) {
         ExMusicDisc(g, 42.0f, 60.0f, 25.0f, ac, s.musicPlaying);
         TextIn(g, title, RectF(78.0f, 32.0f, (float)w - 100.0f, 22.0f), 12.5f, ink, 1, 0, 0);
-        TextIn(g, state, RectF(78.0f, 54.0f, (float)w - 100.0f, 18.0f), 10.0f,
-               s.musicErr.empty() ? ac : Color(255, 214, 76, 76), 0, 0, 0);
-        FillRound(g, (float)w - 36.0f, 8.0f, 28.0f, 24.0f, 7.0f, soft);
+        TextIn(g, lrcLine.empty() ? state : lrcLine, RectF(78.0f, 54.0f, (float)w - 100.0f, 18.0f), 10.0f,
+               !s.musicErr.empty() ? Color(255, 214, 76, 76) : (lrcLine.empty() ? ac : ink), lrcLine.empty() ? 0 : 1, 0, 0);
+        FillRound(g, 16.0f, 100.0f, (float)w - 32.0f, 5.0f, 2.5f, soft);
         TextIn(g, L"+", RectF((float)w - 36.0f, 7.0f, 28.0f, 24.0f), 14.0f, ac, 1, 1, 1);
         FillRound(g, 16.0f, 100.0f, (float)w - 32.0f, 5.0f, 2.5f, soft);
         if (prog > 0.004f) FillRound(g, 16.0f, 100.0f, max(5.0f, ((float)w - 32.0f) * prog), 5.0f, 2.5f, ac);
@@ -1708,14 +1903,14 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
     if (lv == 2) {
         ExMusicDisc(g, 86.0f, 96.0f, 46.0f, ac, s.musicPlaying);
         TextIn(g, title, RectF(150.0f, 32.0f, (float)w - 256.0f, 28.0f), 17.0f, ink, 1, 0, 0);
-        TextIn(g, state, RectF(150.0f, 64.0f, (float)w - 256.0f, 20.0f), 11.0f,
-               s.musicErr.empty() ? ac : Color(255, 214, 76, 76), 0, 0, 0);
+        TextIn(g, lrcLine.empty() ? state : lrcLine, RectF(150.0f, 64.0f, (float)w - 256.0f, 20.0f), 11.0f,
+               !s.musicErr.empty() ? Color(255, 214, 76, 76) : (lrcLine.empty() ? ac : ink), lrcLine.empty() ? 0 : 1, 0, 0);
         FillRound(g, (float)w - 94.0f, 16.0f, 76.0f, 30.0f, 9.0f, soft);
         TextIn(g, Tr(L"＋ 添加", L"+ Add"), RectF((float)w - 94.0f, 16.0f, 76.0f, 30.0f), 11.0f, ac, 1, 1, 1);
         TextIn(g, ExMusicTime(s.musicPosMs) + L" / " + ExMusicTime(s.musicLenMs),
                RectF((float)w - 152.0f, 92.0f, 134.0f, 18.0f), 10.0f, sub, 0, 2, 0);
         FillRound(g, 150.0f, 112.0f, (float)w - 168.0f, 6.0f, 3.0f, soft);
-        if (prog > 0.004f) FillRound(g, 150.0f, 112.0f, max(6.0f, ((float)w - 168.0f) * prog), 6.0f, 3.0f, ac);
+        if (prog > 0.001f) FillRound(g, 150.0f, 112.0f, max(6.0f, ((float)w - 168.0f) * prog), 6.0f, 3.0f, ac);
         FillRound(g, 150.0f, 132.0f, 56.0f, 40.0f, 11.0f, soft);
         TextIn(g, L"◀◀", RectF(150.0f, 132.0f, 56.0f, 40.0f), 13.0f, ink, 1, 1, 1);
         FillRound(g, 214.0f, 126.0f, 60.0f, 50.0f, 15.0f, ac);
@@ -1727,7 +1922,7 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
     }
     // ---- 展开面板（1024 × 640）
     ExHeader(g, w, Tr(L"音乐播放", L"Music Player"),
-             Tr(L"本地音乐 · 支持 mp3 / wav / wma · 列表循环播放", L"Local music · mp3 / wav / wma · playlist loop"),
+             Tr(L"本地音乐 · 支持 mp3 / wav / wma · 自动加载同名 .lrc 歌词", L"Local music · mp3 / wav / wma · auto loads same-name .lrc lyrics"),
              ac);
     ExMusicDisc(g, 158.0f, 238.0f, 88.0f, ac, s.musicPlaying);
     TextIn(g, title, RectF(284.0f, 168.0f, 460.0f, 48.0f), 28.0f, ink, 1, 0, 0);
@@ -1739,11 +1934,19 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
            s.musicErr.empty() ? sub : Color(255, 214, 76, 76), 0, 0, 0);
     if (!s.musicList.empty()) {
         const int ci = max(0, min(s.musicIdx, (int)s.musicList.size() - 1));
-        TextIn(g, s.musicList[ci], RectF(286.0f, 258.0f, 460.0f, 20.0f), 11.0f, Color(255, 170, 176, 196), 0, 0, 0);
+        TextIn(g, s.musicList[ci], RectF(286.0f, 256.0f, 460.0f, 18.0f), 10.5f, Color(255, 170, 176, 196), 0, 0, 0);
+    }
+    // 歌词（自动关联同名 .lrc）：当前句高亮 + 下一句
+    if (!s.musicLrcText.empty()) {
+        TextIn(g, lrcLine, RectF(286.0f, 280.0f, 456.0f, 24.0f), 15.5f, ac, 1, 0, 1);
+        if (!lrcNext.empty()) TextIn(g, lrcNext, RectF(286.0f, 306.0f, 456.0f, 20.0f), 12.0f, sub, 0, 0, 1);
+    } else if (!s.musicList.empty() && s.musicErr.empty()) {
+        TextIn(g, Tr(L"未找到歌词（放一个同名 .lrc 文件即可自动显示）", L"No lyrics found (put a same-name .lrc beside the audio file)"),
+               RectF(286.0f, 286.0f, 456.0f, 20.0f), 11.0f, Color(255, 176, 182, 202), 0, 0, 1);
     }
     // 进度条
     FillRound(g, 80.0f, 344.0f, 660.0f, 8.0f, 4.0f, soft);
-    if (prog > 0.004f) FillRound(g, 80.0f, 344.0f, max(8.0f, 660.0f * prog), 8.0f, 4.0f, ac);
+    if (prog > 0.001f) FillRound(g, 80.0f, 344.0f, max(8.0f, 660.0f * prog), 8.0f, 4.0f, ac);
     SolidBrush knob(ac);
     g.FillEllipse(&knob, 80.0f + 660.0f * prog - 7.0f, 341.0f, 14.0f, 14.0f);
     TextIn(g, ExMusicTime(s.musicPosMs), RectF(80.0f, 360.0f, 80.0f, 20.0f), 11.5f, sub, 0, 0, 0);
@@ -1767,10 +1970,12 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
     TextIn(g, L"+", RectF(350.0f, 471.0f, 36.0f, 36.0f), 17.0f, ink, 1, 1, 1);
     TextIn(g, std::to_wstring(s.musicVol) + L"%", RectF(394.0f, 478.0f, 70.0f, 24.0f), 12.0f, sub, 0, 0, 1);
     // 添加 / 清空
-    FillRound(g, 80.0f, 548.0f, 190.0f, 48.0f, 13.0f, ac);
-    TextIn(g, Tr(L"＋ 添加音乐", L"+ Add Music"), RectF(80.0f, 548.0f, 190.0f, 48.0f), 14.0f, white, 1, 1, 1);
-    FillRound(g, 286.0f, 548.0f, 140.0f, 48.0f, 13.0f, soft);
-    TextIn(g, Tr(L"清空列表", L"Clear List"), RectF(286.0f, 548.0f, 140.0f, 48.0f), 13.0f, ink, 1, 1, 1);
+    FillRound(g, 80.0f, 548.0f, 176.0f, 48.0f, 13.0f, soft);
+    TextIn(g, Tr(L"＋ 添加文件夹", L"+ Add Folder"), RectF(80.0f, 548.0f, 176.0f, 48.0f), 13.0f, ac, 1, 1, 1);
+    FillRound(g, 268.0f, 548.0f, 170.0f, 48.0f, 13.0f, ac);
+    TextIn(g, Tr(L"＋ 添加音乐", L"+ Add Music"), RectF(268.0f, 548.0f, 170.0f, 48.0f), 13.0f, white, 1, 1, 1);
+    FillRound(g, 450.0f, 548.0f, 120.0f, 48.0f, 13.0f, soft);
+    TextIn(g, Tr(L"清空列表", L"Clear List"), RectF(450.0f, 548.0f, 120.0f, 48.0f), 13.0f, ink, 1, 1, 1);
     // 右侧播放列表
     FillRound(g, 780.0f, 112.0f, 216.0f, 496.0f, 16.0f, Color(255, 247, 248, 253));
     TextIn(g, std::wstring(Tr(L"播放列表 ", L"Playlist ")) + L"(" + std::to_wstring((int)s.musicList.size()) + L")",

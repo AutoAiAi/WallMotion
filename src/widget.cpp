@@ -304,6 +304,9 @@ struct St {
     int musicLenMs = 0;
     std::wstring musicErr;
     std::vector<std::wstring> musicList;
+    std::wstring musicLrcTrack;           // 已加载歌词对应的音频路径
+    std::vector<int> musicLrcMs;          // 歌词时间轴（毫秒）
+    std::vector<std::wstring> musicLrcText;
 
     // 缩放
     bool hotGrip = false;
@@ -6419,8 +6422,9 @@ int HitKeyExpanded(const St& s, int px, int py) {
         if (InRect(fx, fy, 466.0f, 396.0f, 72.0f, 52.0f)) return 3;        // 下一首
         if (InRect(fx, fy, 140.0f, 470.0f, 36.0f, 36.0f)) return 5;        // 音量 −
         if (InRect(fx, fy, 350.0f, 470.0f, 36.0f, 36.0f)) return 6;        // 音量 +
-        if (InRect(fx, fy, 80.0f, 548.0f, 190.0f, 48.0f)) return 7;        // 添加音乐
-        if (InRect(fx, fy, 286.0f, 548.0f, 140.0f, 48.0f)) return 8;       // 清空列表
+        if (InRect(fx, fy, 80.0f, 548.0f, 176.0f, 48.0f)) return 9;        // 添加文件夹
+        if (InRect(fx, fy, 268.0f, 548.0f, 170.0f, 48.0f)) return 7;      // 添加音乐
+        if (InRect(fx, fy, 450.0f, 548.0f, 120.0f, 48.0f)) return 8;      // 清空列表
         const int start = ExMusicPageStart(s);
         for (int r = 0; r < 8; ++r) {
             const int idx = start + r;
@@ -9158,6 +9162,7 @@ void OnKey(St& s, int key) {
             else if (key == 6) ExMusicSetVolume(s, s.musicVol + 5);
             else if (key == 7) ExMusicAddFiles(s);
             else if (key == 8) ExMusicClear(s);
+            else if (key == 9) ExMusicAddFolder(s);
             else if (key >= 100 && key < 200) ExMusicStep(s, key - 100 - max(0, s.musicIdx));
         }
         return;
@@ -9370,6 +9375,7 @@ void OpenWidget(St& s) {
         SetTimer(h, kTimerPomo, 250, nullptr);
     } else if (s.id == kMusic) {
         ExMusicLoad(s);
+        if (s.musicIdx >= 0 && s.musicIdx < (int)s.musicList.size()) ExMusicLoadLyrics(s, s.musicList[s.musicIdx]);
         SetTimer(h, kTimerMusic, 500, nullptr);
     } else {
         s.expr.clear();
@@ -9466,6 +9472,7 @@ void ShowWidgetMenu(St& s, POINT pt) {
     if (s.id == kPomo) AppendMenuW(m, MF_STRING, 17, Tr(L"重置番茄计时", L"Reset Pomodoro Timer"));
     if (s.id == kMusic) {
         AppendMenuW(m, MF_STRING, 18, Tr(L"添加音乐…", L"Add Music…"));
+        AppendMenuW(m, MF_STRING, 20, Tr(L"添加音乐文件夹…", L"Add Music Folder…"));
         AppendMenuW(m, MF_STRING, 19, Tr(L"清空播放列表", L"Clear Playlist"));
     }
     AppendMenuW(m, MF_STRING, 1, Tr(L"移到默认位置", L"Move to Default Position"));
@@ -9521,6 +9528,8 @@ void ShowWidgetMenu(St& s, POINT pt) {
         ExMusicAddFiles(s);
     } else if (cmd == 19) {
         ExMusicClear(s);
+    } else if (cmd == 20) {
+        ExMusicAddFolder(s);
     }
 }
 
