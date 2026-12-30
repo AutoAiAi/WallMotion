@@ -188,7 +188,6 @@ float playIdle = 0.0f;       // 距上次陪玩 / 奖励的秒数
     int   prankStage = 0;        // 0 乖巧 1 闹别扭 2 去踢图标 3 等你哄 4 复原中 5 摆好得意
     float prankTimer = 0.0f;     // 阶段计时 / 得意收尾计时
     int   prankCount = 0;        // 本轮已踢飞图标数
-    bool  prankAutoNext = false; // 这一轮是自己等不及摆回去的：下一轮只歇一小会儿就继续捣蛋
     float prankAngryW = 0.0f;    // 生气鼓脸权重（平滑过渡）
     float prankRestoreT = 0.0f;  // 复原动画剩余时长
     // 溜达（窗口浮点位置 + 路径）；roamMode：0 歇脚 1 随机溜达 2 走向图标 3 站定飞踢中 4 踢完停顿
@@ -1994,8 +1993,7 @@ static void PushChar(wchar_t ch, float x, float y, float vy, float size, float l
 // ---------------------------------------------------------------- 鲸鱼娘·全屏溜达 & 飞踢图标
 static const float kPrankIdleSec = 45.0f;   // 多久没人陪她玩就开始闹别扭
 static const int   kPrankMaxKicks = 3;      // 每轮最多走到 3 个图标面前各踢飞一个
-static const float kPrankWaitAfterKicks = 12.0f; // 踢完 3 个后先哼一会儿，过一阵自己摆回去再来一轮
-static const float kPrankNextDelay = 12.0f;      // 自己摆回去后只歇这么久，就又开始下一轮飞踢
+static const float kPrankWaitAfterKicks = 12.0f; // 踢完一轮后先歇这么久，再继续去踢（图标保持乱着，等奖励才复原）
 static const float kRoamSpeed = 58.0f;      // 平时溜达速度（屏幕像素 / 秒）
 static const float kRoamToIconSpeed = 120.0f; // 去踢图标时哒哒哒小跑的速度
 
@@ -2024,7 +2022,6 @@ static bool QueuePrankKick(int idx, float dirX, float dirY) {
 // 陪她玩 / 奖励她（喂小鱼干、摸摸头、拖她换位置）：重置无聊计时；若她在捣蛋就立刻停下、去把图标摆回原位
 static void WhaleOnPlayed(bool isReward) {
     s.playIdle = 0.0f;
-    s.prankAutoNext = false;                  // 被陪玩/奖励：安心歇一会儿，不自动接下一轮
     s.roamPauseT = max(s.roamPauseT, 3.0f);   // 先停在她被摸 / 被喂的地方撒个娇
     s.roamTargetIdx = -1;
     s.roamMode = 0;
@@ -2137,8 +2134,8 @@ static void TickWhaleRoamToIcon(float dt)
     }
 
     pet::PrankIconInfo info;
-    if (s.roamTargetIdx >= 0 && (!findInfo(s.roamTargetIdx, info) || info.kicked)) {
-        s.roamTargetIdx = -1;                   // 目标没了 / 被收走 / 已经踢过
+    if (s.roamTargetIdx >= 0 && !findInfo(s.roamTargetIdx, info)) {
+        s.roamTargetIdx = -1;                   // 目标没了 / 被收走
         s.roamMode = 0;
         s.roamWait = 0.0f;
     }
@@ -2156,15 +2153,21 @@ static void TickWhaleRoamToIcon(float dt)
         struct RoamCand { float score; int idx; };
         std::vector<RoamCand> cand;
         cand.reserve(targets.size());
-        for (const auto& t : targets) {
-            if (t.kicked || t.index < 0) continue;
-            if (t.cx < wa.left - 8.0f || t.cx > wa.right + 8.0f || t.cy < wa.top - 8.0f || t.cy > wa.bottom + 8.0f) continue;
-            const float dist = std::sqrt((t.cx - charCx) * (t.cx - charCx) + (t.cy - charCy) * (t.cy - charCy));
-            const float effSx = ClampF(t.cx - 242.0f * g_petScale, sxMin0, maxStanceX);
-            const bool rightKick = t.cx >= effSx + 242.0f * g_petScale - 20.0f;   // 脚尖在她右侧、够得着
-            const float score = (rightKick ? 0.0f : 100000.0f) + dist + (float)(rand() % 90);
-            cand.push_back({ score, t.index });
-        }
+        auto collectCands = [&](bool allowKicked) {
+            cand.clear();
+            for (const auto& t : targets) {
+                if (t.index < 0) continue;
+                if (!allowKicked && t.kicked) continue;   // 先挑还没被踢飞的；全踢过了就再踢已经飞走的
+                if (t.cx < wa.left - 8.0f || t.cx > wa.right + 8.0f || t.cy < wa.top - 8.0f || t.cy > wa.bottom + 8.0f) continue;
+                const float dist = std::sqrt((t.cx - charCx) * (t.cx - charCx) + (t.cy - charCy) * (t.cy - charCy));
+                const float effSx = ClampF(t.cx - 242.0f * g_petScale, sxMin0, maxStanceX);
+                const bool rightKick = t.cx >= effSx + 242.0f * g_petScale - 20.0f;   // 脚尖在她右侧、够得着
+                const float score = (rightKick ? 0.0f : 100000.0f) + dist + (float)(rand() % 90);
+                cand.push_back({ score, t.index });
+            }
+        };
+        collectCands(false);
+        if (cand.empty()) collectCands(true);
         if (cand.empty()) {                     // 没有可踢的图标：哼一会儿，等下一轮再看看
             s.prankStage = 3;
             s.prankTimer = kPrankWaitAfterKicks;
@@ -2546,12 +2549,11 @@ static void Tick(float dt) {
                     StartWhaleSwim();
                 }
             }
-            // ---- 捣蛋状态机：没人陪她玩 → 闹别扭 → 走到某个图标面前飞踢它（只踢那一个）→ 等你哄 → 奖励后摆回原位
+            // ---- 捣蛋状态机：没人陪她玩 → 闹别扭 → 走到图标面前飞踢（每轮 3 个）→ 歇一会儿再继续踢 → 奖励后才摆回原位
             const bool stopPrank = !wa.prank || mediaCalm;
             if (stopPrank) {
                 if (s.prankStage == 2 || s.prankStage == 3) {
                     QueuePrankRestore();
-                    s.prankAutoNext = false;
                     s.prankStage = 4;
                     s.prankRestoreT = 1.15f;
                     s.whaleJumpT = 0.0f;
@@ -2597,18 +2599,17 @@ static void Tick(float dt) {
                         s.prankTimer = 0.0f;
                         s.playIdle = 0.0f;
                     } else if (s.prankStage == 3) {
-                        // 踢满 3 个（或暂时没图标可踢）：先哼一会儿；没人来哄就自己摆回去，
-                        // 歇一小会儿后再开始下一轮，保证隔一段时间就会再去踢图标。
+                        // 一轮踢满 3 个（或暂时没图标可踢）：先哼一会儿，然后继续去踢。
+                        // 踢乱的图标保持原样，绝不自动摆回去——只有被喂小鱼干 / 摸摸头（奖励）才复原。
                         s.prankTimer -= dt;
                         if (s.prankTimer <= 0.0f && s.whaleJumpT >= 1.0f) {
-                            QueuePrankRestore();
-                            s.prankAutoNext = true;
-                            s.prankStage = 4;
-                            s.prankRestoreT = 1.15f;
+                            s.prankStage = 2;
                             s.prankCount = 0;
-                            s.whaleJumpT = 0.0f;
-                            s.whaleJumpKind = 5;               // 魔法复原
-                            ShowBubbleNow(L"先摆回去，过会儿再踢～");
+                            s.prankTimer = 0.0f;
+                            s.roamTargetIdx = -1;
+                            s.roamMode = 0;
+                            s.roamWait = 0.15f;
+                            ShowBubbleNow(L"还没玩够，继续踢！");
                         }
                     }
                 }
@@ -2622,11 +2623,7 @@ static void Tick(float dt) {
                     }
                 } else if (s.prankStage == 5) {
                     s.prankTimer -= dt;
-                    if (s.prankTimer <= 0.0f) {
-                        s.prankStage = 0;
-                        s.playIdle = s.prankAutoNext ? std::max(0.0f, kPrankIdleSec - kPrankNextDelay) : 0.0f;
-                        s.prankAutoNext = false;
-                    }
+                    if (s.prankTimer <= 0.0f) { s.prankStage = 0; s.playIdle = 0.0f; }
                 }
             }
             const float angryTarget = (s.prankStage >= 1 && s.prankStage <= 3 && !s.sleeping) ? 1.0f : 0.0f;
@@ -2820,19 +2817,29 @@ static void SyncPetDesktopLayer() {
         }
         return;
     }
-    // 非置顶：保持「桌面壳 / 壁纸之上、普通应用之下」的桌面层位置（与小组件同一层）。
+    // 非置顶：保持「桌面壳 / 壁纸之上、普通应用之下」，并且要压在桌面小组件 / 网址导航之上。
     HWND base = PetDesktopBase();
     if (!base) return;
     HWND ceiling = nullptr;
-    bool aboveBase = false;
+    bool sawPet = false;
+    bool widgetAbovePet = false;
     for (HWND w = GetWindow(base, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV)) {
-        if (w == s.hwnd) { aboveBase = true; break; }
         if (!IsWindowVisible(w)) continue;
-        if (PetIsOwnDesktopWindow(w)) continue;
+        if (w == s.hwnd) { sawPet = true; continue; }
+        if (PetIsOwnDesktopWindow(w)) {
+            if (sawPet) {
+                wchar_t cls[64] = {};
+                if (GetClassNameW(w, cls, 63) &&
+                    (!wcscmp(cls, L"WmDesktopWidget") || !wcscmp(cls, L"WmDesktopNav") ||
+                     !wcscmp(cls, L"WmNoteEditHost")))
+                    widgetAbovePet = true;      // 小组件 / 导航压到宠物上面了：重新提到它们上方
+            }
+            continue;
+        }
         ceiling = w;
         break;
     }
-    if (aboveBase) return;
+    if (sawPet && !widgetAbovePet) return;
     SetWindowPos(s.hwnd, ceiling ? ceiling : HWND_TOP, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 }
@@ -3201,13 +3208,13 @@ static void HandleCommand(int cmd) {
         break;
     case CMD_SKIN_CAT:
         if (s.prankStage == 2 || s.prankStage == 3) QueuePrankRestore();   // 换成小橘猫也要先把图标摆回去
-        s.prankStage = 0; s.prankCount = 0; s.prankTimer = 0.0f; s.playIdle = 0.0f; s.prankAutoNext = false;
+        s.prankStage = 0; s.prankCount = 0; s.prankTimer = 0.0f; s.playIdle = 0.0f;
         s.skin = 0;
         SaveIni();
         if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
         break;
     case CMD_SKIN_WHALE:
-        s.prankStage = 0; s.prankCount = 0; s.prankTimer = 0.0f; s.playIdle = 0.0f; s.prankAutoNext = false;
+        s.prankStage = 0; s.prankCount = 0; s.prankTimer = 0.0f; s.playIdle = 0.0f;
         s.skin = 1;
         s.whaleForm = false; s.whaleNextSwim = 16.0f; s.whaleJumpT = 0.0f;      // 切换过来先转圈跳一下打招呼
         s.whaleJumpKind = 0;

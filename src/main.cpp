@@ -472,8 +472,7 @@ static bool IsDesktopLayerOwnWindow(HWND w)
     wchar_t cls[64] = {};
     GetClassNameW(w, cls, 63);
     return !wcscmp(cls, L"WmDesktopWidget") || !wcscmp(cls, L"WmDesktopNav") ||
-           !wcscmp(cls, L"WmNoteEditHost") || !wcscmp(cls, L"WallMotionChrome") ||
-           !wcscmp(cls, L"DesktopPetCat");
+           !wcscmp(cls, L"WmNoteEditHost") || !wcscmp(cls, L"WallMotionChrome");
 }
 
 // 桌面层锚点基准窗口：覆盖层模式下是壁纸窗口自身；原生桌面模式（壁纸已嵌进 WorkerW/Progman）
@@ -10729,9 +10728,8 @@ static BOOL CALLBACK LiftDesktopLayerEnumProc(HWND w, LPARAM) {
     wchar_t cls[64] = {};
     if (!GetClassNameW(w, cls, 63)) return TRUE;
     if (wcscmp(cls, L"WmDesktopWidget") && wcscmp(cls, L"WmDesktopNav") &&
-        wcscmp(cls, L"WmNoteEditHost") && wcscmp(cls, L"WallMotionChrome") &&
-        wcscmp(cls, L"DesktopPetCat"))
-        return TRUE;
+        wcscmp(cls, L"WmNoteEditHost") && wcscmp(cls, L"WallMotionChrome"))
+        return TRUE;      // 桌宠 DesktopPetCat 不在这里处理：它由 pet::KeepOnDesktop 单独校正，且始终位于小组件上方
     // 功能弹窗/壁纸选择器展开时 Chrome 层是“普通浮动窗口”，不能被桌面点击校正重新压回桌面层；
     // 启动台全屏面板打开时 Chrome 层临时抬到桌面层最上方，同样不能在这里被压回图标宿主下面（否则面板瞬间消失）
     if (!wcscmp(cls, L"WallMotionChrome") && (wpgal::IsPanelActive() || g.icons.LaunchpadOpen())) return TRUE;

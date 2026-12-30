@@ -3464,6 +3464,38 @@ void PaintBasicCalc2(Graphics& g, St& s, int cx0) {
     }
 }
 
+// 科学计算器按键几何：上三排科学函数 6 列；下四排数字键盘 5 列（数字 1-9 紧凑成 3×3，0 在 1、2 下方加宽，运算符独立在右侧）
+struct SciKeyRect { float x, y, w, h; };
+static bool GetSciKeyRect(int idx, int cx0, SciKeyRect& o) {
+    const float pw = 600.0f, px = cx0 - pw * 0.5f, py = 56.0f;
+    const float kx0 = px + 18.0f, ky0 = py + 148.0f, gap = 8.0f, kh = 54.0f;
+    if (idx < 0) return false;
+    if (idx < 18) {
+        const int r = idx / 6, c = idx % 6;
+        const float kw = (pw - 36.0f - 5.0f * gap) / 6.0f;
+        o = { kx0 + c * (kw + gap), ky0 + r * (kh + gap), kw, kh };
+        return true;
+    }
+    const float lowerY = ky0 + 3.0f * (kh + gap) + 6.0f;
+    const float kw = (pw - 36.0f - 4.0f * gap) / 5.0f;
+    const float khL = 46.0f;
+    int r = -1, c = -1, span = 1;
+    switch (idx) {
+    case 18: r = 0; c = 0; break;  case 19: r = 0; c = 1; break;  case 20: r = 0; c = 2; break;
+    case 21: r = 0; c = 3; break;  case 22: r = 0; c = 4; break;
+    case 24: r = 1; c = 0; break;  case 25: r = 1; c = 1; break;  case 26: r = 1; c = 2; break;
+    case 27: r = 1; c = 3; break;  case 23: r = 1; c = 4; break;  // DEG / RAD
+    case 30: r = 2; c = 0; break;  case 31: r = 2; c = 1; break;  case 32: r = 2; c = 2; break;
+    case 33: r = 2; c = 3; break;  case 34: r = 2; c = 4; break;
+    case 28: r = 3; c = 0; span = 2; break;                       // 0 加宽占两格，紧挨着 1、2
+    case 29: r = 3; c = 2; break;                                 // .
+    case 35: r = 3; c = 3; span = 2; break;                       // = 加宽占两格
+    default: return false;
+    }
+    o = { kx0 + c * (kw + gap), lowerY + r * (khL + gap), kw * span + gap * (span - 1), khL };
+    return true;
+}
+
 void PaintSciCalc(Graphics& g, St& s, int cx0) {
     const float pw = 600.0f, ph = 560.0f, px = cx0 - pw * 0.5f, py = 56.0f;
     DarkRoundRect(g, px, py, pw, ph, 14.0f, Color(255, 44, 45, 50), Color(255, 40, 41, 46), kCvLine);
@@ -3493,11 +3525,10 @@ void PaintSciCalc(Graphics& g, St& s, int cx0) {
     TextIn(g, big, RectF(px + 30.0f, py + 52.0f, pw - 60.0f, 66.0f), fs,
            (big == L"0") ? Color(255, 118, 122, 134) : kCvText, 1, 2, 1);
 
-    const float kx0 = px + 18.0f, ky0 = py + 148.0f, gap = 8.0f, kh = 54.0f;
-    const float kw = (pw - 36.0f - 5.0f * gap) / 6.0f;
     for (int idx = 0; idx < 36; ++idx) {
-        const int r = idx / 6, c = idx % 6;
-        const float x = kx0 + c * (kw + gap), y = ky0 + r * (kh + gap);
+        SciKeyRect kr = {};
+        if (!GetSciKeyRect(idx, cx0, kr)) continue;
+        const float x = kr.x, y = kr.y, kw = kr.w, kh = kr.h;
         std::wstring lbl = kSciLabels[idx];
         if (idx == 23) lbl = s.sciDeg ? L"DEG" : L"RAD";
         const bool hot = s.hotKey == 2000 + idx, pr = s.pressKey == 2000 + idx;
@@ -6125,11 +6156,9 @@ int HitKeyExpanded(const St& s, int px, int py) {
                 for (int c = 0; c < 4; ++c)
                     if (InRect(fx, fy, px + 20.0f + c * (kw + gap), py + 242.0f + r * (kh + gap), kw, kh)) return r * 4 + c;
         } else if (s.convTool == kToolSci) {
-            const float px = cx0 - 300.0f, py = 56.0f, kx0 = px + 18.0f, ky0 = py + 148.0f, gap = 8.0f, kh = 54.0f;
-            const float kw = (600.0f - 36.0f - 5.0f * gap) / 6.0f;
             for (int idx = 0; idx < 36; ++idx) {
-                const int r = idx / 6, c = idx % 6;
-                if (InRect(fx, fy, kx0 + c * (kw + gap), ky0 + r * (kh + gap), kw, kh)) return 2000 + idx;
+                SciKeyRect kr = {};
+                if (GetSciKeyRect(idx, (int)cx0, kr) && InRect(fx, fy, kr.x, kr.y, kr.w, kr.h)) return 2000 + idx;
             }
         } else if (s.convTool == kToolFunc) {
             const float px = cx0 - 360.0f, py = 74.0f;
