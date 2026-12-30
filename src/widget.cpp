@@ -8,6 +8,7 @@
 #include <wininet.h>
 #include <pdh.h>
 #include <shlobj.h>
+#include <shlwapi.h>
 #include <commdlg.h>
 #include <mmsystem.h>
 #include <gdiplus.h>
@@ -17,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <memory>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -303,6 +305,8 @@ struct St {
     int musicVol = 70;          // 0..100
     int musicLoop = 0;          // 0 顺序播放 / 1 单曲循环 / 2 列表循环
     float musicSpin = 0.0f;     // 光盘旋转角度
+    bool musicSeeking = false;  // 正在拖动进度条
+    int musicSeekMs = 0;
     int musicPosMs = 0;
     int musicLenMs = 0;
     std::wstring musicErr;
@@ -310,6 +314,8 @@ struct St {
     std::wstring musicLrcTrack;           // 已加载歌词对应的音频路径
     std::vector<int> musicLrcMs;          // 歌词时间轴（毫秒）
     std::vector<std::wstring> musicLrcText;
+    std::wstring musicArtTrack;           // 专辑封面已加载的音频路径
+    std::shared_ptr<Gdiplus::Bitmap> musicArt;   // 专辑封面（内嵌 APIC 或同目录封面图片）
 
     // 缩放
     bool hotGrip = false;
@@ -6425,7 +6431,9 @@ int HitKeyExpanded(const St& s, int px, int py) {
         if (InRect(fx, fy, 466.0f, 396.0f, 72.0f, 52.0f)) return 3;        // 下一首
         if (InRect(fx, fy, 140.0f, 470.0f, 36.0f, 36.0f)) return 5;        // 音量 −
         if (InRect(fx, fy, 350.0f, 470.0f, 36.0f, 36.0f)) return 6;        // 音量 +
-        if (InRect(fx, fy, 486.0f, 472.0f, 204.0f, 36.0f)) return 10;      // 播放模式
+        if (InRect(fx, fy, 470.0f, 472.0f, 86.0f, 36.0f)) return 10;      // 顺序播放
+        if (InRect(fx, fy, 562.0f, 472.0f, 86.0f, 36.0f)) return 11;      // 单曲循环
+        if (InRect(fx, fy, 654.0f, 472.0f, 86.0f, 36.0f)) return 12;      // 列表循环
         if (InRect(fx, fy, 80.0f, 548.0f, 176.0f, 48.0f)) return 9;        // 添加文件夹
         if (InRect(fx, fy, 268.0f, 548.0f, 170.0f, 48.0f)) return 7;      // 添加音乐
         if (InRect(fx, fy, 450.0f, 548.0f, 120.0f, 48.0f)) return 8;      // 清空列表
@@ -9172,7 +9180,7 @@ void OnKey(St& s, int key) {
             else if (key == 7) ExMusicAddFiles(s);
             else if (key == 8) ExMusicClear(s);
             else if (key == 9) ExMusicAddFolder(s);
-            else if (key == 10) ExMusicSetLoop(s, (s.musicLoop + 1) % 3);
+            else if (key >= 10 && key <= 12) ExMusicSetLoop(s, key - 10);
             else if (key >= 100 && key < 200) ExMusicStep(s, key - 100 - max(0, s.musicIdx));
         }
         return;
@@ -9385,7 +9393,10 @@ void OpenWidget(St& s) {
         SetTimer(h, kTimerPomo, 250, nullptr);
     } else if (s.id == kMusic) {
         ExMusicLoad(s);
-        if (s.musicIdx >= 0 && s.musicIdx < (int)s.musicList.size()) ExMusicLoadLyrics(s, s.musicList[s.musicIdx]);
+        if (s.musicIdx >= 0 && s.musicIdx < (int)s.musicList.size()) {
+            ExMusicLoadLyrics(s, s.musicList[s.musicIdx]);
+            ExMusicLoadArt(s, s.musicList[s.musicIdx]);
+        }
         SetTimer(h, kTimerMusic, 500, nullptr);
         SetTimer(h, kTimerMusicSpin, 40, nullptr);
     } else {
@@ -9844,6 +9855,11 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (pct != s.cdMask) { s.cdMask = pct; InvalidateRect(h, nullptr, FALSE); }
             return 0;
         }
+        if (s.musicSeeking && s.id == kMusic) {
+            const int ms = ExMusicSeekMsAtX(s, GET_X_LPARAM(lp));
+            if (ms != s.musicSeekMs) { s.musicSeekMs = ms; InvalidateRect(h, nullptr, FALSE); }
+            return 0;
+        }
         if (!s.tracking) {
             TRACKMOUSEEVENT tme = {};
             tme.cbSize = sizeof(tme);
@@ -9898,6 +9914,14 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             s.pressPt.y = my;
             SetForegroundWindow(h);
             SetFocus(h);
+            if (s.id == kMusic && k == 4 && s.musicLenMs > 0) {
+                // 音乐进度条：按下即进入拖动状态，松开时提交 seek
+                s.musicSeeking = true;
+                s.musicSeekMs = ExMusicSeekMsAtX(s, mx);
+                SetCapture(h);
+                InvalidateRect(h, nullptr, FALSE);
+                break;
+            }
             if (k == 46) {
                 const int pct = max(0, min(80, (int)(((float)mx - 98.0f) / 188.0f * 100.0f + 0.5f)));
                 s.cdMask = pct;
@@ -9931,6 +9955,14 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             s.cdDraggingMask = false;
             if (GetCapture() == h) ReleaseCapture();
             SaveCountdown(s);
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
+        if (s.musicSeeking && s.id == kMusic) {
+            s.musicSeeking = false;
+            s.pressKey = -1;
+            if (GetCapture() == h) ReleaseCapture();
+            ExMusicCommitSeek(s, s.musicSeekMs);
             InvalidateRect(h, nullptr, FALSE);
             return 0;
         }
@@ -9976,6 +10008,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         s.dragMoved = false;
         s.dragSnapped = false;
         s.cdDraggingMask = false;
+        s.musicSeeking = false;
         break;
     case WM_RBUTTONUP: {
         POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};

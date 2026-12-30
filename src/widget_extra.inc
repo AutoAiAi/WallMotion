@@ -1390,6 +1390,7 @@ void PaintPomo(Graphics& g, St& s, int w, int h) {
 const wchar_t* kMusicAlias = L"wm_widget_music";
 const wchar_t* kMusicPlaylistFile = L"music_playlist.txt";
 bool g_musicMciOpen = false;
+void ExMusicLoadArt(St& s, const std::wstring& audioPath);
 
 std::wstring ExMusicStem(const std::wstring& p) {
     size_t sl = p.find_last_of(L"\\/");
@@ -1590,6 +1591,7 @@ bool ExMusicOpen(St& s, int idx, bool autoplay) {
     s.musicIdx = idx;
     const std::wstring& path = s.musicList[idx];
     ExMusicLoadLyrics(s, path);
+    ExMusicLoadArt(s, path);
     if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
         s.musicErr = Tr(L"文件不存在", L"File not found");
         return false;
@@ -1683,14 +1685,18 @@ void ExMusicStep(St& s, int delta) {
     const int cur = (s.musicIdx < 0) ? 0 : s.musicIdx;
     ExMusicOpen(s, (cur + delta % n + n) % n, true);
 }
-void ExMusicSeekAt(St& s, int px) {
-    if (!g_musicMciOpen || s.musicLenMs <= 0) return;
+int ExMusicSeekMsAtX(const St& s, int px) {
+    if (s.musicLenMs <= 0) return 0;
     float x0 = 16.0f, x1 = (float)s.w - 16.0f;
     if (s.sizeLevel == 3) { x0 = 80.0f; x1 = 740.0f; }
     else if (s.sizeLevel == 2) { x0 = 150.0f; x1 = (float)s.w - 18.0f; }
     float frac = (px - x0) / max(1.0f, x1 - x0);
     frac = max(0.0f, min(1.0f, frac));
-    const int ms = (int)(frac * s.musicLenMs);
+    return (int)(frac * s.musicLenMs);
+}
+void ExMusicCommitSeek(St& s, int ms) {
+    if (!g_musicMciOpen || s.musicLenMs <= 0) return;
+    ms = max(0, min(s.musicLenMs, ms));
     wchar_t cmd[128];
     swprintf(cmd, 128, L"seek %s to %d", kMusicAlias, ms);
     mciSendStringW(cmd, nullptr, 0, nullptr);
@@ -1700,6 +1706,10 @@ void ExMusicSeekAt(St& s, int px) {
     }
     s.musicPosMs = ms;
     if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+}
+void ExMusicSeekAt(St& s, int px) {
+    if (!g_musicMciOpen || s.musicLenMs <= 0) return;
+    ExMusicCommitSeek(s, ExMusicSeekMsAtX(s, px));
 }
 void ExMusicSetVolume(St& s, int vol) {
     s.musicVol = max(0, min(100, vol));
@@ -1837,6 +1847,10 @@ void ExMusicClear(St& s) {
     s.musicLrcTrack.clear();
     s.musicLrcMs.clear();
     s.musicLrcText.clear();
+    s.musicArtTrack.clear();
+    s.musicArt.reset();
+    s.musicSeeking = false;
+    s.musicSeekMs = 0;
     ExMusicSaveList(s);
     SaveIni();
     if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
@@ -1847,14 +1861,148 @@ void ExMusicSetLoop(St& s, int loop) {
     SaveIni();
     if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
 }
-void ExMusicDisc(Graphics& g, float cx, float cy, float r, const Color& ac, bool playing, float angleDeg) {
+std::shared_ptr<Bitmap> ExMusicBitmapFromFile(const std::wstring& path) {
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return nullptr;
+    auto b = std::make_shared<Bitmap>(path.c_str());
+    if (!b || b->GetLastStatus() != Ok || b->GetWidth() == 0 || b->GetHeight() == 0) return nullptr;
+    return b;
+}
+std::shared_ptr<Bitmap> ExMusicBitmapFromMem(const std::vector<unsigned char>& d) {
+    if (d.empty()) return nullptr;
+    IStream* stm = SHCreateMemStream(d.data(), (UINT)d.size());
+    if (!stm) return nullptr;
+    Bitmap* tmp = Bitmap::FromStream(stm, FALSE);
+    std::shared_ptr<Bitmap> out;
+    if (tmp && tmp->GetLastStatus() == Ok && tmp->GetWidth() > 0 && tmp->GetHeight() > 0) {
+        Bitmap* clone = tmp->Clone(0, 0, tmp->GetWidth(), tmp->GetHeight(), PixelFormat32bppARGB);
+        if (clone && clone->GetLastStatus() == Ok) {
+            out.reset(clone, [](Bitmap* p) { delete p; });
+        } else if (clone) {
+            delete clone;
+        }
+    }
+    if (tmp) delete tmp;
+    stm->Release();
+    return out;
+}
+// 从 MP3 的 ID3v2 标签里读取内嵌专辑封面（APIC 帧）
+std::vector<unsigned char> ExMusicId3Image(const std::wstring& path) {
+    size_t dot = path.find_last_of(L'.');
+    if (dot == std::wstring::npos) return {};
+    std::wstring ext = path.substr(dot);
+    for (auto& c : ext) c = (wchar_t)towlower(c);
+    if (ext != L".mp3") return {};
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) return {};
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    const long cap = min<long>(n, 4 * 1024 * 1024);
+    if (cap < 10) { fclose(f); return {}; }
+    std::vector<unsigned char> b((size_t)cap);
+    fread(b.data(), 1, (size_t)cap, f);
+    fclose(f);
+    if (b[0] != 'I' || b[1] != 'D' || b[2] != '3') return {};
+    const int ver = b[3];
+    if (ver < 3 || ver > 4) return {};
+    auto syn = [&](size_t o) -> size_t {
+        return ((size_t)(b[o] & 0x7f) << 21) | ((size_t)(b[o + 1] & 0x7f) << 14) |
+               ((size_t)(b[o + 2] & 0x7f) << 7) | (size_t)(b[o + 3] & 0x7f);
+    };
+    size_t tagEnd = 10 + syn(6);
+    if (tagEnd > b.size()) tagEnd = b.size();
+    size_t p = 10;
+    while (p + 10 <= tagEnd) {
+        if (b[p] == 0) break;
+        const bool apic = (b[p] == 'A' && b[p + 1] == 'P' && b[p + 2] == 'I' && b[p + 3] == 'C');
+        size_t sz = (ver == 4) ? syn(p + 4)
+                               : (((size_t)b[p + 4] << 24) | ((size_t)b[p + 5] << 16) | ((size_t)b[p + 6] << 8) | (size_t)b[p + 7]);
+        if (sz == 0 || p + 10 + sz > tagEnd) break;
+        if (!apic) { p += 10 + sz; continue; }
+        size_t q = p + 10, fe = p + 10 + sz;
+        if (q + 4 >= fe) break;
+        const unsigned char enc = b[q++];
+        while (q < fe && b[q] != 0) ++q;   // MIME
+        if (q >= fe) break;
+        ++q;
+        if (q >= fe) break;
+        ++q;                                // picture type
+        if (enc == 1 || enc == 2) {
+            while (q + 1 < fe && !(b[q] == 0 && b[q + 1] == 0)) q += 2;
+            q += 2;
+        } else {
+            while (q < fe && b[q] != 0) ++q;
+            ++q;
+        }
+        if (q >= fe) break;
+        size_t start = q;
+        for (size_t i = q; i + 3 < fe; ++i) {
+            if (b[i] == 0xFF && b[i + 1] == 0xD8 && b[i + 2] == 0xFF) { start = i; break; }
+            if (b[i] == 0x89 && b[i + 1] == 0x50 && b[i + 2] == 0x4E && b[i + 3] == 0x47) { start = i; break; }
+        }
+        if (start >= fe) break;
+        return std::vector<unsigned char>(b.begin() + start, b.begin() + fe);
+    }
+    return {};
+}
+void ExMusicLoadArt(St& s, const std::wstring& audioPath) {
+    if (s.musicArtTrack == audioPath) return;
+    s.musicArtTrack = audioPath;
+    s.musicArt.reset();
+    if (audioPath.empty()) return;
+    const size_t sl = audioPath.find_last_of(L"\\/");
+    size_t dot = audioPath.find_last_of(L'.');
+    if (dot == std::wstring::npos || (sl != std::wstring::npos && dot < sl)) dot = audioPath.size();
+    const std::wstring stem = audioPath.substr(0, dot);
+    // 1) 同名图片（如 歌曲.jpg）
+    for (const wchar_t* ex : { L".jpg", L".jpeg", L".png", L".bmp" }) {
+        if ((s.musicArt = ExMusicBitmapFromFile(stem + ex))) return;
+    }
+    // 2) 文件夹封面
+    if (sl != std::wstring::npos) {
+        const std::wstring dir = audioPath.substr(0, sl + 1);
+        for (const wchar_t* name : { L"cover.jpg", L"cover.png", L"folder.jpg", L"folder.png",
+                                     L"album.jpg", L"album.png", L"Cover.jpg", L"Folder.jpg" }) {
+            if ((s.musicArt = ExMusicBitmapFromFile(dir + name))) return;
+        }
+    }
+    // 3) MP3 内嵌封面
+    std::vector<unsigned char> img = ExMusicId3Image(audioPath);
+    if (!img.empty()) s.musicArt = ExMusicBitmapFromMem(img);
+}
+void ExMusicDisc(Graphics& g, float cx, float cy, float r, const Color& ac, bool playing, float angleDeg, Bitmap* art) {
+    if (art && art->GetLastStatus() == Ok && art->GetWidth() > 0 && art->GetHeight() > 0) {
+        // 有专辑图片：显示并入圆形裁切，随播放旋转
+        GraphicsState gs = g.Save();
+        GraphicsPath clip;
+        clip.AddEllipse(cx - r + 1.5f, cy - r + 1.5f, r * 2.0f - 3.0f, r * 2.0f - 3.0f);
+        g.SetClip(&clip);
+        g.TranslateTransform(cx, cy);
+        g.RotateTransform(angleDeg);
+        const float iw = (float)art->GetWidth(), ih = (float)art->GetHeight();
+        const float side = r * 2.0f;
+        const float sc = max(side / iw, side / ih);
+        g.DrawImage(art, RectF(-iw * sc * 0.5f, -ih * sc * 0.5f, iw * sc, ih * sc));
+        g.Restore(gs);
+        SolidBrush gloss(Color(42, 255, 255, 255));
+        g.FillPie(&gloss, cx - r + 1.5f, cy - r + 1.5f, r * 2.0f - 3.0f, r * 2.0f - 3.0f, angleDeg, 46.0f);
+        Pen ring(ac, max(2.0f, r * 0.075f));
+        g.DrawEllipse(&ring, cx - r + 2.0f, cy - r + 2.0f, r * 2.0f - 4.0f, r * 2.0f - 4.0f);
+        SolidBrush hole(Color(255, 250, 250, 255));
+        g.FillEllipse(&hole, cx - r * 0.17f, cy - r * 0.17f, r * 0.34f, r * 0.34f);
+        SolidBrush dot(ac);
+        g.FillEllipse(&dot, cx - r * 0.06f, cy - r * 0.06f, r * 0.12f, r * 0.12f);
+        if (playing) {
+            SolidBrush sp(ac);
+            g.FillEllipse(&sp, cx + r * 0.32f, cy - r * 0.82f, r * 0.34f, r * 0.34f);
+        }
+        return;
+    }
     SolidBrush outer(Color(255, 238, 240, 253));
     g.FillEllipse(&outer, cx - r, cy - r, r * 2.0f, r * 2.0f);
     // 旋转高光扇区（播放时角度变化，让光盘看起来在转）
-    SolidBrush gloss(Color(58, 255, 255, 255));
-    g.FillPie(&gloss, cx - r, cy - r, r * 2.0f, r * 2.0f, angleDeg, 48.0f);
-    SolidBrush shade(Color(26, 90, 96, 150));
-    g.FillPie(&shade, cx - r, cy - r, r * 2.0f, r * 2.0f, angleDeg + 180.0f, 34.0f);
+    SolidBrush gloss(Color(76, 255, 255, 255));
+    g.FillPie(&gloss, cx - r, cy - r, r * 2.0f, r * 2.0f, angleDeg, 54.0f);
+    SolidBrush shade(Color(34, 90, 96, 150));
+    g.FillPie(&shade, cx - r, cy - r, r * 2.0f, r * 2.0f, angleDeg + 180.0f, 40.0f);
     Pen ring(ac, max(2.0f, r * 0.075f));
     g.DrawEllipse(&ring, cx - r + 2.0f, cy - r + 2.0f, r * 2.0f - 4.0f, r * 2.0f - 4.0f);
     SolidBrush inner(Color(255, 250, 250, 255));
@@ -1870,6 +2018,13 @@ void ExMusicDisc(Graphics& g, float cx, float cy, float r, const Color& ac, bool
     SolidBrush dot(ac);
     const float dr = max(3.0f, r * 0.16f);
     g.FillEllipse(&dot, ox - dr * 0.55f, oy - dr * 0.55f, dr * 1.1f, dr * 1.1f);
+    // 旋转的唱纹短线
+    Pen groove(Color(60, 100, 104, 226), max(1.2f, r * 0.045f));
+    for (int i = 0; i < 3; ++i) {
+        const float a = rad + (float)i * 2.094395f;
+        const float r1 = r * 0.68f, r2 = r * 0.82f;
+        g.DrawLine(&groove, cx + cosf(a) * r1, cy + sinf(a) * r1, cx + cosf(a) * r2, cy + sinf(a) * r2);
+    }
     TextIn(g, L"♪", RectF(cx - r, cy - r - r * 0.16f, r * 2.0f, r * 2.0f), max(11.0f, r * 0.62f),
            Color(230, 100, 104, 226), 1, 1, 1);
     if (playing) {
@@ -1882,7 +2037,8 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
     const Color soft(255, 244, 245, 253), white(255, 255, 255, 255);
     ExExtraCard(g, w, h, ac);
     const int lv = s.sizeLevel;
-    const float prog = (s.musicLenMs > 0) ? max(0.0f, min(1.0f, (float)s.musicPosMs / (float)s.musicLenMs)) : 0.0f;
+    const int posUi = (s.musicSeeking && s.musicLenMs > 0) ? s.musicSeekMs : s.musicPosMs;
+    const float prog = (s.musicLenMs > 0) ? max(0.0f, min(1.0f, (float)posUi / (float)s.musicLenMs)) : 0.0f;
     std::wstring title = ExMusicCurTitle(s);
     std::wstring state;
     if (!s.musicErr.empty()) state = s.musicErr;
@@ -1898,7 +2054,7 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
     }
 
     if (lv == 0) {
-        ExMusicDisc(g, 36.0f, 45.0f, 21.0f, ac, s.musicPlaying, s.musicSpin);
+        ExMusicDisc(g, 36.0f, 45.0f, 21.0f, ac, s.musicPlaying, s.musicSpin, s.musicArt.get());
         TextIn(g, title, RectF(66.0f, 14.0f, (float)w - 126.0f, 20.0f), 12.5f, ink, 1, 0, 0);
         TextIn(g, state, RectF(66.0f, 36.0f, (float)w - 122.0f, 18.0f), 10.0f,
                s.musicErr.empty() ? ac : Color(255, 214, 76, 76), 0, 0, 0);
@@ -1913,15 +2069,14 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
         return;
     }
     if (lv == 1) {
-        ExMusicDisc(g, 42.0f, 60.0f, 25.0f, ac, s.musicPlaying, s.musicSpin);
+        ExMusicDisc(g, 42.0f, 60.0f, 25.0f, ac, s.musicPlaying, s.musicSpin, s.musicArt.get());
         TextIn(g, title, RectF(78.0f, 32.0f, (float)w - 100.0f, 22.0f), 12.5f, ink, 1, 0, 0);
         TextIn(g, lrcLine.empty() ? state : lrcLine, RectF(78.0f, 54.0f, (float)w - 100.0f, 18.0f), 10.0f,
                !s.musicErr.empty() ? Color(255, 214, 76, 76) : (lrcLine.empty() ? ac : ink), lrcLine.empty() ? 0 : 1, 0, 0);
         FillRound(g, 16.0f, 100.0f, (float)w - 32.0f, 5.0f, 2.5f, soft);
         TextIn(g, L"+", RectF((float)w - 36.0f, 7.0f, 28.0f, 24.0f), 14.0f, ac, 1, 1, 1);
-        FillRound(g, 16.0f, 100.0f, (float)w - 32.0f, 5.0f, 2.5f, soft);
-        if (prog > 0.004f) FillRound(g, 16.0f, 100.0f, max(5.0f, ((float)w - 32.0f) * prog), 5.0f, 2.5f, ac);
-        TextIn(g, ExMusicTime(s.musicPosMs), RectF(16.0f, 108.0f, 70.0f, 14.0f), 9.0f, sub, 0, 0, 0);
+        if (prog > 0.001f) FillRound(g, 16.0f, 100.0f, max(5.0f, ((float)w - 32.0f) * prog), 5.0f, 2.5f, ac);
+        TextIn(g, ExMusicTime(posUi), RectF(16.0f, 108.0f, 70.0f, 14.0f), 9.0f, sub, 0, 0, 0);
         TextIn(g, ExMusicTime(s.musicLenMs), RectF((float)w - 86.0f, 108.0f, 70.0f, 14.0f), 9.0f, sub, 0, 2, 0);
         FillRound(g, 20.0f, 132.0f, 48.0f, 36.0f, 10.0f, soft);
         TextIn(g, L"◀◀", RectF(20.0f, 132.0f, 48.0f, 36.0f), 12.0f, ink, 1, 1, 1);
@@ -1933,13 +2088,13 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
         return;
     }
     if (lv == 2) {
-        ExMusicDisc(g, 86.0f, 96.0f, 46.0f, ac, s.musicPlaying, s.musicSpin);
+        ExMusicDisc(g, 86.0f, 96.0f, 46.0f, ac, s.musicPlaying, s.musicSpin, s.musicArt.get());
         TextIn(g, title, RectF(150.0f, 32.0f, (float)w - 256.0f, 28.0f), 17.0f, ink, 1, 0, 0);
         TextIn(g, lrcLine.empty() ? state : lrcLine, RectF(150.0f, 64.0f, (float)w - 256.0f, 20.0f), 11.0f,
                !s.musicErr.empty() ? Color(255, 214, 76, 76) : (lrcLine.empty() ? ac : ink), lrcLine.empty() ? 0 : 1, 0, 0);
         FillRound(g, (float)w - 94.0f, 16.0f, 76.0f, 30.0f, 9.0f, soft);
         TextIn(g, Tr(L"＋ 添加", L"+ Add"), RectF((float)w - 94.0f, 16.0f, 76.0f, 30.0f), 11.0f, ac, 1, 1, 1);
-        TextIn(g, ExMusicTime(s.musicPosMs) + L" / " + ExMusicTime(s.musicLenMs),
+        TextIn(g, ExMusicTime(posUi) + L" / " + ExMusicTime(s.musicLenMs),
                RectF((float)w - 152.0f, 92.0f, 134.0f, 18.0f), 10.0f, sub, 0, 2, 0);
         FillRound(g, 150.0f, 112.0f, (float)w - 168.0f, 6.0f, 3.0f, soft);
         if (prog > 0.001f) FillRound(g, 150.0f, 112.0f, max(6.0f, ((float)w - 168.0f) * prog), 6.0f, 3.0f, ac);
@@ -1956,7 +2111,7 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
     ExHeader(g, w, Tr(L"音乐播放", L"Music Player"),
              Tr(L"本地音乐 · 支持 mp3 / wav / wma · 自动加载同名 .lrc 歌词", L"Local music · mp3 / wav / wma · auto loads same-name .lrc lyrics"),
              ac);
-    ExMusicDisc(g, 158.0f, 238.0f, 88.0f, ac, s.musicPlaying, s.musicSpin);
+    ExMusicDisc(g, 158.0f, 238.0f, 88.0f, ac, s.musicPlaying, s.musicSpin, s.musicArt.get());
     TextIn(g, title, RectF(284.0f, 168.0f, 460.0f, 48.0f), 28.0f, ink, 1, 0, 0);
     std::wstring subline;
     if (!s.musicErr.empty()) subline = s.musicErr;
@@ -1981,7 +2136,7 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
     if (prog > 0.001f) FillRound(g, 80.0f, 344.0f, max(8.0f, 660.0f * prog), 8.0f, 4.0f, ac);
     SolidBrush knob(ac);
     g.FillEllipse(&knob, 80.0f + 660.0f * prog - 7.0f, 341.0f, 14.0f, 14.0f);
-    TextIn(g, ExMusicTime(s.musicPosMs), RectF(80.0f, 360.0f, 80.0f, 20.0f), 11.5f, sub, 0, 0, 0);
+    TextIn(g, ExMusicTime(posUi), RectF(80.0f, 360.0f, 80.0f, 20.0f), 11.5f, sub, 0, 0, 0);
     TextIn(g, ExMusicTime(s.musicLenMs), RectF(660.0f, 360.0f, 80.0f, 20.0f), 11.5f, sub, 0, 2, 0);
     // 播放控制
     FillRound(g, 270.0f, 398.0f, 72.0f, 52.0f, 14.0f, soft);
@@ -2001,14 +2156,17 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
     FillRound(g, 350.0f, 472.0f, 36.0f, 36.0f, 10.0f, soft);
     TextIn(g, L"+", RectF(350.0f, 471.0f, 36.0f, 36.0f), 17.0f, ink, 1, 1, 1);
     TextIn(g, std::to_wstring(s.musicVol) + L"%", RectF(394.0f, 478.0f, 70.0f, 24.0f), 12.0f, sub, 0, 0, 1);
-    // 播放模式切换
+    // 播放模式：三个分段按钮，当前模式高亮
     {
-        const wchar_t* loopName = (s.musicLoop == 1) ? Tr(L"单曲循环", L"Repeat One")
-                                : (s.musicLoop == 2) ? Tr(L"列表循环", L"Repeat All")
-                                                     : Tr(L"顺序播放", L"Sequential");
-        FillRound(g, 486.0f, 472.0f, 204.0f, 36.0f, 10.0f, soft);
-        TextIn(g, std::wstring(Tr(L"播放模式：", L"Mode: ")) + loopName,
-               RectF(486.0f, 472.0f, 204.0f, 36.0f), 12.0f, ac, 1, 1, 1);
+        static const wchar_t* kLoopZh[3] = { L"顺序播放", L"单曲循环", L"列表循环" };
+        static const wchar_t* kLoopEn[3] = { L"Sequential", L"Repeat One", L"Repeat All" };
+        for (int i = 0; i < 3; ++i) {
+            const float bx = 470.0f + i * 92.0f;
+            const bool on = (s.musicLoop == i);
+            FillRound(g, bx, 472.0f, 86.0f, 36.0f, 10.0f, on ? ac : soft);
+            TextIn(g, Tr(kLoopZh[i], kLoopEn[i]), RectF(bx, 472.0f, 86.0f, 36.0f), 11.5f,
+                   on ? white : ink, on ? 1 : 0, 1, 1);
+        }
     }
     // 添加 / 清空
     FillRound(g, 80.0f, 548.0f, 176.0f, 48.0f, 13.0f, soft);
