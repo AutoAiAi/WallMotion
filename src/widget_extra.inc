@@ -1741,13 +1741,18 @@ void ExMusicCommitSeek(St& s, int ms) {
     if (!g_musicMciOpen || s.musicLenMs <= 0) return;
     ms = max(0, min(s.musicLenMs, ms));
     wchar_t cmd[128];
-    swprintf(cmd, 128, L"seek %s to %d", kMusicAlias, ms);
-    mciSendStringW(cmd, nullptr, 0, nullptr);
-    if (s.musicPlaying) {
+    // 拖动/点击进度条后直接从目标位置开始播放（暂停状态也会开始播放）
+    swprintf(cmd, 128, L"play %s from %d", kMusicAlias, ms);
+    MCIERROR e = mciSendStringW(cmd, nullptr, 0, nullptr);
+    if (e) {
+        swprintf(cmd, 128, L"seek %s to %d", kMusicAlias, ms);
+        mciSendStringW(cmd, nullptr, 0, nullptr);
         swprintf(cmd, 128, L"play %s from %d", kMusicAlias, ms);
         mciSendStringW(cmd, nullptr, 0, nullptr);
     }
+    s.musicPlaying = true;
     s.musicPosMs = ms;
+    s.musicSeekMs = ms;
     if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
 }
 void ExMusicSeekAt(St& s, int px) {

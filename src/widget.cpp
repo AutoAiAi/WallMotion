@@ -6665,8 +6665,10 @@ void ClearNote(St& s) {
 const int kWGridW = 210;
 const int kWGridH = 90;
 RECT WidgetWorkArea(const RECT& rc);
-const int kFenceSnapGap = 8;
+const int kFenceSnapGap = 8;        // 桌面整理格子外侧保留 8px 间距
 const int kFenceSnapReach = 22;
+const int kWidgetSnapGap = 0;       // 小组件之间边框直接贴齐（视觉缝隙由圆角描边自然形成，保证各处间隙一致）
+const int kWidgetSnapReach = 28;    // 小组件贴边吸附感应范围
 
 void FetchFenceRects(std::vector<FenceSnapRect>& out) {
     out.clear();
@@ -6803,7 +6805,7 @@ bool TrySnapWidgetToFence(int w, int h, int x, int y, const std::vector<FenceSna
     return found;
 }
 
-// 拖动小组件接近其它小组件边缘时，按边贴靠并留 8px 间距（左/右/上/下四边），沿边自动对齐
+// 拖动小组件接近其它小组件边缘时，边框贴齐并自动对齐边线（左/右/上/下四边），不再按网格排布
 bool TrySnapWidgetToWidgets(int w, int h, int x, int y, const std::vector<RECT>& oth,
                             const AlignLines& al, int& outX, int& outY) {
     RECT rc = { x, y, x + w, y + h };
@@ -6811,7 +6813,7 @@ bool TrySnapWidgetToWidgets(int w, int h, int x, int y, const std::vector<RECT>&
     auto valid = [&](int nx, int ny) {
         return nx >= wa.left && ny >= wa.top && nx + w <= wa.right && ny + h <= wa.bottom;
     };
-    float best = (float)kFenceSnapReach + 0.01f;
+    float best = (float)kWidgetSnapReach + 0.01f;
     bool found = false;
     for (const RECT& o : oth) {
         const int ow = o.right - o.left, oh = o.bottom - o.top;
@@ -6823,12 +6825,12 @@ bool TrySnapWidgetToWidgets(int w, int h, int x, int y, const std::vector<RECT>&
             bool snapped = false;
             const int ay = SnapAxis(sy, al.ey, snapped);
             if (snapped) sy = ClampInt(ay, lo, hi);
-            const int xl = o.left - w - kFenceSnapGap;
+            const int xl = o.left - w - kWidgetSnapGap;
             if (valid(xl, sy)) {
                 const float d = (float)abs(x - xl);
                 if (d < best) { best = d; found = true; outX = xl; outY = sy; }
             }
-            const int xr = o.right + kFenceSnapGap;
+            const int xr = o.right + kWidgetSnapGap;
             if (valid(xr, sy)) {
                 const float d = (float)abs(x - xr);
                 if (d < best) { best = d; found = true; outX = xr; outY = sy; }
@@ -6841,12 +6843,12 @@ bool TrySnapWidgetToWidgets(int w, int h, int x, int y, const std::vector<RECT>&
             bool snapped = false;
             const int ax = SnapAxis(sx, al.ex, snapped);
             if (snapped) sx = ClampInt(ax, lo, hi);
-            const int yt = o.top - h - kFenceSnapGap;
+            const int yt = o.top - h - kWidgetSnapGap;
             if (valid(sx, yt)) {
                 const float d = (float)abs(y - yt);
                 if (d < best) { best = d; found = true; outX = sx; outY = yt; }
             }
-            const int yb = o.bottom + kFenceSnapGap;
+            const int yb = o.bottom + kWidgetSnapGap;
             if (valid(sx, yb)) {
                 const float d = (float)abs(y - yb);
                 if (d < best) { best = d; found = true; outX = sx; outY = yb; }
@@ -6937,6 +6939,111 @@ void FinishWidgetDrag(St& s, int& x, int& y) {
     }
     // 未命中按边吸附时保持松手位置，不再强制落回 210×90 网格
     (void)x; (void)y;
+}
+// 启动时轻微整理一次：只修正原本就接近贴边/对齐的小组件（偏移或间隙 ≤ 20px），
+// 让边框贴齐、间隙一致；相距较远的自由摆放位置保持不动，不做网格重排。
+bool TidyWidgetBorders() {
+    std::vector<St*> ws;
+    for (int i = 0; i < kWidgetCount; ++i) {
+        St& s = g_w[i];
+        if (s.open && HasLevels(s.id) && s.sizeLevel != 3) ws.push_back(&s);
+    }
+    if (ws.size() < 2) return false;
+    bool any = false;
+    RECT wa = {};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    auto clampOne = [&](St* s) {
+        s->x = ClampInt(s->x, (int)wa.left, max((int)wa.left, (int)wa.right - s->w));
+        s->y = ClampInt(s->y, (int)wa.top, max((int)wa.top, (int)wa.bottom - s->h));
+    };
+    for (int pass = 0; pass < 8; ++pass) {
+        bool ch = false;
+        // 1) 顶/底、左/右边线对齐（只处理 12px 内的小偏移）
+        for (size_t i = 0; i < ws.size(); ++i) {
+            for (size_t j = i + 1; j < ws.size(); ++j) {
+                St* a = ws[i]; St* b = ws[j];
+                const int hOverlap = min(a->x + a->w, b->x + b->w) - max(a->x, b->x);
+                const int hGap = max(a->x, b->x) - min(a->x + a->w, b->x + b->w);
+                if (hOverlap > 0 || hGap <= kWidgetSnapReach) {
+                    const int dy = abs(a->y - b->y);
+                    if (dy > 0 && dy <= 12) {
+                        const int ty = min(a->y, b->y);
+                        a->y = ty; b->y = ty; clampOne(a); clampOne(b); ch = true; any = true;
+                    }
+                    const int ab = a->y + a->h, bb = b->y + b->h;
+                    const int db = abs(ab - bb);
+                    if (db > 0 && db <= 12) {
+                        const int tb = min(ab, bb);
+                        a->y = tb - a->h; b->y = tb - b->h; clampOne(a); clampOne(b); ch = true; any = true;
+                    }
+                }
+                const int vOverlap = min(a->y + a->h, b->y + b->h) - max(a->y, b->y);
+                const int vGap = max(a->y, b->y) - min(a->y + a->h, b->y + b->h);
+                if (vOverlap > 0 || vGap <= kWidgetSnapReach) {
+                    const int dx = abs(a->x - b->x);
+                    if (dx > 0 && dx <= 12) {
+                        const int tx = min(a->x, b->x);
+                        a->x = tx; b->x = tx; clampOne(a); clampOne(b); ch = true; any = true;
+                    }
+                    const int ar = a->x + a->w, br = b->x + b->w;
+                    const int dr = abs(ar - br);
+                    if (dr > 0 && dr <= 12) {
+                        const int tr = min(ar, br);
+                        a->x = tr - a->w; b->x = tr - b->w; clampOne(a); clampOne(b); ch = true; any = true;
+                    }
+                }
+            }
+        }
+        if (ch) continue;
+        // 2) 关闭上下相邻组件之间 1~20px 的小缝隙，并带动同一行组件一起移动，保持整行对齐
+        bool gapDone = false;
+        for (size_t i = 0; i < ws.size() && !gapDone; ++i) {
+            for (size_t j = 0; j < ws.size() && !gapDone; ++j) {
+                if (i == j) continue;
+                St* a = ws[i]; St* b = ws[j];
+                if (min(a->x + a->w, b->x + b->w) - max(a->x, b->x) <= 30) continue;
+                if (b->y < a->y) continue;
+                const int gap = b->y - (a->y + a->h);
+                if (gap > 0 && gap <= 20) {
+                    const int oldY = b->y;
+                    for (St* c : ws) {
+                        if (c == a) continue;
+                        const bool sameRow = abs(c->y - oldY) <= 3;
+                        const int hg = max(c->x, b->x) - min(c->x + c->w, b->x + b->w);
+                        if (c == b || (sameRow && hg <= kWidgetSnapReach)) {
+                            c->y -= gap; clampOne(c);
+                        }
+                    }
+                    ch = true; any = true; gapDone = true;
+                }
+            }
+        }
+        if (gapDone) continue;
+        // 3) 关闭左右相邻组件之间 1~20px 的小缝隙，并带动同一列组件一起移动
+        for (size_t i = 0; i < ws.size() && !gapDone; ++i) {
+            for (size_t j = 0; j < ws.size() && !gapDone; ++j) {
+                if (i == j) continue;
+                St* a = ws[i]; St* b = ws[j];
+                if (min(a->y + a->h, b->y + b->h) - max(a->y, b->y) <= 30) continue;
+                if (b->x < a->x) continue;
+                const int gap = b->x - (a->x + a->w);
+                if (gap > 0 && gap <= 20) {
+                    const int oldX = b->x;
+                    for (St* c : ws) {
+                        if (c == a) continue;
+                        const bool sameCol = abs(c->x - oldX) <= 3;
+                        const int vg = max(c->y, b->y) - min(c->y + c->h, b->y + b->h);
+                        if (c == b || (sameCol && vg <= kWidgetSnapReach)) {
+                            c->x -= gap; clampOne(c);
+                        }
+                    }
+                    ch = true; any = true; gapDone = true;
+                }
+            }
+        }
+        if (!ch) break;
+    }
+    return any;
 }
 // 首次/重启后：位置已经紧贴格子边缘则自动识别为已绑定，之后移动格子即可联动
 bool DetectFenceAttachmentAt(const St& s, int x, int y, const std::vector<FenceSnapRect>& fs,
@@ -10034,8 +10141,19 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         s.dragMoved = false;
         s.dragSnapped = false;
         s.cdDraggingMask = false;
-        s.musicSeeking = false;
         s.musicListScrolling = false;
+        if (s.musicSeeking && s.id == kMusic) {
+            // 鼠标仍按着时（捕获被其它窗口抢走）继续由 40ms 定时器跟踪并完成拖动；
+            // 若已经松开则立即按当前预览位置开始播放
+            if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
+                const int target = s.musicSeekMs;
+                s.musicSeeking = false;
+                s.pressKey = -1;
+                ExMusicCommitSeek(s, target);
+            }
+        } else {
+            s.musicSeeking = false;
+        }
         break;
     case WM_RBUTTONUP: {
         POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -10432,6 +10550,22 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             ExMusicPoll(s);
             if (s.musicPlaying) InvalidateRect(h, nullptr, FALSE);
         } else if (s.id == kMusic && wp == kTimerMusicSpin) {
+            if (s.musicSeeking) {
+                // 拖动进度条兜底：即使鼠标捕获丢失，也按真实光标位置实时预览，松开后从该位置播放
+                POINT cp = {};
+                GetCursorPos(&cp);
+                ScreenToClient(h, &cp);
+                const int ms = ExMusicSeekMsAtX(s, cp.x);
+                if (ms != s.musicSeekMs) { s.musicSeekMs = ms; InvalidateRect(h, nullptr, FALSE); }
+                if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
+                    const int target = s.musicSeekMs;
+                    s.musicSeeking = false;
+                    s.pressKey = -1;
+                    if (GetCapture() == h) ReleaseCapture();
+                    ExMusicCommitSeek(s, target);
+                    InvalidateRect(h, nullptr, FALSE);
+                }
+            }
             if (s.musicPlaying) {
                 s.musicSpin += 6.0f;
                 if (s.musicSpin >= 360.0f) s.musicSpin -= 360.0f;
@@ -10636,6 +10770,7 @@ void Init(HINSTANCE inst, const std::wstring& cfgDir) {
     LoadIni();
     g_w[kChecklist].open = false;
     if (!g_navInIni) g_w[kNav].open = true;   // 新增的网址导航小组件：首次出现时默认显示在桌面
+    const bool tidyChanged = TidyWidgetBorders();
     LoadCountdown(g_w[kCountdown]);
     for (int i = 0; i < kWidgetCount; ++i) {
         if (g_w[i].open) {
@@ -10643,6 +10778,7 @@ void Init(HINSTANCE inst, const std::wstring& cfgDir) {
             OpenWidget(g_w[i]);
         }
     }
+    if (tidyChanged) SaveIni();
 }
 
 // 切换 Windows / macOS 桌面：保存当前桌面小组件配置，销毁当前窗口，再载入另一套配置并重建窗口。
@@ -10678,12 +10814,14 @@ void SetDesktopMode(bool mac)
     LoadIni();
     g_w[kChecklist].open = false;
     if (!g_navInIni) g_w[kNav].open = true;
+    const bool tidyChanged = TidyWidgetBorders();
     for (int i = 0; i < kWidgetCount; ++i) {
         if (g_w[i].open) {
             g_w[i].open = false;
             OpenWidget(g_w[i]);
         }
     }
+    if (tidyChanged) SaveIni();
     EnsureLayer();
 }
 
