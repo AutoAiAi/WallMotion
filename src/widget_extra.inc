@@ -2180,6 +2180,72 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
         g.DrawLine(&stem, bx + 17.8f, by + 28.2f, bx + 17.8f, by + 13.0f);
         g.DrawLine(&stem, bx + 32.3f, by + 24.2f, bx + 32.3f, by + 9.5f);
         g.DrawLine(&stem, bx + 17.8f, by + 13.0f, bx + 32.3f, by + 9.5f);
+        // 顶部右侧操作按钮：只显示图标（添加文件夹 / 添加音乐 / 清空列表）
+        const float ay = 20.0f, asz = 42.0f;
+        // 添加文件夹：浅色圆角底 + 蓝色文件夹加号
+        {
+            const float x = (float)w - 210.0f;
+            const bool hot = (s.hotKey == 9), prs = (s.pressKey == 9);
+            FillRound(g, x, ay, asz, asz, 13.0f, prs ? Color(255, 222, 232, 255) : (hot ? Color(255, 232, 240, 255) : Color(255, 243, 246, 252)));
+            StrokeRound(g, x + 0.5f, ay + 0.5f, asz - 1.0f, asz - 1.0f, 13.0f, hot ? Color(210, 92, 128, 246) : Color(140, 200, 212, 242));
+            Pen fp(ac, 1.7f);
+            fp.SetStartCap(LineCapRound); fp.SetEndCap(LineCapRound); fp.SetLineJoin(LineJoinRound);
+            const float fx = x + 10.0f, fy = ay + 13.0f;
+            g.DrawLine(&fp, fx, fy + 2.0f, fx + 5.5f, fy + 2.0f);
+            g.DrawLine(&fp, fx + 5.5f, fy + 2.0f, fx + 7.8f, fy + 4.3f);
+            g.DrawLine(&fp, fx + 7.8f, fy + 4.3f, fx + 16.0f, fy + 4.3f);
+            g.DrawLine(&fp, fx + 16.0f, fy + 4.3f, fx + 16.0f, fy + 14.5f);
+            g.DrawLine(&fp, fx + 16.0f, fy + 14.5f, fx, fy + 14.5f);
+            g.DrawLine(&fp, fx, fy + 14.5f, fx, fy + 2.0f);
+            FillCircle(g, fx + 16.0f, fy + 14.0f, 6.4f, ac);
+            Pen xp(Color(255, 255, 255, 255), 1.6f);
+            xp.SetStartCap(LineCapRound); xp.SetEndCap(LineCapRound);
+            g.DrawLine(&xp, fx + 13.2f, fy + 14.0f, fx + 18.8f, fy + 14.0f);
+            g.DrawLine(&xp, fx + 16.0f, fy + 11.2f, fx + 16.0f, fy + 16.8f);
+        }
+        // 添加音乐：渐变主按钮 + 白色音符与加号角标
+        {
+            const float x = (float)w - 158.0f;
+            const bool hot = (s.hotKey == 7), prs = (s.pressKey == 7);
+            LinearGradientBrush bb(PointF(x, ay), PointF(x, ay + asz),
+                                   prs ? Color(255, 72, 100, 224) : (hot ? Color(255, 116, 148, 252) : Color(255, 92, 130, 248)),
+                                   prs ? Color(255, 58, 86, 206) : (hot ? Color(255, 84, 112, 238) : Color(255, 68, 100, 230)));
+            GraphicsPath bp;
+            RoundPath(bp, x, ay, asz, asz, 13.0f);
+            g.FillPath(&bb, &bp);
+            StrokeRound(g, x + 0.5f, ay + 0.5f, asz - 1.0f, asz - 1.0f, 13.0f, Color(70, 255, 255, 255));
+            SolidBrush wb(Color(255, 255, 255, 255));
+            g.FillEllipse(&wb, x + 12.5f, ay + 22.0f, 8.5f, 6.5f);
+            Pen stem(Color(255, 255, 255, 255), 2.0f);
+            stem.SetStartCap(LineCapRound); stem.SetEndCap(LineCapRound);
+            g.DrawLine(&stem, x + 20.0f, ay + 25.0f, x + 20.0f, ay + 11.0f);
+            g.DrawLine(&stem, x + 20.0f, ay + 11.0f, x + 26.5f, ay + 13.5f);
+            FillCircle(g, x + 31.0f, ay + 10.5f, 7.0f, Color(255, 255, 255, 255));
+            Pen xp(ac, 1.8f);
+            xp.SetStartCap(LineCapRound); xp.SetEndCap(LineCapRound);
+            g.DrawLine(&xp, x + 28.0f, ay + 10.5f, x + 34.0f, ay + 10.5f);
+            g.DrawLine(&xp, x + 31.0f, ay + 7.5f, x + 31.0f, ay + 13.5f);
+        }
+        // 清空列表：垃圾桶图标（危险操作，悬停变红）
+        {
+            const float x = (float)w - 106.0f;
+            const bool hot = (s.hotKey == 8), prs = (s.pressKey == 8);
+            FillRound(g, x, ay, asz, asz, 13.0f, prs ? Color(255, 255, 224, 227) : (hot ? Color(255, 255, 240, 242) : Color(255, 246, 247, 251)));
+            StrokeRound(g, x + 0.5f, ay + 0.5f, asz - 1.0f, asz - 1.0f, 13.0f, hot ? Color(170, 240, 120, 128) : Color(130, 228, 232, 240));
+            const Color dc = hot ? Color(255, 224, 72, 82) : Color(255, 130, 136, 148);
+            Pen tp(dc, 1.7f);
+            tp.SetStartCap(LineCapRound); tp.SetEndCap(LineCapRound); tp.SetLineJoin(LineJoinRound);
+            const float tx = x + 14.5f, ty = ay + 12.5f;
+            g.DrawLine(&tp, tx, ty + 3.5f, tx + 13.0f, ty + 3.5f);
+            g.DrawLine(&tp, tx + 4.8f, ty + 3.5f, tx + 4.8f, ty + 1.2f);
+            g.DrawLine(&tp, tx + 4.8f, ty + 1.2f, tx + 8.2f, ty + 1.2f);
+            g.DrawLine(&tp, tx + 8.2f, ty + 1.2f, tx + 8.2f, ty + 3.5f);
+            g.DrawLine(&tp, tx + 2.2f, ty + 3.5f, tx + 3.0f, ty + 16.5f);
+            g.DrawLine(&tp, tx + 3.0f, ty + 16.5f, tx + 10.0f, ty + 16.5f);
+            g.DrawLine(&tp, tx + 10.0f, ty + 16.5f, tx + 10.8f, ty + 3.5f);
+            g.DrawLine(&tp, tx + 4.9f, ty + 6.8f, tx + 5.3f, ty + 13.8f);
+            g.DrawLine(&tp, tx + 8.1f, ty + 6.8f, tx + 7.7f, ty + 13.8f);
+        }
         // 右上角关闭
         ExCloseX(g, w, 0, Color(255, 120, 128, 152));
     }
@@ -2187,7 +2253,7 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
     TextIn(g, title, RectF(284.0f, 168.0f, 460.0f, 48.0f), 28.0f, ink, 1, 0, 0);
     std::wstring subline;
     if (!s.musicErr.empty()) subline = s.musicErr;
-    else if (s.musicList.empty()) subline = Tr(L"还没有歌曲，点下方「＋ 添加音乐」选择本地音频文件", L"No tracks yet. Click “+ Add Music” below to pick local audio files.");
+    else if (s.musicList.empty()) subline = Tr(L"还没有歌曲，点右上角添加音乐选择本地音频文件", L"No tracks yet. Click the Add Music icon at top-right to pick local audio files.");
     else subline = state + Tr(L" · 第 ", L" · Track ") + std::to_wstring(max(0, s.musicIdx) + 1) + L" / " + std::to_wstring((int)s.musicList.size());
     TextIn(g, subline, RectF(286.0f, 226.0f, 460.0f, 26.0f), 13.0f,
            s.musicErr.empty() ? sub : Color(255, 214, 76, 76), 0, 0, 0);
@@ -2294,76 +2360,12 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
             TextIn(g, Tr(kLoopZh[i], kLoopEn[i]), RectF(bx + 22.0f, by - 1.0f, bw - 24.0f, bh), 11.2f, tc, on ? 1 : 0, 1, 1);
         }
     }
-    // 操作按钮：添加文件夹（次按钮带图标）/ 添加音乐（渐变主按钮）/ 清空列表（轻量危险操作）
-    {
-        // 添加文件夹
-        {
-            const float x = 80.0f, y = 548.0f, w = 176.0f, h = 48.0f;
-            const bool hot = (s.hotKey == 9), prs = (s.pressKey == 9);
-            FillRound(g, x, y, w, h, 15.0f, prs ? Color(255, 220, 231, 255) : (hot ? Color(255, 232, 240, 255) : Color(255, 242, 246, 255)));
-            StrokeRound(g, x + 0.5f, y + 0.5f, w - 1.0f, h - 1.0f, 15.0f, hot ? Color(190, 92, 128, 246) : Color(120, 176, 196, 246));
-            Pen fp(ac, 1.8f);
-            fp.SetStartCap(LineCapRound); fp.SetEndCap(LineCapRound); fp.SetLineJoin(LineJoinRound);
-            const float fx = x + 34.0f, fy = y + 15.5f;
-            g.DrawLine(&fp, fx, fy + 2.0f, fx + 6.0f, fy + 2.0f);
-            g.DrawLine(&fp, fx + 6.0f, fy + 2.0f, fx + 8.5f, fy + 4.5f);
-            g.DrawLine(&fp, fx + 8.5f, fy + 4.5f, fx + 17.0f, fy + 4.5f);
-            g.DrawLine(&fp, fx + 17.0f, fy + 4.5f, fx + 17.0f, fy + 15.5f);
-            g.DrawLine(&fp, fx + 17.0f, fy + 15.5f, fx, fy + 15.5f);
-            g.DrawLine(&fp, fx, fy + 15.5f, fx, fy + 2.0f);
-            FillCircle(g, fx + 17.0f, fy + 15.0f, 6.4f, ac);
-            Pen xp(Color(255, 255, 255, 255), 1.6f);
-            xp.SetStartCap(LineCapRound); xp.SetEndCap(LineCapRound);
-            g.DrawLine(&xp, fx + 14.0f, fy + 15.0f, fx + 20.0f, fy + 15.0f);
-            g.DrawLine(&xp, fx + 17.0f, fy + 12.0f, fx + 17.0f, fy + 18.0f);
-            TextIn(g, Tr(L"添加文件夹", L"Add Folder"), RectF(x + 52.0f, y - 1.0f, w - 60.0f, h), 13.0f, ac, 1, 0, 1);
-        }
-        // 添加音乐（主按钮）
-        {
-            const float x = 268.0f, y = 548.0f, w = 170.0f, h = 48.0f;
-            const bool hot = (s.hotKey == 7), prs = (s.pressKey == 7);
-            LinearGradientBrush bb(PointF(x, y), PointF(x, y + h),
-                                   prs ? Color(255, 72, 100, 224) : (hot ? Color(255, 112, 146, 252) : Color(255, 88, 126, 248)),
-                                   prs ? Color(255, 58, 86, 206) : (hot ? Color(255, 82, 110, 238) : Color(255, 66, 98, 230)));
-            GraphicsPath bp;
-            RoundPath(bp, x, y, w, h, 15.0f);
-            g.FillPath(&bb, &bp);
-            StrokeRound(g, x + 0.5f, y + 0.5f, w - 1.0f, h - 1.0f, 15.0f, Color(70, 255, 255, 255));
-            FillCircle(g, x + 44.0f, y + 24.0f, 11.0f, Color(55, 255, 255, 255));
-            Pen xp(Color(255, 255, 255, 255), 2.0f);
-            xp.SetStartCap(LineCapRound); xp.SetEndCap(LineCapRound);
-            g.DrawLine(&xp, x + 39.0f, y + 24.0f, x + 49.0f, y + 24.0f);
-            g.DrawLine(&xp, x + 44.0f, y + 19.0f, x + 44.0f, y + 29.0f);
-            TextIn(g, Tr(L"添加音乐", L"Add Music"), RectF(x + 60.0f, y - 1.0f, w - 68.0f, h), 13.5f, Color(255, 255, 255, 255), 1, 0, 1);
-        }
-        // 清空列表（轻量危险操作）
-        {
-            const float x = 450.0f, y = 548.0f, w = 120.0f, h = 48.0f;
-            const bool hot = (s.hotKey == 8), prs = (s.pressKey == 8);
-            FillRound(g, x, y, w, h, 15.0f, prs ? Color(255, 255, 222, 225) : (hot ? Color(255, 255, 238, 240) : Color(255, 248, 249, 252)));
-            StrokeRound(g, x + 0.5f, y + 0.5f, w - 1.0f, h - 1.0f, 15.0f, hot ? Color(160, 240, 120, 128) : Color(120, 228, 232, 240));
-            const Color dc = hot ? Color(255, 224, 72, 82) : Color(255, 130, 136, 148);
-            Pen tp(dc, 1.6f);
-            tp.SetStartCap(LineCapRound); tp.SetEndCap(LineCapRound); tp.SetLineJoin(LineJoinRound);
-            const float tx = x + 26.0f, ty = y + 15.0f;
-            g.DrawLine(&tp, tx, ty + 3.5f, tx + 12.0f, ty + 3.5f);
-            g.DrawLine(&tp, tx + 4.5f, ty + 3.5f, tx + 4.5f, ty + 1.5f);
-            g.DrawLine(&tp, tx + 4.5f, ty + 1.5f, tx + 7.5f, ty + 1.5f);
-            g.DrawLine(&tp, tx + 7.5f, ty + 1.5f, tx + 7.5f, ty + 3.5f);
-            g.DrawLine(&tp, tx + 2.0f, ty + 3.5f, tx + 2.8f, ty + 15.5f);
-            g.DrawLine(&tp, tx + 2.8f, ty + 15.5f, tx + 9.2f, ty + 15.5f);
-            g.DrawLine(&tp, tx + 9.2f, ty + 15.5f, tx + 10.0f, ty + 3.5f);
-            g.DrawLine(&tp, tx + 4.5f, ty + 6.5f, tx + 4.9f, ty + 13.0f);
-            g.DrawLine(&tp, tx + 7.5f, ty + 6.5f, tx + 7.1f, ty + 13.0f);
-            TextIn(g, Tr(L"清空列表", L"Clear"), RectF(x + 42.0f, y - 1.0f, w - 48.0f, h), 12.8f, dc, hot ? 1 : 0, 0, 1);
-        }
-    }
     // 右侧播放列表
     FillRound(g, 780.0f, 112.0f, 216.0f, 496.0f, 16.0f, Color(255, 247, 248, 253));
     TextIn(g, std::wstring(Tr(L"播放列表 ", L"Playlist ")) + L"(" + std::to_wstring((int)s.musicList.size()) + L")",
            RectF(798.0f, 126.0f, 184.0f, 26.0f), 15.0f, ink, 1, 0, 0);
     if (s.musicList.empty()) {
-        TextIn(g, Tr(L"还没有歌曲\n点击下方添加音乐", L"No tracks yet\nClick Add Music below"),
+        TextIn(g, Tr(L"还没有歌曲\n点击右上角添加音乐", L"No tracks yet\nClick Add Music at top-right"),
                RectF(798.0f, 250.0f, 184.0f, 100.0f), 13.0f, sub, 0, 1, 1);
     } else {
         const int start = ExMusicScrollTop(s);

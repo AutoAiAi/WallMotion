@@ -7378,9 +7378,9 @@ int HitKeyExpanded(const St& s, int px, int py) {
         if (InRect(fx, fy, 470.0f, 472.0f, 86.0f, 36.0f)) return 10;      // 顺序播放
         if (InRect(fx, fy, 562.0f, 472.0f, 86.0f, 36.0f)) return 11;      // 单曲循环
         if (InRect(fx, fy, 654.0f, 472.0f, 86.0f, 36.0f)) return 12;      // 列表循环
-        if (InRect(fx, fy, 80.0f, 548.0f, 176.0f, 48.0f)) return 9;        // 添加文件夹
-        if (InRect(fx, fy, 268.0f, 548.0f, 170.0f, 48.0f)) return 7;      // 添加音乐
-        if (InRect(fx, fy, 450.0f, 548.0f, 120.0f, 48.0f)) return 8;      // 清空列表
+        if (InRect(fx, fy, (float)s.w - 210.0f, 18.0f, 42.0f, 44.0f)) return 9;   // 顶部：添加文件夹（图标）
+        if (InRect(fx, fy, (float)s.w - 158.0f, 18.0f, 42.0f, 44.0f)) return 7;   // 顶部：添加音乐（图标）
+        if (InRect(fx, fy, (float)s.w - 106.0f, 18.0f, 42.0f, 44.0f)) return 8;   // 顶部：清空列表（图标）
         if (ExMusicListMaxScroll(s) > 0 && InRect(fx, fy, 974.0f, 162.0f, 16.0f, 440.0f)) return 13;  // 滚动条
         const int start = ExMusicScrollTop(s);
         for (int r = 0; r < kMusicListRows; ++r) {
