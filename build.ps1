@@ -101,6 +101,24 @@ try {
   }
   Copy-Item "$root\third_party\lhm\LibreHardwareMonitorLib.dll" "$root\build\LibreHardwareMonitorLib.dll" -Force
   Copy-Item "$root\third_party\lhm\HidSharp.dll" "$root\build\HidSharp.dll" -Force
+  # 从 LHM 库中提取内嵌的 WinRing0x64 驱动（已签名的 1.2.0 版本），随程序分发；
+  # CPU 温度辅助程序首次运行会以此文件注册一次开机自启的驱动服务。
+  $lhmAsm = [Reflection.Assembly]::LoadFrom("$root\third_party\lhm\LibreHardwareMonitorLib.dll")
+  $res = $lhmAsm.GetManifestResourceStream('LibreHardwareMonitor.Resources.WinRing0x64.gz')
+  if (-not $res) { Write-Host "extract WinRing0x64 FAILED (resource missing)"; exit 1 }
+  $ms = New-Object IO.MemoryStream
+  $res.CopyTo($ms); $res.Close()
+  $raw = $ms.ToArray()
+  if ($raw.Length -lt 3 -or $raw[2] -ne 0x8B) { Write-Host "extract WinRing0x64 FAILED (bad payload)"; exit 1 }
+  $gzBytes = New-Object byte[] ($raw.Length - 1)
+  [Array]::Copy($raw, 1, $gzBytes, 0, $gzBytes.Length)
+  $gz = New-Object IO.Compression.GZipStream((New-Object IO.MemoryStream(,$gzBytes)), [IO.Compression.CompressionMode]::Decompress)
+  $sysOut = "$root\build\WmCpuTemp.sys"
+  $fs = [IO.File]::Create($sysOut)
+  try { $gz.CopyTo($fs) } finally { $fs.Close(); $gz.Close() }
+  if (-not (Test-Path $sysOut) -or (Get-Item $sysOut).Length -lt 10000) {
+    Write-Host "extract WinRing0x64 FAILED (empty)"; exit 1
+  }
 
   # 预热着色器缓存：让用户第一次启动也不必等 500ms 的 HLSL 编译。
   # 结果写到 build\shader_cache\*.cso，运行时按 exe 同目录查找，随 build 目录一起分发。

@@ -47,7 +47,7 @@ with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     z.write(EXE, f"{base}/3A Wall Motion.exe")
     if LOADER.exists():
         z.write(LOADER, f"{base}/WebView2Loader.dll")
-    for extra in ("WmCpuTemp.exe", "LibreHardwareMonitorLib.dll", "HidSharp.dll"):
+    for extra in ("WmCpuTemp.exe", "LibreHardwareMonitorLib.dll", "HidSharp.dll", "WmCpuTemp.sys"):
         p = ROOT / "build" / extra
         if p.exists():
             z.write(p, f"{base}/{extra}")

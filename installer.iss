@@ -41,6 +41,7 @@ Source: "F:\动态壁纸\build\WebView2Loader.dll"; DestDir: "{app}"; Flags: ign
 Source: "F:\动态壁纸\build\WmCpuTemp.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "F:\动态壁纸\build\LibreHardwareMonitorLib.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "F:\动态壁纸\build\HidSharp.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "F:\动态壁纸\build\WmCpuTemp.sys"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "F:\动态壁纸\build\shader_cache\*"; DestDir: "{app}\shader_cache"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 [Icons]
