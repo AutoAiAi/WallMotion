@@ -14,7 +14,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "1.4.8"
+VERSION = "1.4.9"
 ARCH = "x64"
 args = sys.argv[1:]
 for i, a in enumerate(args):
