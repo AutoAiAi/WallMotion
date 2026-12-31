@@ -4002,6 +4002,236 @@ bool CreateToolDesktopShortcutImpl(int tool) {
     return PathExists(lnk);
 }
 
+// ================================================================ 工具窗口通用「发送到桌面快捷方式」按钮
+const int kPinBtnCtlId = 0x7E51;
+const wchar_t* kPinBtnClass = L"WmToolShortcutBtn";
+
+struct PinBtnState {
+    int tool = 0;
+    bool anchorRight = false;
+    int mx = 12;
+    bool anchorBottom = false;
+    int my = 12;
+    int w = 168;
+    int h = 30;
+    bool hover = false;
+    bool down = false;
+    bool armed = false;
+    bool busy = false;
+    int result = 0;          // 0 默认 1 成功 -1 失败
+    HFONT font = nullptr;
+};
+
+void DrawPinBtnGlyph(HDC dc, int cx, int cy, COLORREF col, int mode) {
+    if (!DGpReady()) return;
+    Gdiplus::Graphics g(dc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    Gdiplus::Pen pen(GpColor(col), 1.7f);
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    pen.SetLineJoin(Gdiplus::LineJoinRound);
+    const float fx = (float)cx, fy = (float)cy;
+    if (mode == 1) {
+        const Gdiplus::PointF p[] = { { fx - 4.6f, fy + 0.2f }, { fx - 1.2f, fy + 3.6f }, { fx + 5.0f, fy - 3.6f } };
+        g.DrawLines(&pen, p, 3);
+    } else if (mode == -1) {
+        g.DrawLine(&pen, fx - 4.0f, fy - 4.0f, fx + 4.0f, fy + 4.0f);
+        g.DrawLine(&pen, fx + 4.0f, fy - 4.0f, fx - 4.0f, fy + 4.0f);
+    } else {
+        g.DrawLine(&pen, fx - 7.0f, fy + 6.0f, fx + 7.0f, fy + 6.0f);
+        g.DrawLine(&pen, fx - 7.0f, fy + 6.0f, fx - 7.0f, fy + 2.0f);
+        g.DrawLine(&pen, fx + 7.0f, fy + 6.0f, fx + 7.0f, fy + 2.0f);
+        g.DrawLine(&pen, fx, fy - 7.0f, fx, fy + 2.0f);
+        g.DrawLine(&pen, fx - 4.0f, fy - 2.0f, fx, fy + 2.0f);
+        g.DrawLine(&pen, fx + 4.0f, fy - 2.0f, fx, fy + 2.0f);
+    }
+}
+
+void PinBtnPaint(HWND hwnd) {
+    PAINTSTRUCT ps = {};
+    HDC dc = BeginPaint(hwnd, &ps);
+    RECT rc = {};
+    GetClientRect(hwnd, &rc);
+    const int W = std::max(1, (int)rc.right), H = std::max(1, (int)rc.bottom);
+    auto* st = (PinBtnState*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    COLORREF bg = RGB(255, 255, 255), bd = RGB(212, 218, 240), fg = RGB(78, 84, 208);
+    if (st) {
+        if (st->result == 1) { bg = RGB(240, 253, 245); bd = RGB(167, 229, 190); fg = RGB(22, 148, 78); }
+        else if (st->result == -1) { bg = RGB(254, 242, 242); bd = RGB(251, 191, 191); fg = RGB(205, 52, 52); }
+        else if (st->down) { bg = RGB(224, 229, 255); bd = RGB(150, 160, 240); fg = RGB(64, 70, 196); }
+        else if (st->hover) { bg = RGB(240, 243, 255); bd = RGB(178, 187, 244); fg = RGB(70, 76, 204); }
+    }
+    RECT all = { 0, 0, W, H };
+    FillRoundSolid(dc, all, H / 2, bg);
+    RECT edge = { 1, 1, W - 1, H - 1 };
+    StrokeRound(dc, edge, std::max(1, H / 2 - 1), bd, 1);
+    const wchar_t* text = L"发送到桌面快捷方式";
+    if (st) {
+        if (st->busy) text = L"正在创建…";
+        else if (st->result == 1) text = L"已发送到桌面 ✓";
+        else if (st->result == -1) text = L"发送失败，点击重试";
+    }
+    const int mode = st ? st->result : 0;
+    const COLORREF ic = fg;
+    DrawPinBtnGlyph(dc, 18, H / 2, ic, mode);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, fg);
+    HFONT oldF = (HFONT)SelectObject(dc, st && st->font ? st->font : (HFONT)GetStockObject(DEFAULT_GUI_FONT));
+    RECT tr = { 26, 0, W - 4, H };
+    DrawTextW(dc, text, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    if (oldF) SelectObject(dc, oldF);
+    EndPaint(hwnd, &ps);
+}
+
+LRESULT CALLBACK PinBtnProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_NCCREATE: {
+        auto* cs = (CREATESTRUCTW*)lp;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+        return TRUE;
+    }
+    case WM_CREATE: {
+        auto* st = (PinBtnState*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        if (st) {
+            HDC sdc = GetDC(nullptr);
+            const int dpi = GetDeviceCaps(sdc, LOGPIXELSY);
+            ReleaseDC(nullptr, sdc);
+            st->font = CreateFontW(-MulDiv(9, dpi, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                   DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+        }
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+        PinBtnPaint(hwnd);
+        return 0;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
+        break;
+    case WM_MOUSEMOVE: {
+        auto* st = (PinBtnState*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        if (st && !st->hover) { st->hover = true; InvalidateRect(hwnd, nullptr, FALSE); }
+        TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hwnd, 0 };
+        TrackMouseEvent(&tme);
+        return 0;
+    }
+    case WM_MOUSELEAVE: {
+        auto* st = (PinBtnState*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        if (st) {
+            if (st->hover || st->down) { st->hover = false; st->down = false; InvalidateRect(hwnd, nullptr, FALSE); }
+            if (st->armed) { st->armed = false; ReleaseCapture(); }
+        }
+        return 0;
+    }
+    case WM_LBUTTONDOWN: {
+        auto* st = (PinBtnState*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        if (!st || st->busy) return 0;
+        st->down = true; st->armed = true;
+        SetCapture(hwnd);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+    case WM_LBUTTONUP: {
+        auto* st = (PinBtnState*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        if (!st) return 0;
+        const bool wasDown = st->down;
+        st->down = false;
+        if (st->armed) { st->armed = false; ReleaseCapture(); }
+        RECT rc = {};
+        GetClientRect(hwnd, &rc);
+        POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        if (wasDown && PtInRect(&rc, p) && !st->busy) {
+            st->busy = true;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            UpdateWindow(hwnd);
+            SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+            const bool ok = CreateToolDesktopShortcutImpl(st->tool);
+            st->busy = false;
+            st->result = ok ? 1 : -1;
+            SetTimer(hwnd, 1, 2200, nullptr);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        } else {
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+    }
+    case WM_TIMER:
+        if (wp == 1) {
+            KillTimer(hwnd, 1);
+            auto* st = (PinBtnState*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+            if (st) { st->result = 0; InvalidateRect(hwnd, nullptr, FALSE); }
+        }
+        return 0;
+    case WM_NCDESTROY: {
+        auto* st = (PinBtnState*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        if (st) {
+            if (st->font) DeleteObject(st->font);
+            delete st;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        }
+        return 0;
+    }
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void LayoutPinBtnImpl(HWND parent) {
+    if (!parent || !IsWindow(parent)) return;
+    HWND b = GetDlgItem(parent, kPinBtnCtlId);
+    if (!b || !IsWindow(b)) return;
+    auto* st = (PinBtnState*)GetWindowLongPtrW(b, GWLP_USERDATA);
+    if (!st) return;
+    RECT rc = {};
+    GetClientRect(parent, &rc);
+    int x = st->anchorRight ? ((int)rc.right - st->mx - st->w) : st->mx;
+    int y = st->anchorBottom ? ((int)rc.bottom - st->my - st->h) : st->my;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    MoveWindow(b, x, y, st->w, st->h, TRUE);
+    HRGN rgn = CreateRoundRectRgn(0, 0, st->w + 1, st->h + 1, st->h, st->h);
+    if (rgn) SetWindowRgn(b, rgn, TRUE);
+    SetWindowPos(b, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+HWND AttachToolShortcutButtonImpl(HWND parent, int tool, bool anchorRight, int mx, bool anchorBottom, int my, int w, int h) {
+    if (!parent || !IsWindow(parent)) return nullptr;
+    HWND old = GetDlgItem(parent, kPinBtnCtlId);
+    if (old && IsWindow(old)) { LayoutPinBtnImpl(parent); return old; }
+    static bool reg = false;
+    if (!reg) {
+        WNDCLASSEXW wc = {};
+        wc.cbSize = sizeof(wc);
+        wc.style = CS_HREDRAW | CS_VREDRAW;
+        wc.lpfnWndProc = PinBtnProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, IDC_HAND);
+        wc.hbrBackground = nullptr;
+        wc.lpszClassName = kPinBtnClass;
+        RegisterClassExW(&wc);
+        reg = true;
+    }
+    const LONG_PTR pst = GetWindowLongPtrW(parent, GWL_STYLE);
+    if (!(pst & WS_CLIPCHILDREN)) SetWindowLongPtrW(parent, GWL_STYLE, pst | WS_CLIPCHILDREN);
+    auto* st = new PinBtnState();
+    st->tool = tool;
+    st->anchorRight = anchorRight;
+    st->mx = mx;
+    st->anchorBottom = anchorBottom;
+    st->my = my;
+    st->w = std::max(96, w);
+    st->h = std::max(24, h);
+    HWND b = CreateWindowExW(0, kPinBtnClass, L"", WS_CHILD | WS_VISIBLE,
+                             0, 0, st->w, st->h, parent, (HMENU)(INT_PTR)kPinBtnCtlId,
+                             GetModuleHandleW(nullptr), st);
+    if (!b) { delete st; return nullptr; }
+    LayoutPinBtnImpl(parent);
+    InvalidateRect(parent, nullptr, FALSE);
+    return b;
+}
+
 void UninstallerCreateToolShortcut() {
     const std::wstring exe = SelfExePath();
     if (exe.empty()) return;
@@ -4813,6 +5043,7 @@ LRESULT CALLBACK UninstallerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         GetClientRect(hwnd, &rc);
         UPlaceSearchEdit(std::max(900, (int)rc.right));
         SetTimer(hwnd, 3, 250, nullptr);
+        AttachToolShortcutButton(hwnd, 3, false, 240, false, 4, 168, 28);
         UninstallerScan();
         PostMessageW(hwnd, WM_APP + 20, 0, 0);
         // --force-path / --monitor-path 需要等后台首次扫描完成后再定位软件（UApplyRegistryScan 里投递 WM_APP+25）
@@ -4909,6 +5140,7 @@ LRESULT CALLBACK UninstallerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             RECT rc = {};
             GetClientRect(hwnd, &rc);
             UPlaceSearchEdit(std::max(900, (int)rc.right));
+            LayoutToolShortcutButton(hwnd);
             InvalidateRect(hwnd, nullptr, FALSE);
         }
         return 0;
@@ -7205,8 +7437,8 @@ void DDrawSidebar(HDC dc, int W, int H) {
         DDrawNavIcon(dc, i, 31, y + 22, col);
         DTxt(dc, 54, y, kDNavW - 58, 44, kNav[i], act ? g_uiBold : g_uiBody, col);
     }
-    // 底部说明卡片（替代 360 的广告位，保持克制）
-    const int cy = H - 96;
+    // 底部说明卡片（替代 360 的广告位，保持克制）——上方留给工具快捷方式按钮
+    const int cy = H - 136;
     if (cy > 330) {
         RECT c = { 12, cy, kDNavW - 12, cy + 82 };
         FillRoundSolid(dc, c, 8, RGB(255, 255, 255));
@@ -8351,12 +8583,14 @@ LRESULT CALLBACK DriverProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         DStartDiag();
         DStartWuQuery(false);
         SetTimer(hwnd, 2, 200, nullptr);
+        AttachToolShortcutButton(hwnd, 4, false, 11, true, 14, 168, 28);
         return 0;
     }
     case WM_SIZE: {
         RECT rc = {};
         GetClientRect(hwnd, &rc);
         DPlaceSearchEdit(rc.right, rc.bottom);
+        LayoutToolShortcutButton(hwnd);
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
@@ -8949,7 +9183,7 @@ void ShutdownLayout(HWND hwnd) {
 
     const int bottomY = H - 48;
     g_sUI.btnCancel = { m, bottomY, m + 150, bottomY + 34 };
-    g_sUI.msg = { g_sUI.btnCancel.right + 16, bottomY + 6, m + inner, bottomY + 34 };
+    g_sUI.msg = { g_sUI.btnCancel.right + 16, bottomY + 6, m + inner - 184, bottomY + 34 };
 
     const int rowsBottom = bottomY - 14;
     const int rowH = 64, rowGap = 9;
@@ -9327,12 +9561,14 @@ LRESULT CALLBACK ShutdownProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SaveShutdownAt(0);
         }
         ShutdownLayout(hwnd);
+        AttachToolShortcutButton(hwnd, 5, true, 22, true, 14, 168, 30);
         SetTimer(hwnd, 1, 500, nullptr);
         return 0;
     }
     case WM_SIZE:
         if (wp != SIZE_MINIMIZED) {
             ShutdownLayout(hwnd);
+            LayoutToolShortcutButton(hwnd);
             InvalidateRect(hwnd, nullptr, FALSE);
         }
         return 0;
@@ -9449,10 +9685,19 @@ bool EnsureWindowClass(const wchar_t* cls, WNDPROC proc, int bg) {
     WNDCLASSEXW wc = {};
     wc.cbSize = sizeof(wc);
     if (GetClassInfoExW(GetModuleHandleW(nullptr), cls, &wc)) return true;
+    int iconId = 1;
+    if (!wcscmp(cls, kUClass)) iconId = 6;        // tool_uninstall.ico
+    else if (!wcscmp(cls, kDClass)) iconId = 7;   // tool_driver.ico
+    else if (!wcscmp(cls, kSClass)) iconId = 8;   // tool_shutdown.ico
+    HINSTANCE hi = GetModuleHandleW(nullptr);
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = proc;
-    wc.hInstance = GetModuleHandleW(nullptr);
-    wc.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
+    wc.hInstance = hi;
+    wc.hIcon = (HICON)LoadImageW(hi, MAKEINTRESOURCEW(iconId), IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR);
+    wc.hIconSm = (HICON)LoadImageW(hi, MAKEINTRESOURCEW(iconId), IMAGE_ICON,
+                                   GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
+    if (!wc.hIcon) wc.hIcon = LoadIconW(hi, MAKEINTRESOURCEW(1));
+    if (!wc.hIconSm) wc.hIconSm = wc.hIcon;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = (HBRUSH)(INT_PTR)(bg + 1);
     wc.lpszClassName = cls;
@@ -9525,6 +9770,12 @@ HWND OpenToolWindow(HWND owner, const wchar_t* cls, WNDPROC proc, const wchar_t*
 } // namespace
 
 bool CreateToolDesktopShortcut(int tool) { return CreateToolDesktopShortcutImpl(tool); }
+
+HWND AttachToolShortcutButton(HWND parent, int tool, bool anchorRight, int mx, bool anchorBottom, int my, int w, int h) {
+    return AttachToolShortcutButtonImpl(parent, tool, anchorRight, mx, anchorBottom, my, w, h);
+}
+
+void LayoutToolShortcutButton(HWND parent) { LayoutPinBtnImpl(parent); }
 
 // 提权隐藏执行的辅助入口：把参数还原成命令行，用 CREATE_NO_WINDOW 运行目标控制台程序，
 // 等待结束后把 "EXIT <code>" / "FAIL <err>" 写入结果文件。自身无控制台窗口，避免弹黑窗。

@@ -16,6 +16,7 @@
 #include <gdiplus.h>
 
 #include "casting.h"
+#include "components.h"
 #include "config.h"
 
 #include <algorithm>
@@ -1241,7 +1242,7 @@ RectF RegionPickBtnRect(const CastUiLayout& l) {
 }
 
 RectF RecvPanelRect(const CastUiLayout& l) {
-    return RectF(l.pad, 74.0f, l.W - l.pad * 2.0f, l.H - 74.0f - 18.0f);
+    return RectF(l.pad, 100.0f, l.W - l.pad * 2.0f, l.H - 100.0f - 18.0f);
 }
 
 RectF SearchBtnRect(const CastUiLayout& l) {
@@ -2135,6 +2136,7 @@ LRESULT CALLBACK CastProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         g_uiVisible.store(true);
         InitCommonControls();
         CreateCastUi(hw);
+        components::AttachToolShortcutButton(hw, 7, true, 22, false, 62, 168, 28);
         StartDiscoveryResponder();
         SetTimer(hw, 1, 180, nullptr);
         // 打开即开始监听：接收端可直接搜索并连接，之后再选择/切换投屏内容
@@ -2156,6 +2158,7 @@ LRESULT CALLBACK CastProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_SIZE:
         LayoutEditControls(hw);
+        components::LayoutToolShortcutButton(hw);
         InvalidateRect(hw, nullptr, FALSE);
         return 0;
     case WM_ERASEBKGND:

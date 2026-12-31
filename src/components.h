@@ -31,6 +31,12 @@ int RunStandaloneTool(const std::wstring& tool);
 // 每个工具使用独立的快捷方式名称（3A+工具名）与专属图标
 bool CreateToolDesktopShortcut(int tool);
 
+// 在电脑工具子窗口内附加自绘「发送到桌面快捷方式」按钮；anchorRight/anchorBottom 决定定位锚点
+// mx/my 为距右/底边或左/顶边的边距。父窗口 WM_SIZE 时调用 LayoutToolShortcutButton 保持贴边。
+HWND AttachToolShortcutButton(HWND parent, int tool, bool anchorRight, int mx, bool anchorBottom, int my,
+                              int w = 168, int h = 30);
+void LayoutToolShortcutButton(HWND parent);
+
 // 提权隐藏执行的内部辅助入口：主程序以 `--elev-run <退出结果文件> <exe> [args...]` 启动自身后调用，
 // 用 CREATE_NO_WINDOW 运行控制台程序（PowerShell / cmd / pnputil）并把退出码写入结果文件，全程不显示黑色控制台窗口
 int RunElevatedHelper(const std::wstring& cmdLine);

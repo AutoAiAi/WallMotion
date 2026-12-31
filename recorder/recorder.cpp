@@ -9,6 +9,7 @@
 #define _WIN32_WINNT 0x0601
 #include <windows.h>
 #include <windowsx.h>
+#include "components.h"
 #include <objbase.h>
 #include <shlobj.h>
 #include <shellapi.h>
@@ -995,7 +996,7 @@ static void PickRegionAndRecord() {
 
 struct UiRect { int x, y, w, h; };
 
-static const int kClientW = 470, kClientH = 216;
+static const int kClientW = 470, kClientH = 254;
 static int g_hoverId = 0, g_pressId = 0;
 static bool g_mouseTracking = false;
 static bool g_gdiplusOk = false;
@@ -1289,6 +1290,10 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE:
         SetStatus(L"保存到：" + g_outDir + L"\nF6 录制全屏 · F9 框选区域 · F7 暂停 · F8 停止");
+        components::AttachToolShortcutButton(h, 2, false, 18, true, 12, 168, 28);
+        return 0;
+    case WM_SIZE:
+        components::LayoutToolShortcutButton(h);
         return 0;
     case WM_ERASEBKGND:
         return 1;

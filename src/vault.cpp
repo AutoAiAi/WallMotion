@@ -4,6 +4,7 @@
 //   · 密钥由 PBKDF2-HMAC-SHA256(password, 16 字节随机盐, 200000 次) 派生 64 字节：前 32 字节加密密钥，后 32 字节 MAC 密钥
 //   · 文件夹先按自定义流式归档格式（目录/文件条目）打包，再整体加密进同一个 .wmlock 文件
 #include "vault.h"
+#include "components.h"
 #include <windows.h>
 #include <commctrl.h>
 #include <commdlg.h>
@@ -1869,7 +1870,7 @@ static void PaintVault(HWND hwnd, HDC hdcTarget = nullptr) {
             ? L"独立加密空间 · 进入保险箱后可直接查看/导出文件，不需要重复输入密码"
             : (g_inited ? L"独立的加密空间 · 把文件或文件夹拖入，输入密码进入后自动加密存入保险箱"
                         : L"首次使用：设置一个密码创建保险箱；也可先把文件或文件夹拖入暂存");
-        DrawTextC(g, sub, { g_L.logo.right + 12, 40, g_L.header.right, 62 }, g_fSub, RGB(100, 116, 139),
+        DrawTextC(g, sub, { g_L.logo.right + 12, 40, g_L.header.right - 178, 62 }, g_fSub, RGB(100, 116, 139),
                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         if (!g_unlocked) {
@@ -2453,10 +2454,12 @@ static LRESULT CALLBACK VaultProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         DragAcceptFiles(hwnd, TRUE);
         g_unlocked = false;
         UpdateEditRects();
+        components::AttachToolShortcutButton(hwnd, 6, true, 20, false, 12, 168, 28);
         return 0;
     }
     case WM_SIZE:
         UpdateEditRects();
+        components::LayoutToolShortcutButton(hwnd);
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     case WM_PAINT: {
@@ -2654,8 +2657,13 @@ static void EnsureClass() {
     wc.cbSize = sizeof(wc);
     wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
     wc.lpfnWndProc = VaultProc;
-    wc.hInstance = GetModuleHandleW(nullptr);
-    wc.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
+    HINSTANCE hi = GetModuleHandleW(nullptr);
+    wc.hInstance = hi;
+    wc.hIcon = (HICON)LoadImageW(hi, MAKEINTRESOURCEW(3), IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR);
+    wc.hIconSm = (HICON)LoadImageW(hi, MAKEINTRESOURCEW(3), IMAGE_ICON,
+                                   GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
+    if (!wc.hIcon) wc.hIcon = LoadIconW(hi, MAKEINTRESOURCEW(1));
+    if (!wc.hIconSm) wc.hIconSm = wc.hIcon;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = nullptr;
     wc.lpszClassName = kVClass;
