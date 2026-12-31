@@ -2698,7 +2698,7 @@ void Open(HWND owner) {
     }
     g_embeddedMode = false;
     g_rgnW = g_rgnH = 0;
-    HWND hw = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_ACCEPTFILES, kVClass, L"3A动态桌面 · 保险箱",
+    HWND hw = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_ACCEPTFILES, kVClass, L"3A保险箱",
                               WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN,
                               CW_USEDEFAULT, CW_USEDEFAULT, 780, 620, owner, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (hw) {

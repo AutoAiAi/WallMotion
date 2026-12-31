@@ -5,3 +5,9 @@
 2 ICON "recorder_icon.ico"
 // 3 号图标为保险箱加密文件（.wmlock）文件图标：蓝色挂锁
 3 ICON "lock.ico"
+// 电脑工具独立桌面快捷方式图标（每个工具一个专属图标）
+4 ICON "icons\\tool_note.ico"
+5 ICON "icons\\tool_shot.ico"
+6 ICON "icons\\tool_uninstall.ico"
+7 ICON "icons\\tool_driver.ico"
+8 ICON "icons\\tool_shutdown.ico"

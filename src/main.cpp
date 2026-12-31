@@ -118,6 +118,7 @@ struct App {
     int   dockSlot = -1;      // 正在拖动的 Dock 收藏槽位（-1 = 没在拖）
     int   fenceIdx = -1;      // 正在拖动/缩放的整理框下标
     bool  newFenceAtStart = false;   // --new-fence：启动后在鼠标处新建一个格子
+    int   startToolAction = 0;       // 桌面快捷方式：1 截图 2 新建便签
     int   fenceMode = 0;      // 1 移动  2 改大小
     POINT pressPos = { 0, 0 };
     POINT hookPress = { 0, 0 };       // 低级钩子记下的本次左键按下点（客户区坐标）
@@ -2546,12 +2547,12 @@ static HMENU BuildWidgetSubMenu()
 // 电脑工具二级菜单项：自绘（与一级菜单同字号、前置矢量图标）；「新建便签」已从该菜单移除
 struct ToolMenuRowDef { int id; const wchar_t* label; const wchar_t* labelEn; int icon; };
 static const ToolMenuRowDef kToolRows[] = {
-    { IDM_TOOL_SHOT,      L"截图", L"Screenshot", 7 },
-    { IDM_TOOL_RECORDER,  L"屏幕录像", L"Screen Recorder", 8 },
-    { IDM_TOOL_UNINSTALL, L"软件卸载", L"Uninstall Apps", 9 },
-    { IDM_TOOL_DRIVER,    L"驱动安装", L"Driver Installer", 10 },
-    { IDM_TOOL_SHUTDOWN,  L"定时关机 / 重启", L"Schedule Shutdown / Restart", 11 },
-    { IDM_TOOL_VAULT,     L"保险箱", L"Safe Box", 31 },
+    { IDM_TOOL_SHOT,      L"3A截图", L"3A Screenshot", 7 },
+    { IDM_TOOL_RECORDER,  L"3A屏幕录像", L"3A Screen Recording", 8 },
+    { IDM_TOOL_UNINSTALL, L"3A软件卸载", L"3A Uninstaller", 9 },
+    { IDM_TOOL_DRIVER,    L"3A驱动安装", L"3A Driver Installer", 10 },
+    { IDM_TOOL_SHUTDOWN,  L"3A定时关机 / 重启", L"3A Scheduled Shutdown / Restart", 11 },
+    { IDM_TOOL_VAULT,     L"3A保险箱", L"3A Safe Box", 31 },
 };
 // 「桌面宠物」二级分类行：只列皮肤（小橘猫 / 鲸鱼娘）。
 // 「启动/运行中（点击前置）」「退出桌面宠物」两行不再显示（用户要求）；启停改在桌面宠物面板 / 托盘功能开关里。
@@ -7325,22 +7326,22 @@ static void WidgetsClick(const GLayout& L, float mx, float my)
 struct ToolPageDef { const wchar_t* glyph; const wchar_t* title; const wchar_t* desc; };
 static ToolPageDef ToolPageAt(int i) {
     static const ToolPageDef zh[] = {
-        { L"便", L"新建便签", L"在桌面新建一张便签，随手记录想法" },
-        { L"截", L"截图", L"使用截图快捷键框选区域，复制或标注" },
-        { L"录", L"屏幕录像", L"录制桌面或窗口，使用内置录像组件" },
-        { L"卸", L"软件卸载", L"扫描已安装软件，一键卸载并自动清理残留垃圾与系统工具" },
-        { L"驱", L"驱动安装", L"检测缺失或异常驱动，在线更新或本地安装" },
-        { L"时", L"定时关机", L"延时、指定时刻或每日循环定时关机 / 重启，随时可取消" },
-        { L"密", L"保险箱", L"把文件或文件夹拖入加密保存，只有打开保险箱才能查看，查看前需输入密码" },
+        { L"便", L"3A新建便签", L"在桌面新建一张便签，随手记录想法" },
+        { L"截", L"3A截图", L"使用截图快捷键框选区域，复制或标注" },
+        { L"录", L"3A屏幕录像", L"录制桌面或窗口，使用内置录像组件" },
+        { L"卸", L"3A软件卸载", L"扫描已安装软件，一键卸载并自动清理残留垃圾与系统工具" },
+        { L"驱", L"3A驱动安装", L"检测缺失或异常驱动，在线更新或本地安装" },
+        { L"时", L"3A定时关机", L"延时、指定时刻或每日循环定时关机 / 重启，随时可取消" },
+        { L"密", L"3A保险箱", L"把文件或文件夹拖入加密保存，只有打开保险箱才能查看，查看前需输入密码" },
     };
     static const ToolPageDef en[] = {
-        { L"N", L"New Sticky Note", L"Create a sticky note on the desktop for quick ideas" },
-        { L"C", L"Screenshot", L"Use the screenshot hotkey to select an area, copy or annotate" },
-        { L"R", L"Screen Recording", L"Record the desktop or a window with the built-in recorder" },
-        { L"U", L"Uninstall Software", L"Scan installed apps, uninstall, auto-clean leftovers and open system tools" },
-        { L"D", L"Driver Installer", L"Detect missing or problematic drivers; update online or install locally" },
-        { L"D", L"Scheduled Shutdown", L"Delayed, scheduled or daily shutdown / restart, cancellable anytime" },
-        { L"V", L"Safe Box", L"Drag files or folders into the Safe Box to encrypt them; only visible inside the Safe Box and password required to view" },
+        { L"N", L"3A New Sticky Note", L"Create a sticky note on the desktop for quick ideas" },
+        { L"C", L"3A Screenshot", L"Use the screenshot hotkey to select an area, copy or annotate" },
+        { L"R", L"3A Screen Recording", L"Record the desktop or a window with the built-in recorder" },
+        { L"U", L"3A Uninstaller", L"Scan installed apps, uninstall, auto-clean leftovers and open system tools" },
+        { L"D", L"3A Driver Installer", L"Detect missing or problematic drivers; update online or install locally" },
+        { L"D", L"3A Scheduled Shutdown", L"Delayed, scheduled or daily shutdown / restart, cancellable anytime" },
+        { L"V", L"3A Safe Box", L"Drag files or folders into the Safe Box to encrypt them; only visible inside the Safe Box and password required to view" },
     };
     i = std::max(0, std::min(6, i));
     return UiIsEN() ? en[i] : zh[i];
@@ -7374,6 +7375,15 @@ static void ToolActionBtnRect(const GLayout& L, float& x, float& y, float& w, fl
     y = cy + ch - 96.0f;
 }
 
+// 电脑工具页左侧底部「发送到桌面快捷方式」按钮（对当前选中的任意工具生效）
+static void ToolShortcutBtnRect(const GLayout& L, float& x, float& y, float& w, float& h)
+{
+    x = L.cx;
+    y = L.cy + kToolNavTop + 7.0f * (kToolNavItemH + kToolNavGap) + 2.0f;
+    w = kToolNavW;
+    h = 40.0f;
+}
+
 // 同步内嵌工具窗口：当前停在电脑工具页的 软件卸载 / 驱动安装 / 定时关机 时，把工具窗口嵌入右侧内容区
 static void SyncEmbeddedTools()
 {
@@ -7400,6 +7410,18 @@ static void DrawToolsPage(Renderer& r, const GLayout& L, float mx, float my)
         DrawGlyphSquare(r, x + 12.0f, y + (h - 32.0f) * 0.5f, 32.0f, ToolPageAt(i).glyph, true, i % 3);
         TextAt(r, ToolPageAt(i).title, 14, x + 54.0f, y + 21.0f, cur ? 0.98f : (hot ? 0.92f : 0.78f), cur);
         TextAt(r, L"›", 17, x + w - 20.0f, y + 20.0f, cur ? 0.85f : 0.38f);
+    }
+    // 左侧底部：发送到桌面快捷方式（对当前选中的任意电脑工具都可用）
+    {
+        float sx = 0, sy = 0, sw = 0, sh = 0;
+        ToolShortcutBtnRect(L, sx, sy, sw, sh);
+        const bool shot = InRect(mx, my, sx, sy, sw, sh);
+        r.DrawRoundRect(sx, sy, sw, sh, sh * 0.5f,
+                        0.24f, 0.47f, 0.93f, shot ? 0.92f : 0.78f,
+                        0.16f, 0.32f, 0.78f, shot ? 0.95f : 0.82f,
+                        1.0f, 0.55f, 0.75f, 0.98f, shot ? 0.55f : 0.30f);
+        TextCenterAt(r, Tr(L"发送到桌面快捷方式", L"Send Shortcut to Desktop"), 11.5f,
+                     sx + sw * 0.5f, sy + sh * 0.5f, 1.0f, true);
     }
 
     float cx = 0, cy = 0, cw = 0, ch = 0;
@@ -7453,6 +7475,11 @@ static bool ToolsHandAt(const GLayout& L, float mx, float my)
         ToolNavRect(L, i, x, y, w, h);
         if (InRect(mx, my, x, y, w, h)) return true;
     }
+    {
+        float sx = 0, sy = 0, sw = 0, sh = 0;
+        ToolShortcutBtnRect(L, sx, sy, sw, sh);
+        if (InRect(mx, my, sx, sy, sw, sh)) return true;
+    }
     if (s_tool >= 3) return false;
     float bx = 0, by = 0, bw = 0, bh = 0;
     ToolActionBtnRect(L, bx, by, bw, bh);
@@ -7472,6 +7499,19 @@ static void ToolsClick(const GLayout& L, float mx, float my)
             LogA("computer tools: switch tool");
         }
         return;
+    }
+    {
+        float sx = 0, sy = 0, sw = 0, sh = 0;
+        ToolShortcutBtnRect(L, sx, sy, sw, sh);
+        if (InRect(mx, my, sx, sy, sw, sh)) {
+            const std::wstring tn = ToolPageAt(s_tool).title;
+            if (components::CreateToolDesktopShortcut(s_tool)) {
+                SetMsg(Tr(L"已发送「", L"Shortcut created: ") + tn + Tr(L"」快捷方式到桌面", L" on the desktop"));
+            } else {
+                SetMsg(Tr(L"创建桌面快捷方式失败", L"Failed to create desktop shortcut"));
+            }
+            return;
+        }
     }
     if (s_tool >= 3) return;
     float bx = 0, by = 0, bw = 0, bh = 0;
@@ -12000,6 +12040,15 @@ static void Frame(float dt, bool renderFrame)
         GetCursorPos(&cp);
         g.icons.AddFenceAt((float)cp.x, (float)cp.y);
     }
+    if (g.startToolAction > 0 && g.time > 0.9f) {
+        const int act = g.startToolAction;
+        g.startToolAction = 0;
+        if (act == 1) widgets::TriggerScreenshot();
+        else if (act == 2) {
+            if (!g.cfg.featWidgets) FeatureWidgetsSet(true);
+            widgets::AddNote();
+        }
+    }
 
     {
         const LONG wd = InterlockedExchange(&g_wheelAccum, 0);
@@ -13289,6 +13338,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP + 77:          // 第二实例 / 桌面右键「打开 3A 桌面整理」：弹出主菜单
         ShowTrayMenu(false);
         return 0;
+    case WM_APP + 86: {        // 桌面快捷方式：--tool-shot 截图 / --tool-note 新建便签
+        const int act = (int)wp;
+        if (act == 1) widgets::TriggerScreenshot();
+        else if (act == 2) {
+            if (!g.cfg.featWidgets) FeatureWidgetsSet(true);
+            widgets::AddNote();
+        }
+        return 0;
+    }
     case WM_CLOSE:
         PostQuitMessage(0);
         return 0;
@@ -14657,6 +14715,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
                 (wcsstr(GetCommandLineW(), L"--shot-desk") != nullptr);
     g.shotDesk = (wcsstr(GetCommandLineW(), L"--shot-desk") != nullptr);
     g.newFenceAtStart = (wcsstr(GetCommandLineW(), L"--new-fence") != nullptr);
+    g.startToolAction = wcsstr(GetCommandLineW(), L"--tool-shot") ? 1
+                      : (wcsstr(GetCommandLineW(), L"--tool-note") ? 2 : 0);
     SetProcessDPIAware();
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     // 资源管理器把文件/回收站项拖到桌面需要 OLE 拖放目标（DragAcceptFiles 内部走 RegisterDragDrop）；
@@ -14730,7 +14790,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
         // 已经有一个实例在跑（比如从桌面右键「打开 3A 桌面整理」）：把它的菜单弹出来
         if (HWND existing = FindWindowW(kClassName, nullptr)) {
-            PostMessageW(existing, g.newFenceAtStart ? (WM_APP + 81) : (WM_APP + 77), 0, 0);
+            if (g.startToolAction > 0) PostMessageW(existing, WM_APP + 86, (WPARAM)g.startToolAction, 0);
+            else PostMessageW(existing, g.newFenceAtStart ? (WM_APP + 81) : (WM_APP + 77), 0, 0);
             return 0;
         }
         MessageBoxW(nullptr, Tr(L"3A动态桌面已经在运行（右下角托盘图标或右上角白色小鱼图标）。", L"3A Dynamic Desktop is already running (tray icon at bottom-right or white fish icon at top-right)."),

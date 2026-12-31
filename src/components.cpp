@@ -3573,91 +3573,431 @@ void UninstallerOpenHotfixManager() {
     ShellExecuteW(nullptr, L"open", ps.c_str(), args.c_str(), nullptr, SW_SHOWNORMAL);
 }
 
-void UAppendBrowserExtensions(const std::wstring& browser, const std::wstring& userDataDir,
-                              std::vector<std::wstring>& lines) {
-    const std::wstring extRoot = userDataDir + L"\\Default\\Extensions";
-    for (const auto& ext : UListDir(extRoot)) {
-        if (!ext.dir || lines.size() >= 60) continue;
-        std::wstring manifest;
-        for (const auto& ver : UListDir(ext.path)) {
-            const std::wstring cand = ver.path + L"\\manifest.json";
-            if (PathExists(cand)) { manifest = cand; break; }
+struct UExtItem {
+    std::wstring browser, id, name, path;
+};
+
+struct UShellMenuItem {
+    HKEY root = nullptr;
+    std::wstring rootName, base, keyName, label, sub;
+};
+
+void UCollectBrowserExtensions(std::vector<UExtItem>& out) {
+    auto scan = [&](const wchar_t* browser, const std::wstring& userDataDir) {
+        std::vector<std::wstring> profiles;
+        const std::wstring def = userDataDir + L"\\Default";
+        if (GetFileAttributesW(def.c_str()) != INVALID_FILE_ATTRIBUTES) profiles.push_back(def);
+        for (const auto& e : UListDir(userDataDir)) {
+            if (!e.dir) continue;
+            if (e.name.rfind(L"Profile ", 0) == 0 || e.name == L"Guest Profile") profiles.push_back(e.path);
         }
-        if (manifest.empty()) continue;
-        std::wstring name = ext.name;
-        const std::wstring txt = WholeFile(manifest);
-        size_t p = txt.find(L"\"name\"");
-        if (p != std::wstring::npos) {
-            p = txt.find(L':', p + 6);
-            if (p != std::wstring::npos) {
-                p = txt.find(L'"', p + 1);
-                if (p != std::wstring::npos) {
-                    const size_t e = txt.find(L'"', p + 1);
-                    if (e != std::wstring::npos && e > p + 1) name = txt.substr(p + 1, e - p - 1);
+        for (const auto& prof : profiles) {
+            const std::wstring extRoot = prof + L"\\Extensions";
+            for (const auto& ext : UListDir(extRoot)) {
+                if (!ext.dir || out.size() >= 300) continue;
+                std::wstring manifest;
+                for (const auto& ver : UListDir(ext.path)) {
+                    const std::wstring cand = ver.path + L"\\manifest.json";
+                    if (PathExists(cand)) { manifest = cand; break; }
                 }
+                if (manifest.empty()) continue;
+                std::wstring name = ext.name;
+                const std::wstring txt = WholeFile(manifest);
+                size_t p = txt.find(L"\"name\"");
+                if (p != std::wstring::npos) {
+                    p = txt.find(L':', p + 6);
+                    if (p != std::wstring::npos) {
+                        p = txt.find(L'"', p + 1);
+                        if (p != std::wstring::npos) {
+                            const size_t e = txt.find(L'"', p + 1);
+                            if (e != std::wstring::npos && e > p + 1) name = txt.substr(p + 1, e - p - 1);
+                        }
+                    }
+                }
+                if (name.empty() || name.rfind(L"__MSG_", 0) == 0) name = ext.name;
+                // 兼容 \uXXXX 转义较少见的扩展名：直接保留可读部分
+                if (name.find(L"\\u") != std::wstring::npos) name = ext.name;
+                out.push_back({ browser, ext.name, name, ext.path });
             }
         }
-        if (name.empty()) name = ext.name;
-        lines.push_back(L"· " + browser + L" · " + name);
+    };
+    scan(L"Chrome", UEnvExpand(L"%LOCALAPPDATA%\\Google\\Chrome\\User Data"));
+    scan(L"Edge", UEnvExpand(L"%LOCALAPPDATA%\\Microsoft\\Edge\\User Data"));
+}
+
+bool URegKeyExists(HKEY root, const std::wstring& sub) {
+    HKEY h = nullptr;
+    const LONG r = RegOpenKeyExW(root, sub.c_str(), 0, KEY_READ, &h);
+    if (r == ERROR_SUCCESS) { RegCloseKey(h); return true; }
+    return r != ERROR_FILE_NOT_FOUND && r != ERROR_PATH_NOT_FOUND;
+}
+
+void UCollectShellMenus(std::vector<UShellMenuItem>& out) {
+    struct RootDef { HKEY root; const wchar_t* name; };
+    static const RootDef roots[] = {
+        { HKEY_CURRENT_USER, L"HKCU" },
+        { HKEY_LOCAL_MACHINE, L"HKLM" },
+    };
+    static const wchar_t* bases[] = {
+        L"Software\\Classes\\*\\shell",
+        L"Software\\Classes\\Directory\\shell",
+        L"Software\\Classes\\Directory\\Background\\shell",
+        L"Software\\Classes\\Folder\\shell",
+    };
+    static const wchar_t* skipKeys[] = {
+        L"find", L"removeproperties", L"pintohomefile",
+        L"UpdateEncryptionSettingsWork", L"UpdateEncryptionSettings",
+    };
+    for (const auto& rd : roots) {
+        for (const wchar_t* base : bases) {
+            HKEY h = nullptr;
+            if (RegOpenKeyExW(rd.root, base, 0, KEY_READ, &h) != ERROR_SUCCESS) continue;
+            for (DWORD i = 0; ; ++i) {
+                wchar_t nm[256] = {};
+                DWORD len = 255;
+                const LONG r = RegEnumKeyExW(h, i, nm, &len, nullptr, nullptr, nullptr, nullptr);
+                if (r != ERROR_SUCCESS || out.size() >= 300) break;
+                bool skip = (_wcsnicmp(nm, L"shell32.dll", 11) == 0);
+                for (const wchar_t* sk : skipKeys) if (_wcsicmp(nm, sk) == 0) skip = true;
+                std::wstring label;
+                HKEY ch = nullptr;
+                if (RegOpenKeyExW(h, nm, 0, KEY_READ, &ch) == ERROR_SUCCESS) {
+                    RegQueryStr(ch, nullptr, label);
+                    RegCloseKey(ch);
+                }
+                if (label.empty()) label = nm;
+                if (label.rfind(L"shell32.dll", 0) == 0) skip = true;
+                if (skip) continue;
+                UShellMenuItem it;
+                it.root = rd.root;
+                it.rootName = rd.name;
+                it.base = base;
+                it.keyName = nm;
+                it.label = label;
+                it.sub = std::wstring(base) + L"\\" + nm;
+                out.push_back(it);
+            }
+            RegCloseKey(h);
+        }
+    }
+}
+
+struct UMgrState {
+    int mode = 0; // 0 浏览器扩展 1 右键菜单
+    HWND hwnd = nullptr;
+    HWND owner = nullptr;
+    HWND lbl = nullptr, list = nullptr, btnDel = nullptr, btnRefresh = nullptr, btnClose = nullptr, status = nullptr;
+    HFONT font = nullptr;
+    std::vector<UExtItem> exts;
+    std::vector<UShellMenuItem> menus;
+    std::wstring title;
+};
+UMgrState g_umgr;
+
+void UMgrLayout(HWND hw) {
+    RECT rc = {};
+    GetClientRect(hw, &rc);
+    const int W = rc.right, H = rc.bottom;
+    MoveWindow(g_umgr.lbl, 16, 12, W - 32, 38, TRUE);
+    MoveWindow(g_umgr.list, 16, 54, W - 32, H - 54 - 62, TRUE);
+    const int by = H - 48;
+    MoveWindow(g_umgr.btnDel, 16, by, 126, 34, TRUE);
+    MoveWindow(g_umgr.btnRefresh, 152, by, 92, 34, TRUE);
+    MoveWindow(g_umgr.status, 256, by + 7, W - 256 - 110, 22, TRUE);
+    MoveWindow(g_umgr.btnClose, W - 100, by, 84, 34, TRUE);
+}
+
+void UMgrFill() {
+    if (!g_umgr.hwnd || !g_umgr.list) return;
+    ListView_DeleteAllItems(g_umgr.list);
+    if (g_umgr.mode == 0) {
+        g_umgr.exts.clear();
+        UCollectBrowserExtensions(g_umgr.exts);
+        for (int i = 0; i < (int)g_umgr.exts.size(); ++i) {
+            const auto& e = g_umgr.exts[i];
+            LVITEMW it = {};
+            it.mask = LVIF_TEXT;
+            it.iItem = i;
+            it.pszText = const_cast<wchar_t*>(e.browser.c_str());
+            ListView_InsertItem(g_umgr.list, &it);
+            ListView_SetItemText(g_umgr.list, i, 1, const_cast<wchar_t*>(e.name.c_str()));
+            ListView_SetItemText(g_umgr.list, i, 2, const_cast<wchar_t*>(e.id.c_str()));
+        }
+    } else {
+        g_umgr.menus.clear();
+        UCollectShellMenus(g_umgr.menus);
+        for (int i = 0; i < (int)g_umgr.menus.size(); ++i) {
+            const auto& e = g_umgr.menus[i];
+            const std::wstring where = e.rootName + L" · " + e.base.substr(wcslen(L"Software\\Classes\\"));
+            LVITEMW it = {};
+            it.mask = LVIF_TEXT;
+            it.iItem = i;
+            it.pszText = const_cast<wchar_t*>(where.c_str());
+            ListView_InsertItem(g_umgr.list, &it);
+            ListView_SetItemText(g_umgr.list, i, 1, const_cast<wchar_t*>(e.label.c_str()));
+            ListView_SetItemText(g_umgr.list, i, 2, const_cast<wchar_t*>(e.keyName.c_str()));
+        }
+    }
+    const size_t n = (g_umgr.mode == 0) ? g_umgr.exts.size() : g_umgr.menus.size();
+    const std::wstring cnt = L"共 " + std::to_wstring(n) + L" 项";
+    SetWindowTextW(g_umgr.status, cnt.c_str());
+    if (n == 0) {
+        const std::wstring empty = (g_umgr.mode == 0) ? L"没有检测到 Chrome / Edge 用户扩展。" : L"没有检测到可管理的右键菜单项。";
+        SetWindowTextW(g_umgr.status, (cnt + L" · " + empty).c_str());
+    }
+}
+
+void UMgrDeleteSelected(HWND hw) {
+    std::vector<int> sel;
+    const int total = ListView_GetItemCount(g_umgr.list);
+    for (int i = 0; i < total; ++i) {
+        if (ListView_GetCheckState(g_umgr.list, i)) sel.push_back(i);
+    }
+    if (sel.empty()) {
+        MessageBoxW(hw, g_umgr.mode == 0 ? L"请先勾选要删除的浏览器扩展。" : L"请先勾选要删除的右键菜单项。",
+                    g_umgr.title.c_str(), MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    std::wstring confirm;
+    if (g_umgr.mode == 0) {
+        confirm = L"确定删除选中的 " + std::to_wstring(sel.size()) + L" 个浏览器扩展吗？\n\n"
+                  L"将删除扩展所在文件夹，重启对应浏览器后生效。\n"
+                  L"如果浏览器正在运行，建议先关闭浏览器再删除。\n\n此操作不可撤销，是否继续？";
+    } else {
+        confirm = L"确定删除选中的 " + std::to_wstring(sel.size()) + L" 个右键菜单项吗？\n\n"
+                  L"选中的注册表项将被永久删除（HKLM 项会请求管理员权限）。\n\n此操作不可撤销，是否继续？";
+    }
+    if (MessageBoxW(hw, confirm.c_str(), g_umgr.title.c_str(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) return;
+
+    int ok = 0, fail = 0;
+    if (g_umgr.mode == 0) {
+        for (int idx : sel) {
+            if (idx < 0 || idx >= (int)g_umgr.exts.size()) { ++fail; continue; }
+            const std::wstring& path = g_umgr.exts[idx].path;
+            if (path.find(L"\\Extensions\\") == std::wstring::npos || !USafeToDelete(path)) { ++fail; continue; }
+            if (URemoveDirRecursive(path)) ++ok;
+            else ++fail;
+        }
+    } else {
+        std::vector<UShellMenuItem> needElev;
+        for (int idx : sel) {
+            if (idx < 0 || idx >= (int)g_umgr.menus.size()) { ++fail; continue; }
+            const auto& item = g_umgr.menus[idx];
+            if (item.root == HKEY_CURRENT_USER) {
+                const LONG r = RegDeleteTreeW(HKEY_CURRENT_USER, item.sub.c_str());
+                if (r == ERROR_SUCCESS || !URegKeyExists(HKEY_CURRENT_USER, item.sub)) ++ok;
+                else ++fail;
+            } else {
+                const LONG r = RegDeleteTreeW(HKEY_LOCAL_MACHINE, item.sub.c_str());
+                if (r == ERROR_SUCCESS || !URegKeyExists(HKEY_LOCAL_MACHINE, item.sub)) ++ok;
+                else needElev.push_back(item);
+            }
+        }
+        if (!needElev.empty()) {
+            std::wstring ps = L"$ErrorActionPreference='SilentlyContinue'\r\n";
+            for (const auto& it : needElev) {
+                std::wstring regPath = L"Registry::HKEY_LOCAL_MACHINE\\" + it.sub;
+                ps += L"Remove-Item -LiteralPath '" + PsEscape(regPath) + L"' -Recurse -Force -ErrorAction SilentlyContinue\r\n";
+            }
+            const std::wstring script = TempFilePath(L"wm_ctxmenu_del.ps1");
+            const std::wstring exitf = TempFilePath(L"wm_ctxmenu_del.exit");
+            if (WriteUtf8Bom(script, ps) &&
+                RunElevatedHidden(DPowerShellExe(), L"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File " + WinQuoteArg(script), exitf)) {
+                for (int w = 0; w < 300; ++w) {
+                    if (GetFileAttributesW(exitf.c_str()) != INVALID_FILE_ATTRIBUTES) break;
+                    Sleep(100);
+                }
+                for (const auto& it : needElev) {
+                    if (!URegKeyExists(HKEY_LOCAL_MACHINE, it.sub)) ++ok;
+                    else ++fail;
+                }
+            } else {
+                fail += (int)needElev.size();
+            }
+        }
+    }
+    UMgrFill();
+    std::wstring rep = L"已删除 " + std::to_wstring(ok) + L" 项";
+    if (fail > 0) rep += L"，" + std::to_wstring(fail) + L" 项删除失败（可能被占用或权限不足，请关闭浏览器后重试）";
+    MessageBoxW(hw, rep.c_str(), g_umgr.title.c_str(), MB_OK | (fail > 0 ? MB_ICONWARNING : MB_ICONINFORMATION));
+}
+
+LRESULT CALLBACK UMgrProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_CREATE: {
+        HINSTANCE hi = GetModuleHandleW(nullptr);
+        g_umgr.hwnd = hw;
+        LOGFONTW lf = {};
+        lf.lfHeight = -15;
+        lf.lfWeight = FW_NORMAL;
+        lstrcpyW(lf.lfFaceName, L"Microsoft YaHei UI");
+        g_umgr.font = CreateFontIndirectW(&lf);
+        const std::wstring hint = (g_umgr.mode == 0)
+            ? L"勾选需要删除的浏览器扩展，点击「删除选中」。删除后重启对应浏览器生效；删除前建议先关闭 Chrome / Edge。"
+            : L"勾选需要删除的右键菜单项，点击「删除选中」。HKCU 项直接删除，HKLM 项将请求管理员权限。";
+        g_umgr.lbl = CreateWindowExW(0, L"STATIC", hint.c_str(), WS_CHILD | WS_VISIBLE, 16, 12, 700, 38, hw, nullptr, hi, nullptr);
+        g_umgr.list = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
+                                      WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
+                                      16, 54, 760, 420, hw, (HMENU)4200, hi, nullptr);
+        ListView_SetExtendedListViewStyle(g_umgr.list, LVS_EX_FULLROWSELECT | LVS_EX_CHECKBOXES | LVS_EX_DOUBLEBUFFER);
+        LVCOLUMNW col = {};
+        col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
+        if (g_umgr.mode == 0) {
+            col.cx = 86; col.pszText = const_cast<wchar_t*>(L"浏览器"); ListView_InsertColumn(g_umgr.list, 0, &col);
+            col.cx = 360; col.pszText = const_cast<wchar_t*>(L"扩展名称"); ListView_InsertColumn(g_umgr.list, 1, &col);
+            col.cx = 300; col.pszText = const_cast<wchar_t*>(L"扩展 ID / 目录"); ListView_InsertColumn(g_umgr.list, 2, &col);
+        } else {
+            col.cx = 186; col.pszText = const_cast<wchar_t*>(L"位置"); ListView_InsertColumn(g_umgr.list, 0, &col);
+            col.cx = 330; col.pszText = const_cast<wchar_t*>(L"菜单名称"); ListView_InsertColumn(g_umgr.list, 1, &col);
+            col.cx = 230; col.pszText = const_cast<wchar_t*>(L"注册表项"); ListView_InsertColumn(g_umgr.list, 2, &col);
+        }
+        g_umgr.btnDel = CreateWindowExW(0, L"BUTTON", L"删除选中", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 16, 540, 126, 34, hw, (HMENU)4201, hi, nullptr);
+        g_umgr.btnRefresh = CreateWindowExW(0, L"BUTTON", L"刷新", WS_CHILD | WS_VISIBLE, 152, 540, 92, 34, hw, (HMENU)4202, hi, nullptr);
+        g_umgr.status = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE, 256, 547, 440, 22, hw, (HMENU)4204, hi, nullptr);
+        g_umgr.btnClose = CreateWindowExW(0, L"BUTTON", L"关闭", WS_CHILD | WS_VISIBLE, 704, 540, 84, 34, hw, (HMENU)4203, hi, nullptr);
+        if (g_umgr.font) {
+            SendMessageW(g_umgr.lbl, WM_SETFONT, (WPARAM)g_umgr.font, TRUE);
+            SendMessageW(g_umgr.list, WM_SETFONT, (WPARAM)g_umgr.font, TRUE);
+            SendMessageW(g_umgr.btnDel, WM_SETFONT, (WPARAM)g_umgr.font, TRUE);
+            SendMessageW(g_umgr.btnRefresh, WM_SETFONT, (WPARAM)g_umgr.font, TRUE);
+            SendMessageW(g_umgr.btnClose, WM_SETFONT, (WPARAM)g_umgr.font, TRUE);
+            SendMessageW(g_umgr.status, WM_SETFONT, (WPARAM)g_umgr.font, TRUE);
+        }
+        UMgrLayout(hw);
+        UMgrFill();
+        return 0;
+    }
+    case WM_SIZE:
+        if (g_umgr.list) UMgrLayout(hw);
+        return 0;
+    case WM_CTLCOLORSTATIC: {
+        HDC dc = (HDC)wp;
+        SetBkMode(dc, TRANSPARENT);
+        return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
+    }
+    case WM_COMMAND: {
+        const int id = LOWORD(wp);
+        if (id == 4201) UMgrDeleteSelected(hw);
+        else if (id == 4202) UMgrFill();
+        else if (id == 4203) DestroyWindow(hw);
+        return 0;
+    }
+    case WM_CLOSE:
+        DestroyWindow(hw);
+        return 0;
+    case WM_DESTROY: {
+        HWND o = g_umgr.owner;
+        if (o && IsWindow(o)) EnableWindow(o, TRUE);
+        g_umgr.hwnd = nullptr;
+        return 0;
+    }
+    }
+    return DefWindowProcW(hw, msg, wp, lp);
+}
+
+void UOpenToolManager(int mode) {
+    static bool registered = false;
+    HINSTANCE hi = GetModuleHandleW(nullptr);
+    if (!registered) {
+        WNDCLASSEXW wc = {};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = UMgrProc;
+        wc.hInstance = hi;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+        wc.lpszClassName = L"WmUninstToolManager";
+        RegisterClassExW(&wc);
+        registered = true;
+    }
+    INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_LISTVIEW_CLASSES };
+    InitCommonControlsEx(&icc);
+    HWND owner = g_uHwnd;
+    if (owner) {
+        HWND root = GetAncestor(owner, GA_ROOTOWNER);
+        if (root) owner = root;
+    }
+    g_umgr.mode = mode;
+    g_umgr.owner = owner;
+    g_umgr.title = mode == 0 ? L"浏览器扩展管理" : L"右键菜单管理";
+    const int W = 820, H = 620;
+    RECT orc = {};
+    int x = 0, y = 0;
+    if (owner && GetWindowRect(owner, &orc)) {
+        x = orc.left + (orc.right - orc.left - W) / 2;
+        y = orc.top + (orc.bottom - orc.top - H) / 2;
+    } else {
+        x = (GetSystemMetrics(SM_CXSCREEN) - W) / 2;
+        y = (GetSystemMetrics(SM_CYSCREEN) - H) / 2;
+    }
+    if (owner) EnableWindow(owner, FALSE);
+    if (!CreateWindowExW(WS_EX_DLGMODALFRAME | WS_EX_APPWINDOW, L"WmUninstToolManager", g_umgr.title.c_str(),
+                         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                         x, y, W, H, owner, nullptr, hi, nullptr)) {
+        if (owner) EnableWindow(owner, TRUE);
+        return;
+    }
+    ShowWindow(g_umgr.hwnd, SW_SHOW);
+    SetForegroundWindow(g_umgr.hwnd);
+    MSG msg = {};
+    while (IsWindow(g_umgr.hwnd) && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (!IsDialogMessageW(g_umgr.hwnd, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    if (g_umgr.font) { DeleteObject(g_umgr.font); g_umgr.font = nullptr; }
+    if (owner && IsWindow(owner)) {
+        EnableWindow(owner, TRUE);
+        SetForegroundWindow(owner);
     }
 }
 
 void UninstallerOpenBrowserExtensions() {
-    std::vector<std::wstring> lines;
-    UAppendBrowserExtensions(L"Chrome", UEnvExpand(L"%LOCALAPPDATA%\\Google\\Chrome\\User Data"), lines);
-    UAppendBrowserExtensions(L"Edge", UEnvExpand(L"%LOCALAPPDATA%\\Microsoft\\Edge\\User Data"), lines);
-    std::wstring msg = L"已检测到 " + std::to_wstring(lines.size()) + L" 个 Chromium 浏览器扩展：\n\n";
-    if (lines.empty()) msg = L"没有检测到 Chrome / Edge 的已安装扩展。\n\n可在浏览器地址栏打开 chrome://extensions 或 edge://extensions 进行管理。";
-    else {
-        for (size_t i = 0; i < lines.size() && i < 30; ++i) msg += lines[i] + L"\n";
-        if (lines.size() > 30) msg += L"… 等共 " + std::to_wstring(lines.size()) + L" 个\n";
-        msg += L"\n可在浏览器地址栏打开 chrome://extensions 或 edge://extensions 启用/停用扩展。";
-    }
-    MessageBoxW(g_uHwnd, msg.c_str(), L"浏览器扩展管理", MB_OK | MB_ICONINFORMATION);
-}
-
-void UEnumShellMenuKey(HKEY root, const std::wstring& base, std::vector<std::wstring>& lines) {
-    HKEY h = nullptr;
-    if (RegOpenKeyExW(root, base.c_str(), 0, KEY_READ, &h) != ERROR_SUCCESS) return;
-    for (DWORD i = 0; ; ++i) {
-        wchar_t nm[256] = {};
-        DWORD len = 255;
-        const LONG r = RegEnumKeyExW(h, i, nm, &len, nullptr, nullptr, nullptr, nullptr);
-        if (r != ERROR_SUCCESS || lines.size() >= 40) break;
-        HKEY ch = nullptr;
-        std::wstring label;
-        if (RegOpenKeyExW(h, nm, 0, KEY_READ, &ch) == ERROR_SUCCESS) {
-            RegQueryStr(ch, nullptr, label);
-            RegCloseKey(ch);
-        }
-        if (label.empty()) label = nm;
-        lines.push_back(std::wstring(root == HKEY_CURRENT_USER ? L"HKCU · " : L"HKLM · ") + label);
-    }
-    RegCloseKey(h);
+    UOpenToolManager(0);
 }
 
 void UninstallerOpenContextMenuManager() {
-    std::vector<std::wstring> lines;
-    UEnumShellMenuKey(HKEY_CURRENT_USER, L"Software\\Classes\\*\\shell", lines);
-    UEnumShellMenuKey(HKEY_CURRENT_USER, L"Software\\Classes\\Directory\\shell", lines);
-    UEnumShellMenuKey(HKEY_CURRENT_USER, L"Software\\Classes\\Directory\\Background\\shell", lines);
-    UEnumShellMenuKey(HKEY_CURRENT_USER, L"Software\\Classes\\Folder\\shell", lines);
-    UEnumShellMenuKey(HKEY_LOCAL_MACHINE, L"Software\\Classes\\*\\shell", lines);
-    UEnumShellMenuKey(HKEY_LOCAL_MACHINE, L"Software\\Classes\\Directory\\shell", lines);
-    UEnumShellMenuKey(HKEY_LOCAL_MACHINE, L"Software\\Classes\\Directory\\Background\\shell", lines);
-    std::wstring msg = L"检测到 " + std::to_wstring(lines.size()) + L" 个右键菜单项：\n\n";
-    if (lines.empty()) msg = L"没有检测到资源管理器右键菜单项。";
-    else {
-        for (size_t i = 0; i < lines.size() && i < 30; ++i) msg += L"· " + lines[i] + L"\n";
-        if (lines.size() > 30) msg += L"… 等共 " + std::to_wstring(lines.size()) + L" 个\n";
-        msg += L"\n可在注册表编辑器 HKCU\\Software\\Classes\\*\\shell 与 Directory\\shell 下停用或删除对应项。";
-    }
-    MessageBoxW(g_uHwnd, msg.c_str(), L"右键菜单管理", MB_OK | MB_ICONINFORMATION);
+    UOpenToolManager(1);
 }
-
 void UninstallerOpenBackups() {
     const std::wstring dir = UBackupDir();
     UShellOpen(dir);
+}
+
+bool CreateToolDesktopShortcutImpl(int tool) {
+    struct Def { const wchar_t* name; const wchar_t* desc; const wchar_t* args; int iconIndex; };
+    static const Def defs[7] = {
+        { L"3A新建便签", L"3A新建便签", L"--tool-note", 3 },
+        { L"3A截图", L"3A截图", L"--tool-shot", 4 },
+        { L"3A屏幕录像", L"3A屏幕录像", L"--recorder", 1 },
+        { L"3A软件卸载", L"3A软件卸载", L"--tool-uninstaller", 5 },
+        { L"3A驱动安装", L"3A驱动安装", L"--tool-driver", 6 },
+        { L"3A定时关机", L"3A定时关机", L"--tool-shutdown", 7 },
+        { L"3A保险箱", L"3A保险箱", L"--tool-vault", 2 },
+    };
+    if (tool < 0 || tool > 6) return false;
+    const Def& d = defs[tool];
+    const std::wstring exe = SelfExePath();
+    if (exe.empty()) return false;
+    wchar_t desk[MAX_PATH] = {};
+    if (SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desk) != S_OK) return false;
+    const std::wstring lnk = std::wstring(desk) + L"\\" + d.name + L".lnk";
+    std::wstring dir;
+    const size_t sl = exe.find_last_of(L"\\/");
+    if (sl != std::wstring::npos) dir = exe.substr(0, sl);
+    std::wstring s;
+    s += L"$ws = New-Object -ComObject WScript.Shell\r\n";
+    s += L"$lnk = $ws.CreateShortcut('" + PsEscape(lnk) + L"')\r\n";
+    s += L"$lnk.TargetPath = '" + PsEscape(exe) + L"'\r\n";
+    s += L"$lnk.Arguments = '" + PsEscape(d.args) + L"'\r\n";
+    s += L"$lnk.WorkingDirectory = '" + PsEscape(dir) + L"'\r\n";
+    s += L"$lnk.IconLocation = '" + PsEscape(exe) + L"," + std::to_wstring(d.iconIndex) + L"'\r\n";
+    s += L"$lnk.Description = '" + PsEscape(d.desc) + L"'\r\n";
+    s += L"$lnk.Save()\r\n";
+    const std::wstring script = TempFilePath(L"wm_tool_mkshortcut.ps1");
+    if (!WriteUtf8Bom(script, s)) return false;
+    DRunHidden(L"\"" + DPowerShellExe() + L"\" -NoProfile -ExecutionPolicy Bypass -File \"" + script + L"\"", 15000);
+    return PathExists(lnk);
 }
 
 void UninstallerCreateToolShortcut() {
@@ -3678,8 +4018,8 @@ void UninstallerCreateToolShortcut() {
     s += L"$lnk.TargetPath = '" + PsEscape(exe) + L"'\r\n";
     s += L"$lnk.Arguments = '--tool-uninstaller'\r\n";
     s += L"$lnk.WorkingDirectory = '" + PsEscape(dir) + L"'\r\n";
-    s += L"$lnk.IconLocation = '" + PsEscape(exe) + L",0'\r\n";
-    s += L"$lnk.Description = '3A动态桌面 · 软件卸载'\r\n";
+    s += L"$lnk.IconLocation = '" + PsEscape(exe) + L",5'\r\n";
+    s += L"$lnk.Description = '3A软件卸载'\r\n";
     s += L"$lnk.Save()\r\n";
     const std::wstring script = TempFilePath(L"wm_uninst_mkshortcut.ps1");
     if (!WriteUtf8Bom(script, s)) return;
@@ -6845,7 +7185,7 @@ void DDrawSidebar(HDC dc, int W, int H) {
     DFill(dc, 0, 0, kDNavW, H, kDSideBg);
     DFill(dc, kDNavW, 0, kDNavW + 1, H, RGB(236, 238, 242));
     DDrawLogo(dc, 18, 16, 34);
-    DTxt(dc, 60, 12, 126, 24, L"3A 驱动大师", g_uiH1 ? g_uiH1 : g_uiBold, RGB(28, 34, 44));
+    DTxt(dc, 60, 12, 126, 24, L"3A驱动安装", g_uiH1 ? g_uiH1 : g_uiBold, RGB(28, 34, 44));
     DTxt(dc, 61, 36, 126, 18, L"版本: 1.4.6", g_uiSmall, RGB(142, 148, 158));
 
     static const wchar_t* kNav[] = { L"全面诊断", L"驱动安装", L"驱动管理", L"驱动搜索", L"硬件信息" };
@@ -9182,6 +9522,8 @@ HWND OpenToolWindow(HWND owner, const wchar_t* cls, WNDPROC proc, const wchar_t*
 
 } // namespace
 
+bool CreateToolDesktopShortcut(int tool) { return CreateToolDesktopShortcutImpl(tool); }
+
 // 提权隐藏执行的辅助入口：把参数还原成命令行，用 CREATE_NO_WINDOW 运行目标控制台程序，
 // 等待结束后把 "EXIT <code>" / "FAIL <err>" 写入结果文件。自身无控制台窗口，避免弹黑窗。
 int RunElevatedHelper(const std::wstring& cmdLine) {
@@ -9228,24 +9570,24 @@ void OpenScreenRecorder(HWND owner, const std::wstring& saveDir) {
     if (!saveDir.empty()) args += L" --dir \"" + saveDir + L"\"";
     if (!LaunchSelf(args)) {
         MessageBoxW(owner, L"启动屏幕录像失败，请重新运行 3A动态桌面 后再试。",
-                    L"3A动态桌面 · 屏幕录像", MB_OK | MB_ICONWARNING);
+                    L"3A屏幕录像", MB_OK | MB_ICONWARNING);
     }
 }
 
 void OpenUninstaller(HWND owner) {
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_LISTVIEW_CLASSES };
     InitCommonControlsEx(&icc);
-    OpenToolWindow(owner, kUClass, UninstallerProc, L"3A动态桌面 · 软件卸载", 990, 668, g_uHwnd);
+    OpenToolWindow(owner, kUClass, UninstallerProc, L"3A软件卸载", 990, 668, g_uHwnd);
 }
 
 void OpenDriverInstaller(HWND owner) {
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_LISTVIEW_CLASSES };
     InitCommonControlsEx(&icc);
-    OpenToolWindow(owner, kDClass, DriverProc, L"3A 驱动大师 · 驱动安装", 980, 664, g_dHwnd);
+    OpenToolWindow(owner, kDClass, DriverProc, L"3A驱动安装", 980, 664, g_dHwnd);
 }
 
 void OpenShutdownScheduler(HWND owner) {
-    OpenToolWindow(owner, kSClass, ShutdownProc, L"3A动态桌面 · 定时关机", 620, 540, g_sHwnd);
+    OpenToolWindow(owner, kSClass, ShutdownProc, L"3A定时关机", 620, 540, g_sHwnd);
 }
 
 void HideEmbeddedTools() {
@@ -9285,7 +9627,7 @@ void ShowEmbeddedTool(HWND owner, int tool, const RECT& screenRect) {
         if (!g_uHwnd || !IsWindow(g_uHwnd)) g_uHwnd = makeEmb(kUClass, UninstallerProc, L"软件卸载");
         target = g_uHwnd;
     } else if (tool == 1) {
-        if (!g_dHwnd || !IsWindow(g_dHwnd)) g_dHwnd = makeEmb(kDClass, DriverProc, L"3A 驱动大师");
+        if (!g_dHwnd || !IsWindow(g_dHwnd)) g_dHwnd = makeEmb(kDClass, DriverProc, L"3A驱动安装");
         target = g_dHwnd;
     } else {
         if (!g_sHwnd || !IsWindow(g_sHwnd)) g_sHwnd = makeEmb(kSClass, ShutdownProc, L"定时关机");

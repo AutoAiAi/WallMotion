@@ -859,7 +859,7 @@ static void StopRecordingAndWait() {
         }
     }
     if (g_recErrorFlag) {
-        MessageBoxW(g_hwnd, g_recError, L"3A 屏幕录像", MB_OK | MB_ICONWARNING);
+        MessageBoxW(g_hwnd, g_recError, L"3A屏幕录像", MB_OK | MB_ICONWARNING);
     }
 }
 
@@ -1470,7 +1470,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     AdjustWindowRectEx(&wr, style, FALSE, 0);
     const int ww = wr.right - wr.left, wh = wr.bottom - wr.top;
     const int sx = GetSystemMetrics(SM_CXSCREEN), sy = GetSystemMetrics(SM_CYSCREEN);
-    g_hwnd = CreateWindowExW(0, L"WmScreenRecorder", L"3A 屏幕录像",
+    g_hwnd = CreateWindowExW(0, L"WmScreenRecorder", L"3A屏幕录像",
                              style, (sx - ww) / 2, (sy - wh) / 2 - 60, ww, wh,
                              nullptr, nullptr, inst, nullptr);
     if (!g_hwnd) return 1;
