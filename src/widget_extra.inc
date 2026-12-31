@@ -2390,17 +2390,22 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
         const int start = ExMusicScrollTop(s);
         const int total = (int)s.musicList.size();
         const int maxSc = ExMusicListMaxScroll(s);
+        // 序号列按总曲目位数自适应宽度：超过 99 首时三位数序号（100+）也能完整显示，不被裁成两位
+        const int numDigits = (int)std::to_wstring(total).size();
+        const float numW = max(24.0f, (float)numDigits * 8.0f + 4.0f);
+        const float titleX = 798.0f + numW + 2.0f;
+        const float titleW = 958.0f - titleX;
         for (int r = 0; r < kMusicListRows; ++r) {
             const int idx = start + r;
             if (idx >= total) break;
             const float ry = kMusicListY + r * 48.0f;
             const bool cur = (idx == s.musicIdx);
             if (cur) FillRound(g, 790.0f, ry, 184.0f, 42.0f, 10.0f, Color(255, 234, 236, 253));
-            TextIn(g, std::to_wstring(idx + 1), RectF(798.0f, ry, 24.0f, 42.0f), 11.0f, cur ? ac : sub, 1, 0, 1);
-            TextIn(g, ExMusicStem(s.musicList[idx]), RectF(824.0f, ry, 142.0f, 42.0f), 12.0f, cur ? ac : ink, cur ? 1 : 0, 0, 1);
+            TextIn(g, std::to_wstring(idx + 1), RectF(798.0f, ry, numW, 42.0f), 11.0f, cur ? ac : sub, 1, 0, 1);
+            TextIn(g, ExMusicStem(s.musicList[idx]), RectF(titleX, ry, titleW, 42.0f), 12.0f, cur ? ac : ink, cur ? 1 : 0, 0, 1);
             if (cur && s.musicPlaying) {
                 SolidBrush d(ac);
-                g.FillEllipse(&d, 952.0f, ry + 17.0f, 8.0f, 8.0f);
+                g.FillEllipse(&d, 961.0f, ry + 17.5f, 7.0f, 7.0f);
             }
         }
         // 右侧滚动条：总计超过 9 首时显示，可滚轮或拖动查看全部歌曲

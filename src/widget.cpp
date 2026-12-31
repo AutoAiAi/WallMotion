@@ -7386,7 +7386,7 @@ int HitKeyExpanded(const St& s, int px, int py) {
         for (int r = 0; r < kMusicListRows; ++r) {
             const int idx = start + r;
             if (idx >= (int)s.musicList.size()) break;
-            if (InRect(fx, fy, 790.0f, 166.0f + r * 48.0f, 184.0f, 42.0f)) return 100 + idx;
+            if (InRect(fx, fy, 790.0f, 166.0f + r * 48.0f, 184.0f, 42.0f)) return 1000 + idx;
         }
         return -1;
     }
@@ -10278,7 +10278,7 @@ void OnKey(St& s, int key) {
             else if (key == 8) ExMusicClear(s);
             else if (key == 9) ExMusicAddFolder(s);
             else if (key >= 10 && key <= 12) ExMusicSetLoop(s, key - 10);
-            else if (key >= 100 && key < 200) ExMusicStep(s, key - 100 - max(0, s.musicIdx));
+            else if (key >= 1000 && key < 1000 + (int)s.musicList.size()) ExMusicOpen(s, key - 1000, true);
         }
         return;
     }
