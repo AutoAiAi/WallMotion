@@ -33,7 +33,7 @@
 #include <vector>
 
 #include "transfer.h"
-extern int g_uiLang;
+extern volatile int g_uiLang;
 
 namespace {
 
@@ -1800,3 +1800,4 @@ void Shutdown()
 }
 
 }  // namespace transfer
+

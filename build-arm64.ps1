@@ -43,7 +43,7 @@ $srcs = @(
   "$root\src\webwall.cpp",
   "$root\src\vault.cpp"
 )
-$libs = @("-ld3d11","-ldxgi","-ldcomp","-ld3dcompiler","-lshell32","-luser32","-lgdi32","-lole32","-luuid","-lshlwapi","-luxtheme","-lcomctl32","-lcomdlg32","-loleaut32","-luiautomationcore","-lwindowscodecs","-lmfplat","-lmfreadwrite","-lmfuuid","-lpropsys","-lwininet","-lmsimg32","-lgdiplus","-lws2_32","-liphlpapi","-ladvapi32","-lsetupapi","-lcfgmgr32","-lbcrypt","-lpdh","-lwinmm","-lwbemuuid")
+$libs = @("-ld3d11","-ldxgi","-ldcomp","-ld3dcompiler","-lshell32","-luser32","-lgdi32","-lole32","-luuid","-lshlwapi","-luxtheme","-lcomctl32","-lcomdlg32","-loleaut32","-luiautomationcore","-lwindowscodecs","-lmfplat","-lmfreadwrite","-lmfuuid","-lpropsys","-lwininet","-lmsimg32","-lgdiplus","-lws2_32","-liphlpapi","-ladvapi32","-lsetupapi","-lcfgmgr32","-lbcrypt","-lpdh","-lwinmm","-lwbemuuid","-lz")
 
 $resDir = (Get-ChildItem "$arm\lib\clang" -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
 $armFwd = $arm -replace '\\','/'

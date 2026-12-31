@@ -6,7 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 
-int g_uiLang = 0;
+volatile int g_uiLang = 0;
 
 std::wstring ExeDir()
 {

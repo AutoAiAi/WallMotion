@@ -42,7 +42,7 @@ std::string interactive;    // 交互壁纸入口 HTML 路径（UTF-8，scene=11
 };
 
 // 全局界面语言（0 中文 / 1 English）：主程序读入配置后设置，各模块用 UiIsEN()/Tr() 取当前语言文案
-extern int g_uiLang;
+extern volatile int g_uiLang;
 inline bool UiIsEN() { return g_uiLang == 1; }
 inline const wchar_t* Tr(const wchar_t* zh, const wchar_t* en) { return g_uiLang == 1 ? en : zh; }
 
