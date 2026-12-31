@@ -1,4 +1,4 @@
-// widget_extra.inc —— 新增小组件：纪念日 / 节日 / 股票 / 汇率 / 习惯养成 / 赛博木鱼 / 家庭记账 / 番茄时钟
+// widget_extra.inc —— 新增小组件：纪念日 / 节日 / 股票 / 汇率 / 习惯养成 / 赛博木鱼 / 记账 / 番茄时钟
 // 由 widget.cpp 在 widgets 命名空间内部包含，可直接使用其中的绘制与配置工具。
 
 // ---------------------------------------------------------------- 公共小工具
@@ -460,7 +460,7 @@ void ExMuyuHit(St& s) {
     if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
 }
 
-// ---------------------------------------------------------------- 家庭记账
+// ---------------------------------------------------------------- 记账
 static const wchar_t* kBookCats[8] = { L"餐饮", L"交通", L"购物", L"居家", L"娱乐", L"医疗", L"工资", L"其他" };
 static const Color kBookCatColors[8] = {
     Color(255, 238, 122, 92), Color(255, 86, 158, 214), Color(255, 232, 138, 68), Color(255, 140, 124, 214),
@@ -1175,7 +1175,7 @@ void PaintMuyu(Graphics& g, St& s, int w, int h) {
     }
 }
 
-// ---------------------------------------------------------------- 家庭记账绘制
+// ---------------------------------------------------------------- 记账绘制
 void PaintBook(Graphics& g, St& s, int w, int h) {
     const Color accent(255, 218, 140, 58), green(255, 54, 168, 118), ink(255, 42, 44, 62), sub(255, 142, 148, 160);
     ExExtraCard(g, w, h, accent);
@@ -1183,14 +1183,14 @@ void PaintBook(Graphics& g, St& s, int w, int h) {
     ExBookMonthTotals(s, exp, inc);
     int lv = s.sizeLevel;
     if (lv == 0) {
-        TextIn(g, Tr(L"家庭记账", L"Family Book"), RectF(16, 15, 130, 20), 11.5f, sub, 0, 0, 0);
+        TextIn(g, Tr(L"记账", L"Expenses"), RectF(16, 15, 130, 20), 11.5f, sub, 0, 0, 0);
         TextIn(g, Tr(L"本月支出", L"Spent this month"), RectF(16, 36, 120, 18), 10.5f, sub, 0, 0, 0);
         TextIn(g, ExFmtMoney(exp), RectF((float)w - 128.0f, 32, 114, 32), 16.5f, accent, 1, 2, 0);
         TextIn(g, Tr(L"收入 ", L"In ") + ExFmtMoney(inc), RectF(16, 64, (float)w - 32, 18), 10.5f, sub, 0, 0, 0);
         return;
     }
     if (lv == 1) {
-        TextIn(g, Tr(L"家庭记账", L"Family Book"), RectF(16, 12, 140, 22), 13.5f, ink, 1, 0, 0);
+        TextIn(g, Tr(L"记账", L"Expenses"), RectF(16, 12, 140, 22), 13.5f, ink, 1, 0, 0);
         TextIn(g, Tr(L"本月支出", L"Spent"), RectF(16, 42, 100, 20), 11.0f, sub, 0, 0, 0);
         TextIn(g, ExFmtMoney(exp), RectF(16, 64, (float)w - 32, 38), 24.0f, accent, 1, 0, 0);
         SolidBrush d(Color(255, 238, 238, 244)); g.FillRectangle(&d, 16.0f, 112.0f, (float)w - 32.0f, 1.0f);
@@ -1201,7 +1201,7 @@ void PaintBook(Graphics& g, St& s, int w, int h) {
         return;
     }
     if (lv == 2) {
-        TextIn(g, Tr(L"家庭记账", L"Family Book"), RectF(18, 14, 160, 24), 15.0f, ink, 1, 0, 0);
+        TextIn(g, Tr(L"记账", L"Expenses"), RectF(18, 14, 160, 24), 15.0f, ink, 1, 0, 0);
         TextIn(g, Tr(L"本月支出", L"Spent"), RectF(18, 48, 100, 20), 11.0f, sub, 0, 0, 0);
         TextIn(g, ExFmtMoney(exp), RectF(18, 70, 220, 42), 26.0f, accent, 1, 0, 0);
         TextIn(g, Tr(L"本月收入 ", L"Income ") + ExFmtMoney(inc), RectF(230, 44, (float)w - 248, 22), 11.5f, green, 0, 2, 0);
@@ -1223,7 +1223,7 @@ void PaintBook(Graphics& g, St& s, int w, int h) {
         if (shown == 0) TextIn(g, Tr(L"本月还没有记账 · 双击展开记一笔", L"No records this month · double-click to add"), RectF(18, 130, 384, 24), 11.0f, sub, 0, 0, 0);
         return;
     }
-    ExHeader(g, w, Tr(L"家庭记账", L"Family Book"), Tr(L"记录每一笔收支 · 支持按月份记录和查询", L"Track income & expenses · browse and record by month"), accent);
+    ExHeader(g, w, Tr(L"记账", L"Expenses"), Tr(L"记录每一笔收支 · 支持按月份记录和查询", L"Track income & expenses · browse and record by month"), accent);
     const int viewYm = ExBookYm(s);
     double viewExp = 0, viewInc = 0;
     ExBookTotalsYm(s, viewYm, viewExp, viewInc);

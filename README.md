@@ -9,7 +9,7 @@
 - **Source & Releases**: https://github.com/AutoAiAi/WallMotion
 - **Issues & Feedback**: https://github.com/AutoAiAi/WallMotion/issues
 - **License**: [GNU AGPLv3](./LICENSE)
-- **Current Version**: v1.4.5
+- **Current Version**: v1.4.6
 - **Language / 语言**: English (primary) · 简体中文（见文末中文说明）
 
 ---
@@ -86,7 +86,7 @@ Sixteen independent borderless desktop widgets, each with four size levels and a
 - **Exchange Rate**: live CNY reference rates for 8 currencies (auto-refreshes every 30 minutes, offline reference fallback).
 - **Habits**: daily habit check-ins with streaks and add/remove in the expanded view.
 - **Cyber Muyu**: tap the wooden fish to gain merit (+1 per tap, total persisted, optional sound).
-- **Family Book**: monthly expense / income / balance tracking with categories, previous / next month browsing, and records grouped by month.
+- **Expenses**: monthly expense / income / balance tracking with categories, previous / next month browsing, and records grouped by month.
 - **Pomodoro**: 25 / 5 / 15-minute focus / short break / long break timer with ring progress and daily completion count.
 
 Expanded widget panels always stay on top of other widgets, the navigator and the wallpaper. Rounded corners use per-pixel anti-aliased alpha masking with no color fringe.
@@ -174,7 +174,7 @@ Third-party components keep their own licenses: `third_party/rust-desktop-icons`
 
 - **动态壁纸**：八款 GPU 实时渲染壁纸（捕鱼达人 / 星云磁场 / 极光雪原 / 樱色黄昏 / 赛博霓虹 / 萤火森林 / 星球日出 / 狼啸月），另支持本机壁纸、自动壁纸（必应美图每 30 秒切换）、图片壁纸、视频壁纸，以及带预览、在线壁纸库和壁纸 LOGO 的壁纸选择器。
 - **两套桌面**：Windows 桌面（图标栅栏、自动归类规则、文件夹门户、桌面搜索框、毛玻璃卡片、自动排列、速览）与 macOS 桌面（Dock、顶部菜单栏、隐藏任务栏），托盘菜单一键切换。
-- **桌面小组件**：天气、日历（农历 / 节气 / 假日）、换算器、待办、倒计时、网址导航、AI 翻译、系统状态、纪念日、节日、股票、汇率、习惯养成、赛博木鱼、家庭记账、番茄时钟，均为小 / 中 / 大 / 展开四级视图；小组件面板 4 列横向卡片、尺寸使用下拉菜单，透明度 0% 为完全不透明、100% 为完全透明；展开面板始终位于最上层。
+- **桌面小组件**：天气、日历（农历 / 节气 / 假日）、换算器、待办、倒计时、网址导航、AI 翻译、系统状态、纪念日、节日、股票、汇率、习惯养成、赛博木鱼、记账、番茄时钟，均为小 / 中 / 大 / 展开四级视图；小组件面板 4 列横向卡片、尺寸使用下拉菜单，透明度 0% 为完全不透明、100% 为完全透明；展开面板始终位于最上层。
 - **桌面宠物**：小橘猫、鲸鱼娘（含腿部动画、待机表演与动画调节菜单）。
 - **网址导航面板**：10 个分类 × 8 个推荐站点、内嵌网页视图、多引擎搜索、自定义快捷方式，中英文界面自动切换推荐站点（中文常用站 ↔ 英文常用站）。
 - **文件互传**：手机扫码局域网直连，双向传输文件。

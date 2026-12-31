@@ -27,7 +27,7 @@ enum WidgetId {
     kForex      = 13,  // 汇率
     kHabit      = 14,  // 习惯养成
     kMuyu       = 15,  // 赛博木鱼
-    kBook       = 16,  // 家庭记账
+    kBook       = 16,  // 记账
     kPomo       = 17,  // 番茄时钟
     kMusic      = 18,  // 音乐播放（本地音频：列表 / 播放控制 / 进度 / 音量）
     kWidgetCount = 19,

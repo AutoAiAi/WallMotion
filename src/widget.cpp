@@ -288,7 +288,7 @@ struct St {
     float muyuAnim = 0.0f;
     bool muyuSound = true;
 
-    // 家庭记账
+    // 记账
     bool bookLoaded = false;
     std::vector<BookItem> books;
     int bookYM = 0;             // 展开面板当前查看的月份（YYYYMM，0 = 当月）
@@ -5316,7 +5316,7 @@ DWORD WINAPI TranslateThreadProc(LPVOID param) {
                        L"&langpair=" + Utf8ToWide(pair);
     std::string body;
     bool ok = false;
-    HINTERNET net = InternetOpenW(L"WallMotion/1.4.5", INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
+    HINTERNET net = InternetOpenW(L"WallMotion/1.4.6", INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
     if (net) {
         DWORD connTimeout = 6000, recvTimeout = 9000;
         InternetSetOptionW(net, INTERNET_OPTION_CONNECT_TIMEOUT, &connTimeout, sizeof(connTimeout));
@@ -10417,7 +10417,7 @@ void OpenWidget(St& s) {
     else if (s.id == kForex) lstrcpyW(title, Tr(L"桌面小组件 · 汇率", L"Desktop Widget · Exchange Rate"));
     else if (s.id == kHabit) lstrcpyW(title, Tr(L"桌面小组件 · 习惯养成", L"Desktop Widget · Habits"));
     else if (s.id == kMuyu) lstrcpyW(title, Tr(L"桌面小组件 · 赛博木鱼", L"Desktop Widget · Cyber Muyu"));
-    else if (s.id == kBook) lstrcpyW(title, Tr(L"桌面小组件 · 家庭记账", L"Desktop Widget · Family Book"));
+    else if (s.id == kBook) lstrcpyW(title, Tr(L"桌面小组件 · 记账", L"Desktop Widget · Expenses"));
     else if (s.id == kPomo) lstrcpyW(title, Tr(L"桌面小组件 · 番茄时钟", L"Desktop Widget · Pomodoro"));
     else if (s.id == kMusic) lstrcpyW(title, Tr(L"桌面小组件 · 音乐播放", L"Desktop Widget · Music Player"));
     else lstrcpyW(title, Tr(L"桌面小组件 · 换算器", L"Desktop Widget · Converter"));
@@ -11907,7 +11907,7 @@ void OnLanguageChanged() {
         else if (s.id == kForex) title = Tr(L"桌面小组件 · 汇率", L"Desktop Widget · Exchange Rate");
         else if (s.id == kHabit) title = Tr(L"桌面小组件 · 习惯养成", L"Desktop Widget · Habits");
         else if (s.id == kMuyu) title = Tr(L"桌面小组件 · 赛博木鱼", L"Desktop Widget · Cyber Muyu");
-        else if (s.id == kBook) title = Tr(L"桌面小组件 · 家庭记账", L"Desktop Widget · Family Book");
+        else if (s.id == kBook) title = Tr(L"桌面小组件 · 记账", L"Desktop Widget · Expenses");
         else if (s.id == kPomo) title = Tr(L"桌面小组件 · 番茄时钟", L"Desktop Widget · Pomodoro");
         else if (s.id == kMusic) title = Tr(L"桌面小组件 · 音乐播放", L"Desktop Widget · Music Player");
         else title = Tr(L"桌面小组件 · 换算器", L"Desktop Widget · Converter");

@@ -1128,7 +1128,7 @@ static void ShowHelpBox()
 //     完成后「立即更新」→ 新 exe 的 --apply-update 等旧进程退出、覆盖、重启
 //   · 官网：https://autoaiai.com/wallmotion/
 //   · 交流群：GitHub Issues（问题反馈与功能建议）
-static const wchar_t* kAppVersion  = L"1.4.5";
+static const wchar_t* kAppVersion  = L"1.4.6";
 static const wchar_t* kWmSiteUrl   = L"https://autoaiai.com/wallmotion/";
 static const wchar_t* kWmGroupUrl  = L"https://github.com/AutoAiAi/WallMotion/issues";
 // 更新源：GitHub Releases 为主（latest/download 自动指向最新版本），官网作为备用镜像
@@ -2521,7 +2521,7 @@ static HMENU BuildWidgetSubMenu()
     AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kMuyu) ? MF_CHECKED : 0),
                 IDM_WIDGET_MUYU, Tr(L"赛博木鱼", L"Cyber Muyu"));
     AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kBook) ? MF_CHECKED : 0),
-                IDM_WIDGET_BOOK, Tr(L"家庭记账", L"Family Book"));
+                IDM_WIDGET_BOOK, Tr(L"记账", L"Expenses"));
     AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kPomo) ? MF_CHECKED : 0),
                 IDM_WIDGET_POMO, Tr(L"番茄时钟", L"Pomodoro"));
     AppendMenuW(widgetMenu, MF_STRING | (widgets::IsEnabled(widgets::kMusic) ? MF_CHECKED : 0),
@@ -6968,7 +6968,7 @@ static void DrawWidgetPreview(Renderer& r, int id, float x, float y, float w, fl
         TextAtTint(r, L"12,345", 10, x + 39.0f, y + 37.0f, 0.95f * dim, 255, 244, 220, true);
     } else if (id == widgets::kBook) {
         base(1.0f, 0.98f, 0.94f, 1.0f, 0.92f, 0.86f, 1, 1, 1, 0.30f);
-        TextAtTint(r, Tr(L"家庭记账", L"Family Book"), 8, x + 6.0f, y + 4.0f, 0.90f * dim, 82, 62, 44, true);
+        TextAtTint(r, Tr(L"记账", L"Expenses"), 8, x + 6.0f, y + 4.0f, 0.90f * dim, 82, 62, 44, true);
         TextAtTint(r, Tr(L"支出", L"Spent"), 7, x + 6.0f, y + 20.0f, 0.66f * dim, 140, 112, 90, false);
         TextAtTint(r, L"¥3,286", 12, x + 6.0f, y + 31.0f, 0.96f * dim, 214, 134, 54, true);
         TextAtTint(r, std::wstring(Tr(L"收入 ", L"In ")) + L"¥8,000", 7, x + 6.0f, yb - 14.0f, 0.74f * dim, 70, 140, 100, false);
@@ -7090,7 +7090,7 @@ static void DrawWidgetsPage(Renderer& r, const GLayout& L, float mx, float my)
         { widgets::kForex,      Tr(L"汇", L"X"), Tr(L"汇率", L"Exchange Rate") },
         { widgets::kHabit,      Tr(L"习", L"H"), Tr(L"习惯养成", L"Habits") },
         { widgets::kMuyu,       Tr(L"鱼", L"M"), Tr(L"赛博木鱼", L"Cyber Muyu") },
-        { widgets::kBook,       Tr(L"账", L"B"), Tr(L"家庭记账", L"Family Book") },
+        { widgets::kBook,       Tr(L"账", L"B"), Tr(L"记账", L"Expenses") },
         { widgets::kPomo,       Tr(L"茄", L"P"), Tr(L"番茄时钟", L"Pomodoro") },
         { widgets::kMusic,      Tr(L"乐", L"M"), Tr(L"音乐播放", L"Music Player") },
     };
@@ -7252,12 +7252,12 @@ static void WidgetsClick(const GLayout& L, float mx, float my)
     static const wchar_t* kNames[] = {
         L"天气", L"日历", L"换算器", L"待办", L"倒计时", L"网址导航",
         L"AI 翻译", L"系统状态", L"纪念日", L"节日", L"股票", L"汇率",
-        L"习惯养成", L"赛博木鱼", L"家庭记账", L"番茄时钟", L"音乐播放",
+        L"习惯养成", L"赛博木鱼", L"记账", L"番茄时钟", L"音乐播放",
     };
     static const wchar_t* kNamesEn[] = {
         L"Weather", L"Calendar", L"Converter", L"To-Do", L"Countdown", L"Quick Links",
         L"AI Translate", L"System Status", L"Anniversary", L"Festivals", L"Stocks", L"Exchange Rate",
-        L"Habits", L"Cyber Muyu", L"Family Book", L"Pomodoro", L"Music Player",
+        L"Habits", L"Cyber Muyu", L"Expenses", L"Pomodoro", L"Music Player",
     };
     static const wchar_t* kLvZh[3] = { L"小尺寸", L"中尺寸", L"大尺寸" };
     static const wchar_t* kLvEn[3] = { L"Small", L"Medium", L"Large" };

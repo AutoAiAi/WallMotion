@@ -12,7 +12,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "1.4.5"
+VERSION = "1.4.6"
 EXE = ROOT / "build" / "3A Wall Motion.exe"
 CACHE = ROOT / "build" / "shader_cache"
 DIST = ROOT / "dist"
@@ -47,6 +47,10 @@ with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     z.write(EXE, f"{base}/3A Wall Motion.exe")
     if LOADER.exists():
         z.write(LOADER, f"{base}/WebView2Loader.dll")
+    for extra in ("WmCpuTemp.exe", "LibreHardwareMonitorLib.dll", "HidSharp.dll"):
+        p = ROOT / "build" / extra
+        if p.exists():
+            z.write(p, f"{base}/{extra}")
     n = 0
     for f in sorted(CACHE.rglob("*")):
         if f.is_file():
