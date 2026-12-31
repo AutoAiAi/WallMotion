@@ -1046,6 +1046,44 @@ struct DiscDev {
 };
 std::vector<DiscDev> g_devs;
 
+// ---------------------------------------------------------------- 有线投屏（HDMI / Type-C / DP 直连电视、投影仪）
+struct WiredMon {
+    RECT rc = {};
+    HMONITOR hmon = nullptr;
+    std::wstring name;
+    std::wstring device;
+};
+std::vector<WiredMon> g_mons;       // 仅列出外接显示器（扩展屏：电视 / 投影仪 / 外接屏）
+int g_monSel = -1;
+int g_monHover = -1;
+int g_monScroll = 0;
+bool g_wiredOn = false;
+std::wstring g_wiredStatus;
+std::wstring g_wiredMonName;
+
+std::atomic<bool> g_wiredRun{false};
+std::thread g_wiredThread;
+std::mutex g_wiredSrcMu;
+int g_wiredSrcType = 0;
+HWND g_wiredSrcHwnd = nullptr;
+RECT g_wiredSrcRegion = {};
+std::mutex g_wiredFrameMu;
+std::vector<BYTE> g_wiredFrame;
+int g_wiredFW = 0, g_wiredFH = 0;
+uint64_t g_wiredSeq = 0;
+
+const wchar_t* kMirrorClass = L"WmCastMirror";
+HWND g_mirrorHwnd = nullptr;
+std::vector<BYTE> g_mirrorFront;
+int g_mirrorW = 0, g_mirrorH = 0;
+uint64_t g_mirrorSeenSeq = 0;
+const UINT kMsgWiredStop = WM_APP + 77;
+
+void RefreshMonitors();
+void UpdateWiredSource();
+bool StartWiredCast(HWND hw);
+void StopWiredCast();
+
 namespace Gp = Gdiplus;
 typedef Gp::RectF RectF;
 
@@ -1196,9 +1234,9 @@ CastUiLayout UiLay(int W, int H) {
 }
 
 RectF TabRect(int i, const CastUiLayout& l) {
-    const float tw = 106.0f, th = 34.0f, gap = 8.0f;
-    const float x = (i == 0) ? (l.W - l.pad - tw * 2 - gap) : (l.W - l.pad - tw);
-    return RectF(x, 18.0f, tw, th);
+    const float tw = 102.0f, th = 34.0f, gap = 8.0f;
+    const float startX = l.W - l.pad - (tw * 3.0f + gap * 2.0f);
+    return RectF(startX + i * (tw + gap), 18.0f, tw, th);
 }
 
 RectF ModeRect(int i, const CastUiLayout& l) {
@@ -1270,6 +1308,66 @@ RectF RecvConnectBtnRect(const CastUiLayout& l) {
     return RectF(p.X + p.Width - 18.0f - 172.0f, p.Y + p.Height - 68.0f, 172.0f, 44.0f);
 }
 
+RectF WiredRefreshBtnRect(const CastUiLayout& l) {
+    return SearchBtnRect(l);
+}
+
+RectF WiredExtendBtnRect(const CastUiLayout& l) {
+    const RectF r = SearchBtnRect(l);
+    return RectF(r.X - 10.0f - 112.0f, r.Y, 112.0f, r.Height);
+}
+
+RectF MonListRect(const CastUiLayout& l) {
+    const RectF p = RecvPanelRect(l);
+    const float h = std::max(92.0f, std::min(150.0f, p.Height * 0.235f));
+    return RectF(p.X + 16.0f, p.Y + 78.0f, p.Width - 32.0f, h);
+}
+
+int MonListVisibleRows(const CastUiLayout& l) {
+    const RectF r = MonListRect(l);
+    return std::max(1, (int)((r.Height - 4.0f) / 46.0f));
+}
+
+RectF WiredModeRect(int i, const CastUiLayout& l) {
+    const RectF p = RecvPanelRect(l);
+    const float gap = 12.0f;
+    const float cw = (p.Width - 32.0f - gap * 2.0f) / 3.0f;
+    const RectF ml = MonListRect(l);
+    return RectF(p.X + 16.0f + i * (cw + gap), ml.Y + ml.Height + 32.0f, cw, 62.0f);
+}
+
+RectF WiredDetailRect(const CastUiLayout& l) {
+    const RectF p = RecvPanelRect(l);
+    const RectF m = WiredModeRect(0, l);
+    const float top = m.Y + m.Height + 10.0f;
+    const float bottom = p.Y + p.Height - 68.0f;
+    return RectF(p.X + 16.0f, top, p.Width - 32.0f, std::max(40.0f, bottom - top));
+}
+
+RectF WiredWinRefreshRect(const CastUiLayout& l) {
+    const RectF d = WiredDetailRect(l);
+    return RectF(d.X + d.Width - 90.0f, d.Y + 1.0f, 90.0f, 28.0f);
+}
+
+RectF WiredWinListRect(const CastUiLayout& l) {
+    const RectF d = WiredDetailRect(l);
+    return RectF(d.X, d.Y + 34.0f, d.Width, std::max(20.0f, d.Height - 34.0f));
+}
+
+int WiredWinVisibleRows(const CastUiLayout& l) {
+    const RectF r = WiredWinListRect(l);
+    return std::max(1, (int)((r.Height - 4.0f) / 38.0f));
+}
+
+RectF WiredRegionPickBtnRect(const CastUiLayout& l) {
+    const RectF d = WiredDetailRect(l);
+    return RectF(d.X + d.Width * 0.5f - 72.0f, d.Y + d.Height - 42.0f, 144.0f, 34.0f);
+}
+
+RectF WiredStartBtnRect(const CastUiLayout& l) {
+    return RecvConnectBtnRect(l);
+}
+
 bool FRHit(const RectF& r, int x, int y) {
     return x >= r.X && x < r.X + r.Width && y >= r.Y && y < r.Y + r.Height;
 }
@@ -1298,11 +1396,26 @@ void ClampDevScroll(const CastUiLayout& l) {
     if (g_devScroll < 0) g_devScroll = 0;
 }
 
-// 命中编码：1 发送页签 / 2 接收页签 / 10..12 内容模式 / 20 刷新窗口 / 21 框选区域 / 22 复制地址 /
-//           23 开始-停止投屏 / 30 搜索设备 / 31 连接并投屏 / 100+r 窗口行 / 200+r 设备行
+void ClampMonScroll(const CastUiLayout& l) {
+    const int vis = MonListVisibleRows(l);
+    const int maxSc = std::max(0, (int)g_mons.size() - vis);
+    if (g_monScroll > maxSc) g_monScroll = maxSc;
+    if (g_monScroll < 0) g_monScroll = 0;
+}
+
+void ClampWiredWinScroll(const CastUiLayout& l) {
+    const int vis = WiredWinVisibleRows(l);
+    const int maxSc = std::max(0, (int)g_wins.size() - vis);
+    if (g_winScroll > maxSc) g_winScroll = maxSc;
+    if (g_winScroll < 0) g_winScroll = 0;
+}
+
+// 命中编码：1..3 顶部页签 / 10..12 内容模式 / 20 刷新窗口 / 21 框选区域 / 22 复制地址 /
+//           23 开始-停止投屏 / 30 搜索设备 / 31 连接并投屏 / 40 刷新显示器 / 41 开始-停止有线投屏 /
+//           42 扩展显示 / 43..45 有线内容模式 / 46 刷新窗口 / 47 框选区域 /
+//           100+r 窗口行 / 200+r 设备行 / 300+r 显示器行 / 500+r 有线窗口行
 int CastHitKey(const CastUiLayout& l, int x, int y, bool withRows) {
-    if (FRHit(TabRect(0, l), x, y)) return 1;
-    if (FRHit(TabRect(1, l), x, y)) return 2;
+    for (int i = 0; i < 3; ++i) if (FRHit(TabRect(i, l), x, y)) return 1 + i;
     if (g_tabSel == 0) {
         for (int i = 0; i < 3; ++i) if (FRHit(ModeRect(i, l), x, y)) return 10 + i;
         if (FRHit(SendBtnRect(l), x, y)) return 23;
@@ -1320,7 +1433,7 @@ int CastHitKey(const CastUiLayout& l, int x, int y, bool withRows) {
         } else if (g_srcMode == 2) {
             if (FRHit(RegionPickBtnRect(l), x, y)) return 21;
         }
-    } else {
+    } else if (g_tabSel == 1) {
         if (FRHit(SearchBtnRect(l), x, y)) return 30;
         if (FRHit(RecvConnectBtnRect(l), x, y)) return 31;
         if (withRows) {
@@ -1329,6 +1442,32 @@ int CastHitKey(const CastUiLayout& l, int x, int y, bool withRows) {
                 const int r = (int)((y - dr.Y - 2.0f) / 52.0f);
                 const int idx = g_devScroll + r;
                 if (r >= 0 && y >= dr.Y + 2.0f && r < DevListVisibleRows(l) && idx >= 0 && idx < (int)g_devs.size()) return 200 + r;
+            }
+        }
+    } else {
+        if (FRHit(WiredRefreshBtnRect(l), x, y)) return 40;
+        if (FRHit(WiredExtendBtnRect(l), x, y)) return 42;
+        if (FRHit(WiredStartBtnRect(l), x, y)) return 41;
+        for (int i = 0; i < 3; ++i) if (FRHit(WiredModeRect(i, l), x, y)) return 43 + i;
+        if (g_srcMode == 1) {
+            if (FRHit(WiredWinRefreshRect(l), x, y)) return 46;
+        } else if (g_srcMode == 2) {
+            if (FRHit(WiredRegionPickBtnRect(l), x, y)) return 47;
+        }
+        if (withRows) {
+            const RectF ml = MonListRect(l);
+            if (FRHit(ml, x, y)) {
+                const int r = (int)((y - ml.Y - 2.0f) / 46.0f);
+                const int idx = g_monScroll + r;
+                if (r >= 0 && y >= ml.Y + 2.0f && r < MonListVisibleRows(l) && idx >= 0 && idx < (int)g_mons.size()) return 300 + r;
+            }
+            if (g_srcMode == 1) {
+                const RectF wl = WiredWinListRect(l);
+                if (FRHit(wl, x, y)) {
+                    const int r = (int)((y - wl.Y - 2.0f) / 38.0f);
+                    const int idx = g_winScroll + r;
+                    if (r >= 0 && y >= wl.Y + 2.0f && r < WiredWinVisibleRows(l) && idx >= 0 && idx < (int)g_wins.size()) return 500 + r;
+                }
             }
         }
     }
@@ -1623,6 +1762,276 @@ void HandleRecvConnect(HWND hw) {
     InvalidateRect(hw, nullptr, FALSE);
 }
 
+// ------------------------------------------------ 有线投屏：显示器枚举 / 镜像窗口 / 采集线程
+
+BOOL CALLBACK EnumMonProc(HMONITOR hm, HDC, LPRECT, LPARAM lp) {
+    auto* vec = (std::vector<WiredMon>*)lp;
+    MONITORINFOEXW mi = {};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(hm, &mi)) return TRUE;
+    if (mi.dwFlags & MONITORINFOF_PRIMARY) return TRUE;   // 只列出外接电视 / 投影仪（扩展屏）
+    WiredMon m;
+    m.rc = mi.rcMonitor;
+    m.hmon = hm;
+    m.device = mi.szDevice;
+    DISPLAY_DEVICEW dd = {};
+    dd.cb = sizeof(dd);
+    if (EnumDisplayDevicesW(mi.szDevice, 0, &dd, 0) && dd.DeviceString[0]) m.name = dd.DeviceString;
+    if (m.name.empty()) m.name = Fmt(LStr(L"外接显示器 %d", L"External display %d"), (int)vec->size() + 1);
+    vec->push_back(m);
+    return TRUE;
+}
+
+void RefreshMonitors() {
+    std::wstring prevDev;
+    if (g_monSel >= 0 && g_monSel < (int)g_mons.size()) prevDev = g_mons[g_monSel].device;
+    std::vector<WiredMon> fresh;
+    EnumDisplayMonitors(nullptr, nullptr, EnumMonProc, (LPARAM)&fresh);
+    g_mons.swap(fresh);
+    g_monScroll = 0;
+    g_monHover = -1;
+    g_monSel = -1;
+    if (!prevDev.empty()) {
+        for (size_t i = 0; i < g_mons.size(); ++i) {
+            if (g_mons[i].device == prevDev) { g_monSel = (int)i; break; }
+        }
+    }
+    if (g_monSel < 0 && !g_mons.empty()) g_monSel = 0;
+    if (g_mons.empty()) {
+        g_wiredStatus = LStr(L"未检测到外接电视 / 投影仪：请用 HDMI / Type-C / DP 线连接，并点击「扩展显示」",
+                             L"No external TV / projector found: connect via HDMI / Type-C / DP and click Extend Display");
+    } else {
+        g_wiredStatus.clear();
+    }
+}
+
+void UpdateWiredSource() {
+    HWND hw = nullptr;
+    if (g_srcMode == 1 && g_winSel >= 0 && g_winSel < (int)g_wins.size()) hw = g_wins[g_winSel].hwnd;
+    std::lock_guard<std::mutex> lk(g_wiredSrcMu);
+    g_wiredSrcType = g_srcMode;
+    g_wiredSrcHwnd = hw;
+    g_wiredSrcRegion = g_region;
+}
+
+void EnableExtendDisplay(HWND hw) {
+    g_wiredStatus = LStr(L"正在切换为「扩展这些显示器」…", L"Switching to Extend these displays…");
+    if (hw) { InvalidateRect(hw, nullptr, FALSE); UpdateWindow(hw); }
+    SHELLEXECUTEINFOW sei = {};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_FLAG_NO_UI;
+    sei.lpVerb = L"open";
+    sei.lpFile = L"DisplaySwitch.exe";
+    sei.lpParameters = L"/extend";
+    sei.nShow = SW_SHOWNORMAL;
+    ShellExecuteExW(&sei);
+    Sleep(1500);
+    RefreshMonitors();
+    if (!g_mons.empty()) g_wiredStatus = LStr(L"已切换为扩展显示，请选择电视 / 投影仪后开始投屏", L"Extended display enabled. Pick a TV / projector and start casting");
+    else g_wiredStatus = LStr(L"仍未检测到外接显示器：请确认线缆插牢，并在 Windows「显示设置」中检查", L"Still no external display: check the cable and Windows Display settings");
+    if (hw) InvalidateRect(hw, nullptr, FALSE);
+}
+
+void DrawMirror(HDC outDC, int cw, int ch) {
+    HDC mem = CreateCompatibleDC(outDC);
+    HBITMAP bmp = CreateCompatibleBitmap(outDC, std::max(1, cw), std::max(1, ch));
+    HGDIOBJ old = SelectObject(mem, bmp);
+    RECT full = { 0, 0, cw, ch };
+    HBRUSH black = CreateSolidBrush(RGB(0, 0, 0));
+    FillRect(mem, &full, black);
+    DeleteObject(black);
+
+    {
+        std::lock_guard<std::mutex> lk(g_wiredFrameMu);
+        if (g_wiredSeq != g_mirrorSeenSeq) {
+            g_mirrorFront.swap(g_wiredFrame);
+            g_mirrorW = g_wiredFW;
+            g_mirrorH = g_wiredFH;
+            g_mirrorSeenSeq = g_wiredSeq;
+        }
+    }
+    const int fw = g_mirrorW, fh = g_mirrorH;
+    if (!g_mirrorFront.empty() && fw > 0 && fh > 0) {
+        const double sc = std::min((double)cw / fw, (double)ch / fh);
+        const int dw = std::max(1, (int)(fw * sc + 0.5));
+        const int dh = std::max(1, (int)(fh * sc + 0.5));
+        const int dx = (cw - dw) / 2;
+        const int dy = (ch - dh) / 2;
+        BITMAPINFO bi = {};
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = fw;
+        bi.bmiHeader.biHeight = -fh;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        SetStretchBltMode(mem, HALFTONE);
+        SetBrushOrgEx(mem, 0, 0, nullptr);
+        StretchDIBits(mem, dx, dy, dw, dh, 0, 0, fw, fh,
+                      g_mirrorFront.data(), &bi, DIB_RGB_COLORS, SRCCOPY);
+    }
+    BitBlt(outDC, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, old);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+}
+
+LRESULT CALLBACK MirrorProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_CREATE:
+        g_mirrorHwnd = hw;
+        SetTimer(hw, 1, 16, nullptr);
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps = {};
+        HDC dc = BeginPaint(hw, &ps);
+        RECT cr = {};
+        GetClientRect(hw, &cr);
+        DrawMirror(dc, std::max(1, (int)cr.right), std::max(1, (int)cr.bottom));
+        EndPaint(hw, &ps);
+        return 0;
+    }
+    case WM_TIMER:
+        if (wp == 1) {
+            bool fresh = false;
+            {
+                std::lock_guard<std::mutex> lk(g_wiredFrameMu);
+                fresh = (g_wiredSeq != g_mirrorSeenSeq);
+            }
+            if (fresh) InvalidateRect(hw, nullptr, FALSE);
+        }
+        return 0;
+    case WM_SETCURSOR:
+        SetCursor(nullptr);
+        return TRUE;
+    case WM_KEYDOWN:
+        if (wp == VK_ESCAPE && g_hwnd) PostMessageW(g_hwnd, kMsgWiredStop, 0, 0);
+        return 0;
+    case WM_CLOSE:
+        DestroyWindow(hw);
+        return 0;
+    case WM_DESTROY:
+        KillTimer(hw, 1);
+        g_wiredRun.store(false);
+        if (g_mirrorHwnd == hw) g_mirrorHwnd = nullptr;
+        return 0;
+    }
+    return DefWindowProcW(hw, msg, wp, lp);
+}
+
+void EnsureMirrorClass() {
+    static bool reg = false;
+    if (reg) return;
+    HINSTANCE hi = GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = MirrorProc;
+    wc.hInstance = hi;
+    wc.hCursor = nullptr;
+    wc.hbrBackground = nullptr;
+    wc.lpszClassName = kMirrorClass;
+    if (RegisterClassExW(&wc)) reg = true;
+}
+
+void WiredWorker() {
+    EnsureGdiplus();
+    while (g_wiredRun.load()) {
+        const DWORD t0 = GetTickCount();
+        int st = 0;
+        HWND srcHw = nullptr;
+        RECT srcRc = {};
+        {
+            std::lock_guard<std::mutex> lk(g_wiredSrcMu);
+            st = g_wiredSrcType;
+            srcHw = g_wiredSrcHwnd;
+            srcRc = g_wiredSrcRegion;
+        }
+        CapturedFrame f;
+        std::wstring note;
+        if (GrabSource(st, srcHw, srcRc, f, note)) {
+            std::lock_guard<std::mutex> lk(g_wiredFrameMu);
+            g_wiredFrame = std::move(f.bgra);
+            g_wiredFW = f.w;
+            g_wiredFH = f.h;
+            ++g_wiredSeq;
+        }
+        const DWORD elapsed = GetTickCount() - t0;
+        const DWORD target = 45;   // 约 22 FPS，本地镜像足够流畅且占用低
+        if (elapsed < target) Sleep(target - elapsed);
+    }
+}
+
+bool WiredSourceValid() {
+    if (g_srcMode == 0) return true;
+    if (g_srcMode == 1) return g_winSel >= 0 && g_winSel < (int)g_wins.size() && g_wins[g_winSel].hwnd && IsWindow(g_wins[g_winSel].hwnd);
+    return g_regionSet && (g_region.right - g_region.left) >= 24 && (g_region.bottom - g_region.top) >= 24;
+}
+
+bool StartWiredCast(HWND hw) {
+    if (g_wiredOn) return true;
+    RefreshMonitors();
+    if (g_monSel < 0 || g_monSel >= (int)g_mons.size()) {
+        g_wiredStatus = LStr(L"未检测到电视 / 投影仪：请用 HDMI / Type-C / DP 线连接，并点击「扩展显示」",
+                             L"No TV / projector detected: connect the cable and click Extend Display");
+        if (hw) InvalidateRect(hw, nullptr, FALSE);
+        return false;
+    }
+    if (!WiredSourceValid()) {
+        g_wiredStatus = g_srcMode == 1 ? LStr(L"请先从列表中选择要投屏的窗口", L"Select a window to cast first")
+                                       : LStr(L"请先点击「框选区域…」选择要投屏的区域", L"Select a capture region first");
+        if (hw) InvalidateRect(hw, nullptr, FALSE);
+        return false;
+    }
+    UpdateWiredSource();
+    {
+        std::lock_guard<std::mutex> lk(g_wiredFrameMu);
+        g_wiredFrame.clear();
+        g_wiredFW = g_wiredFH = 0;
+        g_mirrorSeenSeq = g_wiredSeq;
+    }
+    g_mirrorFront.clear();
+    g_mirrorW = g_mirrorH = 0;
+    EnsureMirrorClass();
+    const WiredMon m = g_mons[g_monSel];
+    const int mw = m.rc.right - m.rc.left, mh = m.rc.bottom - m.rc.top;
+    HWND mirror = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, kMirrorClass, L"3A投屏 - 有线投屏", WS_POPUP,
+                                  m.rc.left, m.rc.top, std::max(1, mw), std::max(1, mh),
+                                  nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!mirror) {
+        g_wiredStatus = LStr(L"创建投屏窗口失败", L"Failed to create cast window");
+        if (hw) InvalidateRect(hw, nullptr, FALSE);
+        return false;
+    }
+    g_wiredMonName = m.name;
+    g_wiredRun.store(true);
+    if (g_wiredThread.joinable()) g_wiredThread.join();
+    g_wiredThread = std::thread(WiredWorker);
+    SetWindowPos(mirror, HWND_TOPMOST, m.rc.left, m.rc.top, std::max(1, mw), std::max(1, mh), SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    g_wiredOn = true;
+    g_wiredStatus.clear();
+    if (hw) InvalidateRect(hw, nullptr, FALSE);
+    return true;
+}
+
+void StopWiredCast() {
+    g_wiredRun.store(false);
+    if (g_wiredThread.joinable()) g_wiredThread.join();
+    if (g_mirrorHwnd && IsWindow(g_mirrorHwnd)) {
+        HWND mh = g_mirrorHwnd;
+        g_mirrorHwnd = nullptr;
+        DestroyWindow(mh);
+    }
+    g_wiredOn = false;
+    g_mirrorFront.clear();
+    g_mirrorW = g_mirrorH = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_wiredFrameMu);
+        g_wiredFrame.clear();
+        g_wiredFW = g_wiredFH = 0;
+    }
+}
+
 // ------------------------------------------------ 绘制
 
 void DrawBackground(Gp::Graphics& g, const CastUiLayout& l) {
@@ -1647,8 +2056,9 @@ void DrawHeader(Gp::Graphics& g, const CastUiLayout& l) {
     const std::wstring sub = LStr(L"网线直连 / 局域网投屏 · 接收端只显示投屏内容", L"Direct cable / LAN casting · receiver shows only the cast content");
     UiText(g, sub, l.pad + 50.0f, 38.0f, std::max(120.0f, l.W - 50.0f - l.pad - 230.0f), 18.0f, 11.0f, false, Clr(255, 112, 119, 146));
 
-    // 分段页签
-    for (int i = 0; i < 2; ++i) {
+    // 分段页签（发送 / 接收 / 有线直投电视投影仪）
+    const wchar_t* tabNames[3] = { LStr(L"发送投屏", L"Share Screen"), LStr(L"接收投屏", L"Receive Cast"), LStr(L"有线投屏", L"Wired Cast") };
+    for (int i = 0; i < 3; ++i) {
         const RectF r = TabRect(i, l);
         const bool cur = (g_tabSel == i);
         const bool hot = (g_hot == 1 + i);
@@ -1658,8 +2068,7 @@ void DrawHeader(Gp::Graphics& g, const CastUiLayout& l) {
             FillRound(g, r.X, r.Y, r.Width, r.Height, r.Height * 0.5f, Clr(hot ? 255 : 185, 255, 255, 255));
             StrokeRound(g, r.X, r.Y, r.Width, r.Height, r.Height * 0.5f, Clr(255, 224, 228, 243));
         }
-        UiText(g, i == 0 ? LStr(L"发送投屏", L"Share Screen") : LStr(L"接收投屏", L"Receive Cast"),
-               r.X, r.Y, r.Width, r.Height, 12.5f, cur, cur ? Clr(255, 255, 255, 255) : Clr(255, 74, 80, 112), 1);
+        UiText(g, tabNames[i], r.X, r.Y, r.Width, r.Height, 12.5f, cur, cur ? Clr(255, 255, 255, 255) : Clr(255, 74, 80, 112), 1);
     }
 }
 
@@ -1951,6 +2360,228 @@ void DrawReceivePage(Gp::Graphics& g, const CastUiLayout& l) {
     UiText(g, LStr(L"连接并投屏", L"Connect & Cast"), cb.X, cb.Y, cb.Width, cb.Height, 14.0f, true, Clr(255, 255, 255, 255), 1);
 }
 
+void DrawWiredPage(Gp::Graphics& g, const CastUiLayout& l) {
+    const RectF p = RecvPanelRect(l);
+    FillRound(g, p.X, p.Y, p.Width, p.Height, 16.0f, Clr(235, 255, 255, 255));
+    StrokeRound(g, p.X, p.Y, p.Width, p.Height, 16.0f, Clr(255, 229, 232, 246));
+
+    UiText(g, LStr(L"用线直连电视 / 投影仪，只显示要投的内容", L"Cast to a TV / projector over cable — only the chosen content is shown"),
+           p.X + 18.0f, p.Y + 12.0f, p.Width - 300.0f, 24.0f, 15.0f, true, Clr(255, 40, 46, 80));
+    UiText(g, LStr(L"HDMI / Type-C / DP 线连接 → Windows 选「扩展」→ 选显示器和内容 → 开始",
+                   L"HDMI / Type-C / DP → Windows Extend → pick display & content → Start"),
+           p.X + 18.0f, p.Y + 38.0f, p.Width - 300.0f, 20.0f, 10.6f, false, Clr(255, 116, 122, 150));
+
+    // 扩展显示 / 刷新显示器
+    const RectF eb = WiredExtendBtnRect(l);
+    const bool eHot = (g_hot == 42), eDown = (g_press == 42);
+    FillRound(g, eb.X, eb.Y, eb.Width, eb.Height, 10.0f, Clr(eHot ? 255 : 238, 240, 242, 253));
+    StrokeRound(g, eb.X, eb.Y, eb.Width, eb.Height, 10.0f, Clr(255, 214, 219, 242));
+    UiText(g, LStr(L"扩展显示", L"Extend"), eb.X, eb.Y, eb.Width, eb.Height, 11.6f, false, Clr(255, 76, 82, 120), 1);
+
+    const RectF rb = WiredRefreshBtnRect(l);
+    const bool rHot = (g_hot == 40), rDown = (g_press == 40);
+    FillRoundGrad(g, rb.X, rb.Y + (rDown ? 1.0f : 0.0f), rb.Width, rb.Height, rb.Height * 0.5f, Clr(255, 116, 112, 250), Clr(255, 66, 134, 246));
+    UiText(g, LStr(L"刷新显示器", L"Refresh"), rb.X, rb.Y, rb.Width, rb.Height, 12.2f, true, Clr(255, 255, 255, 255), 1);
+
+    // 显示器列表
+    const RectF ml = MonListRect(l);
+    FillRound(g, ml.X, ml.Y, ml.Width, ml.Height, 12.0f, Clr(255, 248, 250, 255));
+    StrokeRound(g, ml.X, ml.Y, ml.Width, ml.Height, 12.0f, Clr(255, 230, 234, 247));
+    ClampMonScroll(l);
+    if (g_mons.empty()) {
+        const float cx = ml.X + ml.Width * 0.5f;
+        Gp::SolidBrush soft(Clr(255, 236, 239, 252));
+        g.FillEllipse(&soft, cx - 22.0f, ml.Y + 12.0f, 44.0f, 44.0f);
+        DrawMonitorIcon(g, cx, ml.Y + 34.0f, 24.0f, Clr(255, 118, 124, 196));
+        UiTextMulti(g, LStr(L"未检测到外接电视 / 投影仪\n请插好 HDMI / Type-C / DP 线，再点右上角「扩展显示」",
+                            L"No external TV / projector detected\nPlug in HDMI / Type-C / DP, then click Extend"),
+                    ml.X + 16.0f, ml.Y + 58.0f, ml.Width - 32.0f, 42.0f, 11.2f, false, Clr(255, 128, 134, 160), 1);
+    } else {
+        const int vis = MonListVisibleRows(l);
+        for (int r = 0; r < vis; ++r) {
+            const int idx = g_monScroll + r;
+            if (idx >= (int)g_mons.size()) break;
+            const float ry = ml.Y + 2.0f + r * 46.0f;
+            const RectF rr(ml.X + 4.0f, ry, ml.Width - 8.0f, 42.0f);
+            const bool sel = (idx == g_monSel);
+            const bool hot = (idx == g_monHover);
+            if (sel) {
+                FillRound(g, rr.X, rr.Y, rr.Width, rr.Height, 9.0f, Clr(255, 234, 237, 255));
+                StrokeRound(g, rr.X, rr.Y, rr.Width, rr.Height, 9.0f, Clr(200, 132, 128, 246));
+            } else if (hot) {
+                FillRound(g, rr.X, rr.Y, rr.Width, rr.Height, 9.0f, Clr(255, 244, 246, 253));
+            }
+            FillRound(g, rr.X + 8.0f, rr.Y + 5.0f, 32.0f, 32.0f, 9.0f, sel ? Clr(255, 222, 225, 255) : Clr(255, 239, 242, 252));
+            DrawMonitorIcon(g, rr.X + 24.0f, rr.Y + 21.0f, 19.0f, sel ? Clr(255, 96, 98, 244) : Clr(255, 118, 124, 196));
+            const int mw = (int)(g_mons[idx].rc.right - g_mons[idx].rc.left);
+            const int mh = (int)(g_mons[idx].rc.bottom - g_mons[idx].rc.top);
+            const float bx = rr.X + rr.Width - 84.0f;
+            UiText(g, g_mons[idx].name, rr.X + 48.0f, rr.Y + 3.0f, bx - (rr.X + 48.0f) - 8.0f, 19.0f, 12.2f, true, sel ? Clr(255, 64, 60, 188) : Clr(255, 40, 46, 80));
+            UiText(g, Fmt(LStr(L"%d × %d · 外接扩展屏", L"%d × %d · Extended display"), mw, mh),
+                   rr.X + 48.0f, rr.Y + 21.0f, bx - (rr.X + 48.0f) - 8.0f, 17.0f, 10.2f, false, Clr(255, 116, 122, 150));
+            FillRound(g, bx, rr.Y + 10.0f, 72.0f, 22.0f, 11.0f, sel ? Clr(255, 227, 247, 235) : Clr(255, 238, 241, 252));
+            UiText(g, sel ? LStr(L"已选择", L"Selected") : LStr(L"电视/投影", L"TV / PJ"), bx, rr.Y + 10.0f, 72.0f, 22.0f, 10.0f, true,
+                   sel ? Clr(255, 30, 150, 90) : Clr(255, 100, 106, 138), 1);
+        }
+        const int total = (int)g_mons.size();
+        if (total > vis) {
+            const float trackX = ml.X + ml.Width - 8.0f, trackY = ml.Y + 8.0f, trackH = ml.Height - 16.0f;
+            FillRound(g, trackX, trackY, 4.0f, trackH, 2.0f, Clr(255, 231, 234, 246));
+            const float thumbH = std::max(22.0f, trackH * (float)vis / (float)total);
+            const int maxSc = std::max(1, total - vis);
+            const float thumbY = trackY + (trackH - thumbH) * (float)g_monScroll / (float)maxSc;
+            FillRound(g, trackX, thumbY, 4.0f, thumbH, 2.0f, Clr(255, 162, 164, 226));
+        }
+    }
+
+    // 投屏内容选择
+    UiText(g, LStr(L"选择投屏内容（只把所选内容显示到电视 / 投影仪）", L"Choose what to show on the TV / projector"),
+           p.X + 18.0f, ml.Y + ml.Height + 4.0f, p.Width - 36.0f, 22.0f, 12.4f, true, Clr(255, 60, 66, 100));
+    const wchar_t* titles[3] = { LStr(L"整个主屏幕", L"Entire screen"), LStr(L"指定窗口", L"Window"), LStr(L"自定义区域", L"Custom region") };
+    const wchar_t* subs[3] = { LStr(L"镜像主屏到电视", L"Mirror primary display"), LStr(L"只投所选窗口内容", L"Only the chosen window"), LStr(L"框选屏幕某个局部", L"Pick part of the screen") };
+    for (int i = 0; i < 3; ++i) {
+        const RectF r = WiredModeRect(i, l);
+        const bool sel = (g_srcMode == i);
+        const bool hot = (g_hot == 43 + i);
+        if (sel) {
+            FillRound(g, r.X, r.Y, r.Width, r.Height, 12.0f, Clr(255, 238, 240, 255));
+            StrokeRound(g, r.X, r.Y, r.Width, r.Height, 12.0f, Clr(255, 108, 104, 246), 1.8f);
+        } else {
+            FillRound(g, r.X, r.Y, r.Width, r.Height, 12.0f, Clr(hot ? 255 : 225, 255, 255, 255));
+            StrokeRound(g, r.X, r.Y, r.Width, r.Height, 12.0f, Clr(255, 226, 230, 244));
+        }
+        const Gp::Color ic = sel ? Clr(255, 96, 96, 244) : Clr(255, 98, 106, 138);
+        FillRound(g, r.X + 10.0f, r.Y + 13.0f, 36.0f, 36.0f, 10.0f, sel ? Clr(255, 222, 225, 255) : Clr(255, 243, 245, 252));
+        const float cx = r.X + 28.0f, cy = r.Y + 31.0f;
+        if (i == 0) DrawMonitorIcon(g, cx, cy, 20.0f, ic);
+        else if (i == 1) DrawWindowIcon(g, cx, cy, 20.0f, ic);
+        else DrawCropIcon(g, cx, cy, 20.0f, ic);
+        const float tx = r.X + 52.0f;
+        const float tw = r.Width - 58.0f;
+        UiText(g, titles[i], tx, r.Y + 10.0f, tw, 20.0f, 12.2f, true, sel ? Clr(255, 66, 62, 190) : Clr(255, 36, 41, 72));
+        UiText(g, subs[i], tx, r.Y + 31.0f, tw, 18.0f, 9.8f, false, Clr(255, 116, 122, 150));
+    }
+
+    // 内容详情区
+    const RectF dr = WiredDetailRect(l);
+    if (g_srcMode == 0) {
+        FillRound(g, dr.X, dr.Y, dr.Width, dr.Height, 11.0f, Clr(255, 249, 250, 255));
+        StrokeRound(g, dr.X, dr.Y, dr.Width, dr.Height, 11.0f, Clr(255, 232, 235, 247));
+        const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+        Gp::SolidBrush soft(Clr(255, 234, 236, 255));
+        const float cx = dr.X + dr.Width * 0.5f;
+        const float cy = dr.Y + std::min(dr.Height * 0.34f, 44.0f);
+        g.FillEllipse(&soft, cx - 26.0f, cy - 26.0f, 52.0f, 52.0f);
+        DrawMonitorIcon(g, cx, cy, 28.0f, Clr(255, 100, 98, 244));
+        UiText(g, Fmt(LStr(L"将主屏幕（%d × %d）完整镜像到所选电视 / 投影仪", L"Mirror the primary display (%d × %d) to the selected TV / projector"), sw, sh),
+               dr.X + 16.0f, cy + 30.0f, dr.Width - 32.0f, 22.0f, 12.4f, true, Clr(255, 48, 54, 88), 1);
+        UiText(g, LStr(L"电视 / 投影仪全屏显示投屏画面，本机仍可继续操作；想要更干净的画面可选「指定窗口」或「自定义区域」",
+                       L"The TV / projector shows only the cast full screen while this PC stays usable; choose Window or Region for a cleaner picture"),
+               dr.X + 24.0f, cy + 52.0f, dr.Width - 48.0f, std::max(20.0f, dr.Height - (cy - dr.Y) - 54.0f), 10.4f, false, Clr(255, 116, 122, 150), 1);
+    } else if (g_srcMode == 1) {
+        UiText(g, LStr(L"选择要投屏的窗口", L"Choose a window to cast"), dr.X + 2.0f, dr.Y, dr.Width - 100.0f, 30.0f, 12.2f, true, Clr(255, 44, 50, 84));
+        const RectF wrb = WiredWinRefreshRect(l);
+        const bool wh = (g_hot == 46);
+        FillRound(g, wrb.X, wrb.Y, wrb.Width, wrb.Height, 8.0f, Clr(wh ? 255 : 235, 238, 240, 252));
+        StrokeRound(g, wrb.X, wrb.Y, wrb.Width, wrb.Height, 8.0f, Clr(255, 214, 219, 242));
+        UiText(g, LStr(L"刷新列表", L"Refresh"), wrb.X, wrb.Y, wrb.Width, wrb.Height, 10.8f, false, Clr(255, 76, 82, 120), 1);
+
+        const RectF wl = WiredWinListRect(l);
+        FillRound(g, wl.X, wl.Y, wl.Width, wl.Height, 10.0f, Clr(255, 250, 251, 255));
+        StrokeRound(g, wl.X, wl.Y, wl.Width, wl.Height, 10.0f, Clr(255, 232, 235, 247));
+        ClampWiredWinScroll(l);
+        const int vis = WiredWinVisibleRows(l);
+        if (g_wins.empty()) {
+            UiTextMulti(g, LStr(L"没有找到可投屏的窗口\n请先打开需要投屏的窗口，再点右上角「刷新列表」", L"No capturable window found\nOpen a window first, then click Refresh"),
+                        wl.X + 16.0f, wl.Y + wl.Height * 0.5f - 24.0f, wl.Width - 32.0f, 48.0f, 11.2f, false, Clr(255, 132, 138, 164), 1);
+        } else {
+            for (int r = 0; r < vis; ++r) {
+                const int idx = g_winScroll + r;
+                if (idx >= (int)g_wins.size()) break;
+                const float ry = wl.Y + 2.0f + r * 38.0f;
+                const RectF rr(wl.X + 4.0f, ry, wl.Width - 8.0f, 36.0f);
+                const bool sel = (idx == g_winSel);
+                const bool hot = (idx == g_winHover);
+                if (sel) {
+                    FillRound(g, rr.X, rr.Y, rr.Width, rr.Height, 8.0f, Clr(255, 235, 237, 255));
+                    StrokeRound(g, rr.X, rr.Y, rr.Width, rr.Height, 8.0f, Clr(200, 132, 128, 246));
+                } else if (hot) {
+                    FillRound(g, rr.X, rr.Y, rr.Width, rr.Height, 8.0f, Clr(255, 244, 246, 253));
+                }
+                DrawWindowIcon(g, rr.X + 20.0f, rr.Y + 18.0f, 17.0f, sel ? Clr(255, 100, 98, 244) : Clr(255, 128, 134, 160));
+                RECT wr = {};
+                GetWindowRect(g_wins[idx].hwnd, &wr);
+                const std::wstring sz = Fmt(L"%d × %d", (int)(wr.right - wr.left), (int)(wr.bottom - wr.top));
+                const float szW = 72.0f;
+                UiText(g, g_wins[idx].title, rr.X + 38.0f, rr.Y, rr.Width - 38.0f - szW - 8.0f, rr.Height, 11.6f, sel, sel ? Clr(255, 68, 64, 190) : Clr(255, 48, 54, 88));
+                UiText(g, sz, rr.X + rr.Width - szW - 8.0f, rr.Y, szW, rr.Height, 10.2f, false, Clr(255, 132, 138, 164), 2);
+            }
+            const int total = (int)g_wins.size();
+            if (total > vis && wl.Height > 24.0f) {
+                const float trackX = wl.X + wl.Width - 8.0f, trackY = wl.Y + 8.0f, trackH = wl.Height - 16.0f;
+                FillRound(g, trackX, trackY, 4.0f, trackH, 2.0f, Clr(255, 231, 234, 246));
+                const float thumbH = std::max(20.0f, trackH * (float)vis / (float)total);
+                const int maxSc = std::max(1, total - vis);
+                const float thumbY = trackY + (trackH - thumbH) * (float)g_winScroll / (float)maxSc;
+                FillRound(g, trackX, thumbY, 4.0f, thumbH, 2.0f, Clr(255, 162, 164, 226));
+            }
+        }
+    } else {
+        FillRound(g, dr.X, dr.Y, dr.Width, dr.Height, 11.0f, Clr(255, 249, 250, 255));
+        StrokeRound(g, dr.X, dr.Y, dr.Width, dr.Height, 11.0f, Clr(255, 232, 235, 247));
+        const float cx = dr.X + dr.Width * 0.5f;
+        const float cy = dr.Y + std::min(dr.Height * 0.28f, 34.0f);
+        Gp::SolidBrush soft(g_regionSet ? Clr(255, 231, 246, 238) : Clr(255, 238, 240, 252));
+        g.FillEllipse(&soft, cx - 22.0f, cy - 22.0f, 44.0f, 44.0f);
+        DrawCropIcon(g, cx, cy, 26.0f, g_regionSet ? Clr(255, 34, 160, 110) : Clr(255, 108, 110, 180));
+        if (g_regionSet) {
+            const int rw = (int)(g_region.right - g_region.left), rh = (int)(g_region.bottom - g_region.top);
+            UiText(g, Fmt(LStr(L"已选择区域：(%d, %d) · %d × %d", L"Selected region: (%d, %d) · %d × %d"),
+                          (int)g_region.left, (int)g_region.top, rw, rh),
+                   dr.X + 16.0f, cy + 24.0f, dr.Width - 32.0f, 20.0f, 11.6f, true, Clr(255, 42, 120, 90), 1);
+        } else {
+            UiText(g, LStr(L"尚未选择投屏区域：点下方按钮在屏幕上框选", L"No region selected yet — click below and drag on screen"),
+                   dr.X + 16.0f, cy + 24.0f, dr.Width - 32.0f, 20.0f, 11.2f, true, Clr(255, 60, 66, 100), 1);
+        }
+        const RectF pb = WiredRegionPickBtnRect(l);
+        const bool ph = (g_hot == 47);
+        if (g_regionSet) {
+            FillRound(g, pb.X, pb.Y, pb.Width, pb.Height, 9.0f, Clr(ph ? 255 : 236, 239, 242, 253));
+            StrokeRound(g, pb.X, pb.Y, pb.Width, pb.Height, 9.0f, Clr(255, 208, 214, 240));
+            UiText(g, LStr(L"重新框选区域", L"Select again"), pb.X, pb.Y, pb.Width, pb.Height, 11.2f, false, Clr(255, 76, 82, 120), 1);
+        } else {
+            FillRoundGrad(g, pb.X, pb.Y, pb.Width, pb.Height, 9.0f, Clr(255, 116, 112, 250), Clr(255, 72, 132, 246));
+            UiText(g, LStr(L"框选区域…", L"Select region…"), pb.X, pb.Y, pb.Width, pb.Height, 11.4f, true, Clr(255, 255, 255, 255), 1);
+        }
+    }
+
+    // 底部：状态 + 开始/停止按钮
+    const RectF sb = WiredStartBtnRect(l);
+    std::wstring st;
+    if (g_wiredOn) {
+        st = Fmt(LStr(L"正在有线投屏到「%ls」· 内容：%ls", L"Casting by cable to “%ls” · content: %ls"),
+                 g_wiredMonName.c_str(), SourceDisplayName().c_str());
+    } else if (!g_wiredStatus.empty()) {
+        st = g_wiredStatus;
+    } else if (g_monSel >= 0 && g_monSel < (int)g_mons.size()) {
+        st = LStr(L"已选择：", L"Selected: ") + g_mons[g_monSel].name + LStr(L" · 点击右侧按钮开始", L" · click the button to start");
+    } else {
+        st = LStr(L"请连接电视或投影仪", L"Connect a TV or projector");
+    }
+    UiText(g, st, p.X + 18.0f, sb.Y, std::max(40.0f, sb.X - 12.0f - (p.X + 18.0f)), sb.Height, 10.8f,
+           g_wiredOn, g_wiredOn ? Clr(255, 34, 120, 78) : Clr(255, 108, 114, 142));
+    const bool sHot = (g_hot == 41), sDown = (g_press == 41);
+    if (g_wiredOn) {
+        FillRound(g, sb.X, sb.Y, sb.Width, sb.Height, sb.Height * 0.5f, Clr(255, sDown ? 240 : (sHot ? 255 : 248), 242, 252));
+        StrokeRound(g, sb.X, sb.Y, sb.Width, sb.Height, sb.Height * 0.5f, Clr(255, 222, 226, 242));
+        UiText(g, LStr(L"停止有线投屏", L"Stop Wired Cast"), sb.X, sb.Y, sb.Width, sb.Height, 13.6f, true, Clr(255, 76, 82, 120), 1);
+    } else {
+        FillRoundGrad(g, sb.X, sb.Y + (sDown ? 1.0f : 0.0f), sb.Width, sb.Height, sb.Height * 0.5f,
+                      Clr(255, 126, 112, 250), Clr(255, 64, 130, 246));
+        UiText(g, LStr(L"开始有线投屏", L"Start Wired Cast"), sb.X, sb.Y, sb.Width, sb.Height, 13.6f, true, Clr(255, 255, 255, 255), 1);
+    }
+}
+
 void PaintCastUi(HDC outDC, int W, int H) {
     EnsureGdiplus();
     const CastUiLayout l = UiLay(W, H);
@@ -1965,7 +2596,8 @@ void PaintCastUi(HDC outDC, int W, int H) {
         DrawBackground(g, l);
         DrawHeader(g, l);
         if (g_tabSel == 0) DrawSendPage(g, l);
-        else DrawReceivePage(g, l);
+        else if (g_tabSel == 1) DrawReceivePage(g, l);
+        else DrawWiredPage(g, l);
     }
     BitBlt(outDC, 0, 0, W, H, mem, 0, 0, SRCCOPY);
     SelectObject(mem, old);
@@ -2026,12 +2658,15 @@ void UpdateMouseHover(HWND hw, int x, int y) {
     const CastUiLayout l = UiLay((int)cr.right, (int)cr.bottom);
     const int key = CastHitKey(l, x, y, false);
     int wh = -1;
-    if (g_tabSel == 0 && g_srcMode == 1) {
-        const RectF lr = WinListRect(l);
+    if (g_srcMode == 1 && (g_tabSel == 0 || g_tabSel == 2)) {
+        const RectF lr = (g_tabSel == 0) ? WinListRect(l) : WiredWinListRect(l);
+        const float rh = (g_tabSel == 0) ? 40.0f : 38.0f;
+        const int rows = (g_tabSel == 0) ? WinListVisibleRows(l) : WiredWinVisibleRows(l);
+        if (g_tabSel == 2) ClampWiredWinScroll(l);
         if (FRHit(lr, x, y)) {
-            const int r = (int)((y - lr.Y - 2.0f) / 40.0f);
+            const int r = (int)((y - lr.Y - 2.0f) / rh);
             const int idx = g_winScroll + r;
-            if (r >= 0 && y >= lr.Y + 2.0f && r < WinListVisibleRows(l) && idx >= 0 && idx < (int)g_wins.size()) wh = idx;
+            if (r >= 0 && y >= lr.Y + 2.0f && r < rows && idx >= 0 && idx < (int)g_wins.size()) wh = idx;
         }
     }
     int dh = -1;
@@ -2043,17 +2678,31 @@ void UpdateMouseHover(HWND hw, int x, int y) {
             if (r >= 0 && y >= dr.Y + 2.0f && r < DevListVisibleRows(l) && idx >= 0 && idx < (int)g_devs.size()) dh = idx;
         }
     }
-    if (key != g_hot || wh != g_winHover || dh != g_devHover) {
-        g_hot = key; g_winHover = wh; g_devHover = dh;
+    int mh = -1;
+    if (g_tabSel == 2) {
+        const RectF ml = MonListRect(l);
+        if (FRHit(ml, x, y)) {
+            const int r = (int)((y - ml.Y - 2.0f) / 46.0f);
+            const int idx = g_monScroll + r;
+            if (r >= 0 && y >= ml.Y + 2.0f && r < MonListVisibleRows(l) && idx >= 0 && idx < (int)g_mons.size()) mh = idx;
+        }
+    }
+    if (key != g_hot || wh != g_winHover || dh != g_devHover || mh != g_monHover) {
+        g_hot = key; g_winHover = wh; g_devHover = dh; g_monHover = mh;
         InvalidateRect(hw, nullptr, FALSE);
     }
-    const bool hand = (key > 0) || wh >= 0 || dh >= 0;
+    const bool hand = (key > 0) || wh >= 0 || dh >= 0 || mh >= 0;
     SetCursor(LoadCursorW(nullptr, hand ? IDC_HAND : IDC_ARROW));
 }
 
 void ExecuteCastAction(HWND hw, int key) {
-    if (key == 1) { g_tabSel = 0; LayoutEditControls(hw); InvalidateRect(hw, nullptr, FALSE); return; }
-    if (key == 2) { g_tabSel = 1; LayoutEditControls(hw); InvalidateRect(hw, nullptr, FALSE); return; }
+    if (key >= 1 && key <= 3) {
+        g_tabSel = key - 1;
+        if (g_tabSel == 2) RefreshMonitors();
+        LayoutEditControls(hw);
+        InvalidateRect(hw, nullptr, FALSE);
+        return;
+    }
     if (g_tabSel == 0) {
         if (key >= 10 && key <= 12) {
             const int oldMode = g_srcMode;
@@ -2109,7 +2758,7 @@ void ExecuteCastAction(HWND hw, int key) {
             }
             return;
         }
-    } else {
+    } else if (g_tabSel == 1) {
         if (key == 30) { SearchDevices(hw); return; }
         if (key == 31) { HandleRecvConnect(hw); return; }
         if (key >= 200) {
@@ -2126,6 +2775,81 @@ void ExecuteCastAction(HWND hw, int key) {
             }
             return;
         }
+    } else {
+        if (key == 40) { RefreshMonitors(); InvalidateRect(hw, nullptr, FALSE); return; }
+        if (key == 42) { EnableExtendDisplay(hw); return; }
+        if (key == 41) {
+            if (g_wiredOn) {
+                StopWiredCast();
+                g_wiredStatus = LStr(L"有线投屏已停止", L"Wired casting stopped");
+            } else {
+                StartWiredCast(hw);
+            }
+            InvalidateRect(hw, nullptr, FALSE);
+            return;
+        }
+        if (key >= 43 && key <= 45) {
+            const int oldMode = g_srcMode;
+            g_srcMode = key - 43;
+            if (g_srcMode == 1) {
+                if (g_wins.empty()) RefreshWindowList();
+                else if (g_winSel < 0 || g_winSel >= (int)g_wins.size()) g_winSel = 0;
+            } else if (g_srcMode == 2 && !g_regionSet) {
+                if (PickScreenRegion(hw)) {
+                    g_region = g_pickRect;
+                    g_regionSet = true;
+                } else {
+                    g_srcMode = oldMode;
+                    InvalidateRect(hw, nullptr, FALSE);
+                    return;
+                }
+            }
+            UpdateWiredSource();
+            InvalidateRect(hw, nullptr, FALSE);
+            return;
+        }
+        if (key == 46) { RefreshWindowList(); UpdateWiredSource(); return; }
+        if (key == 47) {
+            if (PickScreenRegion(hw)) {
+                g_region = g_pickRect;
+                g_regionSet = true;
+                g_srcMode = 2;
+                UpdateWiredSource();
+            }
+            InvalidateRect(hw, nullptr, FALSE);
+            return;
+        }
+        if (key >= 300 && key < 500) {
+            const int r = key - 300;
+            RECT cr = {};
+            GetClientRect(hw, &cr);
+            const CastUiLayout l = UiLay((int)cr.right, (int)cr.bottom);
+            if (r >= 0 && r < MonListVisibleRows(l)) {
+                const int idx = g_monScroll + r;
+                if (idx >= 0 && idx < (int)g_mons.size()) {
+                    g_monSel = idx;
+                    g_wiredStatus.clear();
+                    InvalidateRect(hw, nullptr, FALSE);
+                }
+            }
+            return;
+        }
+        if (key >= 500) {
+            const int r = key - 500;
+            RECT cr = {};
+            GetClientRect(hw, &cr);
+            const CastUiLayout l = UiLay((int)cr.right, (int)cr.bottom);
+            if (r >= 0 && r < WiredWinVisibleRows(l)) {
+                const int idx = g_winScroll + r;
+                if (idx >= 0 && idx < (int)g_wins.size()) {
+                    g_winSel = idx;
+                    g_srcMode = 1;
+                    UpdateWiredSource();
+                    InvalidateRect(hw, nullptr, FALSE);
+                }
+            }
+            return;
+        }
     }
 }
 
@@ -2135,6 +2859,13 @@ LRESULT CALLBACK CastProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         if (components::CaptionShortcutProc(hw, msg, wp, lp, 7, capOut)) return capOut;
     }
     switch (msg) {
+    case kMsgWiredStop:
+        if (g_wiredOn) {
+            StopWiredCast();
+            g_wiredStatus = LStr(L"有线投屏已停止", L"Wired casting stopped");
+            InvalidateRect(hw, nullptr, FALSE);
+        }
+        return 0;
     case WM_CREATE: {
         g_hwnd = hw;
         g_uiVisible.store(true);
@@ -2203,7 +2934,7 @@ LRESULT CALLBACK CastProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_MOUSELEAVE:
         g_trackingMouse = false;
-        g_hot = 0; g_winHover = -1; g_devHover = -1;
+        g_hot = 0; g_winHover = -1; g_devHover = -1; g_monHover = -1;
         InvalidateRect(hw, nullptr, FALSE);
         return 0;
     case WM_LBUTTONDOWN: {
@@ -2263,6 +2994,14 @@ LRESULT CALLBACK CastProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             g_devScroll += (delta > 0 ? -3 : 3);
             ClampDevScroll(l);
             InvalidateRect(hw, nullptr, FALSE);
+        } else if (g_tabSel == 2 && FRHit(MonListRect(l), pt.x, pt.y)) {
+            g_monScroll += (delta > 0 ? -2 : 2);
+            ClampMonScroll(l);
+            InvalidateRect(hw, nullptr, FALSE);
+        } else if (g_tabSel == 2 && g_srcMode == 1 && FRHit(WiredWinListRect(l), pt.x, pt.y)) {
+            g_winScroll += (delta > 0 ? -3 : 3);
+            ClampWiredWinScroll(l);
+            InvalidateRect(hw, nullptr, FALSE);
         }
         return 0;
     }
@@ -2277,6 +3016,8 @@ LRESULT CALLBACK CastProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             bool hand = (CastHitKey(l, pt.x, pt.y, false) > 0);
             if (!hand && g_tabSel == 0 && g_srcMode == 1 && FRHit(WinListRect(l), pt.x, pt.y)) hand = true;
             if (!hand && g_tabSel == 1 && FRHit(DevListRect(l), pt.x, pt.y)) hand = true;
+            if (!hand && g_tabSel == 2 && FRHit(MonListRect(l), pt.x, pt.y)) hand = true;
+            if (!hand && g_tabSel == 2 && g_srcMode == 1 && FRHit(WiredWinListRect(l), pt.x, pt.y)) hand = true;
             SetCursor(LoadCursorW(nullptr, hand ? IDC_HAND : IDC_ARROW));
             return TRUE;
         }
@@ -2296,6 +3037,12 @@ LRESULT CALLBACK CastProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_sendUiOn.load() && !g_sendRun.load()) {
                 if (g_sendThread.joinable()) g_sendThread.join();
                 g_sendUiOn.store(false);
+                dirty = true;
+            }
+            if (g_wiredOn && !g_wiredRun.load()) {
+                if (g_wiredThread.joinable()) g_wiredThread.join();
+                g_wiredOn = false;
+                g_wiredStatus = LStr(L"有线投屏已停止", L"Wired casting stopped");
                 dirty = true;
             }
             const DWORD now = GetTickCount();
@@ -2320,6 +3067,7 @@ LRESULT CALLBACK CastProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         KillTimer(hw, 1);
         g_uiVisible.store(false);
         if (g_press) { g_press = 0; ReleaseCapture(); }
+        StopWiredCast();
         StopSending();
         StopDiscoveryResponder();
         if (g_uiEditBrush) { DeleteObject(g_uiEditBrush); g_uiEditBrush = nullptr; }
