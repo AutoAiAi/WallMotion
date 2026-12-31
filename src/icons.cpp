@@ -7096,7 +7096,7 @@ void DesktopIcons::DrawPrankOverlay(Renderer& r)
             const float s = std::min(box / (float)it.imgW, box / (float)it.imgH);
             dw = (float)it.imgW * s; dh = (float)it.imgH * s;
         }
-        r.DrawShadow(cellCx - box * 0.5f - 2.0f, iconCy - box * 0.5f + 5.0f, box + 4.0f, box + 4.0f, 10.0f, 12.0f, 0.26f);
+        // 被踢飞的图标不再在底部画圆角阴影框，直接按图标本体与名称绘制
         r.DrawTextureRot(it.srv, cellCx - dw * 0.5f, iconCy - dh * 0.5f, dw, dh, 1.0f, rad);
         if (it.label.srv && i != m_renamingIdx) {
             // 名称跟图标刚体一起转：先按图标中心求旋转后的文字中心，再绕文字自身中心转同样的角度
