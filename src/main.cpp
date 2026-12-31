@@ -2553,7 +2553,7 @@ static const ToolMenuRowDef kToolRows[] = {
     { IDM_TOOL_RECORDER,  L"3A屏幕录像", L"3A Screen Recording", 8 },
     { IDM_TOOL_UNINSTALL, L"3A软件卸载", L"3A Uninstaller", 9 },
     { IDM_TOOL_DRIVER,    L"3A驱动安装", L"3A Driver Installer", 10 },
-    { IDM_TOOL_SHUTDOWN,  L"3A定时关机 / 重启", L"3A Scheduled Shutdown / Restart", 11 },
+    { IDM_TOOL_SHUTDOWN,  L"3A定时关机", L"3A Scheduled Shutdown", 11 },
     { IDM_TOOL_VAULT,     L"3A保险箱", L"3A Safe Box", 31 },
     { IDM_TOOL_CAST,      L"3A投屏", L"3A Screen Cast", 32 },
 };
