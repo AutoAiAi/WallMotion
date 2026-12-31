@@ -1385,12 +1385,19 @@ void PaintPomo(Graphics& g, St& s, int w, int h) {
 }
 
 // ================================================================ 音乐播放
-// 本地音频播放（Windows MCI：mp3 / wav / wma），支持播放列表、播放/暂停、上一首/下一首、
-// 进度点击跳转、音量调节；列表保存在配置目录 music_playlist.txt，当前曲目/音量保存在 widgets.ini。
+// 本地音频播放（Windows MCI：mp3 / wav / wma / m4a），支持播放列表、播放/暂停、上一首/下一首、
+// 进度点击跳转、音量调节；列保存在配置目录 music_playlist.txt，当前曲目/音量保存在 widgets.ini。
+// 另接入 BILIBILI 音乐区热门榜单：点击「B站热门」拉取热门歌曲并播放（音频缓存到配置目录 music_cache）。
 const wchar_t* kMusicAlias = L"wm_widget_music";
 const wchar_t* kMusicPlaylistFile = L"music_playlist.txt";
+const wchar_t* kMusicCacheDir = L"music_cache";
 bool g_musicMciOpen = false;
 void ExMusicLoadArt(St& s, const std::wstring& audioPath);
+void ExMusicFetchBili(St& s);
+void ExMusicPlayBili(St& s, int idx);
+bool ExMusicOpenFile(St& s, const std::wstring& path, bool autoplay);
+void ExHandleBiliListDone(St& s, void* lp);
+void ExHandleBiliTrackDone(St& s, void* lp);
 
 std::wstring ExMusicStem(const std::wstring& p) {
     size_t sl = p.find_last_of(L"\\/");
@@ -1406,16 +1413,32 @@ std::wstring ExMusicTime(int ms) {
     swprintf(b, 24, L"%d:%02d", sec / 60, sec % 60);
     return b;
 }
+const ExBiliSong* ExMusicBiliCur(const St& s) {
+    if (s.biliIdx >= 0 && s.biliIdx < (int)s.biliList.size()) return &s.biliList[s.biliIdx];
+    return nullptr;
+}
 std::wstring ExMusicCurTitle(const St& s) {
+    if (const ExBiliSong* b = ExMusicBiliCur(s)) return b->title;
     if (s.musicList.empty()) return Tr(L"未添加音乐", L"No music yet");
     const int i = max(0, min(s.musicIdx, (int)s.musicList.size() - 1));
     return ExMusicStem(s.musicList[i]);
+}
+int ExMusicCurNo(const St& s) {
+    if (ExMusicBiliCur(s)) return s.biliIdx;
+    return s.musicIdx;
+}
+int ExMusicCurTotal(const St& s) {
+    if (ExMusicBiliCur(s)) return (int)s.biliList.size();
+    return (int)s.musicList.size();
+}
+int ExMusicActiveCount(const St& s) {
+    return s.biliShow ? (int)s.biliList.size() : (int)s.musicList.size();
 }
 const int kMusicListRows = 9;              // 展开面板右侧列表可见行数
 const float kMusicListY = 166.0f;
 const float kMusicListTrackH = 432.0f;
 int ExMusicListMaxScroll(const St& s) {
-    return max(0, (int)s.musicList.size() - kMusicListRows);
+    return max(0, ExMusicActiveCount(s) - kMusicListRows);
 }
 int ExMusicScrollTop(const St& s) {
     return max(0, min(s.musicListScroll, ExMusicListMaxScroll(s)));
@@ -1427,7 +1450,7 @@ void ExMusicEnsureVisible(St& s, int idx) {
     s.musicListScroll = max(0, min(s.musicListScroll, ExMusicListMaxScroll(s)));
 }
 float ExMusicThumbH(const St& s) {
-    const int total = (int)s.musicList.size();
+    const int total = ExMusicActiveCount(s);
     if (total <= kMusicListRows) return kMusicListTrackH;
     return max(28.0f, kMusicListTrackH * (float)kMusicListRows / (float)total);
 }
@@ -1604,21 +1627,367 @@ int ExMusicLyricIndex(const St& s) {
     }
     return cur;
 }
-bool ExMusicOpen(St& s, int idx, bool autoplay) {
+// ---- BILIBILI 热门音乐：榜单接口 / 音频流解析 / 后台下载 ----
+const wchar_t* kBiliJsonHdr = L"Referer: https://www.bilibili.com/\r\nAccept: application/json, text/plain, */*\r\n";
+const wchar_t* kBiliMediaHdr = L"Referer: https://www.bilibili.com/\r\nAccept: */*\r\n";
+bool ExBiliHttpGet(const std::wstring& url, const wchar_t* hdr, std::string& out, DWORD maxBytes = 3 * 1024 * 1024) {
+    out.clear();
+    HINTERNET hi = InternetOpenW(L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+                                 INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
+    if (!hi) return false;
+    DWORD to = 12000;
+    InternetSetOptionW(hi, INTERNET_OPTION_CONNECT_TIMEOUT, &to, sizeof(to));
+    InternetSetOptionW(hi, INTERNET_OPTION_SEND_TIMEOUT, &to, sizeof(to));
+    InternetSetOptionW(hi, INTERNET_OPTION_RECEIVE_TIMEOUT, &to, sizeof(to));
+    HINTERNET hu = InternetOpenUrlW(hi, url.c_str(), hdr, -1,
+                                    INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_UI, 0);
+    if (!hu) { InternetCloseHandle(hi); return false; }
+    char buf[8192];
+    DWORD n = 0;
+    while (InternetReadFile(hu, buf, sizeof(buf), &n) && n > 0) {
+        out.append(buf, n);
+        if (out.size() > maxBytes) break;
+    }
+    InternetCloseHandle(hu);
+    InternetCloseHandle(hi);
+    return !out.empty();
+}
+bool ExBiliDownloadFile(const std::wstring& url, const wchar_t* hdr, const std::wstring& dst) {
+    HINTERNET hi = InternetOpenW(L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+                                 INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
+    if (!hi) return false;
+    DWORD to = 15000;
+    InternetSetOptionW(hi, INTERNET_OPTION_CONNECT_TIMEOUT, &to, sizeof(to));
+    InternetSetOptionW(hi, INTERNET_OPTION_SEND_TIMEOUT, &to, sizeof(to));
+    InternetSetOptionW(hi, INTERNET_OPTION_RECEIVE_TIMEOUT, &to, sizeof(to));
+    HINTERNET hu = InternetOpenUrlW(hi, url.c_str(), hdr, -1,
+                                    INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_UI, 0);
+    if (!hu) { InternetCloseHandle(hi); return false; }
+    const std::wstring tmp = dst + L".part";
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, tmp.c_str(), L"wb") != 0 || !f) {
+        InternetCloseHandle(hu); InternetCloseHandle(hi); return false;
+    }
+    char buf[65536];
+    DWORD n = 0;
+    long long total = 0;
+    bool ok = true;
+    while (InternetReadFile(hu, buf, sizeof(buf), &n) && n > 0) {
+        if (fwrite(buf, 1, n, f) != n) { ok = false; break; }
+        total += n;
+        if (total > 120LL * 1024 * 1024) { ok = false; break; }
+    }
+    fclose(f);
+    InternetCloseHandle(hu);
+    InternetCloseHandle(hi);
+    if (!ok || total < 2048) { DeleteFileW(tmp.c_str()); return false; }
+    if (!MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    return true;
+}
+bool ExJsonRawStr(const std::string& s, size_t from, const char* key, std::string& raw) {
+    raw.clear();
+    size_t p = 0;
+    if (!JsonKeyPos(s, from, key, p)) return false;
+    while (p < s.size() && (s[p] == ' ' || s[p] == '\t' || s[p] == '\r' || s[p] == '\n')) ++p;
+    if (p >= s.size() || s[p] != '"') return false;
+    ++p;
+    size_t st = p;
+    bool esc = false;
+    for (; p < s.size(); ++p) {
+        const char c = s[p];
+        if (esc) { esc = false; continue; }
+        if (c == '\\') { esc = true; continue; }
+        if (c == '"') { raw = s.substr(st, p - st); return true; }
+    }
+    return false;
+}
+std::wstring ExDecodeJsonStr(const std::string& raw, bool stripTags = true) {
+    std::wstring w = DecodeJsonString(raw);
+    if (stripTags) {
+        std::wstring o;
+        bool inTag = false;
+        for (wchar_t c : w) {
+            if (c == L'<') { inTag = true; continue; }
+            if (c == L'>') { inTag = false; continue; }
+            if (!inTag) o.push_back(c);
+        }
+        w.swap(o);
+    }
+    auto repl = [&](const wchar_t* a, const wchar_t* b) {
+        const size_t al = wcslen(a);
+        for (size_t p = w.find(a); p != std::wstring::npos; p = w.find(a, p + wcslen(b))) w.replace(p, al, b);
+    };
+    repl(L"&amp;", L"&"); repl(L"&quot;", L"\""); repl(L"&#39;", L"'"); repl(L"&lt;", L"<"); repl(L"&gt;", L">");
+    return w;
+}
+std::vector<std::string> ExJsonObjectsInArray(const std::string& s, const char* arrayKey) {
+    std::vector<std::string> out;
+    const std::string k = std::string("\"") + arrayKey + "\":";
+    size_t pos = s.find(k);
+    if (pos == std::string::npos) return out;
+    size_t p = s.find('[', pos + k.size());
+    if (p == std::string::npos) return out;
+    ++p;
+    while (p < s.size() && out.size() < 120) {
+        while (p < s.size() && s[p] != '{' && s[p] != ']') ++p;
+        if (p >= s.size() || s[p] == ']') break;
+        const size_t st = p;
+        int depth = 0;
+        bool inStr = false, esc = false;
+        for (; p < s.size(); ++p) {
+            const char c = s[p];
+            if (inStr) {
+                if (esc) esc = false;
+                else if (c == '\\') esc = true;
+                else if (c == '"') inStr = false;
+                continue;
+            }
+            if (c == '"') inStr = true;
+            else if (c == '{') ++depth;
+            else if (c == '}') { --depth; if (depth == 0) { ++p; break; } }
+        }
+        if (depth != 0) break;
+        out.push_back(s.substr(st, p - st));
+    }
+    return out;
+}
+std::vector<ExBiliSong> ExBiliParseRank(const std::string& body) {
+    std::vector<ExBiliSong> out;
+    for (const std::string& item : ExJsonObjectsInArray(body, "list")) {
+        if (out.size() >= 30) break;
+        ExBiliSong song;
+        std::string raw;
+        if (!ExJsonRawStr(item, 0, "bvid", raw)) continue;
+        song.bvid = ExDecodeJsonStr(raw, false);
+        double cid = 0, dur = 0;
+        if (!JsonNum(item, 0, "cid", cid) || cid <= 0) continue;
+        song.cid = (long long)(cid + 0.5);
+        if (ExJsonRawStr(item, 0, "title", raw)) song.title = ExDecodeJsonStr(raw);
+        if (song.title.empty()) song.title = song.bvid;
+        size_t op = 0;
+        if (JsonKeyPos(item, 0, "owner", op) && ExJsonRawStr(item, op, "name", raw)) {
+            song.owner = ExDecodeJsonStr(raw);
+        }
+        if (JsonNum(item, 0, "duration", dur)) song.duration = (int)(dur + 0.5);
+        if (song.bvid.empty()) continue;
+        out.push_back(std::move(song));
+    }
+    return out;
+}
+std::vector<std::wstring> ExBiliParseAudioUrls(const std::string& body) {
+    struct Cand { double bw = 0; std::wstring base; std::vector<std::wstring> backups; };
+    Cand best;
+    for (const std::string& item : ExJsonObjectsInArray(body, "audio")) {
+        double bw = 0;
+        JsonNum(item, 0, "bandwidth", bw);
+        std::string raw;
+        std::wstring base;
+        if (ExJsonRawStr(item, 0, "baseUrl", raw) || ExJsonRawStr(item, 0, "base_url", raw)) {
+            base = ExDecodeJsonStr(raw, false);
+        }
+        if (base.empty()) continue;
+        Cand c;
+        c.bw = bw;
+        c.base = base;
+        // 备用 CDN 地址
+        const std::string bk = "\"backupUrl\":[";
+        size_t bp = item.find(bk);
+        if (bp == std::string::npos) { bp = item.find("\"backup_url\":["); }
+        if (bp != std::string::npos) {
+            size_t q = bp + 12;
+            for (int k = 0; k < 3 && q < item.size(); ++k) {
+                const size_t a = item.find('"', q);
+                if (a == std::string::npos) break;
+                bool esc = false; size_t e = a + 1;
+                for (; e < item.size(); ++e) {
+                    if (esc) { esc = false; continue; }
+                    if (item[e] == '\\') { esc = true; continue; }
+                    if (item[e] == '"') break;
+                }
+                if (e >= item.size()) break;
+                c.backups.push_back(ExDecodeJsonStr(item.substr(a + 1, e - a - 1), false));
+                q = e + 1;
+            }
+        }
+        if (c.bw > best.bw) best = std::move(c);
+    }
+    std::vector<std::wstring> urls;
+    if (!best.base.empty()) urls.push_back(best.base);
+    for (auto& u : best.backups) if (!u.empty()) urls.push_back(u);
+    return urls;
+}
+std::wstring ExMusicBiliCachePath(const std::wstring& bvid) {
+    return g_cfgDir + kMusicCacheDir + L"\\" + bvid + L".m4a";
+}
+struct ExBiliListPayload {
+    bool ok = false;
+    int gen = 0;
+    std::vector<ExBiliSong> songs;
+    std::wstring err;
+};
+struct ExBiliTrackPayload {
+    bool ok = false;
+    int idx = -1, gen = 0;
+    std::wstring path, err;
+};
+struct ExBiliListArg { HWND hwnd = nullptr; int gen = 0; };
+struct ExBiliTrackArg { HWND hwnd = nullptr; int idx = -1, gen = 0; std::wstring bvid; long long cid = 0; };
+DWORD WINAPI ExBiliListThread(LPVOID lp) {
+    ExBiliListArg* a = (ExBiliListArg*)lp;
+    ExBiliListPayload* r = new ExBiliListPayload();
+    r->gen = a->gen;
+    std::string body;
+    if (ExBiliHttpGet(L"https://api.bilibili.com/x/web-interface/ranking/v2?rid=3&type=all", kBiliJsonHdr, body)) {
+        r->songs = ExBiliParseRank(body);
+    }
+    if (!r->songs.empty()) r->ok = true;
+    else r->err = Tr(L"B站热门音乐加载失败，请检查网络后重试", L"Failed to load Bilibili hot music. Check your network and retry.");
+    HWND hw = a->hwnd;
+    if (IsWindow(hw) && PostMessageW(hw, kMsgBiliListDone, 0, (LPARAM)r)) {}
+    else delete r;
+    delete a;
+    return 0;
+}
+DWORD WINAPI ExBiliTrackThread(LPVOID lp) {
+    ExBiliTrackArg* a = (ExBiliTrackArg*)lp;
+    ExBiliTrackPayload* r = new ExBiliTrackPayload();
+    r->idx = a->idx;
+    r->gen = a->gen;
+    CreateDirectoryW((g_cfgDir + kMusicCacheDir).c_str(), nullptr);
+    const std::wstring cache = ExMusicBiliCachePath(a->bvid);
+    const bool cached = (GetFileAttributesW(cache.c_str()) != INVALID_FILE_ATTRIBUTES &&
+                         GetFileAttributesW(cache.c_str()) != FILE_ATTRIBUTE_DIRECTORY);
+    if (cached) {
+        WIN32_FILE_ATTRIBUTE_DATA fad = {};
+        if (GetFileAttributesExW(cache.c_str(), GetFileExInfoStandard, &fad) &&
+            (fad.nFileSizeHigh > 0 || fad.nFileSizeLow > 4096)) {
+            r->ok = true;
+            r->path = cache;
+        }
+    }
+    if (!r->ok) {
+        wchar_t ub[512];
+        swprintf(ub, 512, L"https://api.bilibili.com/x/player/playurl?bvid=%ls&cid=%lld&qn=0&fnval=16&fourk=0",
+                 a->bvid.c_str(), a->cid);
+        std::string body;
+        if (ExBiliHttpGet(ub, kBiliJsonHdr, body, 512 * 1024)) {
+            std::vector<std::wstring> urls = ExBiliParseAudioUrls(body);
+            for (const auto& u : urls) {
+                if (ExBiliDownloadFile(u, kBiliMediaHdr, cache)) {
+                    r->ok = true;
+                    r->path = cache;
+                    break;
+                }
+            }
+        }
+        if (!r->ok) r->err = Tr(L"B站音频获取失败，请稍后重试", L"Failed to load audio from Bilibili. Please try again later.");
+    }
+    HWND hw = a->hwnd;
+    if (IsWindow(hw) && PostMessageW(hw, kMsgBiliTrackDone, 0, (LPARAM)r)) {}
+    else delete r;
+    delete a;
+    return 0;
+}
+void ExMusicFetchBili(St& s) {
+    if (s.biliLoading) { s.biliShow = true; return; }
+    s.biliShow = true;
+    s.biliLoading = true;
+    s.biliErr.clear();
+    s.musicListScroll = 0;
+    ++s.biliListGen;
+    ExBiliListArg* a = new ExBiliListArg();
+    a->hwnd = s.hwnd;
+    a->gen = s.biliListGen;
+    HANDLE th = CreateThread(nullptr, 0, ExBiliListThread, a, 0, nullptr);
+    if (th) CloseHandle(th);
+    else { delete a; s.biliLoading = false; s.biliErr = Tr(L"无法启动加载线程", L"Failed to start loader"); }
+    if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+}
+void ExMusicPlayBili(St& s, int idx) {
+    if (s.biliList.empty()) return;
+    const int n = (int)s.biliList.size();
+    idx = ((idx % n) + n) % n;
+    const ExBiliSong song = s.biliList[idx];
+    ExMusicCloseMci();
+    s.musicPlaying = false;
+    s.musicPosMs = 0;
+    s.musicLenMs = 0;
+    s.musicErr.clear();
+    s.musicLrcTrack.clear();
+    s.musicLrcMs.clear();
+    s.musicLrcText.clear();
+    s.musicArtTrack.clear();
+    s.musicArt.reset();
+    s.biliIdx = idx;
+    s.biliPending = idx;
+    ++s.biliGen;
+    const int gen = s.biliGen;
+    ExMusicEnsureVisible(s, idx);
+    const std::wstring cache = ExMusicBiliCachePath(song.bvid);
+    WIN32_FILE_ATTRIBUTE_DATA fad = {};
+    if (GetFileAttributesExW(cache.c_str(), GetFileExInfoStandard, &fad) &&
+        (fad.nFileSizeHigh > 0 || fad.nFileSizeLow > 4096)) {
+        s.biliPending = -1;
+        ExMusicOpenFile(s, cache, true);
+        if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+        return;
+    }
+    ExBiliTrackArg* a = new ExBiliTrackArg();
+    a->hwnd = s.hwnd;
+    a->idx = idx;
+    a->gen = gen;
+    a->bvid = song.bvid;
+    a->cid = song.cid;
+    HANDLE th = CreateThread(nullptr, 0, ExBiliTrackThread, a, 0, nullptr);
+    if (th) CloseHandle(th);
+    else { delete a; s.biliPending = -1; s.musicErr = Tr(L"无法启动加载线程", L"Failed to start loader"); }
+    if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+}
+void ExHandleBiliListDone(St& s, void* lp) {
+    ExBiliListPayload* r = (ExBiliListPayload*)lp;
+    if (!r) return;
+    if (r->gen != s.biliListGen) { delete r; return; }
+    s.biliLoading = false;
+    if (r->ok && !r->songs.empty()) {
+        s.biliList = std::move(r->songs);
+        s.biliLoaded = true;
+        s.biliErr.clear();
+        s.biliShow = true;
+        s.musicListScroll = 0;
+        delete r;
+        ExMusicPlayBili(s, 0);
+    } else {
+        s.biliErr = r->err.empty() ? Tr(L"B站热门音乐加载失败", L"Failed to load Bilibili hot music") : r->err;
+        delete r;
+        if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+    }
+}
+void ExHandleBiliTrackDone(St& s, void* lp) {
+    ExBiliTrackPayload* r = (ExBiliTrackPayload*)lp;
+    if (!r) return;
+    if (r->gen != s.biliGen || r->idx != s.biliPending) { delete r; return; }
+    s.biliPending = -1;
+    if (r->ok) {
+        s.biliIdx = r->idx;
+        s.musicErr.clear();
+        ExMusicOpenFile(s, r->path, true);
+    } else {
+        s.musicErr = r->err.empty() ? Tr(L"B站音频获取失败", L"Failed to load Bilibili audio") : r->err;
+    }
+    delete r;
+    if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+}
+
+bool ExMusicOpenFile(St& s, const std::wstring& path, bool autoplay) {
     ExMusicCloseMci();
     s.musicErr.clear();
     s.musicPlaying = false;
     s.musicPosMs = 0;
     s.musicLenMs = 0;
-    if (s.musicList.empty()) { s.musicIdx = -1; return false; }
-    const int n = (int)s.musicList.size();
-    idx = ((idx % n) + n) % n;
-    s.musicIdx = idx;
-    ExMusicEnsureVisible(s, idx);
-    const std::wstring& path = s.musicList[idx];
-    ExMusicLoadLyrics(s, path);
-    ExMusicLoadArt(s, path);
-    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    if (path.empty() || GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
         s.musicErr = Tr(L"文件不存在", L"File not found");
         return false;
     }
@@ -1651,6 +2020,20 @@ bool ExMusicOpen(St& s, int idx, bool autoplay) {
     if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
     return true;
 }
+bool ExMusicOpen(St& s, int idx, bool autoplay) {
+    s.biliIdx = -1;
+    s.biliPending = -1;
+    ++s.biliGen;
+    if (s.musicList.empty()) { s.musicIdx = -1; return false; }
+    const int n = (int)s.musicList.size();
+    idx = ((idx % n) + n) % n;
+    s.musicIdx = idx;
+    ExMusicEnsureVisible(s, idx);
+    const std::wstring path = s.musicList[idx];
+    ExMusicLoadLyrics(s, path);
+    ExMusicLoadArt(s, path);
+    return ExMusicOpenFile(s, path, autoplay);
+}
 void ExMusicAddFiles(St& s);
 void ExMusicPoll(St& s) {
     if (!g_musicMciOpen) return;
@@ -1659,7 +2042,20 @@ void ExMusicPoll(St& s) {
         const std::wstring mode = ExMusicMode();
         if (mode == L"stopped") {
             // 当前曲目播完：按播放模式处理
-            if (s.musicList.empty()) {
+            if (ExMusicBiliCur(s)) {
+                const int n = (int)s.biliList.size();
+                const int cur = max(0, min(s.biliIdx, n - 1));
+                if (s.musicLoop == 1) {
+                    ExMusicPlayBili(s, cur);
+                } else if (s.musicLoop == 2) {
+                    ExMusicPlayBili(s, (cur + 1) % n);
+                } else if (cur + 1 < n) {
+                    ExMusicPlayBili(s, cur + 1);
+                } else {
+                    s.musicPlaying = false;
+                    s.musicPosMs = s.musicLenMs;
+                }
+            } else if (s.musicList.empty()) {
                 s.musicPlaying = false;
             } else if (s.musicLoop == 1) {
                 // 单曲循环
@@ -1683,11 +2079,18 @@ void ExMusicPoll(St& s) {
     }
 }
 void ExMusicToggle(St& s) {
-    if (s.musicList.empty()) { ExMusicAddFiles(s); return; }
-    if (s.musicIdx < 0) s.musicIdx = 0;
-    if (!g_musicMciOpen) {
-        ExMusicOpen(s, s.musicIdx, true);
-    } else if (s.musicPlaying) {
+    if (s.biliPending >= 0) return;
+    const bool biliCur = ExMusicBiliCur(s) != nullptr;
+    if (biliCur && !g_musicMciOpen) { ExMusicPlayBili(s, s.biliIdx); return; }
+    if (!biliCur) {
+        if (s.musicList.empty()) {
+            if (!s.biliList.empty()) { ExMusicPlayBili(s, 0); return; }
+            ExMusicAddFiles(s); return;
+        }
+        if (s.musicIdx < 0) s.musicIdx = 0;
+        if (!g_musicMciOpen) { ExMusicOpen(s, s.musicIdx, true); return; }
+    }
+    if (s.musicPlaying) {
         ExMusicCmd(std::wstring(L"pause ") + kMusicAlias);
         s.musicPlaying = false;
         ExMusicQuery(s, s.musicPosMs, s.musicLenMs);
@@ -1723,7 +2126,16 @@ void ExMusicToggle(St& s) {
     if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
 }
 void ExMusicStep(St& s, int delta) {
-    if (s.musicList.empty()) return;
+    if (ExMusicBiliCur(s)) {
+        const int n = (int)s.biliList.size();
+        const int cur = max(0, min(s.biliIdx, n - 1));
+        ExMusicPlayBili(s, (cur + delta % n + n) % n);
+        return;
+    }
+    if (s.musicList.empty()) {
+        if (!s.biliList.empty()) ExMusicPlayBili(s, 0);
+        return;
+    }
     const int n = (int)s.musicList.size();
     const int cur = (s.musicIdx < 0) ? 0 : s.musicIdx;
     ExMusicOpen(s, (cur + delta % n + n) % n, true);
@@ -1904,6 +2316,15 @@ void ExMusicClear(St& s) {
     s.musicSeekMs = 0;
     s.musicListScroll = 0;
     s.musicListScrolling = false;
+    ++s.biliGen;
+    ++s.biliListGen;
+    s.biliIdx = -1;
+    s.biliPending = -1;
+    s.biliList.clear();
+    s.biliLoaded = false;
+    s.biliLoading = false;
+    s.biliShow = false;
+    s.biliErr.clear();
     ExMusicSaveList(s);
     SaveIni();
     if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
@@ -2093,9 +2514,12 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
     const int posUi = (s.musicSeeking && s.musicLenMs > 0) ? s.musicSeekMs : s.musicPosMs;
     const float prog = (s.musicLenMs > 0) ? max(0.0f, min(1.0f, (float)posUi / (float)s.musicLenMs)) : 0.0f;
     std::wstring title = ExMusicCurTitle(s);
+    const bool biliCur = ExMusicBiliCur(s) != nullptr;
     std::wstring state;
     if (!s.musicErr.empty()) state = s.musicErr;
-    else if (s.musicList.empty()) state = Tr(L"点击添加音乐", L"Add music to start");
+    else if (s.biliPending >= 0) state = Tr(L"正在加载 B站音源…", L"Loading Bilibili audio…");
+    else if (s.biliIdx >= 0 && !biliCur) state = Tr(L"正在加载 B站音源…", L"Loading Bilibili audio…");
+    else if (!biliCur && s.musicList.empty()) state = Tr(L"点击添加音乐 / B站热门", L"Add music / Bili Hot");
     else if (s.musicPlaying) state = Tr(L"正在播放", L"Now playing");
     else state = Tr(L"已暂停", L"Paused");
     const int lrcCur = ExMusicLyricIndex(s);
@@ -2180,8 +2604,22 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
         g.DrawLine(&stem, bx + 17.8f, by + 28.2f, bx + 17.8f, by + 13.0f);
         g.DrawLine(&stem, bx + 32.3f, by + 24.2f, bx + 32.3f, by + 9.5f);
         g.DrawLine(&stem, bx + 17.8f, by + 13.0f, bx + 32.3f, by + 9.5f);
-        // 顶部右侧操作按钮：只显示图标（添加文件夹 / 添加音乐 / 清空列表）
+        // 顶部右侧操作按钮：B站热门 / 添加文件夹 / 添加音乐 / 清空列表
         const float ay = 20.0f, asz = 42.0f;
+        // B站热门：粉色渐变主按钮，拉取 BILIBILI 音乐区热门榜单并播放
+        {
+            const float x = (float)w - 312.0f, bw = 88.0f;
+            const bool hot = (s.hotKey == 15), prs = (s.pressKey == 15);
+            LinearGradientBrush hb(PointF(x, ay), PointF(x + bw, ay + asz),
+                                   prs ? Color(255, 232, 88, 132) : (hot ? Color(255, 255, 132, 170) : Color(255, 251, 114, 153)),
+                                   prs ? Color(255, 214, 64, 112) : (hot ? Color(255, 244, 100, 142) : Color(255, 237, 84, 128)));
+            GraphicsPath bp;
+            RoundPath(bp, x, ay, bw, asz, 13.0f);
+            g.FillPath(&hb, &bp);
+            StrokeRound(g, x + 0.5f, ay + 0.5f, bw - 1.0f, asz - 1.0f, 13.0f, Color(70, 255, 255, 255));
+            const wchar_t* lbl = s.biliLoading ? Tr(L"加载中…", L"Loading…") : Tr(L"B站热门", L"Bili Hot");
+            TextIn(g, lbl, RectF(x, ay - 1.0f, bw, asz), s.biliLoading ? 10.5f : 12.0f, Color(255, 255, 255, 255), 1, 1, 1);
+        }
         // 添加文件夹：浅色圆角底 + 蓝色文件夹加号
         {
             const float x = (float)w - 210.0f;
@@ -2250,11 +2688,12 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
         {
             const wchar_t* tip = nullptr;
             float cx = 0.0f;
-            if (s.hotKey == 9) { tip = Tr(L"添加文件夹", L"Add Folder"); cx = (float)w - 210.0f + asz * 0.5f; }
+            if (s.hotKey == 15) { tip = Tr(L"BILIBILI 热门音乐", L"Bilibili Hot Music"); cx = (float)w - 312.0f + 44.0f; }
+            else if (s.hotKey == 9) { tip = Tr(L"添加文件夹", L"Add Folder"); cx = (float)w - 210.0f + asz * 0.5f; }
             else if (s.hotKey == 7) { tip = Tr(L"添加音乐", L"Add Music"); cx = (float)w - 158.0f + asz * 0.5f; }
             else if (s.hotKey == 8) { tip = Tr(L"清空列表", L"Clear List"); cx = (float)w - 106.0f + asz * 0.5f; }
             if (tip) {
-                const float tw = 88.0f, th = 28.0f, ty = 72.0f;
+                const float tw = (s.hotKey == 15) ? 136.0f : 88.0f, th = 28.0f, ty = 72.0f;
                 float tx = cx - tw * 0.5f;
                 if (tx + tw > (float)w - 12.0f) tx = (float)w - 12.0f - tw;
                 if (tx < 12.0f) tx = 12.0f;
@@ -2272,11 +2711,18 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
     TextIn(g, title, RectF(284.0f, 168.0f, 460.0f, 48.0f), 28.0f, ink, 1, 0, 0);
     std::wstring subline;
     if (!s.musicErr.empty()) subline = s.musicErr;
-    else if (s.musicList.empty()) subline = Tr(L"还没有歌曲，点右上角添加音乐选择本地音频文件", L"No tracks yet. Click the Add Music icon at top-right to pick local audio files.");
+    else if (s.biliPending >= 0) subline = Tr(L"正在加载 B站热门音源，请稍候…", L"Loading hot audio from Bilibili…");
+    else if (biliCur) subline = state + Tr(L" · BILIBILI 热歌 · 第 ", L" · Bilibili Hot · Track ") +
+                                std::to_wstring(s.biliIdx + 1) + L" / " + std::to_wstring((int)s.biliList.size());
+    else if (s.musicList.empty()) subline = Tr(L"还没有歌曲，点右上角「B站热门」听热门音乐，或点添加音乐选本地文件",
+                                               L"No tracks yet. Click Bili Hot at top-right for trending music, or Add Music for local files.");
     else subline = state + Tr(L" · 第 ", L" · Track ") + std::to_wstring(max(0, s.musicIdx) + 1) + L" / " + std::to_wstring((int)s.musicList.size());
     TextIn(g, subline, RectF(286.0f, 226.0f, 460.0f, 26.0f), 13.0f,
            s.musicErr.empty() ? sub : Color(255, 214, 76, 76), 0, 0, 0);
-    if (!s.musicList.empty()) {
+    if (biliCur) {
+        TextIn(g, L"BILIBILI · " + (s.biliList[s.biliIdx].owner.empty() ? std::wstring(Tr(L"热门音乐", L"Hot Music")) : s.biliList[s.biliIdx].owner),
+               RectF(286.0f, 256.0f, 460.0f, 18.0f), 10.5f, Color(255, 170, 176, 196), 0, 0, 0);
+    } else if (!s.musicList.empty()) {
         const int ci = max(0, min(s.musicIdx, (int)s.musicList.size() - 1));
         TextIn(g, s.musicList[ci], RectF(286.0f, 256.0f, 460.0f, 18.0f), 10.5f, Color(255, 170, 176, 196), 0, 0, 0);
     }
@@ -2284,7 +2730,7 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
     if (!s.musicLrcText.empty()) {
         TextIn(g, lrcLine, RectF(286.0f, 280.0f, 456.0f, 24.0f), 15.5f, ac, 1, 0, 1);
         if (!lrcNext.empty()) TextIn(g, lrcNext, RectF(286.0f, 306.0f, 456.0f, 20.0f), 12.0f, sub, 0, 0, 1);
-    } else if (!s.musicList.empty() && s.musicErr.empty()) {
+    } else if (!biliCur && !s.musicList.empty() && s.musicErr.empty()) {
         TextIn(g, Tr(L"未找到歌词（放一个同名 .lrc 文件即可自动显示）", L"No lyrics found (put a same-name .lrc beside the audio file)"),
                RectF(286.0f, 286.0f, 456.0f, 20.0f), 11.0f, Color(255, 176, 182, 202), 0, 0, 1);
     }
@@ -2295,14 +2741,14 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
     g.FillEllipse(&knob, 80.0f + 660.0f * prog - 7.0f, 341.0f, 14.0f, 14.0f);
     TextIn(g, ExMusicTime(posUi), RectF(80.0f, 360.0f, 80.0f, 20.0f), 11.5f, sub, 0, 0, 0);
     TextIn(g, ExMusicTime(s.musicLenMs), RectF(660.0f, 360.0f, 80.0f, 20.0f), 11.5f, sub, 0, 2, 0);
-    // 播放控制
-    FillRound(g, 270.0f, 398.0f, 72.0f, 52.0f, 14.0f, soft);
-    TextIn(g, L"◀◀", RectF(270.0f, 398.0f, 72.0f, 52.0f), 16.0f, ink, 1, 1, 1);
-    FillRound(g, 360.0f, 386.0f, 88.0f, 72.0f, 22.0f, ac);
-    TextIn(g, s.musicPlaying ? L"||" : L"▶", RectF(360.0f, 384.0f, 88.0f, 72.0f),
+    // 播放控制（下移，给进度条时间行留出足够间距）
+    FillRound(g, 270.0f, 412.0f, 72.0f, 52.0f, 14.0f, soft);
+    TextIn(g, L"◀◀", RectF(270.0f, 412.0f, 72.0f, 52.0f), 16.0f, ink, 1, 1, 1);
+    FillRound(g, 360.0f, 400.0f, 88.0f, 72.0f, 22.0f, ac);
+    TextIn(g, s.musicPlaying ? L"||" : L"▶", RectF(360.0f, 398.0f, 88.0f, 72.0f),
            s.musicPlaying ? 23.0f : 26.0f, white, 1, 1, 1);
-    FillRound(g, 466.0f, 398.0f, 72.0f, 52.0f, 14.0f, soft);
-    TextIn(g, L"▶▶", RectF(466.0f, 398.0f, 72.0f, 52.0f), 16.0f, ink, 1, 1, 1);
+    FillRound(g, 466.0f, 412.0f, 72.0f, 52.0f, 14.0f, soft);
+    TextIn(g, L"▶▶", RectF(466.0f, 412.0f, 72.0f, 52.0f), 16.0f, ink, 1, 1, 1);
     // 音量：整组白色胶囊（圆形 −/+ 按钮 + 渐变滑杆 + 紫色滑块 + 百分比徽标）
     {
         const bool hm = (s.hotKey == 5), pm = (s.pressKey == 5);
@@ -2379,11 +2825,60 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
             TextIn(g, Tr(kLoopZh[i], kLoopEn[i]), RectF(bx + 22.0f, by - 1.0f, bw - 24.0f, bh), 11.2f, tc, on ? 1 : 0, 1, 1);
         }
     }
-    // 右侧播放列表
+    // 右侧：播放列表 / B站热门 双标签
     FillRound(g, 780.0f, 112.0f, 216.0f, 496.0f, 16.0f, Color(255, 247, 248, 253));
-    TextIn(g, std::wstring(Tr(L"播放列表 ", L"Playlist ")) + L"(" + std::to_wstring((int)s.musicList.size()) + L")",
-           RectF(798.0f, 126.0f, 184.0f, 26.0f), 15.0f, ink, 1, 0, 0);
-    if (s.musicList.empty()) {
+    {
+        const float ty = 123.0f, th = 30.0f;
+        const wchar_t* tabs[2] = { Tr(L"播放列表", L"Playlist"), Tr(L"B站热歌", L"Bili Hot") };
+        for (int t = 0; t < 2; ++t) {
+            const float tx = 790.0f + t * 98.0f, tw = t == 0 ? 92.0f : 96.0f;
+            const bool on = ((t == 1) == s.biliShow);
+            const bool hot = (s.hotKey == (t == 0 ? 16 : 17)), prs = (s.pressKey == (t == 0 ? 16 : 17));
+            if (on) FillRound(g, tx, ty, tw, th, 10.0f, ac);
+            else FillRound(g, tx, ty, tw, th, 10.0f, (hot || prs) ? Color(255, 235, 238, 250) : Color(255, 240, 242, 249));
+            TextIn(g, tabs[t], RectF(tx, ty - 1.0f, tw, th), 12.0f, on ? white : (hot ? ac : Color(255, 104, 110, 130)), on ? 1 : 0, 1, 1);
+        }
+    }
+    if (s.biliShow) {
+        const int total = (int)s.biliList.size();
+        if (s.biliLoading && total == 0) {
+            TextIn(g, Tr(L"正在加载\nB站热门音乐…", L"Loading\nBilibili hot music…"),
+                   RectF(798.0f, 250.0f, 184.0f, 100.0f), 13.0f, ac, 1, 1, 1);
+        } else if (!s.biliErr.empty() && total == 0) {
+            TextIn(g, s.biliErr, RectF(798.0f, 226.0f, 184.0f, 130.0f), 12.0f, Color(255, 214, 76, 76), 0, 1, 1);
+        } else if (total == 0) {
+            TextIn(g, Tr(L"点击右上角 B站热门\n播放热门音乐", L"Click Bili Hot at top-right\nto play trending music"),
+                   RectF(798.0f, 250.0f, 184.0f, 100.0f), 13.0f, sub, 0, 1, 1);
+        } else {
+            const int start = ExMusicScrollTop(s);
+            const int maxSc = ExMusicListMaxScroll(s);
+            const int numDigits = (int)std::to_wstring(total).size();
+            const float numW = max(24.0f, (float)numDigits * 8.0f + 4.0f);
+            const float titleX = 798.0f + numW + 2.0f;
+            const float titleW = 954.0f - titleX;
+            for (int r = 0; r < kMusicListRows; ++r) {
+                const int idx = start + r;
+                if (idx >= total) break;
+                const float ry = kMusicListY + r * 48.0f;
+                const bool cur = (idx == s.biliIdx);
+                const bool pending = (idx == s.biliPending);
+                if (cur) FillRound(g, 790.0f, ry, 184.0f, 42.0f, 10.0f, Color(255, 234, 236, 253));
+                TextIn(g, std::to_wstring(idx + 1), RectF(798.0f, ry, numW, 42.0f), 11.0f, cur ? ac : sub, 1, 0, 1);
+                TextIn(g, s.biliList[idx].title, RectF(titleX, ry + 1.0f, titleW, 22.0f), 11.5f, cur ? ac : ink, cur ? 1 : 0, 0, 1);
+                std::wstring sub2 = pending ? Tr(L"加载中…", L"Loading…")
+                                            : (s.biliList[idx].owner.empty() ? L"BILIBILI" : s.biliList[idx].owner);
+                TextIn(g, sub2, RectF(titleX, ry + 21.0f, titleW, 17.0f), 9.2f, pending ? ac : sub, 0, 0, 1);
+                if (cur && (s.musicPlaying || pending)) {
+                    SolidBrush d(ac);
+                    g.FillEllipse(&d, 961.0f, ry + 17.5f, 7.0f, 7.0f);
+                }
+            }
+            if (maxSc > 0) {
+                FillRound(g, 978.0f, kMusicListY, 8.0f, kMusicListTrackH, 4.0f, Color(255, 232, 235, 248));
+                FillRound(g, 978.0f, ExMusicThumbY(s), 8.0f, ExMusicThumbH(s), 4.0f, Color(210, 100, 104, 226));
+            }
+        }
+    } else if (s.musicList.empty()) {
         TextIn(g, Tr(L"还没有歌曲\n点击右上角添加音乐", L"No tracks yet\nClick Add Music at top-right"),
                RectF(798.0f, 250.0f, 184.0f, 100.0f), 13.0f, sub, 0, 1, 1);
     } else {
@@ -2394,12 +2889,12 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
         const int numDigits = (int)std::to_wstring(total).size();
         const float numW = max(24.0f, (float)numDigits * 8.0f + 4.0f);
         const float titleX = 798.0f + numW + 2.0f;
-        const float titleW = 958.0f - titleX;
+        const float titleW = 954.0f - titleX;
         for (int r = 0; r < kMusicListRows; ++r) {
             const int idx = start + r;
             if (idx >= total) break;
             const float ry = kMusicListY + r * 48.0f;
-            const bool cur = (idx == s.musicIdx);
+            const bool cur = (idx == s.musicIdx && s.biliIdx < 0);
             if (cur) FillRound(g, 790.0f, ry, 184.0f, 42.0f, 10.0f, Color(255, 234, 236, 253));
             TextIn(g, std::to_wstring(idx + 1), RectF(798.0f, ry, numW, 42.0f), 11.0f, cur ? ac : sub, 1, 0, 1);
             TextIn(g, ExMusicStem(s.musicList[idx]), RectF(titleX, ry, titleW, 42.0f), 12.0f, cur ? ac : ink, cur ? 1 : 0, 0, 1);

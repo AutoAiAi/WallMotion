@@ -58,6 +58,8 @@ const UINT_PTR kTimerMusic = 13;    // 音乐播放：进度刷新 / 播完自�
 const UINT_PTR kTimerMusicSpin = 14;// 音乐播放：光盘旋转动画
 const UINT_PTR kTimerTodo = 15;     // 待办：定时提醒检查（每秒）
 const UINT kMsgQuoteDone = WM_APP + 60;   // 股票/汇率后台拉取完成
+const UINT kMsgBiliListDone = WM_APP + 61;   // B站热门音乐榜单拉取完成
+const UINT kMsgBiliTrackDone = WM_APP + 62;  // B站热门音乐音频解析/下载完成
 const int kNoteEditId = 101;
 const float kRadius = 8.0f;  // 与 Win11 DWM 圆角一致，避免亚克力底在四角露出方角
 const int kBaseW = 300;      // 所有小组件的基准宽度（缩放时按 w/300 等比缩放绘制）
@@ -116,6 +118,7 @@ struct StockItem { std::wstring code, name; double price = 0.0, prevClose = 0.0,
 struct ForexItem { std::wstring code, name; double cny = 0.0; };
 struct HabitItem { std::wstring name; int streak = 0; int lastDay = 0; };
 struct BookItem { bool income = false; double amount = 0.0; int cat = 0; int dayKey = 0; };
+struct ExBiliSong { std::wstring bvid, title, owner; long long cid = 0; int duration = 0; };
 
 struct St {
     int id = -1;
@@ -327,6 +330,16 @@ struct St {
     std::vector<std::wstring> musicLrcText;
     std::wstring musicArtTrack;           // 专辑封面已加载的音频路径
     std::shared_ptr<Gdiplus::Bitmap> musicArt;   // 专辑封面（内嵌 APIC 或同目录封面图片）
+    // BILIBILI 热门音乐源
+    std::vector<ExBiliSong> biliList;
+    bool biliLoaded = false;
+    bool biliLoading = false;
+    bool biliShow = false;      // 右侧列表当前显示 B站热门（false = 本地播放列表）
+    int biliIdx = -1;           // 当前播放的 B站热门曲目（-1 = 正在播放本地曲目）
+    int biliPending = -1;       // 正在解析/下载的 B站曲目
+    int biliGen = 0;            // 选曲代次：快速切歌时丢弃旧下载结果
+    int biliListGen = 0;        // 榜单请求代次
+    std::wstring biliErr;
 
     // 缩放
     bool hotGrip = false;
@@ -7369,23 +7382,28 @@ int HitKeyExpanded(const St& s, int px, int py) {
     if (s.id == kMusic) {
         if (InRect(fx, fy, (float)s.w - 44.0f, 4.0f, 40.0f, 38.0f)) return 0;
         if (InRect(fx, fy, 70.0f, 324.0f, 690.0f, 64.0f)) return 4;        // 进度条（含下方时间行，便于拖动）
-        if (InRect(fx, fy, 270.0f, 396.0f, 72.0f, 52.0f)) return 2;        // 上一首
-        if (InRect(fx, fy, 360.0f, 384.0f, 88.0f, 72.0f)) return 1;        // 播放/暂停
-        if (InRect(fx, fy, 466.0f, 396.0f, 72.0f, 52.0f)) return 3;        // 下一首
+        if (InRect(fx, fy, 270.0f, 410.0f, 72.0f, 54.0f)) return 2;        // 上一首
+        if (InRect(fx, fy, 360.0f, 398.0f, 88.0f, 74.0f)) return 1;        // 播放/暂停
+        if (InRect(fx, fy, 466.0f, 410.0f, 72.0f, 54.0f)) return 3;        // 下一首
         if (InRect(fx, fy, 140.0f, 550.0f, 36.0f, 36.0f)) return 5;        // 音量 −
         if (InRect(fx, fy, 350.0f, 550.0f, 36.0f, 36.0f)) return 6;        // 音量 +
         if (InRect(fx, fy, 180.0f, 546.0f, 166.0f, 48.0f)) return 14;      // 音量滑杆（可拖动）
         if (InRect(fx, fy, 470.0f, 552.0f, 86.0f, 36.0f)) return 10;      // 顺序播放
         if (InRect(fx, fy, 562.0f, 552.0f, 86.0f, 36.0f)) return 11;      // 单曲循环
         if (InRect(fx, fy, 654.0f, 552.0f, 86.0f, 36.0f)) return 12;      // 列表循环
+        if (InRect(fx, fy, (float)s.w - 312.0f, 18.0f, 88.0f, 46.0f)) return 15;  // 顶部：B站热门音乐
         if (InRect(fx, fy, (float)s.w - 210.0f, 18.0f, 42.0f, 44.0f)) return 9;   // 顶部：添加文件夹（图标）
         if (InRect(fx, fy, (float)s.w - 158.0f, 18.0f, 42.0f, 44.0f)) return 7;   // 顶部：添加音乐（图标）
         if (InRect(fx, fy, (float)s.w - 106.0f, 18.0f, 42.0f, 44.0f)) return 8;   // 顶部：清空列表（图标）
+        // 右侧列表标签：播放列表 / B站热歌
+        if (InRect(fx, fy, 790.0f, 122.0f, 92.0f, 32.0f)) return 16;
+        if (InRect(fx, fy, 888.0f, 122.0f, 96.0f, 32.0f)) return 17;
         if (ExMusicListMaxScroll(s) > 0 && InRect(fx, fy, 974.0f, 162.0f, 16.0f, 440.0f)) return 13;  // 滚动条
         const int start = ExMusicScrollTop(s);
+        const int activeCount = ExMusicActiveCount(s);
         for (int r = 0; r < kMusicListRows; ++r) {
             const int idx = start + r;
-            if (idx >= (int)s.musicList.size()) break;
+            if (idx >= activeCount) break;
             if (InRect(fx, fy, 790.0f, 166.0f + r * 48.0f, 184.0f, 42.0f)) return 1000 + idx;
         }
         return -1;
@@ -10277,8 +10295,17 @@ void OnKey(St& s, int key) {
             else if (key == 7) ExMusicAddFiles(s);
             else if (key == 8) ExMusicClear(s);
             else if (key == 9) ExMusicAddFolder(s);
+            else if (key == 15) ExMusicFetchBili(s);
+            else if (key == 16 || key == 17) {
+                s.biliShow = (key == 17);
+                s.musicListScroll = 0;
+                if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+            }
             else if (key >= 10 && key <= 12) ExMusicSetLoop(s, key - 10);
-            else if (key >= 1000 && key < 1000 + (int)s.musicList.size()) ExMusicOpen(s, key - 1000, true);
+            else if (key >= 1000 && key < 1000 + ExMusicActiveCount(s)) {
+                if (s.biliShow) ExMusicPlayBili(s, key - 1000);
+                else ExMusicOpen(s, key - 1000, true);
+            }
         }
         return;
     }
@@ -10601,6 +10628,7 @@ void ShowWidgetMenu(St& s, POINT pt) {
         AppendMenuW(loopMenu, MF_STRING | (s.musicLoop == 2 ? MF_CHECKED : 0), 23, Tr(L"列表循环", L"Repeat All"));
         AppendMenuW(m, MF_POPUP, (UINT_PTR)loopMenu, Tr(L"播放模式", L"Play Mode"));
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(m, MF_STRING, 24, Tr(L"播放 B站热门音乐", L"Play Bilibili Hot Music"));
         AppendMenuW(m, MF_STRING, 18, Tr(L"添加音乐…", L"Add Music…"));
         AppendMenuW(m, MF_STRING, 20, Tr(L"添加音乐文件夹…", L"Add Music Folder…"));
         AppendMenuW(m, MF_STRING, 19, Tr(L"清空播放列表", L"Clear Playlist"));
@@ -10666,6 +10694,8 @@ void ShowWidgetMenu(St& s, POINT pt) {
         ExMusicSetLoop(s, 1);
     } else if (cmd == 23) {
         ExMusicSetLoop(s, 2);
+    } else if (cmd == 24) {
+        ExMusicFetchBili(s);
     }
 }
 
@@ -11719,6 +11749,14 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (msg == kMsgQuoteDone) {
             ExHandleQuoteDone(s, lp);
+            return 0;
+        }
+        if (msg == kMsgBiliListDone) {
+            ExHandleBiliListDone(s, (void*)lp);
+            return 0;
+        }
+        if (msg == kMsgBiliTrackDone) {
+            ExHandleBiliTrackDone(s, (void*)lp);
             return 0;
         }
         break;
