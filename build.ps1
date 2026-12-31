@@ -28,6 +28,7 @@ $srcs = @(
   "$root\src\overlay.cpp",
   "$root\src\update.cpp",
   "$root\src\components.cpp",
+  "$root\src\casting.cpp",
   "$root\recorder\recorder.cpp",
   "$root\src\kantu.cpp",
   "$root\src\pet.cpp",

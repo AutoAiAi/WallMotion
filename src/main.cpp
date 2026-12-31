@@ -59,6 +59,7 @@
 #include "walllogo.h"
 #include "components.h"
 #include "vault.h"
+#include "casting.h"
 namespace wpgal { static const wchar_t* DynName(const wchar_t* zh); }
 #include "scene_video.h"
 #include "scene_image.h"
@@ -756,6 +757,7 @@ IDM_WIDGET_TRANSLATE = 1065, IDM_WIDGET_CHECKLIST = 1066,
     IDM_TOOL_NEWNOTE = 1095, IDM_TOOL_SHOT, IDM_TOOL_RECORDER,
     IDM_TOOL_UNINSTALL, IDM_TOOL_DRIVER, IDM_TOOL_SHUTDOWN,
     IDM_TOOL_VAULT = 1103,
+    IDM_TOOL_CAST = 1104,
     IDM_PET_SKIN_CAT = 1101, IDM_PET_SKIN_WHALE
 };
 
@@ -2553,6 +2555,7 @@ static const ToolMenuRowDef kToolRows[] = {
     { IDM_TOOL_DRIVER,    L"3A驱动安装", L"3A Driver Installer", 10 },
     { IDM_TOOL_SHUTDOWN,  L"3A定时关机 / 重启", L"3A Scheduled Shutdown / Restart", 11 },
     { IDM_TOOL_VAULT,     L"3A保险箱", L"3A Safe Box", 31 },
+    { IDM_TOOL_CAST,      L"3A投屏", L"3A Screen Cast", 32 },
 };
 // 「桌面宠物」二级分类行：只列皮肤（小橘猫 / 鲸鱼娘）。
 // 「启动/运行中（点击前置）」「退出桌面宠物」两行不再显示（用户要求）；启停改在桌面宠物面板 / 托盘功能开关里。
@@ -2850,6 +2853,7 @@ static int RowIconId(UINT id)
     case IDM_TOOL_DRIVER:    return 10;  // 驱动安装：芯片
     case IDM_TOOL_SHUTDOWN:  return 11;  // 定时关机：电源
     case IDM_TOOL_VAULT:     return 31;  // 保险箱：挂锁
+    case IDM_TOOL_CAST:      return 32;  // 投屏：屏幕 + 上传箭头
     case IDM_LANG_MENU:      return 28;  // 语言：地球 + 文字
     default: return 0;
     }
@@ -3168,6 +3172,14 @@ static void DrawRowIcon(HDC dc, int kind, const RECT& r, COLORREF col)
         mdraw::StrokeRound(g, cx - 7.2f, cy - 1.0f, 14.4f, 10.0f, 2.8f, c, 1.5f);
         g.FillEllipse(&br, cx - 1.3f, cy + 2.2f, 2.6f, 2.6f);
         g.DrawLine(&pen, cx, cy + 4.6f, cx, cy + 6.4f);
+    } else if (kind == 32) {
+        // 投屏：显示器 + 屏幕内向上投送箭头 + 支架
+        mdraw::StrokeRound(g, cx - 9.0f, cy - 8.0f, 18.0f, 12.5f, 2.2f, c, 1.5f);
+        g.DrawLine(&pen, cx, cy + 4.5f, cx, cy + 8.2f);
+        g.DrawLine(&pen, cx - 3.6f, cy + 8.2f, cx + 3.6f, cy + 8.2f);
+        g.DrawLine(&pen, cx, cy - 2.8f, cx, cy + 1.6f);
+        g.DrawLine(&pen, cx - 3.0f, cy + 0.2f, cx, cy - 2.8f);
+        g.DrawLine(&pen, cx + 3.0f, cy + 0.2f, cx, cy - 2.8f);
     }
 }
 static void DrawFeatMenuRow(const DRAWITEMSTRUCT* di, const FeatRowDef& fr)
@@ -7333,6 +7345,7 @@ static ToolPageDef ToolPageAt(int i) {
         { L"驱", L"3A驱动安装", L"检测缺失或异常驱动，在线更新或本地安装" },
         { L"时", L"3A定时关机", L"延时、指定时刻或每日循环定时关机 / 重启，随时可取消" },
         { L"密", L"3A保险箱", L"把文件或文件夹拖入加密保存，只有打开保险箱才能查看，查看前需输入密码" },
+        { L"投", L"3A投屏", L"把整个屏幕、指定窗口或框选区域实时投到另一台电脑，接收端只显示所投内容" },
     };
     static const ToolPageDef en[] = {
         { L"N", L"3A New Sticky Note", L"Create a sticky note on the desktop for quick ideas" },
@@ -7342,12 +7355,13 @@ static ToolPageDef ToolPageAt(int i) {
         { L"D", L"3A Driver Installer", L"Detect missing or problematic drivers; update online or install locally" },
         { L"D", L"3A Scheduled Shutdown", L"Delayed, scheduled or daily shutdown / restart, cancellable anytime" },
         { L"V", L"3A Safe Box", L"Drag files or folders into the Safe Box to encrypt them; only visible inside the Safe Box and password required to view" },
+        { L"S", L"3A Screen Cast", L"Cast the whole screen, a window or a selected region to another PC; the receiver shows only the cast content" },
     };
-    i = std::max(0, std::min(6, i));
+    i = std::max(0, std::min(7, i));
     return UiIsEN() ? en[i] : zh[i];
 };
-static const int kToolPageCount = 7;
-static const float kToolNavW = 176.0f, kToolNavItemH = 64.0f, kToolNavGap = 9.0f, kToolNavTop = 28.0f;
+static const int kToolPageCount = 8;
+static const float kToolNavW = 176.0f, kToolNavItemH = 54.0f, kToolNavGap = 6.0f, kToolNavTop = 26.0f;
 
 static void ToolNavRect(const GLayout& L, int idx, float& x, float& y, float& w, float& h)
 {
@@ -7379,9 +7393,9 @@ static void ToolActionBtnRect(const GLayout& L, float& x, float& y, float& w, fl
 static void ToolShortcutBtnRect(const GLayout& L, float& x, float& y, float& w, float& h)
 {
     x = L.cx;
-    y = L.cy + kToolNavTop + 7.0f * (kToolNavItemH + kToolNavGap) + 2.0f;
+    y = L.cy + kToolNavTop + (float)kToolPageCount * (kToolNavItemH + kToolNavGap) + 8.0f;
     w = kToolNavW;
-    h = 40.0f;
+    h = 38.0f;
 }
 
 // 同步内嵌工具窗口：当前停在电脑工具页的 软件卸载 / 驱动安装 / 定时关机 时，把工具窗口嵌入右侧内容区
@@ -7408,8 +7422,8 @@ static void DrawToolsPage(Renderer& r, const GLayout& L, float mx, float my)
         const bool cur = (s_tool == i);
         DrawTileBg(r, x, y, w, h, hot, cur, true, 12.0f);
         DrawGlyphSquare(r, x + 12.0f, y + (h - 32.0f) * 0.5f, 32.0f, ToolPageAt(i).glyph, true, i % 3);
-        TextAt(r, ToolPageAt(i).title, 14, x + 54.0f, y + 21.0f, cur ? 0.98f : (hot ? 0.92f : 0.78f), cur);
-        TextAt(r, L"›", 17, x + w - 20.0f, y + 20.0f, cur ? 0.85f : 0.38f);
+        TextAt(r, ToolPageAt(i).title, 14, x + 54.0f, y + 18.0f, cur ? 0.98f : (hot ? 0.92f : 0.78f), cur);
+        TextAt(r, L"›", 17, x + w - 20.0f, y + 16.0f, cur ? 0.85f : 0.38f);
     }
     // 左侧底部：发送到桌面快捷方式（对当前选中的任意电脑工具都可用）
     {
@@ -9397,6 +9411,9 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
             break;
         case IDM_TOOL_VAULT:
             if (!components::LaunchToolProcess(L"vault")) vault::Open(g.trayHost);
+            break;
+        case IDM_TOOL_CAST:
+            components::LaunchToolProcess(L"cast");
             break;
         case IDM_RECORDER:
             // 屏幕录像（可选组件）：已下载直接启动；首次使用弹确认后下载进度窗，下载完自动打开
@@ -14681,6 +14698,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             return components::RunElevatedHelper(std::wstring(er + wcslen(L"--elev-run")));
         }
     }
+    // 投屏接收端：--cast-viewer "<ip>" <port>，独立全屏窗口，只显示投屏内容
+    if (wcsstr(GetCommandLineW(), L"--cast-viewer")) {
+        SetProcessDPIAware();
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        return casting::RunViewerFromCommandLine();
+    }
     // 电脑工具独立进程：--tool-uninstaller / --tool-driver / --tool-shutdown
     // 右键菜单入口：--force-uninstall / --monitor-install 也打开卸载工具
     {
@@ -14694,6 +14717,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             else if (cl.find(L"--tool-driver") != std::wstring::npos) tool = L"driver";
             else if (cl.find(L"--tool-shutdown") != std::wstring::npos) tool = L"shutdown";
             else if (cl.find(L"--tool-vault") != std::wstring::npos) tool = L"vault";
+            else if (cl.find(L"--tool-cast") != std::wstring::npos) tool = L"cast";
             if (!tool.empty()) {
                 SetProcessDPIAware();
                 return components::RunStandaloneTool(tool);

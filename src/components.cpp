@@ -1,6 +1,7 @@
 // components.cpp —— 内置小组件工具：屏幕录像 / 软件卸载 / 驱动安装
 #include "components.h"
 #include "vault.h"
+#include "casting.h"
 #include <commctrl.h>
 #include <windowsx.h>
 #include <commdlg.h>
@@ -3966,7 +3967,7 @@ void UninstallerOpenBackups() {
 
 bool CreateToolDesktopShortcutImpl(int tool) {
     struct Def { const wchar_t* name; const wchar_t* desc; const wchar_t* args; int iconIndex; };
-    static const Def defs[7] = {
+    static const Def defs[8] = {
         { L"3A新建便签", L"3A新建便签", L"--tool-note", 3 },
         { L"3A截图", L"3A截图", L"--tool-shot", 4 },
         { L"3A屏幕录像", L"3A屏幕录像", L"--recorder", 1 },
@@ -3974,8 +3975,9 @@ bool CreateToolDesktopShortcutImpl(int tool) {
         { L"3A驱动安装", L"3A驱动安装", L"--tool-driver", 6 },
         { L"3A定时关机", L"3A定时关机", L"--tool-shutdown", 7 },
         { L"3A保险箱", L"3A保险箱", L"--tool-vault", 2 },
+        { L"3A投屏", L"3A投屏", L"--tool-cast", 8 },
     };
-    if (tool < 0 || tool > 6) return false;
+    if (tool < 0 || tool > 7) return false;
     const Def& d = defs[tool];
     const std::wstring exe = SelfExePath();
     if (exe.empty()) return false;
@@ -9596,14 +9598,26 @@ void HideEmbeddedTools() {
             ShowWindow(h, SW_HIDE);
     }
     vault::HideEmbedded();
+    casting::HideEmbedded();
     g_embShown = nullptr;
 }
 
 void ShowEmbeddedTool(HWND owner, int tool, const RECT& screenRect) {
-    if (tool < 0 || tool > 3) { HideEmbeddedTools(); return; }
+    if (tool < 0 || tool > 4) { HideEmbeddedTools(); return; }
     const int w = (int)(screenRect.right - screenRect.left);
     const int h = (int)(screenRect.bottom - screenRect.top);
     if (w < 120 || h < 100) { HideEmbeddedTools(); return; }
+    if (tool == 4) {
+        for (HWND hw : { g_uHwnd, g_dHwnd, g_sHwnd }) {
+            if (hw && IsWindow(hw) && IsWindowVisible(hw) && (GetWindowLongPtrW(hw, GWL_STYLE) & WS_POPUP))
+                ShowWindow(hw, SW_HIDE);
+        }
+        vault::HideEmbedded();
+        casting::ShowEmbedded(owner, screenRect);
+        g_embShown = nullptr;
+        return;
+    }
+    casting::HideEmbedded();
     if (tool == 3) {
         for (HWND hw : { g_uHwnd, g_dHwnd, g_sHwnd }) {
             if (hw && IsWindow(hw) && IsWindowVisible(hw) && (GetWindowLongPtrW(hw, GWL_STYLE) & WS_POPUP))
@@ -9671,6 +9685,7 @@ std::wstring UCommandLineArgValue(const wchar_t* flag) {
 
 int RunStandaloneTool(const std::wstring& tool) {
     if (tool == L"vault") return vault::RunStandalone();
+    if (tool == L"cast") return casting::RunStandalone();
     g_standaloneTool = true;
     EnsureUiFonts();
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_LISTVIEW_CLASSES };
