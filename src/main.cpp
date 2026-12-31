@@ -1131,19 +1131,24 @@ static void ShowHelpBox()
 //     完成后「立即更新」→ 新 exe 的 --apply-update 等旧进程退出、覆盖、重启
 //   · 官网：https://autoaiai.com/wallmotion/
 //   · 交流群：GitHub Issues（问题反馈与功能建议）
-static const wchar_t* kAppVersion  = L"1.4.7";
+static const wchar_t* kAppVersion  = L"1.4.8";
 static const wchar_t* kWmSiteUrl   = L"https://autoaiai.com/wallmotion/";
 static const wchar_t* kWmGroupUrl  = L"https://github.com/AutoAiAi/WallMotion/issues";
 // 更新源：GitHub Releases 为主（latest/download 自动指向最新版本），官网作为备用镜像
-static const wchar_t* kWmUpdateUrl    = L"https://github.com/AutoAiAi/WallMotion/releases/latest/download/3A-WallMotion.exe";
-static const wchar_t* kWmUpdateMirror = L"https://autoaiai.com/wallmotion/3A-WallMotion.exe";
+#if defined(_M_ARM64) || defined(__aarch64__)
+#define WM_UPDATE_EXE_NAME L"3A-WallMotion-arm64.exe"
+#else
+#define WM_UPDATE_EXE_NAME L"3A-WallMotion.exe"
+#endif
+static const wchar_t* kWmUpdateUrl    = L"https://github.com/AutoAiAi/WallMotion/releases/latest/download/" WM_UPDATE_EXE_NAME;
+static const wchar_t* kWmUpdateMirror = L"https://autoaiai.com/wallmotion/" WM_UPDATE_EXE_NAME;
 // 可选更新源（下载慢时可在「关于」里切换；选择会保存到配置）
 struct AboutSource { const wchar_t* label; const wchar_t* url; };
 static const AboutSource kAboutSources[] = {
-    { L"GitHub 官方",      L"https://github.com/AutoAiAi/WallMotion/releases/latest/download/3A-WallMotion.exe" },
-    { L"GitHub 镜像 gh-proxy", L"https://gh-proxy.com/https://github.com/AutoAiAi/WallMotion/releases/latest/download/3A-WallMotion.exe" },
-    { L"GitHub 镜像 ghfast",   L"https://ghfast.top/https://github.com/AutoAiAi/WallMotion/releases/latest/download/3A-WallMotion.exe" },
-    { L"官网",             L"https://autoaiai.com/wallmotion/3A-WallMotion.exe" },
+    { L"GitHub 官方",      L"https://github.com/AutoAiAi/WallMotion/releases/latest/download/" WM_UPDATE_EXE_NAME },
+    { L"GitHub 镜像 gh-proxy", L"https://gh-proxy.com/https://github.com/AutoAiAi/WallMotion/releases/latest/download/" WM_UPDATE_EXE_NAME },
+    { L"GitHub 镜像 ghfast",   L"https://ghfast.top/https://github.com/AutoAiAi/WallMotion/releases/latest/download/" WM_UPDATE_EXE_NAME },
+    { L"官网",             L"https://autoaiai.com/wallmotion/" WM_UPDATE_EXE_NAME },
 };
 static const int kAboutSourceCount = (int)(sizeof(kAboutSources) / sizeof(kAboutSources[0]));
 static const wchar_t* kAboutClass   = L"WallMotionAboutWnd";
@@ -9965,10 +9970,18 @@ static LONG WINAPI CrashRestoreDesktopIconsFilter(EXCEPTION_POINTERS* ep)
             size_t used = 0;
             int found = 0;
             if (base && end > base) {
+#if defined(_M_ARM64) || defined(__aarch64__)
+                used += (size_t)sprintf(line + used, "FATAL pc=rel+0x%llX",
+                                        (unsigned long long)((ULONG_PTR)ctx->Pc - (ULONG_PTR)base));
+                const ULONG_PTR* sp = (const ULONG_PTR*)ctx->Sp;
+#else
                 used += (size_t)sprintf(line + used, "FATAL rip=rel+0x%llX",
                                         (unsigned long long)((ULONG_PTR)ctx->Rip - (ULONG_PTR)base));
                 const ULONG_PTR* sp = (const ULONG_PTR*)ctx->Rsp;
-                const ULONG_PTR stackBase = (ULONG_PTR)__readgsqword(0x08);   // TEB.StackBase (x64)
+#endif
+                ULONG_PTR stackLow = 0, stackHigh = 0;
+                GetCurrentThreadStackLimits(&stackLow, &stackHigh);
+                const ULONG_PTR stackBase = stackHigh;
                 for (int i = 0; i < 24576 && found < 24; ++i) {
                     const ULONG_PTR* slot = sp + i;
                     if ((ULONG_PTR)slot >= stackBase) break;

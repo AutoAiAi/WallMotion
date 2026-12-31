@@ -9,7 +9,7 @@
 - **Source & Releases**: https://github.com/AutoAiAi/WallMotion
 - **Issues & Feedback**: https://github.com/AutoAiAi/WallMotion/issues
 - **License**: [GNU AGPLv3](./LICENSE)
-- **Current Version**: v1.4.7
+- **Current Version**: v1.4.8
 - **Language / 语言**: English (primary) · 简体中文（见文末中文说明）
 
 ---
@@ -154,6 +154,8 @@ Requires MSYS2 MinGW-w64 / UCRT64 g++ (C++17) on Windows:
 ```
 
 The release executable is written to `build\3A Wall Motion.exe`. Packaging scripts: `installer.iss` (Inno Setup), `package-portable.py`, `build-recorder.ps1`.
+
+**Windows ARM64 build**: requires MSYS2 `ucrt64` (x64-host Clang, LLD and windres) plus the `clangarm64` sysroot. Run `.\build-arm64.ps1` to produce `build-arm64\3A Wall Motion.exe`; package with `installer-arm64.iss` and `python package-portable.py --arch arm64`.
 
 ## License
 

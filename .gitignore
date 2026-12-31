@@ -1,7 +1,9 @@
 # 构建产物与本地运行缓存（源码可直接用 build.ps1 重新编译）
 build/
+build-arm64/
 *.exe
 *.dll
+!third_party/webview2/arm64/WebView2Loader.dll
 *.o
 *.log
 *.bak
