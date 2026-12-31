@@ -2161,9 +2161,28 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
         return;
     }
     // ---- 展开面板（1024 × 640）
-    ExHeader(g, w, Tr(L"音乐播放", L"Music Player"),
-             Tr(L"本地音乐 · 支持 mp3 / wav / wma · 自动加载同名 .lrc 歌词", L"Local music · mp3 / wav / wma · auto loads same-name .lrc lyrics"),
-             ac);
+    // 顶部只保留一个精致音符图标（其余留白作为拖动区域），右上角保留关闭按钮
+    {
+        const float bx = 30.0f, by = 20.0f, bs = 42.0f;
+        // 柔和投影
+        FillRound(g, bx + 1.0f, by + 3.0f, bs, bs, 13.0f, Color(28, 64, 104, 220));
+        LinearGradientBrush hb(PointF(bx, by), PointF(bx + bs, by + bs), Color(255, 118, 150, 252), Color(255, 78, 106, 236));
+        GraphicsPath hp;
+        RoundPath(hp, bx, by, bs, bs, 13.0f);
+        g.FillPath(&hb, &hp);
+        StrokeRound(g, bx + 0.5f, by + 0.5f, bs - 1.0f, bs - 1.0f, 13.0f, Color(80, 255, 255, 255));
+        // 白色双八分音符
+        SolidBrush wb(Color(255, 255, 255, 255));
+        g.FillEllipse(&wb, bx + 9.0f, by + 25.0f, 9.5f, 7.0f);
+        g.FillEllipse(&wb, bx + 23.5f, by + 21.0f, 9.5f, 7.0f);
+        Pen stem(Color(255, 255, 255, 255), 2.1f);
+        stem.SetStartCap(LineCapRound); stem.SetEndCap(LineCapRound);
+        g.DrawLine(&stem, bx + 17.8f, by + 28.2f, bx + 17.8f, by + 13.0f);
+        g.DrawLine(&stem, bx + 32.3f, by + 24.2f, bx + 32.3f, by + 9.5f);
+        g.DrawLine(&stem, bx + 17.8f, by + 13.0f, bx + 32.3f, by + 9.5f);
+        // 右上角关闭
+        ExCloseX(g, w, 0, Color(255, 120, 128, 152));
+    }
     ExMusicDisc(g, 158.0f, 238.0f, 88.0f, ac, s.musicPlaying, s.musicSpin, s.musicArt.get());
     TextIn(g, title, RectF(284.0f, 168.0f, 460.0f, 48.0f), 28.0f, ink, 1, 0, 0);
     std::wstring subline;

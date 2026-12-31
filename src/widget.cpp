@@ -315,6 +315,7 @@ struct St {
     float musicSpin = 0.0f;     // 光盘旋转角度
     bool musicSeeking = false;  // 正在拖动进度条
     int musicSeekMs = 0;
+    bool musicVolDragging = false;  // 正在拖动音量滑块
     int musicPosMs = 0;
     int musicLenMs = 0;
     int musicListScroll = 0;    // 播放列表滚动到第几首（顶部）
@@ -7373,6 +7374,7 @@ int HitKeyExpanded(const St& s, int px, int py) {
         if (InRect(fx, fy, 466.0f, 396.0f, 72.0f, 52.0f)) return 3;        // 下一首
         if (InRect(fx, fy, 140.0f, 470.0f, 36.0f, 36.0f)) return 5;        // 音量 −
         if (InRect(fx, fy, 350.0f, 470.0f, 36.0f, 36.0f)) return 6;        // 音量 +
+        if (InRect(fx, fy, 180.0f, 466.0f, 166.0f, 48.0f)) return 14;      // 音量滑杆（可拖动）
         if (InRect(fx, fy, 470.0f, 472.0f, 86.0f, 36.0f)) return 10;      // 顺序播放
         if (InRect(fx, fy, 562.0f, 472.0f, 86.0f, 36.0f)) return 11;      // 单曲循环
         if (InRect(fx, fy, 654.0f, 472.0f, 86.0f, 36.0f)) return 12;      // 列表循环
@@ -10965,6 +10967,12 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (ms != s.musicSeekMs) { s.musicSeekMs = ms; InvalidateRect(h, nullptr, FALSE); }
             return 0;
         }
+        if (s.musicVolDragging && s.id == kMusic) {
+            const float fx = (float)GET_X_LPARAM(lp);
+            const int v = max(0, min(100, (int)((fx - 186.0f) / 156.0f * 100.0f + 0.5f)));
+            if (v != s.musicVol) { s.musicVol = v; InvalidateRect(h, nullptr, FALSE); }
+            return 0;
+        }
         if (!s.tracking) {
             TRACKMOUSEEVENT tme = {};
             tme.cbSize = sizeof(tme);
@@ -11035,6 +11043,14 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 InvalidateRect(h, nullptr, FALSE);
                 break;
             }
+            if (s.id == kMusic && k == 14 && s.sizeLevel == 3) {
+                // 音量滑杆：按下立即跳到点击位置并进入拖动，松开时应用音量并保存
+                s.musicVolDragging = true;
+                s.musicVol = max(0, min(100, (int)(((float)mx - 186.0f) / 156.0f * 100.0f + 0.5f)));
+                SetCapture(h);
+                InvalidateRect(h, nullptr, FALSE);
+                break;
+            }
             if (k == 46) {
                 const int pct = max(0, min(80, (int)(((float)mx - 98.0f) / 188.0f * 100.0f + 0.5f)));
                 s.cdMask = pct;
@@ -11083,6 +11099,14 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             s.pressKey = -1;
             if (GetCapture() == h) ReleaseCapture();
             ExMusicCommitSeek(s, s.musicSeekMs);
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
+        if (s.musicVolDragging && s.id == kMusic) {
+            s.musicVolDragging = false;
+            s.pressKey = -1;
+            if (GetCapture() == h) ReleaseCapture();
+            ExMusicSetVolume(s, s.musicVol);
             InvalidateRect(h, nullptr, FALSE);
             return 0;
         }
@@ -11140,6 +11164,15 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             }
         } else {
             s.musicSeeking = false;
+        }
+        if (s.musicVolDragging && s.id == kMusic) {
+            if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
+                s.musicVolDragging = false;
+                s.pressKey = -1;
+                ExMusicSetVolume(s, s.musicVol);
+            }
+        } else {
+            s.musicVolDragging = false;
         }
         break;
     case WM_RBUTTONUP: {
@@ -11553,6 +11586,21 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     s.pressKey = -1;
                     if (GetCapture() == h) ReleaseCapture();
                     ExMusicCommitSeek(s, target);
+                    InvalidateRect(h, nullptr, FALSE);
+                }
+            }
+            if (s.musicVolDragging) {
+                // 音量滑块拖动兜底：使用真实光标位置实时更新，松开后应用并保存
+                POINT cp = {};
+                GetCursorPos(&cp);
+                ScreenToClient(h, &cp);
+                const int v = max(0, min(100, (int)(((float)cp.x - 186.0f) / 156.0f * 100.0f + 0.5f)));
+                if (v != s.musicVol) { s.musicVol = v; InvalidateRect(h, nullptr, FALSE); }
+                if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
+                    s.musicVolDragging = false;
+                    s.pressKey = -1;
+                    if (GetCapture() == h) ReleaseCapture();
+                    ExMusicSetVolume(s, s.musicVol);
                     InvalidateRect(h, nullptr, FALSE);
                 }
             }
