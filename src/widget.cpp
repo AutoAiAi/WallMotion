@@ -7372,12 +7372,12 @@ int HitKeyExpanded(const St& s, int px, int py) {
         if (InRect(fx, fy, 270.0f, 396.0f, 72.0f, 52.0f)) return 2;        // 上一首
         if (InRect(fx, fy, 360.0f, 384.0f, 88.0f, 72.0f)) return 1;        // 播放/暂停
         if (InRect(fx, fy, 466.0f, 396.0f, 72.0f, 52.0f)) return 3;        // 下一首
-        if (InRect(fx, fy, 140.0f, 470.0f, 36.0f, 36.0f)) return 5;        // 音量 −
-        if (InRect(fx, fy, 350.0f, 470.0f, 36.0f, 36.0f)) return 6;        // 音量 +
-        if (InRect(fx, fy, 180.0f, 466.0f, 166.0f, 48.0f)) return 14;      // 音量滑杆（可拖动）
-        if (InRect(fx, fy, 470.0f, 472.0f, 86.0f, 36.0f)) return 10;      // 顺序播放
-        if (InRect(fx, fy, 562.0f, 472.0f, 86.0f, 36.0f)) return 11;      // 单曲循环
-        if (InRect(fx, fy, 654.0f, 472.0f, 86.0f, 36.0f)) return 12;      // 列表循环
+        if (InRect(fx, fy, 140.0f, 550.0f, 36.0f, 36.0f)) return 5;        // 音量 −
+        if (InRect(fx, fy, 350.0f, 550.0f, 36.0f, 36.0f)) return 6;        // 音量 +
+        if (InRect(fx, fy, 180.0f, 546.0f, 166.0f, 48.0f)) return 14;      // 音量滑杆（可拖动）
+        if (InRect(fx, fy, 470.0f, 552.0f, 86.0f, 36.0f)) return 10;      // 顺序播放
+        if (InRect(fx, fy, 562.0f, 552.0f, 86.0f, 36.0f)) return 11;      // 单曲循环
+        if (InRect(fx, fy, 654.0f, 552.0f, 86.0f, 36.0f)) return 12;      // 列表循环
         if (InRect(fx, fy, (float)s.w - 210.0f, 18.0f, 42.0f, 44.0f)) return 9;   // 顶部：添加文件夹（图标）
         if (InRect(fx, fy, (float)s.w - 158.0f, 18.0f, 42.0f, 44.0f)) return 7;   // 顶部：添加音乐（图标）
         if (InRect(fx, fy, (float)s.w - 106.0f, 18.0f, 42.0f, 44.0f)) return 8;   // 顶部：清空列表（图标）

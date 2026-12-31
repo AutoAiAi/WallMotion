@@ -2246,6 +2246,25 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
             g.DrawLine(&tp, tx + 4.9f, ty + 6.8f, tx + 5.3f, ty + 13.8f);
             g.DrawLine(&tp, tx + 8.1f, ty + 6.8f, tx + 7.7f, ty + 13.8f);
         }
+        // 顶部图标悬停提示文字
+        {
+            const wchar_t* tip = nullptr;
+            float cx = 0.0f;
+            if (s.hotKey == 9) { tip = Tr(L"添加文件夹", L"Add Folder"); cx = (float)w - 210.0f + asz * 0.5f; }
+            else if (s.hotKey == 7) { tip = Tr(L"添加音乐", L"Add Music"); cx = (float)w - 158.0f + asz * 0.5f; }
+            else if (s.hotKey == 8) { tip = Tr(L"清空列表", L"Clear List"); cx = (float)w - 106.0f + asz * 0.5f; }
+            if (tip) {
+                const float tw = 88.0f, th = 28.0f, ty = 72.0f;
+                float tx = cx - tw * 0.5f;
+                if (tx + tw > (float)w - 12.0f) tx = (float)w - 12.0f - tw;
+                if (tx < 12.0f) tx = 12.0f;
+                SolidBrush tb(Color(238, 42, 48, 72));
+                PointF tri[3] = { PointF(cx - 5.5f, ty + 0.5f), PointF(cx + 5.5f, ty + 0.5f), PointF(cx, ty - 5.0f) };
+                g.FillPolygon(&tb, tri, 3);
+                FillRound(g, tx, ty, tw, th, 9.0f, Color(238, 42, 48, 72));
+                TextIn(g, tip, RectF(tx, ty, tw, th), 12.0f, Color(255, 255, 255, 255), 1, 1, 1);
+            }
+        }
         // 右上角关闭
         ExCloseX(g, w, 0, Color(255, 120, 128, 152));
     }
@@ -2288,9 +2307,9 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
     {
         const bool hm = (s.hotKey == 5), pm = (s.pressKey == 5);
         const bool hp = (s.hotKey == 6), pp = (s.pressKey == 6);
-        FillRound(g, 72.0f, 468.0f, 382.0f, 44.0f, 22.0f, Color(255, 248, 249, 253));
-        StrokeRound(g, 72.5f, 468.5f, 381.0f, 43.0f, 22.0f, Color(120, 228, 232, 242));
-        TextIn(g, Tr(L"音量", L"Volume"), RectF(88.0f, 476.0f, 48.0f, 28.0f), 12.5f, ink, 0, 0, 1);
+        FillRound(g, 72.0f, 548.0f, 382.0f, 44.0f, 22.0f, Color(255, 248, 249, 253));
+        StrokeRound(g, 72.5f, 548.5f, 381.0f, 43.0f, 22.0f, Color(120, 228, 232, 242));
+        TextIn(g, Tr(L"音量", L"Volume"), RectF(88.0f, 556.0f, 48.0f, 28.0f), 12.5f, ink, 0, 0, 1);
         auto vbtn = [&](float cx, float cy, bool plus, bool hot, bool prs) {
             FillCircle(g, cx, cy, 15.5f, Color(255, 255, 255, 255));
             if (hot || prs) FillCircle(g, cx, cy, 15.5f, plus ? Color(255, 230, 236, 255) : Color(255, 240, 234, 248));
@@ -2300,32 +2319,32 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
             g.DrawLine(&pen, cx - 4.5f, cy, cx + 4.5f, cy);
             if (plus) g.DrawLine(&pen, cx, cy - 4.5f, cx, cy + 4.5f);
         };
-        vbtn(158.0f, 490.0f, false, hm, pm);
-        vbtn(368.0f, 490.0f, true, hp, pp);
-        FillRound(g, 186.0f, 487.0f, 156.0f, 6.0f, 3.0f, Color(255, 230, 233, 243));
+        vbtn(158.0f, 570.0f, false, hm, pm);
+        vbtn(368.0f, 570.0f, true, hp, pp);
+        FillRound(g, 186.0f, 567.0f, 156.0f, 6.0f, 3.0f, Color(255, 230, 233, 243));
         const float vf = max(0.0f, min(1.0f, (float)s.musicVol / 100.0f));
         if (vf > 0.004f) {
             LinearGradientBrush vb(PointF(186.0f, 0.0f), PointF(342.0f, 0.0f), Color(255, 124, 152, 252), ac);
             GraphicsPath vp;
-            RoundPath(vp, 186.0f, 487.0f, max(6.0f, 156.0f * vf), 6.0f, 3.0f);
+            RoundPath(vp, 186.0f, 567.0f, max(6.0f, 156.0f * vf), 6.0f, 3.0f);
             g.FillPath(&vb, &vp);
         }
         const float kx = 186.0f + 156.0f * vf;
-        FillCircle(g, kx, 490.0f, 9.5f, Color(48, 64, 124, 236));
-        FillCircle(g, kx, 490.0f, 7.5f, Color(255, 255, 255, 255));
-        FillCircle(g, kx, 490.0f, 4.5f, ac);
+        FillCircle(g, kx, 570.0f, 9.5f, Color(48, 64, 124, 236));
+        FillCircle(g, kx, 570.0f, 7.5f, Color(255, 255, 255, 255));
+        FillCircle(g, kx, 570.0f, 4.5f, ac);
         const std::wstring vt = std::to_wstring(s.musicVol) + L"%";
-        FillRound(g, 396.0f, 475.0f, 44.0f, 30.0f, 15.0f, Color(255, 235, 240, 254));
-        TextIn(g, vt, RectF(396.0f, 475.0f, 44.0f, 29.0f), 11.5f, ac, 1, 1, 1);
+        FillRound(g, 396.0f, 555.0f, 44.0f, 30.0f, 15.0f, Color(255, 235, 240, 254));
+        TextIn(g, vt, RectF(396.0f, 555.0f, 44.0f, 29.0f), 11.5f, ac, 1, 1, 1);
     }
     // 播放模式：一体化分段胶囊 + 图标，当前模式渐变高亮
     {
         static const wchar_t* kLoopZh[3] = { L"顺序播放", L"单曲循环", L"列表循环" };
         static const wchar_t* kLoopEn[3] = { L"Sequential", L"Repeat One", L"Repeat All" };
-        FillRound(g, 462.0f, 468.0f, 288.0f, 44.0f, 22.0f, Color(255, 238, 240, 248));
-        StrokeRound(g, 462.5f, 468.5f, 287.0f, 43.0f, 22.0f, Color(120, 224, 228, 240));
+        FillRound(g, 462.0f, 548.0f, 288.0f, 44.0f, 22.0f, Color(255, 238, 240, 248));
+        StrokeRound(g, 462.5f, 548.5f, 287.0f, 43.0f, 22.0f, Color(120, 224, 228, 240));
         for (int i = 0; i < 3; ++i) {
-            const float bx = 470.0f + i * 92.0f, by = 472.0f, bw = 86.0f, bh = 36.0f;
+            const float bx = 470.0f + i * 92.0f, by = 552.0f, bw = 86.0f, bh = 36.0f;
             const bool on = (s.musicLoop == i);
             const bool hot = (s.hotKey == 10 + i), prs = (s.pressKey == 10 + i);
             if (on) {
