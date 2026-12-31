@@ -7416,9 +7416,9 @@ int HitKeyExpanded(const St& s, int px, int py) {
     if (s.id == kMusic) {
         if (InRect(fx, fy, (float)s.w - 44.0f, 4.0f, 40.0f, 38.0f)) return 0;
         if (InRect(fx, fy, 70.0f, 324.0f, 690.0f, 64.0f)) return 4;        // 进度条（含下方时间行，便于拖动）
-        if (InRect(fx, fy, 270.0f, 396.0f, 72.0f, 52.0f)) return 2;        // 上一首
-        if (InRect(fx, fy, 360.0f, 384.0f, 88.0f, 72.0f)) return 1;        // 播放/暂停
-        if (InRect(fx, fy, 466.0f, 396.0f, 72.0f, 52.0f)) return 3;        // 下一首
+        if (InRect(fx, fy, 270.0f, 420.0f, 72.0f, 54.0f)) return 2;        // 上一首
+        if (InRect(fx, fy, 360.0f, 408.0f, 88.0f, 74.0f)) return 1;        // 播放/暂停
+        if (InRect(fx, fy, 466.0f, 420.0f, 72.0f, 54.0f)) return 3;        // 下一首
         if (InRect(fx, fy, 140.0f, 550.0f, 36.0f, 36.0f)) return 5;        // 音量 −
         if (InRect(fx, fy, 350.0f, 550.0f, 36.0f, 36.0f)) return 6;        // 音量 +
         if (InRect(fx, fy, 180.0f, 546.0f, 166.0f, 48.0f)) return 14;      // 音量滑杆（可拖动）

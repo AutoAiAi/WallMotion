@@ -2296,13 +2296,13 @@ void PaintMusic(Graphics& g, St& s, int w, int h) {
     TextIn(g, ExMusicTime(posUi), RectF(80.0f, 360.0f, 80.0f, 20.0f), 11.5f, sub, 0, 0, 0);
     TextIn(g, ExMusicTime(s.musicLenMs), RectF(660.0f, 360.0f, 80.0f, 20.0f), 11.5f, sub, 0, 2, 0);
     // 播放控制
-    FillRound(g, 270.0f, 398.0f, 72.0f, 52.0f, 14.0f, soft);
-    TextIn(g, L"◀◀", RectF(270.0f, 398.0f, 72.0f, 52.0f), 16.0f, ink, 1, 1, 1);
-    FillRound(g, 360.0f, 386.0f, 88.0f, 72.0f, 22.0f, ac);
-    TextIn(g, s.musicPlaying ? L"||" : L"▶", RectF(360.0f, 384.0f, 88.0f, 72.0f),
+    FillRound(g, 270.0f, 422.0f, 72.0f, 52.0f, 14.0f, soft);
+    TextIn(g, L"◀◀", RectF(270.0f, 422.0f, 72.0f, 52.0f), 16.0f, ink, 1, 1, 1);
+    FillRound(g, 360.0f, 410.0f, 88.0f, 72.0f, 22.0f, ac);
+    TextIn(g, s.musicPlaying ? L"||" : L"▶", RectF(360.0f, 408.0f, 88.0f, 72.0f),
            s.musicPlaying ? 23.0f : 26.0f, white, 1, 1, 1);
-    FillRound(g, 466.0f, 398.0f, 72.0f, 52.0f, 14.0f, soft);
-    TextIn(g, L"▶▶", RectF(466.0f, 398.0f, 72.0f, 52.0f), 16.0f, ink, 1, 1, 1);
+    FillRound(g, 466.0f, 422.0f, 72.0f, 52.0f, 14.0f, soft);
+    TextIn(g, L"▶▶", RectF(466.0f, 422.0f, 72.0f, 52.0f), 16.0f, ink, 1, 1, 1);
     // 音量：整组白色胶囊（圆形 −/+ 按钮 + 渐变滑杆 + 紫色滑块 + 百分比徽标）
     {
         const bool hm = (s.hotKey == 5), pm = (s.pressKey == 5);

@@ -2549,13 +2549,13 @@ static HMENU BuildWidgetSubMenu()
 // 电脑工具二级菜单项：自绘（与一级菜单同字号、前置矢量图标）；「新建便签」已从该菜单移除
 struct ToolMenuRowDef { int id; const wchar_t* label; const wchar_t* labelEn; int icon; };
 static const ToolMenuRowDef kToolRows[] = {
-    { IDM_TOOL_SHOT,      L"3A截图", L"3A Screenshot", 7 },
+    { IDM_TOOL_SHOT,      L"3A屏幕截图", L"3A Screenshot", 7 },
     { IDM_TOOL_RECORDER,  L"3A屏幕录像", L"3A Screen Recording", 8 },
     { IDM_TOOL_UNINSTALL, L"3A软件卸载", L"3A Uninstaller", 9 },
     { IDM_TOOL_DRIVER,    L"3A驱动安装", L"3A Driver Installer", 10 },
     { IDM_TOOL_SHUTDOWN,  L"3A定时关机", L"3A Scheduled Shutdown", 11 },
     { IDM_TOOL_VAULT,     L"3A保险箱", L"3A Safe Box", 31 },
-    { IDM_TOOL_CAST,      L"3A投屏", L"3A Screen Cast", 32 },
+    { IDM_TOOL_CAST,      L"3A屏幕投屏", L"3A Screen Cast", 32 },
 };
 // 「桌面宠物」二级分类行：只列皮肤（小橘猫 / 鲸鱼娘）。
 // 「启动/运行中（点击前置）」「退出桌面宠物」两行不再显示（用户要求）；启停改在桌面宠物面板 / 托盘功能开关里。
@@ -7339,13 +7339,13 @@ struct ToolPageDef { const wchar_t* glyph; const wchar_t* title; const wchar_t* 
 static ToolPageDef ToolPageAt(int i) {
     static const ToolPageDef zh[] = {
         { L"便", L"3A新建便签", L"在桌面新建一张便签，随手记录想法" },
-        { L"截", L"3A截图", L"使用截图快捷键框选区域，复制或标注" },
+        { L"截", L"3A屏幕截图", L"使用截图快捷键框选区域，复制或标注" },
         { L"录", L"3A屏幕录像", L"录制桌面或窗口，使用内置录像组件" },
         { L"卸", L"3A软件卸载", L"扫描已安装软件，一键卸载并自动清理残留垃圾与系统工具" },
         { L"驱", L"3A驱动安装", L"检测缺失或异常驱动，在线更新或本地安装" },
         { L"时", L"3A定时关机", L"延时、指定时刻或每日循环定时关机 / 重启，随时可取消" },
         { L"密", L"3A保险箱", L"把文件或文件夹拖入加密保存，只有打开保险箱才能查看，查看前需输入密码" },
-        { L"投", L"3A投屏", L"把整个屏幕、指定窗口或框选区域实时投到另一台电脑，接收端只显示所投内容" },
+        { L"投", L"3A屏幕投屏", L"把整个屏幕、指定窗口或框选区域实时投到另一台电脑，接收端只显示所投内容" },
     };
     static const ToolPageDef en[] = {
         { L"N", L"3A New Sticky Note", L"Create a sticky note on the desktop for quick ideas" },

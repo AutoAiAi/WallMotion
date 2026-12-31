@@ -1,4 +1,4 @@
-// casting.cpp —— 3A投屏：局域网实时投屏
+// casting.cpp —— 3A屏幕投屏：局域网实时投屏
 // 发送端可选「整个屏幕 / 指定窗口（只投窗口内容）/ 自定义区域」，通过 TCP 发送 JPEG 帧；
 // 接收端使用独立全屏窗口，只显示收到的投屏内容（黑底等比缩放），不显示发送端桌面、任务栏或控制界面，Esc 退出。
 #ifndef WIN32_LEAN_AND_MEAN
@@ -905,7 +905,7 @@ std::wstring WideFromUtf8(const std::string& s) {
 std::wstring LocalHostName() {
     wchar_t buf[256] = {};
     DWORD n = 256;
-    if (!GetComputerNameW(buf, &n)) return L"3A投屏发送端";
+    if (!GetComputerNameW(buf, &n)) return L"3A屏幕投屏发送端";
     return buf;
 }
 
@@ -1607,7 +1607,7 @@ bool LaunchViewer(const std::wstring& ip, int port) {
 }
 
 std::wstring DefaultRecvStatusText() {
-    return LStr(L"点「搜索设备」自动查找已打开 3A投屏 的电脑 · 支持网线直连",
+    return LStr(L"点「搜索设备」自动查找已打开 3A屏幕投屏 的电脑 · 支持网线直连",
                 L"Click Search to find PCs with 3A Screen Cast open · works over a direct Ethernet cable");
 }
 
@@ -1692,7 +1692,7 @@ void SearchDevices(HWND hw) {
         if (ip.empty() || ip == L"0.0.0.0") continue;
         DiscDev d;
         d.name = WideFromUtf8(tok[3]);
-        if (d.name.empty()) d.name = L"3A投屏发送端";
+        if (d.name.empty()) d.name = L"3A屏幕投屏发送端";
         d.ip = ip;
         d.port = port;
         d.casting = (tok[2] == "1");
@@ -1726,7 +1726,7 @@ void SearchDevices(HWND hw) {
     if (g_devSel >= 0) SelectDevice(g_devSel, true);
     g_searching = false;
     if (g_devs.empty()) {
-        g_recvStatus = LStr(L"未发现发送端：请确认对方已打开 3A投屏，并用网线直连或连接同一局域网",
+        g_recvStatus = LStr(L"未发现发送端：请确认对方已打开 3A屏幕投屏，并用网线直连或连接同一局域网",
                             L"No sender found: make sure 3A Screen Cast is open on the other PC and both are on a direct cable or the same LAN");
     } else {
         g_recvStatus = Fmt(LStr(L"发现 %d 台发送端，已选中第 1 台，点击「连接并投屏」即可全屏接收",
@@ -1995,7 +1995,7 @@ bool StartWiredCast(HWND hw) {
     EnsureMirrorClass();
     const WiredMon m = g_mons[g_monSel];
     const int mw = m.rc.right - m.rc.left, mh = m.rc.bottom - m.rc.top;
-    HWND mirror = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, kMirrorClass, L"3A投屏 - 有线投屏", WS_POPUP,
+    HWND mirror = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, kMirrorClass, L"3A屏幕投屏 - 有线投屏", WS_POPUP,
                                   m.rc.left, m.rc.top, std::max(1, mw), std::max(1, mh),
                                   nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!mirror) {
@@ -2052,7 +2052,7 @@ void DrawHeader(Gp::Graphics& g, const CastUiLayout& l) {
     // 图标
     FillRoundGrad(g, l.pad, 18.0f, 38.0f, 38.0f, 11.0f, Clr(255, 124, 108, 250), Clr(255, 72, 132, 246));
     DrawCastGlyph(g, l.pad + 19.0f, 37.0f, 24.0f, Clr(255, 255, 255, 255));
-    UiText(g, L"3A投屏", l.pad + 50.0f, 15.0f, 180.0f, 24.0f, 19.0f, true, Clr(255, 34, 39, 68));
+    UiText(g, L"3A屏幕投屏", l.pad + 50.0f, 15.0f, 180.0f, 24.0f, 19.0f, true, Clr(255, 34, 39, 68));
     const std::wstring sub = LStr(L"网线直连 / 局域网投屏 · 接收端只显示投屏内容", L"Direct cable / LAN casting · receiver shows only the cast content");
     UiText(g, sub, l.pad + 50.0f, 38.0f, std::max(120.0f, l.W - 50.0f - l.pad - 230.0f), 18.0f, 11.0f, false, Clr(255, 112, 119, 146));
 
@@ -2292,7 +2292,7 @@ void DrawReceivePage(Gp::Graphics& g, const CastUiLayout& l) {
         g.FillEllipse(&soft, cx - 28.0f, cy - 28.0f, 56.0f, 56.0f);
         DrawCastGlyph(g, cx, cy, 30.0f, Clr(255, 118, 124, 196));
         UiTextMulti(g, g_searching ? LStr(L"正在查找发送端…", L"Looking for senders…")
-                                   : LStr(L"暂未发现发送端\n请确认对方已打开 3A投屏，并用网线直连或连接同一局域网", L"No sender found yet\nMake sure 3A Screen Cast is open on the other PC and both are on a direct cable or the same LAN"),
+                                   : LStr(L"暂未发现发送端\n请确认对方已打开 3A屏幕投屏，并用网线直连或连接同一局域网", L"No sender found yet\nMake sure 3A Screen Cast is open on the other PC and both are on a direct cable or the same LAN"),
                     dr.X + 16.0f, cy + 36.0f, dr.Width - 32.0f, 48.0f, 11.8f, false, Clr(255, 128, 134, 160), 1);
     } else {
         const int vis = DevListVisibleRows(l);
@@ -3336,7 +3336,7 @@ int RunViewer(const std::wstring& ip, int port) {
     const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
     const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
     const int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-    HWND hw = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, kViewerClass, L"3A投屏 · 接收端",
+    HWND hw = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, kViewerClass, L"3A屏幕投屏 · 接收端",
                               WS_POPUP | WS_VISIBLE, vx, vy, std::max(640, vw), std::max(480, vh),
                               nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!hw) return 1;
@@ -3399,7 +3399,7 @@ void ShowEmbedded(HWND owner, const RECT& screenRect) {
     const int h = std::max(160, (int)(screenRect.bottom - screenRect.top));
     if (!g_hwnd || !IsWindow(g_hwnd)) {
         g_standalone = false;
-        HWND hw = CreateWindowExW(WS_EX_TOOLWINDOW, kCastClass, L"3A投屏",
+        HWND hw = CreateWindowExW(WS_EX_TOOLWINDOW, kCastClass, L"3A屏幕投屏",
                                   WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
                                   screenRect.left, screenRect.top, w, h, owner, nullptr,
                                   GetModuleHandleW(nullptr), nullptr);
@@ -3434,7 +3434,7 @@ int RunStandalone() {
     EnsureCastClass();
     g_standalone = true;
     const int W = 840, H = 640;
-    HWND hw = CreateWindowExW(WS_EX_APPWINDOW, kCastClass, L"3A投屏",
+    HWND hw = CreateWindowExW(WS_EX_APPWINDOW, kCastClass, L"3A屏幕投屏",
                               WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN,
                               CW_USEDEFAULT, CW_USEDEFAULT, W, H, nullptr, nullptr,
                               GetModuleHandleW(nullptr), nullptr);

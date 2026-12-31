@@ -3970,13 +3970,13 @@ bool CreateToolDesktopShortcutImpl(int tool) {
     struct Def { const wchar_t* name; const wchar_t* desc; const wchar_t* args; int iconIndex; };
     static const Def defs[8] = {
         { L"3A新建便签", L"3A新建便签", L"--tool-note", 3 },
-        { L"3A截图", L"3A截图", L"--tool-shot", 4 },
+        { L"3A屏幕截图", L"3A屏幕截图", L"--tool-shot", 4 },
         { L"3A屏幕录像", L"3A屏幕录像", L"--recorder", 1 },
         { L"3A软件卸载", L"3A软件卸载", L"--tool-uninstaller", 5 },
         { L"3A驱动安装", L"3A驱动安装", L"--tool-driver", 6 },
         { L"3A定时关机", L"3A定时关机", L"--tool-shutdown", 7 },
         { L"3A保险箱", L"3A保险箱", L"--tool-vault", 2 },
-        { L"3A投屏", L"3A投屏", L"--tool-cast", 8 },
+        { L"3A屏幕投屏", L"3A屏幕投屏", L"--tool-cast", 8 },
     };
     if (tool < 0 || tool > 7) return false;
     const Def& d = defs[tool];
