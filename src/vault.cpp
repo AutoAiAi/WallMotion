@@ -1870,7 +1870,7 @@ static void PaintVault(HWND hwnd, HDC hdcTarget = nullptr) {
             ? L"独立加密空间 · 进入保险箱后可直接查看/导出文件，不需要重复输入密码"
             : (g_inited ? L"独立的加密空间 · 把文件或文件夹拖入，输入密码进入后自动加密存入保险箱"
                         : L"首次使用：设置一个密码创建保险箱；也可先把文件或文件夹拖入暂存");
-        DrawTextC(g, sub, { g_L.logo.right + 12, 40, g_L.header.right - 178, 62 }, g_fSub, RGB(100, 116, 139),
+        DrawTextC(g, sub, { g_L.logo.right + 12, 40, g_L.header.right, 62 }, g_fSub, RGB(100, 116, 139),
                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         if (!g_unlocked) {
@@ -2437,6 +2437,10 @@ static LRESULT CALLBACK EditSub(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR
 }
 
 static LRESULT CALLBACK VaultProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    {
+        LRESULT capOut = 0;
+        if (components::CaptionShortcutProc(hwnd, msg, wp, lp, 6, capOut)) return capOut;
+    }
     switch (msg) {
     case WM_CREATE: {
         g_hwnd = hwnd;
@@ -2454,12 +2458,10 @@ static LRESULT CALLBACK VaultProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         DragAcceptFiles(hwnd, TRUE);
         g_unlocked = false;
         UpdateEditRects();
-        components::AttachToolShortcutButton(hwnd, 6, true, 20, false, 12, 168, 28);
         return 0;
     }
     case WM_SIZE:
         UpdateEditRects();
-        components::LayoutToolShortcutButton(hwnd);
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     case WM_PAINT: {

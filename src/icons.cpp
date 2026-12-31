@@ -153,6 +153,25 @@ static std::wstring ShortcutTargetExe(const std::wstring& lnk)
     return out;
 }
 
+// .lnk → 启动参数（3A 工具快捷方式靠参数区分入口，例如 --tool-driver / --recorder）
+static std::wstring ShortcutArgs(const std::wstring& lnk)
+{
+    std::wstring out;
+    IShellLinkW* sl = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_IShellLinkW, (void**)&sl))) return out;
+    IPersistFile* pf = nullptr;
+    if (SUCCEEDED(sl->QueryInterface(IID_IPersistFile, (void**)&pf)) && pf) {
+        if (SUCCEEDED(pf->Load(lnk.c_str(), STGM_READ))) {
+            wchar_t buf[1024] = {};
+            if (SUCCEEDED(sl->GetArguments(buf, 1024))) out = buf;
+        }
+        pf->Release();
+    }
+    sl->Release();
+    return out;
+}
+
 // 按 exe 找「最像主窗口」的窗口（包括已经被关到托盘、IsWindowVisible=false 的那个）。
 // 关到托盘的窗口从外面 ShellExecute 再启动，只会得到程序自己的单实例转发，
 // 窗口该不显示还是不显示——用户看到的就是「点了没反应/只出来一个壳」。
@@ -194,7 +213,13 @@ static HWND RunningWindowOfPath(const std::wstring& path)
 {
     const std::wstring low = LowerStr(path);
     std::wstring exe;
-    if (low.size() > 4 && low.compare(low.size() - 4, 4, L".lnk") == 0) exe = ShortcutTargetExe(path);
+    if (low.size() > 4 && low.compare(low.size() - 4, 4, L".lnk") == 0) {
+        // 带参数的快捷方式（3A截图 / 3A软件卸载 / 3A驱动安装 / 3A投屏 / 3A屏幕录像等）
+        // 与主程序共用同一个 exe，但入口完全不同：不能把已运行的主窗口当目标，否则双击只会唤起主程序
+        const std::wstring args = ShortcutArgs(path);
+        if (!args.empty()) return nullptr;
+        exe = ShortcutTargetExe(path);
+    }
     else if (low.size() > 4 && low.compare(low.size() - 4, 4, L".exe") == 0) exe = path;
     else return nullptr;
     if (exe.empty()) return nullptr;

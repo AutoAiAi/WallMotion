@@ -37,6 +37,9 @@ HWND AttachToolShortcutButton(HWND parent, int tool, bool anchorRight, int mx, b
                               int w = 168, int h = 30);
 void LayoutToolShortcutButton(HWND parent);
 
+// 标题栏统一「发送到桌面」胶囊按钮：各工具窗口过程开头调用；命中时返回 true 并由 out 返回结果
+bool CaptionShortcutProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, int tool, LRESULT& out);
+
 // 提权隐藏执行的内部辅助入口：主程序以 `--elev-run <退出结果文件> <exe> [args...]` 启动自身后调用，
 // 用 CREATE_NO_WINDOW 运行控制台程序（PowerShell / cmd / pnputil）并把退出码写入结果文件，全程不显示黑色控制台窗口
 int RunElevatedHelper(const std::wstring& cmdLine);

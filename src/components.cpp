@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -4002,6 +4003,371 @@ bool CreateToolDesktopShortcutImpl(int tool) {
     return PathExists(lnk);
 }
 
+// ================================================================ 标题栏统一「发送到桌面」按钮
+const UINT_PTR kCapShortcutTimer = 0x4D53;
+const wchar_t* kCapChipClass = L"WmCapShortcutChip";
+
+struct CapShortcutState {
+    int result = 0;            // 0 默认 1 成功 -1 失败
+    int tool = 0;
+    HWND chip = nullptr;
+    bool hover = false;
+    bool down = false;
+    bool tracking = false;
+};
+std::map<HWND, CapShortcutState> g_capShortcutStates;       // parent -> state
+std::map<HWND, HWND> g_capChipToParent;                      // chip -> parent
+
+bool CaptionShortcutRect(HWND hwnd, RECT& outScreen) {
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    if (!(GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION)) return false;
+    RECT wr = {};
+    if (!GetWindowRect(hwnd, &wr)) return false;
+    POINT c0 = { 0, 0 };
+    ClientToScreen(hwnd, &c0);
+    const int topOff = c0.y - wr.top;
+    const int leftOff = c0.x - wr.left;
+    if (topOff < 18 || wr.right - wr.left < 220) return false;
+    wchar_t title[256] = {};
+    GetWindowTextW(hwnd, title, 256);
+    int tw = 60;
+    {
+        HDC sdc = GetDC(hwnd);
+        NONCLIENTMETRICSW ncm = {};
+        ncm.cbSize = sizeof(ncm);
+        HFONT hf = nullptr;
+        if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0)) {
+            hf = CreateFontIndirectW(&ncm.lfCaptionFont);
+        }
+        HGDIOBJ old = hf ? SelectObject(sdc, hf) : nullptr;
+        SIZE ts = {};
+        if (title[0] && GetTextExtentPoint32W(sdc, title, (int)wcslen(title), &ts)) tw = ts.cx;
+        if (old) SelectObject(sdc, old);
+        if (hf) DeleteObject(hf);
+        ReleaseDC(hwnd, sdc);
+    }
+    int dpi = 96;
+    {
+        HDC sdc = GetDC(nullptr);
+        dpi = GetDeviceCaps(sdc, LOGPIXELSY);
+        ReleaseDC(nullptr, sdc);
+    }
+    const int pw = MulDiv(118, dpi, 96), ph = MulDiv(22, dpi, 96);
+    const int px = leftOff + MulDiv(44, dpi, 96) + tw + MulDiv(32, dpi, 96);
+    const int py = std::max(2, (topOff - ph) / 2);
+    // 避免压到右侧的最小化/最大化/关闭按钮
+    const int capBtnReserve = MulDiv(138, dpi, 96);
+    if (px + pw > (wr.right - wr.left) - capBtnReserve) return false;
+    outScreen.left = wr.left + px;
+    outScreen.top = wr.top + py;
+    outScreen.right = wr.left + px + pw;
+    outScreen.bottom = wr.top + py + ph;
+    return true;
+}
+
+void CaptionShortcutClickImpl(HWND hwnd, int tool);
+void CaptionShortcutChipUpdate(HWND parent);
+
+void CapChipRender(HWND parent) {
+    auto it = g_capShortcutStates.find(parent);
+    if (it == g_capShortcutStates.end()) return;
+    CapShortcutState& st = it->second;
+    HWND chip = st.chip;
+    if (!chip || !IsWindow(chip) || !IsWindowVisible(chip)) return;
+    if (!DGpReady()) return;
+    RECT cr = {};
+    GetWindowRect(chip, &cr);
+    const int W = std::max(1, (int)(cr.right - cr.left)), H = std::max(1, (int)(cr.bottom - cr.top));
+    HDC sdc = GetDC(nullptr);
+    const int dpi = GetDeviceCaps(sdc, LOGPIXELSY);
+    ReleaseDC(nullptr, sdc);
+
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = W;
+    bi.bmiHeader.biHeight = -H;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HDC mem = CreateCompatibleDC(nullptr);
+    HBITMAP dib = mem ? CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+    if (!mem || !dib || !bits) {
+        if (dib) DeleteObject(dib);
+        if (mem) DeleteDC(mem);
+        return;
+    }
+    HGDIOBJ oldBmp = SelectObject(mem, dib);
+
+    COLORREF bg = RGB(240, 243, 255), bd = RGB(199, 207, 246), fg = RGB(74, 80, 200);
+    if (st.result == 1) { bg = RGB(236, 252, 243); bd = RGB(158, 225, 183); fg = RGB(22, 148, 78); }
+    else if (st.result == -1) { bg = RGB(254, 242, 242); bd = RGB(248, 180, 180); fg = RGB(200, 48, 48); }
+    else if (st.down) { bg = RGB(224, 229, 255); bd = RGB(150, 160, 240); fg = RGB(64, 70, 196); }
+    else if (st.hover) { bg = RGB(247, 248, 255); bd = RGB(170, 178, 240); fg = RGB(66, 72, 200); }
+
+    {
+        Gdiplus::Bitmap bmp(W, H, W * 4, PixelFormat32bppPARGB, (BYTE*)bits);
+        Gdiplus::Graphics g(&bmp);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+        g.Clear(Gdiplus::Color(0, 0, 0, 0));
+        auto col = [](COLORREF c, int a = 255) { return Gdiplus::Color((BYTE)a, GetRValue(c), GetGValue(c), GetBValue(c)); };
+        auto roundPath = [](Gdiplus::GraphicsPath& p, const Gdiplus::RectF& r, float rad) {
+            const float d = rad * 2.0f;
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.GetRight() - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.GetRight() - d, r.GetBottom() - d, d, d, 0, 90);
+            p.AddArc(r.X, r.GetBottom() - d, d, d, 90, 90);
+            p.CloseFigure();
+        };
+        const float rad = ((float)H - 1.0f) * 0.5f;
+        const Gdiplus::RectF rcF(0.5f, 0.5f, (float)W - 1.0f, (float)H - 1.0f);
+        Gdiplus::GraphicsPath fillPath;
+        roundPath(fillPath, rcF, rad);
+        Gdiplus::SolidBrush fillBr(col(bg));
+        g.FillPath(&fillBr, &fillPath);
+        Gdiplus::GraphicsPath borderPath;
+        roundPath(borderPath, rcF, rad);
+        Gdiplus::Pen bpen(col(bd), 1.0f);
+        g.DrawPath(&bpen, &borderPath);
+        // 图标：默认（托盘+向下箭头）/成功（对勾）/失败（叉）
+        Gdiplus::Pen ipen(col(fg), std::max(1.4f, 1.6f * dpi / 96.0f));
+        ipen.SetStartCap(Gdiplus::LineCapRound);
+        ipen.SetEndCap(Gdiplus::LineCapRound);
+        ipen.SetLineJoin(Gdiplus::LineJoinRound);
+        const float s = (float)H / 22.0f;
+        const float fx = 16.0f * s, fy = H * 0.5f;
+        if (st.result == 1) {
+            const Gdiplus::PointF p[] = { { fx - 4.2f * s, fy + 0.2f * s }, { fx - 1.2f * s, fy + 3.2f * s }, { fx + 4.4f * s, fy - 3.2f * s } };
+            g.DrawLines(&ipen, p, 3);
+        } else if (st.result == -1) {
+            g.DrawLine(&ipen, fx - 3.6f * s, fy - 3.6f * s, fx + 3.6f * s, fy + 3.6f * s);
+            g.DrawLine(&ipen, fx + 3.6f * s, fy - 3.6f * s, fx - 3.6f * s, fy + 3.6f * s);
+        } else {
+            g.DrawLine(&ipen, fx - 6.4f * s, fy + 5.2f * s, fx + 6.4f * s, fy + 5.2f * s);
+            g.DrawLine(&ipen, fx - 6.4f * s, fy + 5.2f * s, fx - 6.4f * s, fy + 1.8f * s);
+            g.DrawLine(&ipen, fx + 6.4f * s, fy + 5.2f * s, fx + 6.4f * s, fy + 1.8f * s);
+            g.DrawLine(&ipen, fx, fy - 6.2f * s, fx, fy + 1.4f * s);
+            g.DrawLine(&ipen, fx - 3.6f * s, fy - 2.0f * s, fx, fy + 1.4f * s);
+            g.DrawLine(&ipen, fx + 3.6f * s, fy - 2.0f * s, fx, fy + 1.4f * s);
+        }
+        const wchar_t* text = st.result == 1 ? L"已发送到桌面" : (st.result == -1 ? L"发送失败" : L"发送到桌面");
+        const float fpx = std::max(9.0f, (float)(9 * dpi) / 72.0f);
+        Gdiplus::Font font(L"Microsoft YaHei UI", fpx, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+        Gdiplus::SolidBrush tb(col(fg));
+        Gdiplus::StringFormat sf;
+        sf.SetAlignment(Gdiplus::StringAlignmentCenter);
+        sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        sf.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+        sf.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+        Gdiplus::RectF tr(26.0f * s, 0.0f, (float)W - 26.0f * s - 5.0f * s, (float)H);
+        g.DrawString(text, -1, &font, tr, &sf, &tb);
+    }
+
+    POINT srcPt = { 0, 0 };
+    SIZE sz = { W, H };
+    BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    HDC screenDc = GetDC(nullptr);
+    UpdateLayeredWindow(chip, screenDc, nullptr, &sz, mem, &srcPt, 0, &bf, ULW_ALPHA);
+    ReleaseDC(nullptr, screenDc);
+    SelectObject(mem, oldBmp);
+    DeleteObject(dib);
+    DeleteDC(mem);
+}
+
+LRESULT CALLBACK CapChipProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto it = g_capChipToParent.find(hwnd);
+    HWND parent = it == g_capChipToParent.end() ? nullptr : it->second;
+    auto pit = g_capShortcutStates.find(parent);
+    switch (msg) {
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE;
+    case WM_SETCURSOR:
+        SetCursor(LoadCursorW(nullptr, IDC_HAND));
+        return TRUE;
+    case WM_MOUSEMOVE:
+        if (pit != g_capShortcutStates.end()) {
+            if (!pit->second.tracking) {
+                TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hwnd, 0 };
+                TrackMouseEvent(&tme);
+                pit->second.tracking = true;
+            }
+            if (!pit->second.hover) {
+                pit->second.hover = true;
+                CapChipRender(parent);
+            }
+        }
+        return 0;
+    case WM_MOUSELEAVE:
+        if (pit != g_capShortcutStates.end()) {
+            pit->second.tracking = false;
+            pit->second.hover = false;
+            pit->second.down = false;
+            CapChipRender(parent);
+        }
+        return 0;
+    case WM_LBUTTONDOWN:
+        if (pit != g_capShortcutStates.end()) {
+            pit->second.down = true;
+            pit->second.hover = true;
+            CapChipRender(parent);
+            SetCapture(hwnd);
+        }
+        return 0;
+    case WM_LBUTTONUP:
+        if (pit != g_capShortcutStates.end()) {
+            const bool armed = pit->second.down;
+            pit->second.down = false;
+            if (GetCapture() == hwnd) ReleaseCapture();
+            CapChipRender(parent);
+            if (armed) {
+                POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+                RECT rc = {};
+                GetClientRect(hwnd, &rc);
+                if (PtInRect(&rc, p)) CaptionShortcutClickImpl(parent, pit->second.tool);
+            }
+        }
+        return 0;
+    case WM_CAPTURECHANGED:
+        if (pit != g_capShortcutStates.end() && GetCapture() != hwnd) {
+            pit->second.down = false;
+            CapChipRender(parent);
+        }
+        return 0;
+    case WM_NCDESTROY:
+        g_capChipToParent.erase(hwnd);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void CapChipEnsureClass() {
+    static bool registered = false;
+    if (registered) return;
+    HINSTANCE hi = GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
+    if (GetClassInfoExW(hi, kCapChipClass, &wc)) { registered = true; return; }
+    wc.lpfnWndProc = CapChipProc;
+    wc.hInstance = hi;
+    wc.hCursor = LoadCursorW(nullptr, IDC_HAND);
+    wc.lpszClassName = kCapChipClass;
+    if (RegisterClassExW(&wc)) registered = true;
+}
+
+void CaptionShortcutChipUpdate(HWND parent) {
+    if (!parent || !IsWindow(parent)) return;
+    bool valid = IsWindowVisible(parent) && !IsIconic(parent);
+    RECT sr = {};
+    if (valid) valid = CaptionShortcutRect(parent, sr);
+    auto it = g_capShortcutStates.find(parent);
+    if (!valid) {
+        if (it != g_capShortcutStates.end() && it->second.chip && IsWindow(it->second.chip))
+            ShowWindow(it->second.chip, SW_HIDE);
+        return;
+    }
+    CapShortcutState& st = g_capShortcutStates[parent];
+    if (st.chip && IsWindow(st.chip)) {
+        RECT cr = {};
+        GetWindowRect(st.chip, &cr);
+        if (cr.left != sr.left || cr.top != sr.top || cr.right != sr.right || cr.bottom != sr.bottom) {
+            SetWindowPos(st.chip, HWND_TOP, sr.left, sr.top, sr.right - sr.left, sr.bottom - sr.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        } else if (!IsWindowVisible(st.chip)) {
+            ShowWindow(st.chip, SW_SHOWNOACTIVATE);
+            SetWindowPos(st.chip, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        CapChipRender(parent);
+        return;
+    }
+    CapChipEnsureClass();
+    HINSTANCE hi = GetModuleHandleW(nullptr);
+    HWND chip = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kCapChipClass, L"", WS_POPUP,
+                                sr.left, sr.top, sr.right - sr.left, sr.bottom - sr.top, parent, nullptr, hi, nullptr);
+    if (!chip) return;
+    st.chip = chip;
+    g_capChipToParent[chip] = parent;
+    CapChipRender(parent);
+    ShowWindow(chip, SW_SHOWNOACTIVATE);
+}
+
+void CaptionShortcutClickImpl(HWND hwnd, int tool) {
+    RECT r = {};
+    if (!CaptionShortcutRect(hwnd, r)) return;
+    const bool ok = CreateToolDesktopShortcutImpl(tool);
+    CapShortcutState& st = g_capShortcutStates[hwnd];
+    st.tool = tool;
+    st.result = ok ? 1 : -1;
+    SetTimer(hwnd, kCapShortcutTimer, 2000, nullptr);
+    CapChipRender(hwnd);
+}
+
+bool CaptionShortcutProcImpl(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, int tool, LRESULT& out) {
+    if (msg == WM_NCDESTROY) {
+        auto it = g_capShortcutStates.find(hwnd);
+        if (it != g_capShortcutStates.end()) {
+            HWND chip = it->second.chip;
+            if (chip && IsWindow(chip)) DestroyWindow(chip);
+            g_capShortcutStates.erase(it);
+        }
+        return false;
+    }
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    if (!(GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION)) return false;
+    g_capShortcutStates[hwnd].tool = tool;
+    switch (msg) {
+    case WM_NCPAINT:
+        out = DefWindowProcW(hwnd, msg, wp, lp);
+        CaptionShortcutChipUpdate(hwnd);
+        return true;
+    case WM_NCACTIVATE:
+        out = DefWindowProcW(hwnd, msg, wp, lp);
+        CaptionShortcutChipUpdate(hwnd);
+        return true;
+    case WM_SHOWWINDOW:
+    case WM_MOVE:
+    case WM_SIZE:
+    case WM_WINDOWPOSCHANGED:
+    case WM_ACTIVATE:
+        CaptionShortcutChipUpdate(hwnd);
+        return false;
+    case WM_NCHITTEST: {
+        RECT r = {};
+        if (CaptionShortcutRect(hwnd, r)) {
+            POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+            if (PtInRect(&r, p)) { out = HTCAPTION; return true; }
+        }
+        return false;
+    }
+    case WM_NCLBUTTONDOWN:
+    case WM_NCLBUTTONDBLCLK: {
+        RECT r = {};
+        if (CaptionShortcutRect(hwnd, r)) {
+            POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+            if (PtInRect(&r, p)) {
+                CaptionShortcutClickImpl(hwnd, tool);
+                out = 0;
+                return true;
+            }
+        }
+        return false;
+    }
+    case WM_TIMER:
+        if (wp == kCapShortcutTimer) {
+            KillTimer(hwnd, kCapShortcutTimer);
+            auto it = g_capShortcutStates.find(hwnd);
+            if (it != g_capShortcutStates.end()) {
+                it->second.result = 0;
+                CapChipRender(hwnd);
+            }
+            out = 0;
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
 // ================================================================ 工具窗口通用「发送到桌面快捷方式」按钮
 const int kPinBtnCtlId = 0x7E51;
 const wchar_t* kPinBtnClass = L"WmToolShortcutBtn";
@@ -5013,6 +5379,10 @@ void UPlaceSearchEdit(int W) {
 
 // ---------------------------------------------------------------- 窗口过程
 LRESULT CALLBACK UninstallerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    {
+        LRESULT capOut = 0;
+        if (CaptionShortcutProc(hwnd, msg, wp, lp, 3, capOut)) return capOut;
+    }
     switch (msg) {
     case WM_CREATE: {
         g_uHwnd = hwnd;
@@ -5043,7 +5413,6 @@ LRESULT CALLBACK UninstallerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         GetClientRect(hwnd, &rc);
         UPlaceSearchEdit(std::max(900, (int)rc.right));
         SetTimer(hwnd, 3, 250, nullptr);
-        AttachToolShortcutButton(hwnd, 3, false, 240, false, 4, 168, 28);
         UninstallerScan();
         PostMessageW(hwnd, WM_APP + 20, 0, 0);
         // --force-path / --monitor-path 需要等后台首次扫描完成后再定位软件（UApplyRegistryScan 里投递 WM_APP+25）
@@ -7437,8 +7806,8 @@ void DDrawSidebar(HDC dc, int W, int H) {
         DDrawNavIcon(dc, i, 31, y + 22, col);
         DTxt(dc, 54, y, kDNavW - 58, 44, kNav[i], act ? g_uiBold : g_uiBody, col);
     }
-    // 底部说明卡片（替代 360 的广告位，保持克制）——上方留给工具快捷方式按钮
-    const int cy = H - 136;
+    // 底部说明卡片（替代 360 的广告位，保持克制）
+    const int cy = H - 96;
     if (cy > 330) {
         RECT c = { 12, cy, kDNavW - 12, cy + 82 };
         FillRoundSolid(dc, c, 8, RGB(255, 255, 255));
@@ -8546,6 +8915,10 @@ LRESULT CALLBACK DSearchEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 LRESULT CALLBACK DriverProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    {
+        LRESULT capOut = 0;
+        if (CaptionShortcutProc(hwnd, msg, wp, lp, 4, capOut)) return capOut;
+    }
     switch (msg) {
     case WM_CREATE: {
         g_dHwnd = hwnd;
@@ -8583,7 +8956,6 @@ LRESULT CALLBACK DriverProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         DStartDiag();
         DStartWuQuery(false);
         SetTimer(hwnd, 2, 200, nullptr);
-        AttachToolShortcutButton(hwnd, 4, false, 11, true, 14, 168, 28);
         return 0;
     }
     case WM_SIZE: {
@@ -9183,7 +9555,7 @@ void ShutdownLayout(HWND hwnd) {
 
     const int bottomY = H - 48;
     g_sUI.btnCancel = { m, bottomY, m + 150, bottomY + 34 };
-    g_sUI.msg = { g_sUI.btnCancel.right + 16, bottomY + 6, m + inner - 184, bottomY + 34 };
+    g_sUI.msg = { g_sUI.btnCancel.right + 16, bottomY + 6, m + inner, bottomY + 34 };
 
     const int rowsBottom = bottomY - 14;
     const int rowH = 64, rowGap = 9;
@@ -9538,6 +9910,10 @@ void ShutdownPaint(HWND hwnd) {
 }
 
 LRESULT CALLBACK ShutdownProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    {
+        LRESULT capOut = 0;
+        if (CaptionShortcutProc(hwnd, msg, wp, lp, 5, capOut)) return capOut;
+    }
     switch (msg) {
     case WM_CREATE: {
         g_sHwnd = hwnd;
@@ -9561,7 +9937,6 @@ LRESULT CALLBACK ShutdownProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SaveShutdownAt(0);
         }
         ShutdownLayout(hwnd);
-        AttachToolShortcutButton(hwnd, 5, true, 22, true, 14, 168, 30);
         SetTimer(hwnd, 1, 500, nullptr);
         return 0;
     }
@@ -9776,6 +10151,10 @@ HWND AttachToolShortcutButton(HWND parent, int tool, bool anchorRight, int mx, b
 }
 
 void LayoutToolShortcutButton(HWND parent) { LayoutPinBtnImpl(parent); }
+
+bool CaptionShortcutProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, int tool, LRESULT& out) {
+    return CaptionShortcutProcImpl(hwnd, msg, wp, lp, tool, out);
+}
 
 // 提权隐藏执行的辅助入口：把参数还原成命令行，用 CREATE_NO_WINDOW 运行目标控制台程序，
 // 等待结束后把 "EXIT <code>" / "FAIL <err>" 写入结果文件。自身无控制台窗口，避免弹黑窗。

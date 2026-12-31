@@ -7434,7 +7434,7 @@ static void DrawToolsPage(Renderer& r, const GLayout& L, float mx, float my)
                         0.24f, 0.47f, 0.93f, shot ? 0.92f : 0.78f,
                         0.16f, 0.32f, 0.78f, shot ? 0.95f : 0.82f,
                         1.0f, 0.55f, 0.75f, 0.98f, shot ? 0.55f : 0.30f);
-        TextCenterAt(r, Tr(L"发送到桌面快捷方式", L"Send Shortcut to Desktop"), 11.5f,
+        TextCenterAt(r, Tr(L"发送到桌面", L"Send to Desktop"), 11.5f,
                      sx + sw * 0.5f, sy + sh * 0.5f, 1.0f, true);
     }
 
