@@ -47,6 +47,9 @@
 #define IF_TYPE_SOFTWARE_LOOPBACK 24
 #endif
 
+namespace Gp = Gdiplus;
+typedef Gp::RectF RectF;
+
 namespace casting {
 namespace {
 
@@ -501,6 +504,43 @@ bool DecodeJpeg(const std::vector<BYTE>& jpg, int& w, int& h, std::vector<BYTE>&
 
 enum FileKind { FK_IMAGE = 0, FK_VIDEO = 1, FK_PPT = 2, FK_OTHER = 3 };
 
+// 播控素材属性（对应右侧属性面板，同时作用于本机预演与外发画面）
+struct CastStyle {
+    int keepAspect = 1;     // 1 保持比例（完整显示），0 拉伸铺满
+    int opacity = 100;      // 0..100
+    int rotation = 0;       // 0 / 90 / 180 / 270
+    int speedPct = 100;     // 25..200（视频播放倍速）
+    int posX = 0, posY = 0; // 相对 1280×720 画布中心的偏移像素
+    int scalePct = 100;     // 10..300 画面缩放
+    int volume = 100;       // 0..100
+    int playFromStart = 1;  // 切换素材时从头播放
+    int loopOnce = 0;       // 0 循环播放 / 1 单次播放
+    int endAutoNext = 0;    // 0 播完停留 / 1 自动下一条
+    int trimEnabled = 0;    // 启用时间裁剪（视频从 0 播到 trimEndPct%）
+    int trimEndPct = 100;   // 10..100
+    int blendMode = 0;      // 0 正常 / 1 叠加增亮
+    int useAlpha = 1;       // 启用素材透明通道
+    int mirror = 0;         // 水平镜像
+    int fitCover = 0;       // 0 适应(contain) / 1 铺满(cover)
+    int showTimecode = 0;   // 画面叠加时间码
+    int border = 0;         // 画面边框
+    int colorBoost = 0;     // 0 标准 / 1 增亮 / 2 鲜艳
+    int rgbCorrect = 0;     // RGB 校色
+    bool operator==(const CastStyle& o) const {
+        return keepAspect == o.keepAspect && opacity == o.opacity &&
+               rotation == o.rotation && speedPct == o.speedPct &&
+               posX == o.posX && posY == o.posY && scalePct == o.scalePct &&
+               volume == o.volume && playFromStart == o.playFromStart &&
+               loopOnce == o.loopOnce && endAutoNext == o.endAutoNext &&
+               trimEnabled == o.trimEnabled && trimEndPct == o.trimEndPct &&
+               blendMode == o.blendMode && useAlpha == o.useAlpha &&
+               mirror == o.mirror && fitCover == o.fitCover &&
+               showTimecode == o.showTimecode && border == o.border &&
+               colorBoost == o.colorBoost && rgbCorrect == o.rgbCorrect;
+    }
+    bool operator!=(const CastStyle& o) const { return !(*this == o); }
+};
+
 struct CastFile {
     uint64_t id = 0;
     uint64_t rev = 1;
@@ -512,6 +552,8 @@ struct CastFile {
     std::wstring status;           // 就绪说明（页数 / 首屏预览）
     std::wstring error;
     std::vector<std::wstring> slides;   // 实际用于渲染的图片路径（PPT 每页一张 PNG）
+    CastStyle style;
+    int lastSlide = 0;                  // “切换时从头开始播放”关闭时恢复上次页码
 };
 
 struct FileCastStore {
@@ -527,6 +569,7 @@ const UINT kMsgFilePrepDone = WM_APP + 88;
 
 constexpr int kFileCanvasW = 1280;
 constexpr int kFileCanvasH = 720;
+std::atomic<bool> g_progPaused{false};   // 播控台本地预览/节目暂停
 
 std::wstring LowerStr(std::wstring s) {
     for (auto& c : s) if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
@@ -693,28 +736,119 @@ bool LoadImageFitWIC(const std::wstring& path, int maxW, int maxH,
 
 // ---- 深色画布合成（只包含文件内容，不抓桌面）
 
-bool ComposeFileFrame(const BYTE* content, int cw, int ch, CapturedFrame& out) {
+bool ComposeFileFrame(const BYTE* content, int cw, int ch, CapturedFrame& out, const CastStyle& st);
+
+// 按属性（比例/旋转/透明度）把一帧内容绘制到 stage；返回旋转后实际占用的包围框
+bool DrawStyledContent(Gp::Graphics& g, const BYTE* data, int cw, int ch, const RectF& stage,
+                       const CastStyle& st, RectF* outBox) {
+    if (outBox) *outBox = RectF(stage.X, stage.Y, 0.0f, 0.0f);
+    if (!data || cw <= 0 || ch <= 0) return false;
+    // “启用透明通道”：仅当素材确实同时含透明与不透明像素时才按 ARGB 混合
+    bool realAlpha = false;
+    if (st.useAlpha) {
+        bool anyOpaque = false, anyTrans = false;
+        const size_t n = (size_t)cw * (size_t)ch;
+        for (size_t i = 0; i < n; ++i) {
+            const BYTE a = data[i * 4 + 3];
+            if (a > 8) anyOpaque = true;
+            if (a < 248) anyTrans = true;
+            if (anyOpaque && anyTrans) { realAlpha = true; break; }
+        }
+    }
+    Gp::Bitmap src(cw, ch, cw * 4, realAlpha ? PixelFormat32bppARGB : PixelFormat32bppRGB, const_cast<BYTE*>(data));
+    if (src.GetLastStatus() != Gp::Ok) return false;
+    int rot = st.rotation % 360;
+    if (rot < 0) rot += 360;
+    if (rot == 90 || rot == 270 || rot == 180 || rot != 0) rot = (rot / 90) * 90;
+    const bool swap = (rot == 90 || rot == 270);
+    float targetW = 1.0f, targetH = 1.0f;
+    if (st.keepAspect) {
+        const double sc = swap ? (st.fitCover ? std::max((double)stage.Width / ch, (double)stage.Height / cw)
+                                              : std::min((double)stage.Width / ch, (double)stage.Height / cw))
+                               : (st.fitCover ? std::max((double)stage.Width / cw, (double)stage.Height / ch)
+                                              : std::min((double)stage.Width / cw, (double)stage.Height / ch));
+        targetW = (float)std::max(1.0, cw * sc);
+        targetH = (float)std::max(1.0, ch * sc);
+    } else {
+        // 旋转 90/270 时，未旋转的绘制尺寸与舞台宽高互换，旋转后刚好铺满 stage
+        targetW = swap ? stage.Height : stage.Width;
+        targetH = swap ? stage.Width : stage.Height;
+    }
+    const float zoom = (float)std::max(10, std::min(300, st.scalePct)) / 100.0f;
+    targetW *= zoom;
+    targetH *= zoom;
+    const float bw = swap ? targetH : targetW;
+    const float bh = swap ? targetW : targetH;
+    const float unit = std::min(stage.Width / (float)kFileCanvasW, stage.Height / (float)kFileCanvasH);
+    const float offX = (float)st.posX * unit;
+    const float offY = (float)st.posY * unit;
+    const float bx = stage.X + (stage.Width - bw) * 0.5f + offX;
+    const float by = stage.Y + (stage.Height - bh) * 0.5f + offY;
+    if (outBox) *outBox = RectF(bx, by, bw, bh);
+
+    const float alpha = (float)std::max(0, std::min(100, st.opacity)) / 100.0f;
+    Gp::GraphicsState gs = g.Save();
+    g.SetClip(Gp::RectF(stage.X, stage.Y, stage.Width, stage.Height));
+    g.TranslateTransform(bx + bw * 0.5f, by + bh * 0.5f);
+    if (rot != 0) g.RotateTransform((float)rot);
+    if (st.mirror) g.ScaleTransform(-1.0f, 1.0f);
+    float gainR = 1.0f, gainG = 1.0f, gainB = 1.0f;
+    if (st.blendMode == 1) { gainR *= 1.28f; gainG *= 1.28f; gainB *= 1.28f; }
+    if (st.colorBoost == 1) { gainR *= 1.16f; gainG *= 1.16f; gainB *= 1.16f; }
+    else if (st.colorBoost == 2) { gainR *= 1.18f; gainG *= 1.10f; gainB *= 1.24f; }
+    if (st.rgbCorrect) { gainR *= 1.05f; gainG *= 0.98f; gainB *= 1.03f; }
+    const bool needAttr = (alpha < 0.999f) || (gainR != 1.0f) || (gainG != 1.0f) || (gainB != 1.0f);
+    if (!needAttr) {
+        g.DrawImage(&src, RectF(-targetW * 0.5f, -targetH * 0.5f, targetW, targetH),
+                    0.0f, 0.0f, (float)cw, (float)ch, Gp::UnitPixel);
+    } else {
+        Gp::ImageAttributes ia;
+        Gp::ColorMatrix cm = {};
+        cm.m[0][0] = gainR; cm.m[1][1] = gainG; cm.m[2][2] = gainB;
+        cm.m[3][3] = alpha;
+        ia.SetColorMatrix(&cm);
+        g.DrawImage(&src, RectF(-targetW * 0.5f, -targetH * 0.5f, targetW, targetH),
+                    0.0f, 0.0f, (float)cw, (float)ch, Gp::UnitPixel, &ia);
+    }
+    g.Restore(gs);
+    if (st.border) {
+        Gp::Pen bp(Gp::Color(230, 240, 150, 58), std::max(2.0f, 2.0f * unit));
+        g.DrawRectangle(&bp, bx, by, bw, bh);
+    }
+    if (st.showTimecode) {
+        SYSTEMTIME lt = {};
+        GetLocalTime(&lt);
+        wchar_t tcb[48] = {};
+        swprintf_s(tcb, L"TC %02d:%02d:%02d:%03d", (int)lt.wHour, (int)lt.wMinute, (int)lt.wSecond, (int)lt.wMilliseconds);
+        Gp::Font ft(L"Consolas", std::max(9.0f, 12.0f * unit * 1.6f), Gp::FontStyleBold, Gp::UnitPixel);
+        Gp::SolidBrush tb(Gp::Color(220, 16, 17, 20));
+        const float tw = 170.0f, th = 22.0f;
+        const float tx = stage.X + stage.Width - tw - 10.0f, ty = stage.Y + stage.Height - th - 8.0f;
+        g.FillRectangle(&tb, tx, ty, tw, th);
+        Gp::SolidBrush tf(Gp::Color(255, 246, 186, 92));
+        Gp::StringFormat sf;
+        sf.SetAlignment(Gp::StringAlignmentCenter);
+        sf.SetLineAlignment(Gp::StringAlignmentCenter);
+        g.DrawString(tcb, -1, &ft, Gp::RectF(tx, ty, tw, th), &sf, &tf);
+    }
+    return true;
+}
+
+bool ComposeFileFrame(const BYTE* content, int cw, int ch, CapturedFrame& out, const CastStyle& st) {
     if (!EnsureGdiplus() || !content || cw <= 0 || ch <= 0) return false;
     out.w = kFileCanvasW;
     out.h = kFileCanvasH;
     out.bgra.resize((size_t)out.w * out.h * 4);
     Gdiplus::Bitmap dst(out.w, out.h, out.w * 4, PixelFormat32bppRGB, out.bgra.data());
     if (dst.GetLastStatus() != Gdiplus::Ok) return false;
-    Gdiplus::Bitmap src(cw, ch, cw * 4, PixelFormat32bppRGB, const_cast<BYTE*>(content));
-    if (src.GetLastStatus() != Gdiplus::Ok) return false;
     Gdiplus::Graphics g(&dst);
     g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
     g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
     g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
     Gdiplus::SolidBrush bg(Gdiplus::Color(255, 13, 17, 24));
     g.FillRectangle(&bg, 0, 0, out.w, out.h);
-    const double sc = std::min((double)out.w / cw, (double)out.h / ch);
-    const float dw = (float)std::max(1.0, cw * sc);
-    const float dh = (float)std::max(1.0, ch * sc);
-    const float dx = (out.w - dw) * 0.5f;
-    const float dy = (out.h - dh) * 0.5f;
-    g.DrawImage(&src, dx, dy, dw, dh);
-    return true;
+    RectF box;
+    return DrawStyledContent(g, content, cw, ch, RectF(0.0f, 0.0f, (float)out.w, (float)out.h), st, &box);
 }
 
 void MakeCastMessageFrame(const std::wstring& title, const std::wstring& sub, CapturedFrame& out) {
@@ -1648,6 +1782,7 @@ struct FileSnap {
     std::wstring name;
     std::wstring error;
     std::vector<std::wstring> slides;
+    CastStyle style;
 };
 
 FileSnap SnapshotCastFile(uint64_t id) {
@@ -1665,6 +1800,7 @@ FileSnap SnapshotCastFile(uint64_t id) {
         s.name = f.name;
         s.error = f.error;
         s.slides = f.slides;
+        s.style = f.style;
         break;
     }
     return s;
@@ -1695,6 +1831,10 @@ struct FileCastProducer {
     uint64_t vidTick = 0;
     unsigned vidLastSerial = 0;
     bool vidHasSerial = false;
+
+    // 样式缓存（属性面板改动时无需重开视频文件）
+    CastStyle lastStyle;
+    bool lastStyleValid = false;
 };
 
 void ProducerEmit(FileCastProducer& p) {
@@ -1719,6 +1859,9 @@ void GrabFileFrame(FileCastProducer& p, uint64_t id, int slide, bool& contentCha
     contentChanged = false;
     const uint64_t beforeSerial = p.curSerial;
     const FileSnap snap = SnapshotCastFile(id);
+    const bool styleChanged = !p.lastStyleValid || (p.lastStyle != snap.style);
+    p.lastStyle = snap.style;
+    p.lastStyleValid = true;
 
     if (!snap.exists) {
         // 还没拖入文件：只显示引导页，不采集桌面
@@ -1761,12 +1904,15 @@ void GrabFileFrame(FileCastProducer& p, uint64_t id, int slide, bool& contentCha
             const ULONGLONG now = GetTickCount64();
             double dt = (p.vidTick && now > p.vidTick) ? (double)(now - p.vidTick) / 1000.0 : 0.0;
             p.vidTick = now;
-            if (dt > 0.0) p.video->Advance(dt);
+            if (dt > 0.0 && !g_progPaused.load()) {
+                const double speed = std::max(50, std::min(200, snap.style.speedPct)) / 100.0;
+                p.video->Advance(dt * speed);
+            }
             const unsigned s = p.video->Serial();
-            if (!p.hasFrame || !p.vidHasSerial || s != p.vidLastSerial) {
+            if (!p.hasFrame || !p.vidHasSerial || s != p.vidLastSerial || styleChanged) {
                 CapturedFrame f;
                 if (ComposeFileFrame(p.video->FrameData(), p.video->FrameWidth(),
-                                     p.video->FrameHeight(), f)) {
+                                     p.video->FrameHeight(), f, snap.style)) {
                     p.curFrame = std::move(f);
                     p.msgValid = false;
                     p.stValid = false;
@@ -1785,11 +1931,11 @@ void GrabFileFrame(FileCastProducer& p, uint64_t id, int slide, bool& contentCha
                             LStr(L"文件没有可显示的内容", L"No displayable content in this file"));
         } else {
             int sIdx = std::max(0, std::min(slide, (int)snap.slides.size() - 1));
-            if (!p.stValid || p.stId != id || p.stRev != snap.rev || p.stSlide != sIdx) {
+            if (!p.stValid || p.stId != id || p.stRev != snap.rev || p.stSlide != sIdx || styleChanged) {
                 std::vector<BYTE> bgra;
                 int w = 0, h = 0;
                 if (LoadImageFitWIC(snap.slides[sIdx], kFileCanvasW, kFileCanvasH, bgra, w, h) &&
-                    ComposeFileFrame(bgra.data(), w, h, p.curFrame)) {
+                    ComposeFileFrame(bgra.data(), w, h, p.curFrame, snap.style)) {
                     p.stValid = true;
                     p.stId = id; p.stRev = snap.rev; p.stSlide = sIdx;
                     p.msgValid = false;
@@ -2380,6 +2526,31 @@ int g_fileSel = -1;         // 选中文件在 g_castFileStore->files 中的下�
 int g_fileSlide = 0;        // 选中文件的页码（从 0 开始）
 int g_fileScroll = 0;
 int g_fileHover = -1;
+int g_libTab = 0;           // 左侧资源页签：0 本地文件 / 1 输入源(视频) / 2 素材组合(PPT) / 3 特效(已调样式)
+std::wstring g_fileSearch;  // 素材搜索关键字
+HWND g_editSearch = nullptr;
+static void ReadSearchEditText(wchar_t* buf, int cap) {
+    if (cap <= 0) return;
+    buf[0] = 0;
+    if (g_editSearch && IsWindow(g_editSearch)) {
+        SendMessageW(g_editSearch, WM_GETTEXT, (WPARAM)(cap - 1), (LPARAM)buf);
+    }
+}
+int g_previewMode = 0;      // 0 实时 / 1 预编（预编只改本机画面，点“实时”上屏）
+CastStyle g_prevStyle;      // 预编草稿样式
+uint64_t g_prevFileId = 0;
+int g_prevSlide = 0;
+int g_presetGroup = 0;      // 当前预案组 0..3
+std::vector<uint64_t> g_groupSlots[4];  // 预案组 1..3 的槽位ID表（组0与素材库同步）
+uint64_t g_groupSelId[4] = {0, 0, 0, 0};
+int g_groupSlide[4] = {0, 0, 0, 0};
+int g_showGuides = 1;       // 画布参考线 / 变换框
+int g_playlistRows = 2;     // 预案面板行数：2=18格 / 1=9格
+int g_propTab = 0;          // 右侧面板页签：0 参数设置 / 1 播放进度
+uint64_t g_mainFileId = 0;  // 主文件（置顶素材）
+HBRUSH g_uiDarkBrush = nullptr;
+
+void StepCastSlide(int dir);
 
 // 本机窗口内的文件预览播放器（只在 UI 线程访问）
 struct LocalCastPreview {
@@ -2390,12 +2561,18 @@ struct LocalCastPreview {
     int iw = 0, ih = 0;
     std::wstring msg;
     uint64_t tick = 0;
+    CastStyle style;
+    std::wstring videoPath;
+    double lastPos = 0.0;
     void Reset() {
         video.reset();
         img.clear(); iw = ih = 0;
         msg.clear();
         fileId = 0; rev = 0; slide = -1; state = -1;
         tick = 0;
+        style = CastStyle();
+        videoPath.clear();
+        lastPos = 0.0;
     }
 };
 LocalCastPreview g_localPrev;
@@ -2410,6 +2587,7 @@ void LocalPreviewEnsure() {
     FileKind kind = FK_OTHER;
     std::wstring name, err;
     std::vector<std::wstring> slides;
+    CastStyle style;
     {
         std::lock_guard<std::mutex> lk(g_castFileStore->mu);
         const auto& files = g_castFileStore->files;
@@ -2421,15 +2599,20 @@ void LocalPreviewEnsure() {
             slides = f.slides;
             total = std::max(1, FileTotalSlides(f));
             slide = std::max(0, std::min(g_fileSlide, total - 1));
+            style = g_previewMode ? g_prevStyle : f.style;
         }
     }
     if (id == g_localPrev.fileId && rev == g_localPrev.rev && slide == g_localPrev.slide &&
-        state == g_localPrev.state) return;
+        state == g_localPrev.state) {
+        g_localPrev.style = style;
+        return;
+    }
     g_localPrev.Reset();
     g_localPrev.fileId = id;
     g_localPrev.rev = rev;
     g_localPrev.slide = slide;
     g_localPrev.state = state;
+    g_localPrev.style = style;
     g_localPrev.tick = GetTickCount64();
     if (id == 0) return;
     if (state == 0) {
@@ -2442,6 +2625,7 @@ void LocalPreviewEnsure() {
     }
     if (kind == FK_VIDEO) {
         const std::wstring path = slides.empty() ? std::wstring() : slides[0];
+        g_localPrev.videoPath = path;
         g_localPrev.video.reset(new VideoPlayer());
         if (path.empty() || !g_localPrev.video->Open(path) || !g_localPrev.video->HasFrame()) {
             std::wstring e = g_localPrev.video->Error();
@@ -2467,7 +2651,41 @@ void LocalPreviewTick() {
     const ULONGLONG now = GetTickCount64();
     double dt = (g_localPrev.tick && now > g_localPrev.tick) ? (double)(now - g_localPrev.tick) / 1000.0 : 0.0;
     g_localPrev.tick = now;
-    if (dt > 0.0) g_localPrev.video->Advance(dt);
+    if (dt > 0.0 && !g_progPaused.load()) {
+        const CastStyle& st = g_localPrev.style;
+        const double speed = std::max(25, std::min(200, st.speedPct)) / 100.0;
+        g_localPrev.video->Advance(dt * speed);
+        const double dur = g_localPrev.video->Duration();
+        const double pos = g_localPrev.video->Position();
+        if (dur > 0.05) {
+            double trimEnd = dur;
+            if (st.trimEnabled) trimEnd = dur * (double)std::max(10, std::min(100, st.trimEndPct)) / 100.0;
+            const bool nearEnd = (pos >= trimEnd - 0.08) || (pos > trimEnd + 0.02);
+            if (nearEnd && (st.trimEnabled || st.loopOnce || st.endAutoNext)) {
+                if (st.endAutoNext) {
+                    StepCastSlide(1);
+                    return;
+                }
+                if (st.trimEnabled) {
+                    g_localPrev.Reset();   // 裁剪区间循环：回到片段起点
+                    return;
+                }
+                if (st.loopOnce) {
+                    g_progPaused.store(true);
+                    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+                    return;
+                }
+            }
+            if (g_localPrev.lastPos > dur * 0.5 && pos + 0.05 < g_localPrev.lastPos) {
+                if (st.endAutoNext) { g_localPrev.lastPos = 0.0; StepCastSlide(1); return; }
+                if (st.loopOnce) {
+                    g_progPaused.store(true);
+                    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+                }
+            }
+        }
+        g_localPrev.lastPos = pos;
+    }
 }
 int g_winSel = -1;          // 选中的窗口在 g_wins 中的下标
 int g_winHover = -1;
@@ -2533,9 +2751,6 @@ void RefreshMonitors();
 void UpdateWiredSource();
 bool StartWiredCast(HWND hw);
 void StopWiredCast();
-
-namespace Gp = Gdiplus;
-typedef Gp::RectF RectF;
 
 inline Gp::Color Clr(int a, int r, int g, int b) { return Gp::Color((BYTE)a, (BYTE)r, (BYTE)g, (BYTE)b); }
 
@@ -2740,7 +2955,10 @@ const float kCastMenuH = 30.0f;
 const float kCastToolH = 42.0f;
 const float kCastStatusH = 24.0f;
 
-float CastPlaylistH(const CastUiLayout& l) { return std::max(176.0f, std::min(248.0f, l.H * 0.31f)); }
+float CastPlaylistH(const CastUiLayout& l) {
+    if (g_playlistRows <= 1) return 132.0f;
+    return std::max(176.0f, std::min(248.0f, l.H * 0.31f));
+}
 float CastWorkY(const CastUiLayout&) { return kCastMenuH + kCastToolH; }
 float CastWorkH(const CastUiLayout& l) { return std::max(120.0f, l.H - CastWorkY(l) - kCastStatusH - CastPlaylistH(l)); }
 float CastLeftW(const CastUiLayout& l) { return std::max(188.0f, std::min(256.0f, l.W * 0.215f)); }
@@ -2808,12 +3026,61 @@ RectF SlotRect(int i, const CastUiLayout& l) {
     const RectF pl = PlaylistPanelRect(l);
     const float gx = pl.X + 8.0f, gy = pl.Y + 38.0f;
     const float gw = pl.Width - 16.0f, gh = pl.Height - 38.0f - 8.0f;
-    const int cols = 9, rows = 2;
+    const int cols = 9, rows = std::max(1, g_playlistRows);
     const float gap = 4.0f;
     const float cw = (gw - gap * (cols - 1)) / cols;
     const float ch = (gh - gap * (rows - 1)) / rows;
     const int col = i % cols, row = i / cols;
     return RectF(gx + col * (cw + gap), gy + row * (ch + gap), cw, ch);
+}
+RectF MenuBtnRect(int i, const CastUiLayout&) { return RectF(150.0f + i * 48.0f, 0.0f, 46.0f, kCastMenuH); }
+RectF LibTabRect(int i, const CastUiLayout& l) {
+    const RectF lp = LeftPanelRect(l);
+    const float tw = lp.Width / 4.0f;
+    return RectF(lp.X + i * tw, lp.Y + 32.0f, tw, 25.0f);
+}
+RectF SearchBoxRect(const CastUiLayout& l) {
+    const RectF lp = LeftPanelRect(l);
+    return RectF(lp.X + 8.0f, lp.Y + 65.0f, lp.Width - 44.0f, 25.0f);
+}
+RectF PlaylistGridBtnRect(const CastUiLayout& l) {
+    const RectF pl = PlaylistPanelRect(l);
+    return RectF(pl.X + 4.0f, pl.Y + 2.0f, 28.0f, 30.0f);
+}
+RectF PlaylistPlusBtnRect(const CastUiLayout& l) {
+    const RectF pl = PlaylistPanelRect(l);
+    return RectF(pl.X + 30.0f, pl.Y + 2.0f, 24.0f, 30.0f);
+}
+RectF PresetTabRect(int g, const CastUiLayout& l) {
+    const RectF pl = PlaylistPanelRect(l);
+    const float atx = pl.X + 58.0f;
+    if (g == 0) return RectF(atx, pl.Y + 3.0f, 104.0f, 31.0f);
+    return RectF(atx + 104.0f + (g - 1) * 94.0f, pl.Y + 1.0f, 90.0f, 33.0f);
+}
+RectF LiveTabRect(const CastUiLayout& l) {
+    const RectF cp = CenterPanelRect(l);
+    return RectF(cp.X + 2.0f, cp.Y, 62.0f, 30.0f);
+}
+RectF PreviewTabRect(const CastUiLayout& l) {
+    const RectF cp = CenterPanelRect(l);
+    return RectF(cp.X + 64.0f, cp.Y, 62.0f, 30.0f);
+}
+RectF TransportMonBtnRect(const CastUiLayout& l) {
+    const RectF tr = TransportRect(l);
+    return RectF(tr.X + 4.0f, tr.Y + 5.0f, 34.0f, 30.0f);
+}
+RectF TransportPptBtnRect(const CastUiLayout& l) {
+    const RectF tr = TransportRect(l);
+    return RectF(tr.X + tr.Width - 8.0f - 44.0f - 4.0f - 38.0f, tr.Y + 9.0f, 38.0f, 24.0f);
+}
+RectF TransportSpdBtnRect(const CastUiLayout& l) {
+    const RectF tr = TransportRect(l);
+    return RectF(tr.X + tr.Width - 8.0f - 44.0f, tr.Y + 9.0f, 44.0f, 24.0f);
+}
+RectF PropTabRect(int i, const CastUiLayout& l) {
+    const RectF ip = RightPanelRect(l);
+    const float halfW = ip.Width * 0.5f;
+    return RectF(ip.X + i * halfW, ip.Y + 32.0f, halfW, 24.0f);
 }
 RectF RecvPanelRect(const CastUiLayout& l) {
     return RectF(l.pad, 74.0f, l.W - l.pad * 2.0f, l.H - 74.0f - 18.0f);
@@ -2908,6 +3175,100 @@ bool FRHit(const RectF& r, int x, int y) {
     return x >= r.X && x < r.X + r.Width && y >= r.Y && y < r.Y + r.Height;
 }
 
+// 右侧属性面板可交互控件位置（与 DrawSendPage 的行距保持一致）
+struct CastPropsCtrl {
+    bool layerVis = false; RectF layerBtn[4];
+    bool mainVis = false, playStartVis = false, trimCbVis = false, playModeVis = false, endModeVis = false;
+    bool speedVis = false, volumeVis = false, posVis = false, sizeVis = false, rotateVis = false;
+    bool opacityVis = false, blendVis = false, keepVis = false, alphaCbVis = false;
+    RectF mainArea, playStartArea, trimCbArea, playModeBox, endModeBox;
+    RectF speedTrack, volumeTrack, posXBox, posYBox, sizeWBox, sizeHBox;
+    RectF rotateBox, rotateReset, opacityTrack, blendBox, keepArea, alphaCbArea;
+    bool moreVis[6] = {}; RectF moreRow[6]; int moreCount = 0;
+    bool trimTrackVis = false; RectF trimTrack;   // “播放进度”页的时间裁剪滑轨
+};
+
+CastPropsCtrl GetCastPropsCtrl(const CastUiLayout& l) {
+    CastPropsCtrl c;
+    if (CastRightW(l) < 60.0f) return c;
+    const RectF ip = RightPanelRect(l);
+    const float px = ip.X + 10.0f;
+    const float pw = ip.Width - 20.0f;
+    const float bottom = ip.Y + ip.Height - 6.0f;
+    float y = ip.Y + 65.0f;
+    y += 20.0f;                       // 媒体名称
+    const float layerY = y;
+    if (layerY + 18.0f <= bottom) {
+        c.layerVis = true;
+        for (int i = 0; i < 4; ++i) c.layerBtn[i] = RectF(px + 62.0f + i * 19.0f, layerY, 17.0f, 18.0f);
+    }
+    y += 18.0f;
+    y += 2.0f;                        // 分隔线
+    if (y + 19.0f > bottom) return c; // “基础”分组未显示
+    y += 17.0f;                       // 基础标题
+    const float mainY = y; y += 17.0f;
+    const float playStartY = y; y += 17.0f;
+    const float trimCbY = y; y += 17.0f;
+    const float playModeY = y; y += 21.0f;
+    const float endModeY = y; y += 21.0f;
+    const float speedY = y; y += 21.0f;
+    const float volumeY = y; y += 21.0f;
+    const float posY = y; y += 20.0f;
+    const float sizeY = y; y += 20.0f;
+    const float rotY = y; y += 20.0f;
+    const float opacityY = y; y += 21.0f;
+    const float blendY = y; y += 21.0f;
+    const float keepY = y; y += 17.0f;
+    const float alphaY = y; y += 17.0f;
+    const float sx = px + 62.0f;
+    const float sw = std::max(26.0f, pw - 62.0f - 42.0f);
+    const float fw2 = (pw - 62.0f - 4.0f) * 0.5f;
+    if (mainY + 17.0f <= bottom) { c.mainVis = true; c.mainArea = RectF(px, mainY, pw, 17.0f); }
+    if (playStartY + 17.0f <= bottom) { c.playStartVis = true; c.playStartArea = RectF(px, playStartY, pw, 17.0f); }
+    if (trimCbY + 17.0f <= bottom) { c.trimCbVis = true; c.trimCbArea = RectF(px, trimCbY, pw, 17.0f); }
+    if (playModeY + 21.0f <= bottom) { c.playModeVis = true; c.playModeBox = RectF(px + 68.0f, playModeY, pw - 68.0f, 21.0f); }
+    if (endModeY + 21.0f <= bottom) { c.endModeVis = true; c.endModeBox = RectF(px + 68.0f, endModeY, pw - 68.0f, 21.0f); }
+    if (speedY + 21.0f <= bottom) { c.speedVis = true; c.speedTrack = RectF(sx, speedY, sw, 21.0f); }
+    if (volumeY + 21.0f <= bottom) { c.volumeVis = true; c.volumeTrack = RectF(sx, volumeY, sw, 21.0f); }
+    if (posY + 20.0f <= bottom) {
+        c.posVis = true;
+        c.posXBox = RectF(sx, posY, fw2, 20.0f);
+        c.posYBox = RectF(sx + fw2 + 4.0f, posY, fw2, 20.0f);
+    }
+    if (sizeY + 20.0f <= bottom) {
+        c.sizeVis = true;
+        c.sizeWBox = RectF(sx, sizeY, fw2, 20.0f);
+        c.sizeHBox = RectF(sx + fw2 + 4.0f, sizeY, fw2, 20.0f);
+    }
+    if (rotY + 20.0f <= bottom) {
+        c.rotateVis = true;
+        c.rotateBox = RectF(px + 62.0f, rotY, 74.0f, 20.0f);
+        c.rotateReset = RectF(px + pw - 24.0f, rotY, 24.0f, 20.0f);
+    }
+    if (opacityY + 21.0f <= bottom) { c.opacityVis = true; c.opacityTrack = RectF(sx, opacityY, sw, 21.0f); }
+    if (blendY + 21.0f <= bottom) { c.blendVis = true; c.blendBox = RectF(px + 68.0f, blendY, pw - 68.0f, 21.0f); }
+    if (keepY + 17.0f <= bottom) { c.keepVis = true; c.keepArea = RectF(px, keepY, pw, 17.0f); }
+    if (alphaY + 17.0f <= bottom) { c.alphaCbVis = true; c.alphaCbArea = RectF(px, alphaY, pw, 17.0f); }
+    if (g_propTab == 0) {
+        const float gGap = 3.0f, gH = 17.0f;
+        const float gW = (pw - gGap * 2.0f) / 3.0f;
+        const float gY = bottom - gH * 2.0f - gGap;
+        if (gY >= alphaY + 19.0f) {
+            for (int i = 0; i < 6; ++i) {
+                const int col = i % 3, row = i / 3;
+                c.moreVis[i] = true;
+                c.moreRow[i] = RectF(px + col * (gW + gGap), gY + row * (gH + gGap), gW, gH);
+                c.moreCount = i + 1;
+            }
+        }
+    }
+    if (g_propTab == 1 && ip.Height > 190.0f) {
+        c.trimTrackVis = true;
+        c.trimTrack = RectF(ip.X + 16.0f, ip.Y + ip.Height - 58.0f, ip.Width - 32.0f, 20.0f);
+    }
+    return c;
+}
+
 int WinListVisibleRows(const CastUiLayout& l) {
     const RectF r = WinListRect(l);
     return std::max(1, (int)((r.Height - 4.0f) / 40.0f));
@@ -2944,6 +3305,58 @@ int CastFileCount() {
     return (int)g_castFileStore->files.size();
 }
 
+// 左侧资源库筛选：页签分类 + 搜索关键字
+bool FileMatchesLibraryLocked(const CastFile& f, int libTab, const std::wstring& q) {
+    if (libTab == 1 && f.kind != FK_VIDEO) return false;
+    if (libTab == 2 && f.kind != FK_PPT) return false;
+    if (libTab == 3) {
+        const CastStyle def;
+        if (!(f.style != def)) return false;
+    }
+    if (!q.empty()) {
+        const std::wstring lowName = LowerStr(f.name);
+        const std::wstring lowQ = LowerStr(q);
+        if (lowName.find(lowQ) == std::wstring::npos) return false;
+    }
+    return true;
+}
+std::vector<int> GetVisibleFileRows() {
+    std::vector<int> out;
+    std::lock_guard<std::mutex> lk(g_castFileStore->mu);
+    const auto& files = g_castFileStore->files;
+    for (int i = 0; i < (int)files.size(); ++i)
+        if (FileMatchesLibraryLocked(files[(size_t)i], g_libTab, g_fileSearch)) out.push_back(i);
+    return out;
+}
+int FileIndexById(uint64_t id) {
+    if (id == 0) return -1;
+    std::lock_guard<std::mutex> lk(g_castFileStore->mu);
+    const auto& files = g_castFileStore->files;
+    for (int i = 0; i < (int)files.size(); ++i) if (files[(size_t)i].id == id) return i;
+    return -1;
+}
+// 当前预案组槽位（返回素材库下标，最多 18 格）
+std::vector<int> GetGroupRowSlots(int group) {
+    std::vector<int> out;
+    std::lock_guard<std::mutex> lk(g_castFileStore->mu);
+    const auto& files = g_castFileStore->files;
+    if (group <= 0) {
+        for (int i = 0; i < (int)files.size() && i < 18; ++i) out.push_back(i);
+        return out;
+    }
+    for (uint64_t id : g_groupSlots[group]) {
+        for (int i = 0; i < (int)files.size(); ++i) {
+            if (files[(size_t)i].id == id) { out.push_back(i); break; }
+        }
+        if (out.size() >= 18) break;
+    }
+    return out;
+}
+void AddIdToActiveGroupLocked(uint64_t id) {
+    if (g_presetGroup <= 0 || id == 0) return;
+    g_groupSlots[g_presetGroup].push_back(id);
+}
+
 int FileListVisibleRows(const CastUiLayout& l) {
     const RectF r = FileListRect(l);
     return std::max(1, (int)((r.Height - 4.0f) / 50.0f));
@@ -2951,7 +3364,7 @@ int FileListVisibleRows(const CastUiLayout& l) {
 
 void ClampFileScroll(const CastUiLayout& l) {
     const int vis = FileListVisibleRows(l);
-    const int maxSc = std::max(0, CastFileCount() - vis);
+    const int maxSc = std::max(0, (int)GetVisibleFileRows().size() - vis);
     if (g_fileScroll > maxSc) g_fileScroll = maxSc;
     if (g_fileScroll < 0) g_fileScroll = 0;
 }
@@ -2966,7 +3379,8 @@ void ClampWiredWinScroll(const CastUiLayout& l) {
 // 播控台命中编码：22 复制输出地址 / 23 开始-停止播出 / 24 导入素材 / 25 清空素材 /
 //                26 上一条 / 27 下一条 / 600+r 素材行
 int SlotAt(const CastUiLayout& l, int x, int y) {
-    for (int i = 0; i < 18; ++i) {
+    const int maxSlots = 9 * std::max(1, g_playlistRows);
+    for (int i = 0; i < maxSlots && i < 18; ++i) {
         if (FRHit(SlotRect(i, l), x, y)) return i;
     }
     return -1;
@@ -2974,25 +3388,68 @@ int SlotAt(const CastUiLayout& l, int x, int y) {
 
 int CastHitKey(const CastUiLayout& l, int x, int y, bool withRows) {
     const int count = CastFileCount();
-    if (FRHit(SendBtnRect(l), x, y) || FRHit(PlayBtnRect(l), x, y)) return 23;
+    for (int i = 0; i < 11; ++i) if (FRHit(MenuBtnRect(i, l), x, y)) return 700 + i;
+    for (int i = 0; i < 4; ++i) if (FRHit(LibTabRect(i, l), x, y)) return 59 + i;
+    if (FRHit(PlaylistGridBtnRect(l), x, y)) return 63;
+    if (FRHit(PlaylistPlusBtnRect(l), x, y)) return 64;
+    for (int i = 0; i < 4; ++i) if (FRHit(PresetTabRect(i, l), x, y)) return 65 + i;
+    if (FRHit(LiveTabRect(l), x, y)) return 57;
+    if (FRHit(PreviewTabRect(l), x, y)) return 58;
+    if (FRHit(TransportMonBtnRect(l), x, y)) return 54;
+    if (FRHit(TransportPptBtnRect(l), x, y)) return 55;
+    if (FRHit(TransportSpdBtnRect(l), x, y)) return 56;
+    if (FRHit(SendBtnRect(l), x, y)) return 23;
+    if (FRHit(PlayBtnRect(l), x, y)) return 28;
+    if (FRHit(PropTabRect(0, l), x, y)) return 711;
+    if (FRHit(PropTabRect(1, l), x, y)) return 712;
+    {
+        const CastPropsCtrl pc = GetCastPropsCtrl(l);
+        if (g_propTab == 1) {
+            if (pc.trimTrackVis && FRHit(pc.trimTrack, x, y)) return 36;
+        } else {
+            for (int i = 0; i < 4; ++i) if (pc.layerVis && FRHit(pc.layerBtn[i], x, y)) return 38 + i;
+            if (pc.mainVis && FRHit(pc.mainArea, x, y)) return 42;
+            if (pc.playStartVis && FRHit(pc.playStartArea, x, y)) return 43;
+            if (pc.trimCbVis && FRHit(pc.trimCbArea, x, y)) return 44;
+            if (pc.playModeVis && FRHit(pc.playModeBox, x, y)) return 45;
+            if (pc.endModeVis && FRHit(pc.endModeBox, x, y)) return 46;
+            if (pc.speedVis && FRHit(pc.speedTrack, x, y)) return 30;
+            if (pc.volumeVis && FRHit(pc.volumeTrack, x, y)) return 35;
+            if (pc.posVis && FRHit(pc.posXBox, x, y)) return 49;
+            if (pc.posVis && FRHit(pc.posYBox, x, y)) return 50;
+            if (pc.sizeVis && FRHit(pc.sizeWBox, x, y)) return 51;
+            if (pc.sizeVis && FRHit(pc.sizeHBox, x, y)) return 52;
+            if (pc.rotateVis && FRHit(pc.rotateBox, x, y)) return 33;
+            if (pc.rotateVis && FRHit(pc.rotateReset, x, y)) return 34;
+            if (pc.opacityVis && FRHit(pc.opacityTrack, x, y)) return 31;
+            if (pc.blendVis && FRHit(pc.blendBox, x, y)) return 47;
+            if (pc.keepVis && FRHit(pc.keepArea, x, y)) return 32;
+            if (pc.alphaCbVis && FRHit(pc.alphaCbArea, x, y)) return 48;
+            for (int i = 0; i < pc.moreCount; ++i) {
+                if (FRHit(pc.moreRow[i], x, y)) return 80 + i;
+            }
+        }
+    }
     if (FRHit(CopyBtnRect(l), x, y)) return 22;
-    if (FRHit(RectF(146.0f, 0.0f, 52.0f, kCastMenuH), x, y)) return 24;
     if (FRHit(FileAddBtnRect(l), x, y) || FRHit(BinPlusRect(l), x, y)) return 24;
     if (count > 0 && FRHit(FileClearBtnRect(l), x, y)) return 25;
     if (count > 0 && FRHit(FilePrevBtnRect(l), x, y)) return 26;
     if (count > 0 && FRHit(FileNextBtnRect(l), x, y)) return 27;
     const int si = SlotAt(l, x, y);
     if (si >= 0) {
-        if (si < count) return 610 + si;
-        if (si == count && count < 18) return 24;
+        const int slotCount = (int)GetGroupRowSlots(g_presetGroup).size();
+        if (si < slotCount) return 610 + si;
+        if (si == slotCount && slotCount < 18) return 24;
     }
     if (withRows) {
         const RectF lr = FileListRect(l);
         if (FRHit(lr, x, y)) {
+            const int vcount = (int)GetVisibleFileRows().size();
             if (count == 0) return 24;
+            if (vcount == 0) return 0;
             const int r = (int)((y - lr.Y - 2.0f) / 50.0f);
-            const int idx = g_fileScroll + r;
-            if (r >= 0 && y >= lr.Y + 2.0f && r < FileListVisibleRows(l) && idx >= 0 && idx < count) return 600 + r;
+            const int row = g_fileScroll + r;
+            if (r >= 0 && y >= lr.Y + 2.0f && r < FileListVisibleRows(l) && row >= 0 && row < vcount) return 600 + r;
         }
     }
     return 0;
@@ -3090,14 +3547,144 @@ void ClampFileSelectionAndPush() {
 }
 
 void SelectCastFile(int idx) {
+    CastStyle draft;
+    uint64_t newId = 0;
     {
         std::lock_guard<std::mutex> lk(g_castFileStore->mu);
-        const int count = (int)g_castFileStore->files.size();
+        auto& files = g_castFileStore->files;
+        const int count = (int)files.size();
         if (idx < 0 || idx >= count) return;
+        if (g_fileSel >= 0 && g_fileSel < count)
+            files[(size_t)g_fileSel].lastSlide = g_fileSlide;
+        const CastFile& nf = files[(size_t)idx];
+        if (g_presetGroup > 0) {
+            auto& gs = g_groupSlots[g_presetGroup];
+            if (std::find(gs.begin(), gs.end(), nf.id) == gs.end()) gs.push_back(nf.id);
+        }
+        const int total = FileTotalSlides(nf);
+        int sl = 0;
+        if (!nf.style.playFromStart && total > 1) sl = std::max(0, std::min(nf.lastSlide, total - 1));
         g_fileSel = idx;
-        g_fileSlide = 0;
+        g_fileSlide = sl;
+        newId = nf.id;
+        draft = nf.style;
+        g_groupSelId[g_presetGroup] = nf.id;
+        g_groupSlide[g_presetGroup] = sl;
     }
+    if (g_previewMode) {
+        g_prevStyle = draft;
+        g_prevFileId = newId;
+        g_prevSlide = g_fileSlide;
+    }
+    g_progPaused.store(false);
     ApplySourceLive();
+}
+
+CastStyle SelectedCastStyle() {
+    if (g_previewMode) return g_prevStyle;
+    std::lock_guard<std::mutex> lk(g_castFileStore->mu);
+    const auto& files = g_castFileStore->files;
+    if (g_fileSel >= 0 && g_fileSel < (int)files.size()) return files[(size_t)g_fileSel].style;
+    return CastStyle();
+}
+
+// 修改选中素材的播控属性（预编模式下写入草稿样式，不立即上屏）
+void MutateSelectedStyle(int field, int value) {
+    bool changed = false;
+    if (g_previewMode) {
+        CastStyle before = g_prevStyle;
+        CastStyle& st = g_prevStyle;
+        if (field == 0) st.keepAspect = value ? 1 : 0;
+        else if (field == 1) st.opacity = std::max(0, std::min(100, value));
+        else if (field == 2) { st.rotation = ((value % 360) + 360) % 360; st.rotation = (st.rotation / 90) * 90; }
+        else if (field == 3) st.speedPct = std::max(25, std::min(200, value));
+        else if (field == 4) st.volume = std::max(0, std::min(100, value));
+        else if (field == 5) st.posX = std::max(-1200, std::min(1200, value));
+        else if (field == 6) st.posY = std::max(-800, std::min(800, value));
+        else if (field == 7) st.scalePct = std::max(10, std::min(300, value));
+        else if (field == 8) st.playFromStart = value ? 1 : 0;
+        else if (field == 9) st.loopOnce = value ? 1 : 0;
+        else if (field == 10) st.endAutoNext = value ? 1 : 0;
+        else if (field == 11) st.trimEnabled = value ? 1 : 0;
+        else if (field == 12) st.trimEndPct = std::max(10, std::min(100, value));
+        else if (field == 13) st.blendMode = ((value % 2) + 2) % 2;
+        else if (field == 14) st.useAlpha = value ? 1 : 0;
+        else if (field == 15) st.mirror = value ? 1 : 0;
+        else if (field == 16) st.fitCover = value ? 1 : 0;
+        else if (field == 17) st.showTimecode = value ? 1 : 0;
+        else if (field == 18) st.border = value ? 1 : 0;
+        else if (field == 19) st.colorBoost = ((value % 3) + 3) % 3;
+        else if (field == 20) st.rgbCorrect = value ? 1 : 0;
+        changed = (before != st);
+        if (changed && g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_castFileStore->mu);
+        auto& files = g_castFileStore->files;
+        if (g_fileSel < 0 || g_fileSel >= (int)files.size()) return;
+        CastStyle& st = files[(size_t)g_fileSel].style;
+        CastStyle before = st;
+        if (field == 0) st.keepAspect = value ? 1 : 0;
+        else if (field == 1) st.opacity = std::max(0, std::min(100, value));
+        else if (field == 2) { st.rotation = ((value % 360) + 360) % 360; st.rotation = (st.rotation / 90) * 90; }
+        else if (field == 3) st.speedPct = std::max(25, std::min(200, value));
+        else if (field == 4) st.volume = std::max(0, std::min(100, value));
+        else if (field == 5) st.posX = std::max(-1200, std::min(1200, value));
+        else if (field == 6) st.posY = std::max(-800, std::min(800, value));
+        else if (field == 7) st.scalePct = std::max(10, std::min(300, value));
+        else if (field == 8) st.playFromStart = value ? 1 : 0;
+        else if (field == 9) st.loopOnce = value ? 1 : 0;
+        else if (field == 10) st.endAutoNext = value ? 1 : 0;
+        else if (field == 11) st.trimEnabled = value ? 1 : 0;
+        else if (field == 12) st.trimEndPct = std::max(10, std::min(100, value));
+        else if (field == 13) st.blendMode = ((value % 2) + 2) % 2;
+        else if (field == 14) st.useAlpha = value ? 1 : 0;
+        else if (field == 15) st.mirror = value ? 1 : 0;
+        else if (field == 16) st.fitCover = value ? 1 : 0;
+        else if (field == 17) st.showTimecode = value ? 1 : 0;
+        else if (field == 18) st.border = value ? 1 : 0;
+        else if (field == 19) st.colorBoost = ((value % 3) + 3) % 3;
+        else if (field == 20) st.rgbCorrect = value ? 1 : 0;
+        changed = (before != st);
+    }
+    if (changed && g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+void ApplyCastSliderFromX(HWND hw, int key, int x) {
+    RECT cr = {};
+    GetClientRect(hw, &cr);
+    const CastUiLayout l = UiLay((int)cr.right, (int)cr.bottom);
+    const CastPropsCtrl pc = GetCastPropsCtrl(l);
+    RectF tr;
+    if (key == 30) tr = pc.speedTrack;
+    else if (key == 31) tr = pc.opacityTrack;
+    else if (key == 35) tr = pc.volumeTrack;
+    else if (key == 36 || key == 37) tr = pc.trimTrack;
+    else if (key == 49) tr = pc.posXBox;
+    else if (key == 50) tr = pc.posYBox;
+    else if (key == 51) tr = pc.sizeWBox;
+    else if (key == 52) tr = pc.sizeHBox;
+    else return;
+    if (tr.Width <= 1.0f) return;
+    const float t = std::min(1.0f, std::max(0.0f, (x - tr.X) / tr.Width));
+    if (key == 30) {
+        const int spd = (int)std::lround((25.0f + t * 175.0f) / 5.0f) * 5;
+        MutateSelectedStyle(3, spd);
+    } else if (key == 31) {
+        MutateSelectedStyle(1, (int)std::lround(t * 100.0f));
+    } else if (key == 35) {
+        MutateSelectedStyle(4, (int)std::lround(t * 100.0f));
+    } else if (key == 36 || key == 37) {
+        MutateSelectedStyle(12, (int)std::lround(10.0f + t * 90.0f));
+        if (!SelectedCastStyle().trimEnabled) MutateSelectedStyle(11, 1);
+    } else if (key == 49) {
+        MutateSelectedStyle(5, (int)std::lround(-640.0f + t * 1280.0f));
+    } else if (key == 50) {
+        MutateSelectedStyle(6, (int)std::lround(-360.0f + t * 720.0f));
+    } else if (key == 51 || key == 52) {
+        MutateSelectedStyle(7, (int)std::lround(10.0f + t * 290.0f));
+    }
 }
 
 void StepCastSlide(int dir) {
@@ -3128,8 +3715,20 @@ void StepCastSlide(int dir) {
         }
     }
     if (!changed) return;
+    {
+        std::lock_guard<std::mutex> lk(g_castFileStore->mu);
+        auto& files = g_castFileStore->files;
+        if (newSel >= 0 && newSel < (int)files.size()) {
+            files[(size_t)newSel].lastSlide = newSlide;
+            g_groupSelId[g_presetGroup] = files[(size_t)newSel].id;
+            g_groupSlide[g_presetGroup] = newSlide;
+            if (g_previewMode) g_prevStyle = files[(size_t)newSel].style;
+        }
+    }
     g_fileSel = newSel;
     g_fileSlide = newSlide;
+    if (g_previewMode) { g_prevSlide = newSlide; g_prevFileId = g_groupSelId[g_presetGroup]; }
+    g_progPaused.store(false);
     ApplySourceLive();
 }
 
@@ -3168,6 +3767,8 @@ void AddCastFiles(HWND hw, const std::vector<std::wstring>& paths) {
                 f.status = (f.kind == FK_IMAGE) ? LStr(L"图片", L"Image") : LStr(L"视频", L"Video");
             }
             if (firstNewId == 0) firstNewId = f.id;
+            if (g_mainFileId == 0) g_mainFileId = f.id;
+            AddIdToActiveGroupLocked(f.id);
             files.push_back(f);
             if (f.kind == FK_PPT || f.kind == FK_OTHER) {
                 needPrep.emplace_back(f.id, f.path, f.kind);
@@ -3184,11 +3785,25 @@ void AddCastFiles(HWND hw, const std::vector<std::wstring>& paths) {
         InvalidateRect(hw, nullptr, FALSE);
         return;
     }
+    g_previewMode = 0;
     g_tabSel = 0;
     g_srcMode = 3;
+    g_libTab = 0;
+    g_fileSearch.clear();
+    if (g_editSearch) SetWindowTextW(g_editSearch, L"");
     g_fileSel = (int)firstNewIdx;
+    {
+        std::lock_guard<std::mutex> lk(g_castFileStore->mu);
+        auto& files = g_castFileStore->files;
+        if (g_fileSel >= 0 && g_fileSel < (int)files.size()) {
+            g_prevStyle = files[(size_t)g_fileSel].style;
+            g_prevFileId = files[(size_t)g_fileSel].id;
+            g_groupSelId[g_presetGroup] = files[(size_t)g_fileSel].id;
+            g_groupSlide[g_presetGroup] = 0;
+        }
+    }
     g_fileSlide = 0;
-    g_fileScroll = std::max(0, g_fileSel - 2);
+    g_fileScroll = 0;
     LayoutEditControls(hw);
     for (const auto& job : needPrep) {
         const uint64_t id = std::get<0>(job);
@@ -3219,6 +3834,10 @@ void ClearCastFiles(HWND hw) {
     g_fileSlide = 0;
     g_fileScroll = 0;
     g_fileHover = -1;
+    g_mainFileId = 0;
+    for (int i = 0; i < 4; ++i) { g_groupSlots[i].clear(); g_groupSelId[i] = 0; g_groupSlide[i] = 0; }
+    g_progPaused.store(false);
+    if (g_previewMode) { g_previewMode = 0; g_prevStyle = CastStyle(); }
     ApplySourceLive();
 }
 
@@ -3307,6 +3926,10 @@ void RefreshWindowList() {
 }
 
 void ApplySourceLive() {
+    if (g_previewMode) {
+        if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
     PushSourceToWorker();
     if (g_sendUiOn.load()) {
         // 投屏过程中切换内容立即生效，接收端下一帧即跟随（未连接时保持“等待连接”状态文字）
@@ -3820,8 +4443,10 @@ void DrawHeader(Gp::Graphics& g, const CastUiLayout& l) {
     };
     for (int i = 0; i < 11; ++i) {
         const float mx = 150.0f + i * 48.0f;
-        const bool hot = (i == 0 && g_hot == 24);
-        CastUiText(g, menus[i], mx, 0.0f, 46.0f, kCastMenuH, 10.0f, i == 0, hot ? cAccent : Clr(255, 198, 200, 207));
+        const bool hot = (g_hot == 700 + i);
+        const bool pressed = (g_press == 700 + i);
+        if (hot || pressed) FillRound(g, mx + 1.0f, 3.0f, 44.0f, kCastMenuH - 6.0f, 3.0f, Clr(255, pressed ? 58 : 46, pressed ? 61 : 48, pressed ? 70 : 56));
+        CastUiText(g, menus[i], mx, 0.0f, 46.0f, kCastMenuH, 10.0f, i == 0 || hot, hot ? cAccent : Clr(255, 198, 200, 207));
     }
     SYSTEMTIME st = {};
     GetLocalTime(&st);
@@ -3986,25 +4611,26 @@ void DrawLocalPreview(Gp::Graphics& g, const CastUiLayout& l) {
     g.FillRectangle(&bg, cv.X, cv.Y, cv.Width, cv.Height);
     const int count = CastFileCount();
 
+    const BYTE* fdata = nullptr;
     int fw = 0, fh = 0;
     if (g_localPrev.video && g_localPrev.video->IsOpen() && g_localPrev.video->HasFrame()) {
+        fdata = g_localPrev.video->FrameData();
         fw = g_localPrev.video->FrameWidth(); fh = g_localPrev.video->FrameHeight();
     } else if (!g_localPrev.img.empty()) {
+        fdata = g_localPrev.img.data();
         fw = g_localPrev.iw; fh = g_localPrev.ih;
     }
     bool drawn = false;
     RectF dr(cv.X, cv.Y, 0.0f, 0.0f);
     const float margin = 8.0f;
     const RectF stage(cv.X + margin, cv.Y + margin, std::max(8.0f, cv.Width - margin * 2.0f), std::max(8.0f, cv.Height - margin * 2.0f));
-    if (fw > 0 && fh > 0) {
-        const double sc = std::min((double)stage.Width / fw, (double)stage.Height / fh);
-        const float dw = (float)std::max(1.0, fw * sc);
-        const float dh = (float)std::max(1.0, fh * sc);
-        dr = RectF(stage.X + (stage.Width - dw) * 0.5f, stage.Y + (stage.Height - dh) * 0.5f, dw, dh);
-        drawn = DrawLocalFrameInto(g, stage, 0.0f);
+    if (fdata && fw > 0 && fh > 0) {
+        RectF box;
+        drawn = DrawStyledContent(g, fdata, fw, fh, stage, g_localPrev.style, &box);
+        if (drawn) dr = box;
     }
 
-    if (drawn) {
+    if (drawn && g_showGuides) {
         // 参考播控软件：选中画面外框 + 变换网格/控制点
         Gp::Pen gp(Clr(48, 64, 198, 224), 1.0f);
         for (int i = 1; i < 3; ++i) {
@@ -4026,7 +4652,7 @@ void DrawLocalPreview(Gp::Graphics& g, const CastUiLayout& l) {
         handle(dr.X, dr.Y + dr.Height); handle(dr.X + dr.Width * 0.5f, dr.Y + dr.Height); handle(dr.X + dr.Width, dr.Y + dr.Height);
         Gp::Pen cp(Clr(220, 46, 190, 214), 1.3f);
         g.DrawEllipse(&cp, dr.X + dr.Width * 0.5f - 4.0f, dr.Y + dr.Height * 0.5f - 4.0f, 8.0f, 8.0f);
-    } else {
+    } else if (!drawn) {
         const float cx = cv.X + cv.Width * 0.5f;
         const float cy = cv.Y + cv.Height * 0.5f - 16.0f;
         Gp::SolidBrush soft(Clr(255, 27, 29, 33));
@@ -4046,13 +4672,103 @@ void DrawLocalPreview(Gp::Graphics& g, const CastUiLayout& l) {
     Gp::SolidBrush dot(Clr(255, 240, 148, 54));
     g.FillEllipse(&dot, cv.X + 15.0f, cv.Y + 16.0f, 6.0f, 6.0f);
     CastUiText(g, LStr(L"节目画面 · PROGRAM", L"PROGRAM · CANVAS"), cv.X + 26.0f, cv.Y + 8.0f, 122.0f, 22.0f, 8.4f, true, Clr(255, 224, 226, 232), 0);
-    const bool playing = drawn && g_localPrev.video && g_localPrev.video->IsOpen();
-    const wchar_t* badgeText = drawn ? (playing ? LStr(L"● 本机预演 · 播放中", L"● PREVIEW · PLAYING") : LStr(L"● 本机预演", L"● LOCAL PREVIEW"))
-                                     : LStr(L"○ 待机", L"○ STANDBY");
-    const float bw = 124.0f;
+    const bool hasVideo = drawn && g_localPrev.video && g_localPrev.video->IsOpen();
+    const bool paused = drawn && g_progPaused.load();
+    const wchar_t* badgeText = drawn
+        ? (g_previewMode
+              ? (paused ? LStr(L"● 预编 · 已暂停", L"● DRAFT · PAUSED")
+                        : LStr(L"● 预编 · 点实时上屏", L"● DRAFT · TAKE ON LIVE"))
+              : (paused ? LStr(L"● 本机预演 · 已暂停", L"● PREVIEW · PAUSED")
+                        : (hasVideo ? LStr(L"● 本机预演 · 播放中", L"● PREVIEW · PLAYING")
+                                    : LStr(L"● 本机预演", L"● LOCAL PREVIEW"))))
+        : LStr(L"○ 待机", L"○ STANDBY");
+    const float bw = 132.0f;
     g.FillRectangle(&badge, cv.X + cv.Width - 8.0f - bw, cv.Y + 8.0f, bw, 22.0f);
-    CastUiText(g, badgeText, cv.X + cv.Width - 8.0f - bw, cv.Y + 8.0f, bw - 8.0f, 22.0f, 8.2f, true,
-           drawn ? Clr(255, 122, 224, 162) : Clr(255, 144, 148, 160), 2);
+    CastUiText(g, badgeText, cv.X + cv.Width - 8.0f - bw, cv.Y + 8.0f, bw - 6.0f, 22.0f, 8.0f, true,
+           drawn ? (g_previewMode ? Clr(255, 246, 186, 92) : Clr(255, 122, 224, 162)) : Clr(255, 144, 148, 160), 2);
+}
+
+struct CastThumbEntry {
+    uint64_t id = 0, rev = 0;
+    std::unique_ptr<Gp::Bitmap> bmp;
+    bool failed = false;
+};
+std::vector<CastThumbEntry> g_castThumbs;
+
+std::unique_ptr<Gp::Bitmap> MakeCastBitmapFromBgra(const BYTE* data, int w, int h, int stride) {
+    if (!data || w <= 0 || h <= 0) return nullptr;
+    auto b = std::make_unique<Gp::Bitmap>(w, h, PixelFormat32bppRGB);
+    if (!b || b->GetLastStatus() != Gp::Ok) return nullptr;
+    Gp::Rect r(0, 0, w, h);
+    Gp::BitmapData bd = {};
+    if (b->LockBits(&r, Gp::ImageLockModeWrite, PixelFormat32bppRGB, &bd) != Gp::Ok) return nullptr;
+    for (int yy = 0; yy < h; ++yy)
+        memcpy((BYTE*)bd.Scan0 + (size_t)yy * bd.Stride, data + (size_t)yy * stride, (size_t)w * 4);
+    b->UnlockBits(&bd);
+    return b;
+}
+
+Gp::Bitmap* EnsureCastThumb(uint64_t id, uint64_t rev, FileKind kind, int state, const std::wstring& path) {
+    if (id == 0) return nullptr;
+    size_t idx = g_castThumbs.size();
+    for (size_t i = 0; i < g_castThumbs.size(); ++i) {
+        if (g_castThumbs[i].id == id) { idx = i; break; }
+    }
+    if (idx == g_castThumbs.size()) {
+        CastThumbEntry e;
+        e.id = id; e.rev = rev;
+        g_castThumbs.push_back(std::move(e));
+    }
+    CastThumbEntry& e = g_castThumbs[idx];
+    if (e.rev != rev) { e.rev = rev; e.bmp.reset(); e.failed = false; }
+    if (e.bmp) return e.bmp.get();
+    if (e.failed || state != 1 || path.empty()) return nullptr;
+
+    std::unique_ptr<Gp::Bitmap> out;
+    if (kind == FK_VIDEO) {
+        VideoPlayer vp;
+        vp.Open(path);
+        vp.Advance(0.0);
+        if (vp.IsOpen() && vp.HasFrame() && vp.FrameWidth() > 0 && vp.FrameHeight() > 0) {
+            const int fw = vp.FrameWidth(), fh = vp.FrameHeight();
+            auto src = MakeCastBitmapFromBgra(vp.FrameData(), fw, fh, fw * 4);
+            if (src) {
+                const double sc = std::min(192.0 / fw, 108.0 / fh);
+                const int tw = std::max(1, (int)std::lround(fw * sc));
+                const int th = std::max(1, (int)std::lround(fh * sc));
+                auto dst = std::make_unique<Gp::Bitmap>(tw, th, PixelFormat32bppRGB);
+                if (dst && dst->GetLastStatus() == Gp::Ok) {
+                    Gp::Graphics tg(dst.get());
+                    tg.SetInterpolationMode(Gp::InterpolationModeHighQualityBicubic);
+                    tg.DrawImage(src.get(), 0, 0, tw, th);
+                    out = std::move(dst);
+                }
+            }
+        }
+        vp.Close();
+    } else {
+        std::vector<BYTE> bgra;
+        int w = 0, h = 0;
+        if (LoadImageFitWIC(path, 192, 108, bgra, w, h) && w > 0 && h > 0 && !bgra.empty())
+            out = MakeCastBitmapFromBgra(bgra.data(), w, h, w * 4);
+    }
+    if (!out) { e.failed = true; return nullptr; }
+    e.bmp = std::move(out);
+    return e.bmp.get();
+}
+
+void DrawCastThumbFit(Gp::Graphics& g, Gp::Bitmap* bmp, const RectF& box) {
+    if (!bmp || box.Width <= 1.0f || box.Height <= 1.0f) return;
+    const float iw = (float)bmp->GetWidth(), ih = (float)bmp->GetHeight();
+    if (iw <= 0.0f || ih <= 0.0f) return;
+    const Gp::GraphicsState gs = g.Save();
+    Gp::RectF clip(box.X, box.Y, box.Width, box.Height);
+    g.SetClip(clip);
+    const float sc = std::min(box.Width / iw, box.Height / ih);
+    const float dw = iw * sc, dh = ih * sc;
+    g.SetInterpolationMode(Gp::InterpolationModeHighQualityBilinear);
+    g.DrawImage(bmp, box.X + (box.Width - dw) * 0.5f, box.Y + (box.Height - dh) * 0.5f, dw, dh);
+    g.Restore(gs);
 }
 
 void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
@@ -4063,6 +4779,8 @@ void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
         int state = 0;
         int slides = 0;
         int previewOnly = 0;
+        uint64_t id = 0, rev = 0;
+        std::wstring thumbPath;
     };
     std::vector<FileRowView> rows;
     {
@@ -4072,6 +4790,8 @@ void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
             FileRowView v;
             v.name = f.name; v.kind = f.kind; v.state = f.state;
             v.slides = (int)f.slides.size(); v.previewOnly = f.previewOnly;
+            v.id = f.id; v.rev = f.rev;
+            if (f.state == 1 && !f.slides.empty()) v.thumbPath = f.slides[0];
             rows.push_back(std::move(v));
         }
         if (rows.empty()) { g_fileSel = -1; g_fileSlide = 0; }
@@ -4083,11 +4803,25 @@ void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
         }
     }
     const int count = (int)rows.size();
+    {
+        size_t w = 0;
+        for (size_t i = 0; i < g_castThumbs.size(); ++i) {
+            bool alive = false;
+            for (const auto& r : rows) if (r.id == g_castThumbs[i].id) { alive = true; break; }
+            if (alive) {
+                if (w != i) g_castThumbs[w] = std::move(g_castThumbs[i]);
+                ++w;
+            }
+        }
+        g_castThumbs.resize(w);
+    }
     const Gp::Color cText(255, 224, 226, 231);
     const Gp::Color cMuted(255, 140, 143, 152);
     const Gp::Color cAccent(255, 240, 150, 58);
     const Gp::Color cPanel(255, 35, 36, 41);
     const Gp::Color cBorder(255, 58, 60, 68);
+    const std::vector<int> viewRows = GetVisibleFileRows();
+    const int viewCount = (int)viewRows.size();
 
     auto kindColors = [](FileKind k, Gp::Color& c1, Gp::Color& c2) {
         if (k == FK_IMAGE) { c1 = Clr(255, 86, 164, 232); c2 = Clr(255, 54, 112, 198); }
@@ -4112,12 +4846,16 @@ void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
         const float tabW = lp.Width / 4.0f;
         for (int i = 0; i < 4; ++i) {
             const float tx = lp.X + i * tabW;
-            if (i == 0) {
+            const bool selTab = (g_libTab == i);
+            const bool tabHot = (g_hot == 59 + i);
+            if (selTab) {
                 Gp::SolidBrush sb(Clr(255, 43, 45, 51)); g.FillRectangle(&sb, tx, tabY, tabW, tabH);
                 FillRound(g, tx + 10.0f, tabY + tabH - 2.0f, tabW - 20.0f, 2.0f, 1.0f, cAccent);
+            } else if (tabHot) {
+                FillRound(g, tx + 2.0f, tabY + 2.0f, tabW - 4.0f, tabH - 4.0f, 2.0f, Clr(255, 46, 48, 55));
             }
             if (i > 0) { Gp::Pen s(Clr(255, 56, 58, 66), 1.0f); g.DrawLine(&s, tx, tabY + 5.0f, tx, tabY + tabH - 5.0f); }
-            CastUiText(g, tabs[i], tx, tabY, tabW, tabH, 8.8f, i == 0, i == 0 ? Clr(255, 238, 239, 242) : Clr(255, 134, 137, 146), 1);
+            CastUiText(g, tabs[i], tx, tabY, tabW, tabH, 8.8f, selTab, selTab ? Clr(255, 238, 239, 242) : (tabHot ? Clr(255, 186, 189, 198) : Clr(255, 134, 137, 146)), 1);
         }
 
         // 搜索框 + 添加按钮
@@ -4126,7 +4864,7 @@ void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
         FillRound(g, srch.X, srch.Y, srch.Width, srch.Height, 3.0f, Clr(255, 24, 25, 28));
         StrokeRound(g, srch.X, srch.Y, srch.Width, srch.Height, 3.0f, Clr(255, 57, 59, 67));
         DrawSearchIcon(g, srch.X + 13.0f, srch.Y + srch.Height * 0.5f, 11.0f, Clr(255, 118, 121, 130));
-        CastUiText(g, LStr(L"搜索素材…", L"Search media…"), srch.X + 24.0f, srch.Y, srch.Width - 28.0f, srch.Height, 8.8f, false, Clr(255, 110, 113, 122));
+        if (!g_editSearch) CastUiText(g, LStr(L"搜索素材…", L"Search media…"), srch.X + 24.0f, srch.Y, srch.Width - 28.0f, srch.Height, 8.8f, false, Clr(255, 110, 113, 122));
         const RectF bp = BinPlusRect(l);
         const bool bHot = (g_hot == 24);
         FillRound(g, bp.X, bp.Y, bp.Width, bp.Height, 3.0f, bHot ? Clr(255, 74, 162, 94) : Clr(255, 54, 136, 78));
@@ -4139,16 +4877,26 @@ void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
         if (count == 0) {
             Gp::Pen dp(Clr(255, 74, 77, 86), 1.2f);
             dp.SetDashStyle(Gp::DashStyleDash);
-            g.DrawRectangle(&dp, lr.X + 3.0f, lr.Y + 3.0f, lr.Width - 6.0f, std::max(30.0f, lr.Height - 6.0f));
+            g.DrawRectangle(&dp, lr.X + 3.0f, lr.Y + 3.0f, lr.Width - 6.0f, std::max(30.0f, lr.Height - 8.0f));
             const float cx = lr.X + lr.Width * 0.5f;
             const float cy = lr.Y + lr.Height * 0.42f;
             CastUiText(g, L"+", cx - 16.0f, cy - 18.0f, 32.0f, 36.0f, 28.0f, false, Clr(255, 92, 95, 104), 1);
             CastUiTextMulti(g, LStr(L"素材库为空\n把图片 / 视频 / PPT 拖入窗口\n或点击右上角 + 导入", L"Media bin is empty\nDrop images / videos / PPTs here\nor click + to import"),
                         lr.X + 8.0f, cy + 22.0f, lr.Width - 16.0f, 92.0f, 9.2f, false, Clr(255, 112, 115, 125), 1);
+        } else if (viewCount == 0) {
+            const float cx = lr.X + lr.Width * 0.5f;
+            const float cy = lr.Y + lr.Height * 0.40f;
+            CastUiText(g, LStr(L"≡", L"≡"), cx - 16.0f, cy - 22.0f, 32.0f, 36.0f, 22.0f, false, Clr(255, 92, 95, 104), 1);
+            CastUiTextMulti(g, g_libTab == 3 ? LStr(L"暂无已调特效的素材\n在右侧属性面板调整旋转 / 透明度 / 倍速等",
+                                                     L"No styled media yet\nAdjust rotation / opacity / speed in Properties")
+                                            : LStr(L"当前分类/搜索无匹配素材\n切换左侧分类或清空搜索关键字",
+                                                   L"No matching media\nSwitch category or clear the search box"),
+                        lr.X + 8.0f, cy + 20.0f, lr.Width - 16.0f, 70.0f, 8.8f, false, Clr(255, 112, 115, 125), 1);
         } else {
             for (int r = 0; r < vis; ++r) {
-                const int idx = g_fileScroll + r;
-                if (idx >= count) break;
+                const int vrow = g_fileScroll + r;
+                if (vrow >= viewCount) break;
+                const int idx = viewRows[(size_t)vrow];
                 const float ry = lr.Y + 2.0f + r * 50.0f;
                 const RectF rr(lr.X + 2.0f, ry, lr.Width - 4.0f, 46.0f);
                 const bool sel = (idx == g_fileSel);
@@ -4162,14 +4910,27 @@ void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
                 }
                 const FileRowView& fv = rows[(size_t)idx];
                 Gp::Color k1, k2; kindColors(fv.kind, k1, k2);
-                const RectF th(rr.X + 8.0f, rr.Y + 5.0f, 36.0f, 36.0f);
+                const RectF th(rr.X + 8.0f, rr.Y + 5.0f, 40.0f, 36.0f);
                 FillRoundGrad(g, th.X, th.Y, th.Width, th.Height, 3.0f, k1, k2);
-                if (fv.kind != FK_IMAGE && fv.kind != FK_VIDEO && fv.kind != FK_PPT) {
-                    Gp::SolidBrush dim(Clr(140, 20, 21, 24));
+                Gp::Bitmap* thumb = EnsureCastThumb(fv.id, fv.rev, fv.kind, fv.state, fv.thumbPath);
+                if (thumb) {
                     FillRound(g, th.X, th.Y, th.Width, th.Height, 3.0f, Clr(255, 20, 21, 24));
-                    if (fv.state == 1) { Gp::SolidBrush ov(Clr(120, 70, 75, 60)); FillRound(g, th.X, th.Y, th.Width, th.Height, 3.0f, Clr(120, 70, 75, 60)); }
+                    DrawCastThumbFit(g, thumb, RectF(th.X + 1.0f, th.Y + 1.0f, th.Width - 2.0f, th.Height - 2.0f));
+                } else {
+                    if (fv.kind != FK_IMAGE && fv.kind != FK_VIDEO && fv.kind != FK_PPT) {
+                        FillRound(g, th.X, th.Y, th.Width, th.Height, 3.0f, Clr(255, 20, 21, 24));
+                        if (fv.state == 1) FillRound(g, th.X, th.Y, th.Width, th.Height, 3.0f, Clr(120, 70, 75, 60));
+                    }
+                    DrawFileKindIcon(g, th.X + th.Width * 0.5f, th.Y + th.Height * 0.5f, 17.0f, (int)fv.kind, Clr(255, 250, 250, 252));
+                    if (fv.kind == FK_VIDEO) {
+                        const float cx = th.X + th.Width * 0.5f, cy = th.Y + th.Height * 0.5f;
+                        Gp::SolidBrush pb2(Clr(190, 20, 21, 24));
+                        g.FillEllipse(&pb2, cx - 5.0f, cy - 5.0f, 10.0f, 10.0f);
+                        Gp::PointF ptri[3] = { Gp::PointF(cx - 2.0f, cy - 3.2f), Gp::PointF(cx + 3.0f, cy), Gp::PointF(cx - 2.0f, cy + 3.2f) };
+                        Gp::SolidBrush tf(Clr(255, 250, 250, 252));
+                        g.FillPolygon(&tf, ptri, 3);
+                    }
                 }
-                DrawFileKindIcon(g, th.X + th.Width * 0.5f, th.Y + th.Height * 0.5f, 17.0f, (int)fv.kind, Clr(255, 250, 250, 252));
                 if (sel) {
                     Gp::SolidBrush playDot(cAccent);
                     g.FillEllipse(&playDot, th.X + th.Width - 8.0f, th.Y - 3.0f, 10.0f, 10.0f);
@@ -4190,11 +4951,11 @@ void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
                 CastUiText(g, fv.name, rr.X + 52.0f, rr.Y + 5.0f, rr.Width - 58.0f, 18.0f, 9.8f, sel, sel ? Clr(255, 242, 243, 246) : Clr(255, 206, 208, 215));
                 CastUiText(g, tag, rr.X + 52.0f, rr.Y + 23.0f, rr.Width - 58.0f, 16.0f, 8.2f, false, sel ? Clr(255, 170, 178, 196) : Clr(255, 118, 121, 132));
             }
-            if (count > vis) {
+            if (viewCount > vis) {
                 const float trackX = lr.X + lr.Width - 4.0f, trackY = lr.Y + 6.0f, trackH = lr.Height - 12.0f;
                 FillRound(g, trackX, trackY, 3.0f, trackH, 1.5f, Clr(255, 50, 52, 59));
-                const float thumbH = std::max(22.0f, trackH * (float)vis / (float)count);
-                const int maxSc = std::max(1, count - vis);
+                const float thumbH = std::max(22.0f, trackH * (float)vis / (float)viewCount);
+                const int maxSc = std::max(1, viewCount - vis);
                 const float thumbY = trackY + (trackH - thumbH) * (float)g_fileScroll / (float)maxSc;
                 FillRound(g, trackX, thumbY, 3.0f, thumbH, 1.5f, Clr(255, 134, 138, 150));
             }
@@ -4209,9 +4970,13 @@ void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
         const float tabH = 30.0f;
         Gp::SolidBrush tb(Clr(255, 31, 33, 38)); g.FillRectangle(&tb, cp.X, cp.Y, cp.Width, tabH);
         Gp::Pen bl(Clr(255, 49, 51, 58), 1.0f); g.DrawLine(&bl, cp.X, cp.Y + tabH, cp.X + cp.Width, cp.Y + tabH);
-        CastUiText(g, LStr(L"实时", L"LIVE"), cp.X + 2.0f, cp.Y, 62.0f, tabH, 10.0f, true, cAccent, 1);
-        FillRound(g, cp.X + 18.0f, cp.Y + tabH - 2.0f, 30.0f, 2.0f, 1.0f, cAccent);
-        CastUiText(g, LStr(L"预编", L"PREVIEW"), cp.X + 64.0f, cp.Y, 62.0f, tabH, 9.6f, false, Clr(255, 136, 139, 148), 1);
+        const bool liveSel = (g_previewMode == 0);
+        if (g_hot == 57) FillRound(g, cp.X + 4.0f, cp.Y + 4.0f, 56.0f, tabH - 8.0f, 3.0f, Clr(255, 42, 44, 50));
+        if (g_hot == 58) FillRound(g, cp.X + 67.0f, cp.Y + 4.0f, 56.0f, tabH - 8.0f, 3.0f, Clr(255, 42, 44, 50));
+        CastUiText(g, LStr(L"实时", L"LIVE"), cp.X + 2.0f, cp.Y, 62.0f, tabH, 10.0f, liveSel, liveSel ? cAccent : Clr(255, 136, 139, 148), 1);
+        if (liveSel) FillRound(g, cp.X + 18.0f, cp.Y + tabH - 2.0f, 30.0f, 2.0f, 1.0f, cAccent);
+        CastUiText(g, LStr(L"预编", L"PREVIEW"), cp.X + 64.0f, cp.Y, 62.0f, tabH, 10.0f, !liveSel, !liveSel ? cAccent : Clr(255, 136, 139, 148), 1);
+        if (!liveSel) FillRound(g, cp.X + 80.0f, cp.Y + tabH - 2.0f, 30.0f, 2.0f, 1.0f, cAccent);
         Gp::Pen vs(Clr(255, 58, 60, 68), 1.0f); g.DrawLine(&vs, cp.X + 63.0f, cp.Y + 6.0f, cp.X + 63.0f, cp.Y + tabH - 6.0f);
         CastUiText(g, L"1280×720 / 30fps", cp.X + cp.Width - 144.0f, cp.Y, 136.0f, tabH, 8.6f, false, Clr(255, 122, 125, 135), 2);
 
@@ -4221,7 +4986,15 @@ void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
         const RectF tr = TransportRect(l);
         Gp::SolidBrush trb(Clr(255, 42, 44, 49)); g.FillRectangle(&trb, tr.X, tr.Y, tr.Width, tr.Height);
         Gp::Pen tt(Clr(255, 58, 60, 68), 1.0f); g.DrawLine(&tt, tr.X, tr.Y, tr.X + tr.Width, tr.Y);
-        DrawMonitorIcon(g, tr.X + 18.0f, tr.Y + 21.0f, 15.0f, Clr(255, 148, 151, 160));
+        // 监视器按钮：切换参考线 / 变换框显示
+        {
+            const RectF mr = TransportMonBtnRect(l);
+            if (g_hot == 54 || g_press == 54)
+                FillRound(g, mr.X, mr.Y + (g_press == 54 ? 1.0f : 0.0f), mr.Width, mr.Height, 3.0f, Clr(255, 62, 65, 73));
+            DrawMonitorIcon(g, tr.X + 18.0f, tr.Y + 21.0f, 15.0f,
+                            g_showGuides ? Clr(255, 148, 151, 160) : Clr(255, 88, 92, 102));
+            if (g_showGuides) FillRound(g, mr.X + mr.Width - 8.0f, mr.Y + 4.0f, 4.0f, 4.0f, 2.0f, cAccent);
+        }
 
         const RectF pb = FilePrevBtnRect(l), playB = PlayBtnRect(l), nb = FileNextBtnRect(l);
         auto ctrlBg = [&](const RectF& r, bool hot, bool down) {
@@ -4246,16 +5019,15 @@ void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
             Gp::PointF tri[3] = { Gp::PointF(cx + 4.0f, cy), Gp::PointF(cx - 6.0f, cy - 6.0f), Gp::PointF(cx - 6.0f, cy + 6.0f) };
             g.FillPolygon(&ib, tri, 3);
         }
-        // 播出/停止主控（橙色三角 / 暂停双条）
-        ctrlBg(playB, g_hot == 23, g_press == 23);
+        // 播出/暂停（橙色三角 / 暂停双条）：控制本机预演与节目播放
+        ctrlBg(playB, g_hot == 28, g_press == 28);
         {
             const float cx = playB.X + playB.Width * 0.5f, cy = playB.Y + playB.Height * 0.5f;
-            if (g_sendUiOn.load()) {
+            const bool playing = (count > 0) && !g_progPaused.load();
+            if (playing) {
                 Gp::SolidBrush ob(Clr(255, 240, 150, 58));
-                Gp::Pen op(Clr(255, 240, 150, 58), 2.0f);
                 g.FillRectangle(&ob, cx - 7.0f, cy - 7.0f, 5.0f, 14.0f);
                 g.FillRectangle(&ob, cx + 2.0f, cy - 7.0f, 5.0f, 14.0f);
-                (void)op;
             } else {
                 Gp::SolidBrush ob(Clr(255, 240, 150, 58));
                 Gp::PointF tri[3] = { Gp::PointF(cx - 6.0f, cy - 8.0f), Gp::PointF(cx + 8.0f, cy), Gp::PointF(cx - 6.0f, cy + 8.0f) };
@@ -4294,15 +5066,24 @@ void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
         const float tcw = std::max(40.0f, tr.X + tr.Width - 96.0f - tcx);
         CastUiText(g, tc, tcx, tr.Y, tcw, tr.Height - 2.0f, 9.0f, true, Clr(255, 176, 180, 192), 0);
 
-        // 右侧 PPT / 倍速标签
+        // 右侧 素材类型 / 倍速（点击：定位源文件 / 复位 1.0x）
         const bool isPpt = count > 0 && g_fileSel >= 0 && g_fileSel < count && rows[(size_t)g_fileSel].kind == FK_PPT;
-        const float pptW = 38.0f, spdW = 44.0f;
-        const RectF pptR(tr.X + tr.Width - 8.0f - spdW - 4.0f - pptW, tr.Y + 9.0f, pptW, 24.0f);
-        const RectF spdR(tr.X + tr.Width - 8.0f - spdW, tr.Y + 9.0f, spdW, 24.0f);
+        const RectF pptR = TransportPptBtnRect(l);
+        const RectF spdR = TransportSpdBtnRect(l);
+        const int curSpd = (count > 0) ? SelectedCastStyle().speedPct : 100;
+        if (g_hot == 55 || g_press == 55) FillRound(g, pptR.X, pptR.Y, pptR.Width, pptR.Height, 3.0f, Clr(255, 74, 76, 86));
         FillRound(g, pptR.X, pptR.Y, pptR.Width, pptR.Height, 3.0f, isPpt ? Clr(255, 224, 130, 46) : Clr(255, 55, 57, 64));
-        CastUiText(g, L"PPT", pptR.X, pptR.Y, pptR.Width, pptR.Height, 8.4f, true, isPpt ? Clr(255, 34, 22, 10) : Clr(255, 146, 149, 158), 1);
+        const wchar_t* kindTxt = L"PPT";
+        if (count > 0 && g_fileSel >= 0 && g_fileSel < count) {
+            const FileKind k = rows[(size_t)g_fileSel].kind;
+            if (k == FK_IMAGE) kindTxt = L"IMG"; else if (k == FK_VIDEO) kindTxt = L"VID"; else if (k == FK_OTHER) kindTxt = L"DOC";
+        }
+        CastUiText(g, kindTxt, pptR.X, pptR.Y, pptR.Width, pptR.Height, 8.4f, true, isPpt ? Clr(255, 34, 22, 10) : Clr(255, 146, 149, 158), 1);
+        if (g_hot == 56 || g_press == 56) FillRound(g, spdR.X, spdR.Y, spdR.Width, spdR.Height, 3.0f, Clr(255, 74, 76, 86));
         FillRound(g, spdR.X, spdR.Y, spdR.Width, spdR.Height, 3.0f, Clr(255, 55, 57, 64));
-        CastUiText(g, L"1.0x", spdR.X, spdR.Y, spdR.Width, spdR.Height, 8.4f, false, Clr(255, 170, 173, 184), 1);
+        wchar_t spdTxt[16] = {};
+        swprintf_s(spdTxt, L"%.1fx", curSpd / 100.0f);
+        CastUiText(g, spdTxt, spdR.X, spdR.Y, spdR.Width, spdR.Height, 8.4f, false, curSpd == 100 ? Clr(255, 170, 173, 184) : Clr(255, 246, 186, 92), 1);
         // 底部细进度条
         Gp::SolidBrush pbg(Clr(255, 28, 30, 34)); g.FillRectangle(&pbg, tr.X, tr.Y + tr.Height - 2.0f, tr.Width, 2.0f);
         if (prog > 0.0f) {
@@ -4323,9 +5104,12 @@ void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
         const float itabY = ip.Y + 32.0f, itabH = 26.0f;
         Gp::SolidBrush ibb(Clr(255, 29, 30, 34)); g.FillRectangle(&ibb, ip.X, itabY, ip.Width, itabH);
         const float halfW = ip.Width * 0.5f;
-        CastUiText(g, LStr(L"参数设置", L"Parameters"), ip.X, itabY, halfW, itabH - 2.0f, 9.0f, true, cAccent, 1);
-        FillRound(g, ip.X + halfW * 0.5f - 22.0f, itabY + itabH - 2.0f, 44.0f, 2.0f, 1.0f, cAccent);
-        CastUiText(g, LStr(L"播放进度", L"Progress"), ip.X + halfW, itabY, halfW, itabH - 2.0f, 9.0f, false, Clr(255, 146, 149, 158), 1);
+        if (g_hot == 711) FillRound(g, ip.X + 2.0f, itabY + 2.0f, halfW - 4.0f, itabH - 4.0f, 2.0f, Clr(255, 42, 44, 50));
+        if (g_hot == 712) FillRound(g, ip.X + halfW + 2.0f, itabY + 2.0f, halfW - 4.0f, itabH - 4.0f, 2.0f, Clr(255, 42, 44, 50));
+        CastUiText(g, LStr(L"参数设置", L"Parameters"), ip.X, itabY, halfW, itabH - 2.0f, 9.0f, g_propTab == 0, g_propTab == 0 ? cAccent : Clr(255, 146, 149, 158), 1);
+        if (g_propTab == 0) FillRound(g, ip.X + halfW * 0.5f - 22.0f, itabY + itabH - 2.0f, 44.0f, 2.0f, 1.0f, cAccent);
+        CastUiText(g, LStr(L"播放进度", L"Progress"), ip.X + halfW, itabY, halfW, itabH - 2.0f, 9.0f, g_propTab == 1, g_propTab == 1 ? cAccent : Clr(255, 146, 149, 158), 1);
+        if (g_propTab == 1) FillRound(g, ip.X + halfW + halfW * 0.5f - 22.0f, itabY + itabH - 2.0f, 44.0f, 2.0f, 1.0f, cAccent);
         Gp::Pen vs(Clr(255, 62, 64, 72), 1.0f); g.DrawLine(&vs, ip.X + halfW, itabY + 5.0f, ip.X + halfW, itabY + itabH - 5.0f);
 
         const float px = ip.X + 10.0f;
@@ -4335,6 +5119,84 @@ void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
         const Gp::Color cLabel(255, 154, 157, 167);
         const Gp::Color cVal(255, 226, 228, 233);
 
+        if (g_propTab == 1) {
+            // ---------------- 播放进度页 ----------------
+            std::wstring nm = L"—", kindStr = L"—", stateStr = L"—";
+            int dimW = 0, dimH = 0, pages = 0, previewOnly = 0;
+            FileKind skind = FK_OTHER;
+            {
+                std::lock_guard<std::mutex> lk(g_castFileStore->mu);
+                auto& files = g_castFileStore->files;
+                if (g_fileSel >= 0 && g_fileSel < (int)files.size()) {
+                    const CastFile& f = files[(size_t)g_fileSel];
+                    nm = f.name; skind = f.kind; pages = (int)f.slides.size(); previewOnly = f.previewOnly;
+                    stateStr = f.state == 1 ? (f.error.empty() ? LStr(L"就绪", L"Ready") : f.error)
+                                            : (f.state == 0 ? LStr(L"正在准备…", L"Preparing…") : LStr(L"不可用", L"Unavailable"));
+                }
+            }
+            LocalPreviewEnsure();
+            if (g_localPrev.video && g_localPrev.video->IsOpen() && g_localPrev.video->HasFrame()) { dimW = g_localPrev.video->FrameWidth(); dimH = g_localPrev.video->FrameHeight(); }
+            else if (!g_localPrev.img.empty()) { dimW = g_localPrev.iw; dimH = g_localPrev.ih; }
+            if (skind == FK_IMAGE) kindStr = LStr(L"图片", L"Image");
+            else if (skind == FK_VIDEO) kindStr = LStr(L"视频", L"Video");
+            else if (skind == FK_PPT) kindStr = previewOnly ? LStr(L"演示文稿", L"Presentation") : Fmt(LStr(L"演示文稿 · %d 页", L"Presentation · %d slides"), pages);
+            else kindStr = LStr(L"文档", L"Document");
+            const CastStyle selStyle = SelectedCastStyle();
+            float y2 = ip.Y + 65.0f;
+            auto line = [&](const std::wstring& lab, const std::wstring& val, const Gp::Color& vc = Gp::Color(255, 226, 228, 233)) {
+                if (y2 + 20.0f > bottom) return;
+                CastUiText(g, lab, px, y2, 70.0f, 20.0f, 8.8f, false, cLabel);
+                CastUiText(g, val, px + 68.0f, y2, pw - 68.0f, 20.0f, 8.8f, true, vc);
+                y2 += 22.0f;
+            };
+            line(LStr(L"素材:", L"Media:"), nm);
+            line(LStr(L"类型:", L"Kind:"), kindStr);
+            line(LStr(L"状态:", L"State:"), stateStr, stateStr == LStr(L"就绪", L"Ready") ? Clr(255, 130, 206, 152) : Clr(255, 232, 190, 110));
+            if (dimW > 0 && dimH > 0) line(LStr(L"尺寸:", L"Size:"), Fmt(L"%d × %d", dimW, dimH));
+            float prog = 0.0f;
+            if (skind == FK_VIDEO && g_localPrev.video && g_localPrev.video->IsOpen() && g_localPrev.video->HasFrame()) {
+                const double dur = g_localPrev.video->Duration(), pos = g_localPrev.video->Position();
+                auto fmtT = [](double sec) {
+                    int s = std::max(0, (int)sec); wchar_t b[16] = {};
+                    swprintf(b, 16, L"%02d:%02d", s / 60, s % 60); return std::wstring(b);
+                };
+                if (dur > 0.01) prog = (float)std::min(1.0, std::max(0.0, pos / dur));
+                line(LStr(L"时间码:", L"Time:"), fmtT(pos) + L" / " + fmtT(dur));
+            } else if (skind == FK_PPT) {
+                const int total = std::max(1, pages);
+                prog = (float)(g_fileSlide + 1) / total;
+                line(LStr(L"页码:", L"Slide:"), Fmt(L"%d / %d", g_fileSlide + 1, total));
+            } else if (skind == FK_IMAGE) {
+                prog = 1.0f;
+                line(LStr(L"模式:", L"Mode:"), LStr(L"静帧显示", L"Still"));
+            }
+            // 进度条
+            {
+                const float bx = px, bw2 = pw, by = y2 + 4.0f;
+                if (y2 + 22.0f <= bottom) {
+                    FillRound(g, bx, by, bw2, 6.0f, 3.0f, Clr(255, 28, 30, 34));
+                    if (prog > 0.0f) FillRound(g, bx, by, std::max(3.0f, bw2 * std::min(1.0f, prog)), 6.0f, 3.0f, cAccent);
+                    y2 += 24.0f;
+                }
+            }
+            line(LStr(L"播放倍速:", L"Speed:"), Fmt(L"%.2fx · %s", selStyle.speedPct / 100.0f, selStyle.speedPct == 100 ? LStr(L"正常", L"Normal") : LStr(L"变速", L"Changed")));
+            line(LStr(L"音量:", L"Volume:"), std::to_wstring(selStyle.volume) + L"%");
+            line(LStr(L"播放模式:", L"Play mode:"), selStyle.loopOnce ? LStr(L"单次播放", L"Single") : LStr(L"循环播放", L"Loop"));
+            line(LStr(L"结束处理:", L"On end:"), selStyle.endAutoNext ? LStr(L"自动切下一条", L"Auto next") : LStr(L"停留在当前", L"Stay"));
+            line(LStr(L"时间裁剪:", L"Time trim:"), selStyle.trimEnabled
+                 ? Fmt(LStr(L"开 · 0s → %d%%", L"On · 0s → %d%%"), selStyle.trimEndPct)
+                 : LStr(L"关", L"Off"), selStyle.trimEnabled ? Clr(255, 246, 186, 92) : cVal);
+            // 底部时间裁剪滑轨（可拖动）
+            const RectF tt(ip.X + 16.0f, ip.Y + ip.Height - 58.0f, ip.Width - 32.0f, 20.0f);
+            CastUiText(g, Fmt(LStr(L"时间裁剪终点: %d%%（拖动调整）", L"Trim end: %d%% (drag)"), selStyle.trimEndPct),
+                       px, tt.Y - 24.0f, pw, 20.0f, 8.8f, false, cLabel);
+            if (g_hot == 36 || g_press == 36) FillRound(g, tt.X - 2.0f, tt.Y, tt.Width + 4.0f, tt.Height, 3.0f, Clr(255, 44, 47, 54));
+            FillRound(g, tt.X, tt.Y + 8.5f, tt.Width, 4.0f, 2.0f, Clr(255, 58, 61, 70));
+            const float tp = (float)(std::max(10, std::min(100, selStyle.trimEndPct)) - 10) / 90.0f;
+            FillRound(g, tt.X, tt.Y + 8.5f, std::max(3.0f, tt.Width * tp), 4.0f, 2.0f, selStyle.trimEnabled ? cAccent : Clr(255, 86, 100, 140));
+            FillRound(g, tt.X + tt.Width * tp - 4.0f, tt.Y + 5.0f, 8.0f, 12.0f, 2.0f, Clr(255, 236, 240, 248));
+            CastUiText(g, LStr(L"裁剪开关在「参数设置」中切换", L"Toggle trim in Parameters"), px, tt.Y + 22.0f, pw, 18.0f, 8.2f, false, Clr(255, 112, 115, 125));
+        } else {
         // 媒体名称
         CastUiText(g, LStr(L"媒体名称:", L"Media:"), px, y, 58.0f, 22.0f, 8.8f, false, cLabel);
         {
@@ -4345,21 +5207,23 @@ void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
             if (count > 0 && g_fileSel >= 0 && g_fileSel < count) nm = rows[(size_t)g_fileSel].name;
             CastUiText(g, nm, nb.X + 6.0f, nb.Y, nb.Width - 12.0f, nb.Height, 8.8f, true, cVal);
         }
-        y += 23.0f;
-        // 层级调整
-        CastUiText(g, LStr(L"层级调整:", L"Layer:"), px, y, 58.0f, 20.0f, 8.8f, false, cLabel);
-        CastUiText(g, L"▲  ▼  ▲  ▼", px + 62.0f, y, 100.0f, 20.0f, 8.6f, true, Clr(255, 68, 134, 244));
         y += 20.0f;
-        Gp::Pen sep(Clr(255, 53, 55, 62), 1.0f); g.DrawLine(&sep, px, y, px + pw, y); y += 4.0f;
+        // 层级调整
+        CastUiText(g, LStr(L"层级调整:", L"Layer:"), px, y, 58.0f, 18.0f, 8.8f, false, cLabel);
+        CastUiText(g, L"▲  ▼  ▲  ▼", px + 62.0f, y, 100.0f, 18.0f, 8.6f, true, Clr(255, 68, 134, 244));
+        y += 18.0f;
+        Gp::Pen sep(Clr(255, 53, 55, 62), 1.0f); g.DrawLine(&sep, px, y, px + pw, y); y += 2.0f;
 
         auto section = [&](const wchar_t* title) {
-            if (y + 21.0f > bottom) return false;
-            CastUiText(g, std::wstring(L"▾ ") + title, px, y, pw, 20.0f, 9.2f, true, Clr(255, 228, 230, 235));
-            y += 19.0f; return true;
+            if (y + 19.0f > bottom) return false;
+            CastUiText(g, std::wstring(L"▾ ") + title, px, y, pw, 18.0f, 9.2f, true, Clr(255, 228, 230, 235));
+            y += 17.0f; return true;
         };
-        auto checkRow = [&](const wchar_t* label, bool on) {
-            if (y + 19.0f > bottom) { y += 19.0f; return; }
-            const float by = y + 3.5f;
+        auto checkRow = [&](const wchar_t* label, bool on, int hotKey = -1) {
+            if (y + 17.0f > bottom) { y += 17.0f; return; }
+            if (hotKey > 0 && g_hot == hotKey)
+                FillRound(g, px, y, pw, 16.0f, 2.0f, Clr(255, 48, 50, 56));
+            const float by = y + 2.5f;
             if (on) {
                 FillRound(g, px + 2.0f, by, 13.0f, 13.0f, 2.0f, Clr(255, 76, 178, 102));
                 Gp::Pen ck(Clr(255, 250, 252, 250), 1.5f);
@@ -4369,107 +5233,150 @@ void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
                 FillRound(g, px + 2.0f, by, 13.0f, 13.0f, 2.0f, Clr(255, 34, 36, 41));
                 StrokeRound(g, px + 2.0f, by, 13.0f, 13.0f, 2.0f, Clr(255, 86, 89, 99));
             }
-            CastUiText(g, label, px + 22.0f, y, pw - 22.0f, 20.0f, 8.8f, false, Clr(255, 202, 204, 212));
-            y += 19.0f;
+            CastUiText(g, label, px + 22.0f, y, pw - 22.0f, 17.0f, 8.8f, false, Clr(255, 202, 204, 212));
+            y += 17.0f;
         };
-        auto comboRow = [&](const wchar_t* label, const wchar_t* val) {
-            if (y + 24.0f > bottom) { y += 22.0f; return; }
-            CastUiText(g, label, px, y, 64.0f, 22.0f, 8.8f, false, cLabel);
-            const RectF cb(px + 68.0f, y, pw - 68.0f, 22.0f);
-            FillRound(g, cb.X, cb.Y, cb.Width, cb.Height, 2.0f, Clr(255, 27, 28, 32));
-            StrokeRound(g, cb.X, cb.Y, cb.Width, cb.Height, 2.0f, Clr(255, 58, 60, 68));
+        auto comboRow = [&](const wchar_t* label, const wchar_t* val, int hotKey = -1) {
+            if (y + 21.0f > bottom) { y += 21.0f; return; }
+            CastUiText(g, label, px, y, 64.0f, 20.0f, 8.8f, false, cLabel);
+            const RectF cb(px + 68.0f, y, pw - 68.0f, 20.0f);
+            FillRound(g, cb.X, cb.Y, cb.Width, cb.Height, 2.0f,
+                      (hotKey > 0 && (g_hot == hotKey || g_press == hotKey)) ? Clr(255, 44, 47, 56) : Clr(255, 27, 28, 32));
+            StrokeRound(g, cb.X, cb.Y, cb.Width, cb.Height, 2.0f,
+                        (hotKey > 0 && g_hot == hotKey) ? Clr(255, 82, 128, 220) : Clr(255, 58, 60, 68));
             CastUiText(g, val, cb.X + 6.0f, cb.Y, cb.Width - 22.0f, cb.Height, 8.8f, false, cVal);
             CastUiText(g, L"⌄", cb.X + cb.Width - 18.0f, cb.Y - 1.0f, 14.0f, cb.Height, 10.0f, false, cMuted, 1);
-            y += 23.0f;
+            y += 21.0f;
         };
-        auto sliderRow = [&](const wchar_t* label, const wchar_t* val, float pct) {
-            if (y + 24.0f > bottom) { y += 22.0f; return; }
-            CastUiText(g, label, px, y, 60.0f, 22.0f, 8.8f, false, cLabel);
+        auto sliderRow = [&](const wchar_t* label, const wchar_t* val, float pct, int hotKey = -1) {
+            if (y + 21.0f > bottom) { y += 21.0f; return; }
+            CastUiText(g, label, px, y, 60.0f, 20.0f, 8.8f, false, cLabel);
             const float tx = px + 62.0f;
             const float tw = std::max(26.0f, pw - 62.0f - 42.0f);
-            const float ty = y + 10.5f;
+            const float ty = y + 9.5f;
             FillRound(g, tx, ty, tw, 3.0f, 1.5f, Clr(255, 64, 67, 76));
             const float fw = std::max(2.0f, tw * std::min(1.0f, std::max(0.0f, pct)));
-            FillRound(g, tx, ty, fw, 3.0f, 1.5f, Clr(255, 52, 124, 246));
+            FillRound(g, tx, ty, fw, 3.0f, 1.5f, (hotKey > 0 && g_hot == hotKey) ? Clr(255, 86, 150, 255) : Clr(255, 52, 124, 246));
             const float kx = tx + fw;
             FillRound(g, kx - 3.0f, ty - 3.5f, 7.0f, 10.0f, 2.0f, Clr(255, 232, 238, 250));
-            const RectF vb(px + pw - 36.0f, y, 36.0f, 22.0f);
+            const RectF vb(px + pw - 36.0f, y, 36.0f, 20.0f);
             FillRound(g, vb.X, vb.Y, vb.Width, vb.Height, 2.0f, Clr(255, 27, 28, 32));
             StrokeRound(g, vb.X, vb.Y, vb.Width, vb.Height, 2.0f, Clr(255, 58, 60, 68));
             CastUiText(g, val, vb.X, vb.Y, vb.Width, vb.Height, 8.6f, false, cVal, 1);
-            y += 23.0f;
+            y += 21.0f;
         };
 
+        const CastStyle selStyle = SelectedCastStyle();
+        uint64_t selectedId = 0;
+        {
+            std::lock_guard<std::mutex> lk(g_castFileStore->mu);
+            auto& files = g_castFileStore->files;
+            if (g_fileSel >= 0 && g_fileSel < (int)files.size()) selectedId = files[(size_t)g_fileSel].id;
+        }
         if (section(LStr(L"基础", L"General"))) {
-            checkRow(LStr(L"已设为主文件", L"Main item"), count > 0 && g_fileSel >= 0);
-            checkRow(LStr(L"切换时从头开始播放", L"Play from start on switch"), true);
-            checkRow(LStr(L"启用时间裁剪", L"Enable time trim"), false);
-            comboRow(LStr(L"播放模式:", L"Play mode:"), LStr(L"循环播放", L"Loop"));
-            comboRow(LStr(L"结束模式:", L"End mode:"), LStr(L"循环播放", L"Loop"));
-            sliderRow(LStr(L"播放倍速:", L"Speed:"), L"1.0", 0.70f);
-            sliderRow(LStr(L"音量调节:", L"Volume:"), L"100", 0.84f);
+            checkRow(LStr(L"已设为主文件", L"Main item"), count > 0 && selectedId != 0 && selectedId == g_mainFileId, 42);
+            checkRow(LStr(L"切换时从头开始播放", L"Play from start on switch"), selStyle.playFromStart != 0, 43);
+            checkRow(LStr(L"启用时间裁剪", L"Enable time trim"), selStyle.trimEnabled != 0, 44);
+            comboRow(LStr(L"播放模式:", L"Play mode:"), selStyle.loopOnce ? LStr(L"单次播放", L"Single") : LStr(L"循环播放", L"Loop"), 45);
+            comboRow(LStr(L"结束模式:", L"End mode:"), selStyle.endAutoNext ? LStr(L"自动下一条", L"Auto next") : LStr(L"播完停留", L"Stay"), 46);
+            wchar_t spdVal[32] = {};
+            swprintf_s(spdVal, L"%.1f", selStyle.speedPct / 100.0f);
+            sliderRow(LStr(L"播放倍速:", L"Speed:"), spdVal,
+                      (float)(selStyle.speedPct - 25) / 175.0f, 30);
+            sliderRow(LStr(L"音量调节:", L"Volume:"), std::to_wstring(selStyle.volume).c_str(),
+                      selStyle.volume / 100.0f, 35);
 
-            // 位置 X / Y
-            if (y + 24.0f <= bottom) {
-                CastUiText(g, LStr(L"位置:", L"Position:"), px, y, 60.0f, 22.0f, 8.8f, false, cLabel);
+            // 位置 X / Y（可左右拖动修改偏移）
+            if (y + 20.0f <= bottom) {
+                CastUiText(g, LStr(L"位置:", L"Position:"), px, y, 60.0f, 20.0f, 8.8f, false, cLabel);
                 const float fx = px + 62.0f;
                 const float fw2 = (pw - 62.0f - 4.0f) * 0.5f;
-                auto field = [&](const RectF& fr, const wchar_t* tag, const std::wstring& val) {
-                    FillRound(g, fr.X, fr.Y, fr.Width, fr.Height, 2.0f, Clr(255, 27, 28, 32));
-                    StrokeRound(g, fr.X, fr.Y, fr.Width, fr.Height, 2.0f, Clr(255, 58, 60, 68));
+                auto field = [&](const RectF& fr, const wchar_t* tag, const std::wstring& val, int hotKey) {
+                    const bool h = (g_hot == hotKey) || (g_press == hotKey);
+                    FillRound(g, fr.X, fr.Y, fr.Width, fr.Height, 2.0f, h ? Clr(255, 42, 46, 56) : Clr(255, 27, 28, 32));
+                    StrokeRound(g, fr.X, fr.Y, fr.Width, fr.Height, 2.0f, (g_hot == hotKey) ? Clr(255, 82, 128, 220) : Clr(255, 58, 60, 68));
                     CastUiText(g, tag, fr.X + 5.0f, fr.Y, 12.0f, fr.Height, 8.2f, true, Clr(255, 108, 112, 124));
                     CastUiText(g, val, fr.X + 16.0f, fr.Y, fr.Width - 20.0f, fr.Height, 8.6f, false, cVal, 2);
                 };
-                field(RectF(fx, y, fw2, 22.0f), L"X", L"0");
-                field(RectF(fx + fw2 + 4.0f, y, fw2, 22.0f), L"Y", L"0");
-                y += 22.0f;
+                field(RectF(fx, y, fw2, 20.0f), L"X", std::to_wstring(selStyle.posX), 49);
+                field(RectF(fx + fw2 + 4.0f, y, fw2, 20.0f), L"Y", std::to_wstring(selStyle.posY), 50);
+                y += 20.0f;
             }
-            // 大小 W / H
+            // 大小 W / H（可左右拖动缩放比例）
             int dimW = 0, dimH = 0;
             LocalPreviewEnsure();
             if (g_localPrev.video && g_localPrev.video->IsOpen() && g_localPrev.video->HasFrame()) { dimW = g_localPrev.video->FrameWidth(); dimH = g_localPrev.video->FrameHeight(); }
             else if (!g_localPrev.img.empty()) { dimW = g_localPrev.iw; dimH = g_localPrev.ih; }
-            if (y + 24.0f <= bottom) {
-                CastUiText(g, LStr(L"大小:", L"Size:"), px, y, 60.0f, 22.0f, 8.8f, false, cLabel);
+            if (y + 20.0f <= bottom) {
+                CastUiText(g, LStr(L"大小:", L"Size:"), px, y, 60.0f, 20.0f, 8.8f, false, cLabel);
                 const float fx = px + 62.0f;
                 const float fw2 = (pw - 62.0f - 4.0f) * 0.5f;
-                auto field2 = [&](const RectF& fr, const wchar_t* tag, const std::wstring& val) {
-                    FillRound(g, fr.X, fr.Y, fr.Width, fr.Height, 2.0f, Clr(255, 27, 28, 32));
-                    StrokeRound(g, fr.X, fr.Y, fr.Width, fr.Height, 2.0f, Clr(255, 58, 60, 68));
+                auto field2 = [&](const RectF& fr, const wchar_t* tag, const std::wstring& val, int hotKey) {
+                    const bool h = (g_hot == hotKey) || (g_press == hotKey);
+                    FillRound(g, fr.X, fr.Y, fr.Width, fr.Height, 2.0f, h ? Clr(255, 42, 46, 56) : Clr(255, 27, 28, 32));
+                    StrokeRound(g, fr.X, fr.Y, fr.Width, fr.Height, 2.0f, (g_hot == hotKey) ? Clr(255, 82, 128, 220) : Clr(255, 58, 60, 68));
                     CastUiText(g, tag, fr.X + 5.0f, fr.Y, 12.0f, fr.Height, 8.2f, true, Clr(255, 108, 112, 124));
                     CastUiText(g, val, fr.X + 16.0f, fr.Y, fr.Width - 20.0f, fr.Height, 8.6f, false, cVal, 2);
                 };
-                field2(RectF(fx, y, fw2, 22.0f), L"W", dimW > 0 ? std::to_wstring(dimW) : L"—");
-                field2(RectF(fx + fw2 + 4.0f, y, fw2, 22.0f), L"H", dimH > 0 ? std::to_wstring(dimH) : L"—");
-                y += 22.0f;
+                const int outW = dimW > 0 ? (int)std::lround(dimW * selStyle.scalePct / 100.0) : 0;
+                const int outH = dimH > 0 ? (int)std::lround(dimH * selStyle.scalePct / 100.0) : 0;
+                field2(RectF(fx, y, fw2, 20.0f), L"W", outW > 0 ? std::to_wstring(outW) : L"—", 51);
+                field2(RectF(fx + fw2 + 4.0f, y, fw2, 20.0f), L"H", outH > 0 ? std::to_wstring(outH) : L"—", 52);
+                y += 20.0f;
             }
-            // 旋转
-            if (y + 24.0f <= bottom) {
-                CastUiText(g, LStr(L"旋转:", L"Rotate:"), px, y, 60.0f, 22.0f, 8.8f, false, cLabel);
-                const RectF fr(px + 62.0f, y, 74.0f, 22.0f);
-                FillRound(g, fr.X, fr.Y, fr.Width, fr.Height, 2.0f, Clr(255, 27, 28, 32));
-                StrokeRound(g, fr.X, fr.Y, fr.Width, fr.Height, 2.0f, Clr(255, 58, 60, 68));
-                CastUiText(g, L"0.00°", fr.X + 5.0f, fr.Y, fr.Width - 10.0f, fr.Height, 8.6f, false, cVal, 2);
-                CastUiText(g, L"↺", px + pw - 22.0f, y, 20.0f, 22.0f, 10.0f, false, cMuted, 1);
-                y += 22.0f;
+            // 旋转（点击数值切换 0/90/180/270，右侧 ↺ 复位）
+            if (y + 20.0f <= bottom) {
+                CastUiText(g, LStr(L"旋转:", L"Rotate:"), px, y, 60.0f, 20.0f, 8.8f, false, cLabel);
+                const RectF fr(px + 62.0f, y, 74.0f, 20.0f);
+                FillRound(g, fr.X, fr.Y, fr.Width, fr.Height, 2.0f,
+                          (g_hot == 33 ? Clr(255, 44, 48, 58) : Clr(255, 27, 28, 32)));
+                StrokeRound(g, fr.X, fr.Y, fr.Width, fr.Height, 2.0f,
+                            (g_hot == 33 ? Clr(255, 82, 128, 220) : Clr(255, 58, 60, 68)));
+                const std::wstring rotTxt = std::to_wstring(selStyle.rotation) + L"°";
+                CastUiText(g, rotTxt, fr.X + 5.0f, fr.Y, fr.Width - 10.0f, fr.Height, 8.6f, false, cVal, 2);
+                const RectF rr(px + pw - 24.0f, y, 24.0f, 20.0f);
+                if (g_hot == 34) FillRound(g, rr.X, rr.Y, rr.Width, rr.Height, 2.0f, Clr(255, 44, 48, 58));
+                CastUiText(g, L"↺", rr.X, rr.Y, rr.Width, rr.Height, 10.0f, false,
+                           g_hot == 34 ? Clr(255, 226, 230, 240) : cMuted, 1);
+                y += 20.0f;
             }
-            sliderRow(LStr(L"透明度:", L"Opacity:"), L"100", 1.0f);
-            comboRow(LStr(L"混合:", L"Blend:"), LStr(L"覆盖", L"Normal"));
-            checkRow(LStr(L"保持比例", L"Keep aspect ratio"), false);
-            checkRow(LStr(L"启用透明通道", L"Enable alpha channel"), true);
+            sliderRow(LStr(L"透明度:", L"Opacity:"), std::to_wstring(selStyle.opacity).c_str(),
+                      selStyle.opacity / 100.0f, 31);
+            comboRow(LStr(L"混合:", L"Blend:"), selStyle.blendMode ? LStr(L"叠加增亮", L"Add") : LStr(L"覆盖", L"Normal"), 47);
+            checkRow(LStr(L"保持比例", L"Keep aspect ratio"), selStyle.keepAspect != 0, 32);
+            checkRow(LStr(L"启用透明通道", L"Enable alpha channel"), selStyle.useAlpha != 0, 48);
         }
-        // 折叠属性组（尽量填满剩余空间，贴近播控软件信息密度）
-        const wchar_t* more[8] = {
-            LStr(L"声道映射", L"Audio mapping"), LStr(L"颜色调整", L"Color adjust"), LStr(L"镜像", L"Mirror"), LStr(L"裁剪", L"Crop"),
-            LStr(L"发送时间码", L"Send timecode"), LStr(L"发送指令", L"Send command"), LStr(L"边框", L"Border"), LStr(L"RGB校色", L"RGB correct")
+        // 更多属性（3×2 快捷开关，点击循环切换真实效果）
+        const wchar_t* more[6] = {
+            LStr(L"增亮", L"Bright"), LStr(L"镜像", L"Mirror"), LStr(L"裁剪", L"Crop"),
+            LStr(L"时间码", L"TC"), LStr(L"边框", L"Border"), LStr(L"RGB", L"RGB")
         };
-        if (y + 8.0f <= bottom) {
-            Gp::Pen sep2(Clr(255, 53, 55, 62), 1.0f); g.DrawLine(&sep2, px, y, px + pw, y); y += 4.0f;
+        const int moreVal[6] = { selStyle.colorBoost, selStyle.mirror, selStyle.fitCover,
+                                 selStyle.showTimecode, selStyle.border, selStyle.rgbCorrect };
+        if (y + 4.0f <= bottom - 41.0f) {
+            Gp::Pen sep2(Clr(255, 53, 55, 62), 1.0f); g.DrawLine(&sep2, px, bottom - 43.0f, px + pw, bottom - 43.0f);
         }
-        for (int i = 0; i < 8 && y + 21.0f <= bottom; ++i) {
-            CastUiText(g, std::wstring(L"▸ ") + more[i], px, y, pw - 34.0f, 20.0f, 8.8f, false, Clr(255, 184, 187, 198));
-            CastUiText(g, L"↺", px + pw - 18.0f, y, 14.0f, 20.0f, 9.0f, false, Clr(255, 104, 108, 120), 1);
-            y += 19.0f;
+        {
+            const float gGap = 3.0f, gH = 17.0f;
+            const float gW = (pw - gGap * 2.0f) / 3.0f;
+            const float gY = bottom - gH * 2.0f - gGap;
+            if (gY >= y - 1.0f) {
+                for (int i = 0; i < 6; ++i) {
+                    const int col = i % 3, row = i / 3;
+                    const float cx2 = px + col * (gW + gGap), cy2 = gY + row * (gH + gGap);
+                    const int kRow = 80 + i;
+                    const bool hRow = (g_hot == kRow || g_press == kRow), act = moreVal[i] != 0;
+                    FillRound(g, cx2, cy2, gW, gH, 2.0f, hRow ? Clr(255, 58, 61, 70) : (act ? Clr(255, 52, 44, 32) : Clr(255, 32, 34, 39)));
+                    StrokeRound(g, cx2, cy2, gW, gH, 2.0f, act ? Clr(255, 170, 112, 46) : Clr(255, 62, 64, 73));
+                    const wchar_t* vt = L"关";
+                    if (i == 0) vt = moreVal[i] == 1 ? LStr(L"增亮", L"Bright") : (moreVal[i] == 2 ? LStr(L"鲜艳", L"Vivid") : LStr(L"标准", L"Std"));
+                    else if (i == 2) vt = moreVal[i] ? LStr(L"铺满", L"Cover") : LStr(L"适应", L"Fit");
+                    else vt = moreVal[i] ? LStr(L"开", L"On") : LStr(L"关", L"Off");
+                    CastUiText(g, std::wstring(more[i]) + L":" + vt, cx2, cy2, gW, gH, 8.0f, act,
+                               act ? Clr(255, 248, 196, 112) : Clr(255, 164, 167, 178), 1);
+                }
+            }
+        }
         }
     }
 
@@ -4480,28 +5387,49 @@ void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
         Gp::Pen top(Clr(255, 62, 64, 72), 1.0f); g.DrawLine(&top, pl.X, pl.Y, pl.X + pl.Width, pl.Y);
         // 标题栏
         Gp::SolidBrush hb(Clr(255, 35, 36, 41)); g.FillRectangle(&hb, pl.X, pl.Y + 1.0f, pl.Width, 33.0f);
-        // 九宫格图标
+        // 九宫格图标 + 添加按钮（切换 9/18 格 / 把当前素材加入预案组）
+        const int maxSlots = std::min(18, 9 * std::max(1, g_playlistRows));
+        const std::vector<int> groupRows = GetGroupRowSlots(g_presetGroup);
+        const int slotCount = std::min(maxSlots, (int)groupRows.size());
+        if (g_hot == 63 || g_press == 63) FillRound(g, pl.X + 4.0f, pl.Y + 3.0f, 26.0f, 29.0f, 3.0f, Clr(255, 66, 68, 77));
         for (int gy = 0; gy < 3; ++gy) for (int gx = 0; gx < 3; ++gx)
-            FillRound(g, pl.X + 11.0f + gx * 4.2f, pl.Y + 13.0f + gy * 4.2f, 2.6f, 2.6f, 0.6f, Clr(255, 156, 159, 170));
-        CastUiText(g, L"+", pl.X + 30.0f, pl.Y + 1.0f, 22.0f, 33.0f, 15.0f, false, Clr(255, 170, 173, 184), 1);
-        // 预案组标签
+            FillRound(g, pl.X + 11.0f + gx * 4.2f, pl.Y + 13.0f + gy * 4.2f, 2.6f, 2.6f, 0.6f,
+                      g_hot == 63 ? Clr(255, 246, 186, 92) : Clr(255, 156, 159, 170));
+        if (g_hot == 64 || g_press == 64) FillRound(g, pl.X + 31.0f, pl.Y + 3.0f, 22.0f, 29.0f, 3.0f, Clr(255, 66, 68, 77));
+        CastUiText(g, L"+", pl.X + 30.0f, pl.Y + 1.0f, 22.0f, 33.0f, 15.0f, false,
+                   g_hot == 64 ? cAccent : Clr(255, 170, 173, 184), 1);
+        // 预案组标签（0=素材库全部并同步，1..3=独立预案组）
         const float atx = pl.X + 58.0f;
-        Gp::SolidBrush ab(Clr(255, 45, 47, 53)); g.FillRectangle(&ab, atx, pl.Y + 3.0f, 120.0f, 31.0f);
-        Gp::SolidBrush adot(cAccent); g.FillEllipse(&adot, atx + 11.0f, pl.Y + 15.0f, 7.0f, 7.0f);
-        CastUiText(g, Fmt(LStr(L"预案组 1 (%d)", L"Preset 1 (%d)"), count), atx + 24.0f, pl.Y + 3.0f, 92.0f, 30.0f, 9.4f, true, Clr(255, 244, 245, 248));
-        FillRound(g, atx + 10.0f, pl.Y + 32.0f, 100.0f, 2.0f, 1.0f, cAccent);
-        for (int i = 1; i < 4; ++i) {
-            CastUiText(g, Fmt(LStr(L"预案组 %d", L"Preset %d"), i + 1), atx + 120.0f + (i - 1) * 78.0f, pl.Y + 1.0f, 76.0f, 33.0f, 9.2f, false, Clr(255, 136, 139, 148), 1);
+        for (int gi = 0; gi < 4; ++gi) {
+            const RectF trc = PresetTabRect(gi, l);
+            const bool asel = (g_presetGroup == gi), ahot = (g_hot == 65 + gi);
+            if (asel) {
+                Gp::SolidBrush ab(Clr(255, 45, 47, 53)); g.FillRectangle(&ab, trc.X, trc.Y, trc.Width, 33.0f);
+                Gp::SolidBrush adot(cAccent); g.FillEllipse(&adot, trc.X + 11.0f, pl.Y + 15.0f, 7.0f, 7.0f);
+                std::wstring ttl;
+                if (gi == 0) ttl = Fmt(LStr(L"素材库 (%d)", L"Library (%d)"), count);
+                else ttl = Fmt(LStr(L"预案组 %d (%d)", L"Preset %d (%d)"), gi, std::min(18, (int)GetGroupRowSlots(gi).size()));
+                CastUiText(g, ttl, trc.X + 20.0f, trc.Y, trc.Width - 22.0f, 30.0f, gi == 0 ? 9.2f : 8.6f, true, Clr(255, 244, 245, 248), gi == 0 ? 2 : 0);
+                FillRound(g, trc.X + 8.0f, pl.Y + 32.0f, trc.Width - 16.0f, 2.0f, 1.0f, cAccent);
+                if (gi == 0) { Gp::SolidBrush adot(cAccent); g.FillEllipse(&adot, trc.X + 11.0f, pl.Y + 15.0f, 7.0f, 7.0f); }
+            } else {
+                if (ahot) FillRound(g, trc.X + 2.0f, pl.Y + 4.0f, trc.Width - 4.0f, 27.0f, 3.0f, Clr(255, 50, 52, 60));
+                const std::wstring lbl = gi == 0 ? LStr(L"素材库", L"Library")
+                                                 : Fmt(LStr(L"预案组 %d", L"Preset %d"), gi);
+                CastUiText(g, lbl, trc.X, trc.Y, trc.Width, 33.0f, 9.2f, false,
+                           ahot ? Clr(255, 220, 222, 230) : Clr(255, 136, 139, 148), 1);
+            }
         }
-        CastUiText(g, LStr(L"18 格 · 点击切换预案", L"18 slots · click to cue"), pl.X + pl.Width - 160.0f, pl.Y + 1.0f, 150.0f, 33.0f, 8.6f, false, Clr(255, 118, 121, 130), 2);
+        CastUiText(g, Fmt(LStr(L"%d 格 · 点击切换预案", L"%d slots · click to cue"), maxSlots),
+                   pl.X + pl.Width - 160.0f, pl.Y + 1.0f, 150.0f, 33.0f, 8.6f, false, Clr(255, 118, 121, 130), 2);
         Gp::Pen hln(Clr(255, 55, 57, 64), 1.0f); g.DrawLine(&hln, pl.X, pl.Y + 34.0f, pl.X + pl.Width, pl.Y + 34.0f);
 
         const int hoverSlot = (g_hot >= 610 && g_hot < 628) ? g_hot - 610 : -1;
-        for (int i = 0; i < 18; ++i) {
+        for (int i = 0; i < maxSlots; ++i) {
             const RectF sr = SlotRect(i, l);
-            const bool sel = (i == g_fileSel && i < count);
+            const bool sel = (i < slotCount && groupRows[(size_t)i] == g_fileSel);
             const bool hot = (i == hoverSlot);
-            const bool addSlot = (i == count && count < 18);
+            const bool addSlot = (i == slotCount && slotCount < maxSlots);
             Gp::SolidBrush cell(Clr(255, hot ? 58 : 50, hot ? 60 : 52, hot ? 68 : 59));
             FillRound(g, sr.X, sr.Y, sr.Width, sr.Height, 1.5f, sel ? Clr(255, 54, 56, 63) : (hot ? Clr(255, 58, 60, 68) : (addSlot ? Clr(255, 46, 48, 54) : Clr(255, 43, 45, 51))));
             StrokeRound(g, sr.X, sr.Y, sr.Width, sr.Height, 1.5f,
@@ -4517,26 +5445,35 @@ void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
                 CastUiText(g, std::to_wstring(i + 1), sx + 4.0f, sy2, 28.0f, stripH, 8.2f, false, Clr(255, 140, 143, 152), 0);
             }
             const float contentH = sr.Height - stripH - 3.0f;
-            if (i < count) {
-                const FileRowView& fv = rows[(size_t)i];
+            if (i < slotCount) {
+                const FileRowView& fv = rows[(size_t)groupRows[(size_t)i]];
                 Gp::Color k1, k2; kindColors(fv.kind, k1, k2);
                 const float thW = std::min(42.0f, sr.Width - 18.0f);
                 const float thH = std::min(28.0f, std::max(14.0f, contentH - 32.0f));
                 const RectF th(sr.X + (sr.Width - thW) * 0.5f, sr.Y + 6.0f, thW, thH);
-                FillRoundGrad(g, th.X, th.Y, th.Width, th.Height, 2.5f, k1, k2);
-                DrawFileKindIcon(g, th.X + th.Width * 0.5f, th.Y + th.Height * 0.5f, std::min(17.0f, th.Height * 0.6f), (int)fv.kind, Clr(255, 250, 250, 252));
+                Gp::Bitmap* thumb = EnsureCastThumb(fv.id, fv.rev, fv.kind, fv.state, fv.thumbPath);
+                if (thumb) {
+                    const RectF tb(sr.X + 2.0f, sr.Y + 2.0f, sr.Width - 4.0f, contentH);
+                    FillRound(g, tb.X, tb.Y, tb.Width, tb.Height, 2.5f, Clr(255, 20, 21, 24));
+                    DrawCastThumbFit(g, thumb, tb);
+                } else {
+                    FillRoundGrad(g, th.X, th.Y, th.Width, th.Height, 2.5f, k1, k2);
+                    DrawFileKindIcon(g, th.X + th.Width * 0.5f, th.Y + th.Height * 0.5f, std::min(17.0f, th.Height * 0.6f), (int)fv.kind, Clr(255, 250, 250, 252));
+                }
                 if (sel) {
-                    Gp::SolidBrush pl2(Clr(230, 32, 24, 12));
-                    const float cx = th.X + th.Width * 0.5f, cy = th.Y + th.Height * 0.5f;
-                    (void)pl2;
+                    const float ocx = sr.X + sr.Width * 0.5f, ocy = sr.Y + 2.0f + contentH * 0.5f;
+                    Gp::SolidBrush obg(Clr(170, 20, 21, 24));
+                    g.FillEllipse(&obg, ocx - 11.0f, ocy - 11.0f, 22.0f, 22.0f);
                     Gp::Pen cring(Clr(255, 248, 250, 252), 1.4f);
-                    g.DrawEllipse(&cring, cx - 8.5f, cy - 8.5f, 17.0f, 17.0f);
+                    g.DrawEllipse(&cring, ocx - 8.5f, ocy - 8.5f, 17.0f, 17.0f);
                     Gp::SolidBrush tri(Clr(255, 248, 250, 252));
-                    Gp::PointF pts[3] = { Gp::PointF(cx - 2.5f, cy - 4.5f), Gp::PointF(cx + 4.8f, cy), Gp::PointF(cx - 2.5f, cy + 4.5f) };
+                    Gp::PointF pts[3] = { Gp::PointF(ocx - 2.5f, ocy - 4.5f), Gp::PointF(ocx + 4.8f, ocy), Gp::PointF(ocx - 2.5f, ocy + 4.5f) };
                     g.FillPolygon(&tri, pts, 3);
                 }
                 const float nameY = th.Y + th.Height + 2.0f;
                 const float nameH = std::max(10.0f, sy2 - nameY - 1.0f);
+                if (thumb && sel && nameH > 8.0f)
+                    FillRound(g, sr.X + 4.0f, nameY - 1.0f, sr.Width - 8.0f, nameH + 1.0f, 1.5f, Clr(170, 20, 21, 24));
                 CastUiText(g, fv.name, sr.X + 6.0f, nameY, sr.Width - 12.0f, nameH, 8.2f, sel, sel ? Clr(255, 242, 243, 246) : Clr(255, 196, 199, 207));
                 // 进度细线
                 const float barY = sy2 - 4.5f;
@@ -4946,6 +5883,11 @@ void LayoutEditControls(HWND hw) {
         MoveWindow(g_editRecvPort, (int)ptf.X + 8, (int)ptf.Y + 8, (int)ptf.Width - 16, (int)ptf.Height - 16, TRUE);
         ShowWindow(g_editRecvPort, show ? SW_SHOW : SW_HIDE);
     }
+    if (g_editSearch) {
+        const RectF sr = SearchBoxRect(l);
+        MoveWindow(g_editSearch, (int)sr.X + 24, (int)sr.Y + 3, std::max(20, (int)sr.Width - 30), (int)sr.Height - 6, TRUE);
+        ShowWindow(g_editSearch, SW_SHOW);
+    }
 }
 
 void CreateCastUi(HWND hw) {
@@ -4968,6 +5910,14 @@ void CreateCastUi(HWND hw) {
         SendMessageW(g_editRecvIp, WM_SETFONT, (WPARAM)g_uiEditFont, FALSE);
         SendMessageW(g_editRecvPort, WM_SETFONT, (WPARAM)g_uiEditFont, FALSE);
     }
+    g_uiDarkBrush = CreateSolidBrush(RGB(24, 25, 28));
+    g_editSearch = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL | ES_LEFT, 0, 0, 10, 10, hw,
+                                   (HMENU)(INT_PTR)523, GetModuleHandleW(nullptr), nullptr);
+    if (g_editSearch) {
+        if (g_uiEditFont) SendMessageW(g_editSearch, WM_SETFONT, (WPARAM)g_uiEditFont, FALSE);
+        SendMessageW(g_editSearch, EM_SETCUEBANNER, (WPARAM)TRUE, (LPARAM)L"搜索素材…");
+        SendMessageW(g_editSearch, EM_LIMITTEXT, 100, 0);
+    }
     g_localAddr = LocalIPv4() + L":" + std::to_wstring(kDefaultPort);
     g_recvStatus = DefaultRecvStatusText();
     g_tabSel = 0;
@@ -4975,10 +5925,20 @@ void CreateCastUi(HWND hw) {
     g_wiredMode = 0;
     g_fileHover = -1;
     g_fileScroll = 0;
+    g_libTab = 0;
+    g_fileSearch.clear();
+    g_previewMode = 0;
+    g_prevStyle = CastStyle();
+    g_presetGroup = 0;
+    for (int i = 0; i < 4; ++i) { g_groupSelId[i] = 0; g_groupSlide[i] = 0; if (i > 0) g_groupSlots[i].clear(); }
+    g_playlistRows = 2;
+    g_propTab = 0;
+    g_showGuides = 1;
     {
         std::lock_guard<std::mutex> lk(g_castFileStore->mu);
         g_fileSel = g_castFileStore->files.empty() ? -1 : 0;
         g_fileSlide = 0;
+        g_mainFileId = g_castFileStore->files.empty() ? 0 : g_castFileStore->files[0].id;
     }
     LayoutEditControls(hw);
 }
@@ -4993,9 +5953,11 @@ void UpdateMouseHover(HWND hw, int x, int y) {
     ClampFileScroll(l);
     const RectF lr = FileListRect(l);
     if (count > 0 && FRHit(lr, x, y)) {
+        const std::vector<int> views = GetVisibleFileRows();
         const int r = (int)((y - lr.Y - 2.0f) / 50.0f);
-        const int idx = g_fileScroll + r;
-        if (r >= 0 && y >= lr.Y + 2.0f && r < FileListVisibleRows(l) && idx >= 0 && idx < count) fh = idx;
+        const int row = g_fileScroll + r;
+        if (r >= 0 && y >= lr.Y + 2.0f && r < FileListVisibleRows(l) && row >= 0 && row < (int)views.size())
+            fh = views[(size_t)row];
     }
     if (key != g_hot || fh != g_fileHover) {
         g_hot = key; g_fileHover = fh;
@@ -5005,8 +5967,350 @@ void UpdateMouseHover(HWND hw, int x, int y) {
     SetCursor(LoadCursorW(nullptr, hand ? IDC_HAND : IDC_ARROW));
 }
 
+// ------------------------------------------------ 播控台完整交互动作
+
+void CommitPreviewIfNeeded() {
+    if (!g_previewMode) return;
+    {
+        std::lock_guard<std::mutex> lk(g_castFileStore->mu);
+        auto& files = g_castFileStore->files;
+        if (g_fileSel >= 0 && g_fileSel < (int)files.size()) {
+            files[(size_t)g_fileSel].style = g_prevStyle;
+            files[(size_t)g_fileSel].lastSlide = g_fileSlide;
+            g_groupSelId[g_presetGroup] = files[(size_t)g_fileSel].id;
+            g_groupSlide[g_presetGroup] = g_fileSlide;
+        }
+    }
+    g_previewMode = 0;
+}
+
+void SwitchMonitorMode(HWND hw, int mode) {
+    if (mode == 0) {
+        if (g_previewMode) {
+            CommitPreviewIfNeeded();
+            ApplySourceLive();
+        }
+    } else {
+        if (!g_previewMode) {
+            uint64_t id = 0;
+            {
+                std::lock_guard<std::mutex> lk(g_castFileStore->mu);
+                auto& files = g_castFileStore->files;
+                if (g_fileSel >= 0 && g_fileSel < (int)files.size()) {
+                    g_prevStyle = files[(size_t)g_fileSel].style;
+                    id = files[(size_t)g_fileSel].id;
+                } else {
+                    g_prevStyle = CastStyle();
+                }
+            }
+            g_prevFileId = id;
+            g_prevSlide = g_fileSlide;
+            g_previewMode = 1;
+            g_localPrev.style = g_prevStyle;
+        }
+    }
+    if (hw) InvalidateRect(hw, nullptr, FALSE);
+}
+
+void SwitchPresetGroup(HWND hw, int g) {
+    if (g < 0 || g > 3) return;
+    if (g_previewMode) CommitPreviewIfNeeded();
+    if (g == g_presetGroup) { if (hw) InvalidateRect(hw, nullptr, FALSE); return; }
+    uint64_t wantId = 0;
+    int wantSlide = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_castFileStore->mu);
+        auto& files = g_castFileStore->files;
+        if (g_fileSel >= 0 && g_fileSel < (int)files.size()) {
+            g_groupSelId[g_presetGroup] = files[(size_t)g_fileSel].id;
+            g_groupSlide[g_presetGroup] = g_fileSlide;
+        }
+        g_presetGroup = g;
+        wantId = g_groupSelId[g];
+        wantSlide = g_groupSlide[g];
+    }
+    const std::vector<int> rows = GetGroupRowSlots(g);
+    int newSel = g_fileSel, newSlide = 0;
+    bool found = false;
+    if (wantId) {
+        for (int r : rows) {
+            if (FileIndexById(wantId) == r) { newSel = r; newSlide = wantSlide; found = true; break; }
+        }
+    }
+    if (!found && !rows.empty()) { newSel = rows[0]; newSlide = 0; found = true; }
+    if (found) {
+        int total = 1;
+        {
+            std::lock_guard<std::mutex> lk(g_castFileStore->mu);
+            auto& files = g_castFileStore->files;
+            if (newSel >= 0 && newSel < (int)files.size()) total = std::max(1, FileTotalSlides(files[(size_t)newSel]));
+        }
+        g_fileSel = newSel;
+        g_fileSlide = std::max(0, std::min(newSlide, total - 1));
+        g_progPaused.store(false);
+        if (g_previewMode) g_prevSlide = g_fileSlide;
+    }
+    g_fileScroll = 0;
+    ApplySourceLive();
+    if (hw) InvalidateRect(hw, nullptr, FALSE);
+}
+
+void MoveSelectedFile(HWND hw, int action) {
+    {
+        std::lock_guard<std::mutex> lk(g_castFileStore->mu);
+        auto& store = *g_castFileStore;
+        auto& files = store.files;
+        const int count = (int)files.size();
+        if (g_fileSel < 0 || g_fileSel >= count) return;
+        int ni = g_fileSel;
+        if (action == 0) ni = 0;
+        else if (action == 1) ni = std::max(0, g_fileSel - 1);
+        else if (action == 2) ni = std::min(count - 1, g_fileSel + 1);
+        else if (action == 3) ni = count - 1;
+        if (ni != g_fileSel) {
+            CastFile f = std::move(files[(size_t)g_fileSel]);
+            files.erase(files.begin() + g_fileSel);
+            files.insert(files.begin() + ni, std::move(f));
+            g_fileSel = ni;
+            ++store.rev;
+        }
+    }
+    ApplySourceLive();
+    if (hw) InvalidateRect(hw, nullptr, FALSE);
+}
+
+void SetSelectedAsMain(HWND hw) {
+    {
+        std::lock_guard<std::mutex> lk(g_castFileStore->mu);
+        auto& store = *g_castFileStore;
+        auto& files = store.files;
+        if (g_fileSel < 0 || g_fileSel >= (int)files.size()) return;
+        g_mainFileId = files[(size_t)g_fileSel].id;
+        if (g_fileSel != 0) {
+            CastFile f = std::move(files[(size_t)g_fileSel]);
+            f.style.playFromStart = 1;
+            files.erase(files.begin() + g_fileSel);
+            files.insert(files.begin(), std::move(f));
+            g_fileSel = 0;
+            ++store.rev;
+        }
+    }
+    ApplySourceLive();
+    if (hw) InvalidateRect(hw, nullptr, FALSE);
+}
+
+void RemoveSelectedFile(HWND hw) {
+    std::wstring cacheDir;
+    uint64_t newMain = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_castFileStore->mu);
+        auto& store = *g_castFileStore;
+        auto& files = store.files;
+        if (g_fileSel < 0 || g_fileSel >= (int)files.size()) return;
+        const uint64_t rid = files[(size_t)g_fileSel].id;
+        if (files[(size_t)g_fileSel].kind == FK_PPT || files[(size_t)g_fileSel].kind == FK_OTHER) {
+            cacheDir = FileCacheRoot() + L"\\doc_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(rid);
+        }
+        files.erase(files.begin() + g_fileSel);
+        ++store.rev;
+        for (int g = 0; g < 4; ++g) {
+            auto& gs = g_groupSlots[g];
+            gs.erase(std::remove(gs.begin(), gs.end(), rid), gs.end());
+            if (g_groupSelId[g] == rid) g_groupSelId[g] = 0;
+        }
+        if (g_mainFileId == rid) g_mainFileId = files.empty() ? 0 : files[0].id;
+        if (files.empty()) { g_fileSel = -1; g_fileSlide = 0; }
+        else {
+            if (g_fileSel >= (int)files.size()) g_fileSel = (int)files.size() - 1;
+            g_fileSlide = 0;
+            g_groupSelId[g_presetGroup] = files[(size_t)g_fileSel].id;
+            g_groupSlide[g_presetGroup] = 0;
+        }
+        newMain = g_mainFileId;
+        (void)newMain;
+    }
+    if (!cacheDir.empty()) RemoveDirTree(cacheDir);
+    g_progPaused.store(false);
+    if (!g_previewMode) ApplySourceLive();
+    if (hw) InvalidateRect(hw, nullptr, FALSE);
+}
+
+void ResetSelectedStyle(HWND hw) {
+    if (g_previewMode) {
+        g_prevStyle = CastStyle();
+        if (hw) InvalidateRect(hw, nullptr, FALSE);
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_castFileStore->mu);
+        auto& files = g_castFileStore->files;
+        if (g_fileSel >= 0 && g_fileSel < (int)files.size()) {
+            CastStyle keepRun;
+            files[(size_t)g_fileSel].style = CastStyle();
+        }
+    }
+    if (hw) InvalidateRect(hw, nullptr, FALSE);
+}
+
+void OpenWithShell(HWND hw, const std::wstring& path, bool selectInExplorer) {
+    if (path.empty()) return;
+    if (selectInExplorer) {
+        std::wstring arg = L"/select,\"" + path + L"\"";
+        ShellExecuteW(hw, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
+    } else {
+        ShellExecuteW(hw, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+}
+
+void ExecuteCastAction(HWND hw, int key);
+
+void ShowCastPopupMenu(HWND hw, int mi) {
+    HMENU m = CreatePopupMenu();
+    if (!m) return;
+    struct Item { const wchar_t* label; int cmd; };
+    std::vector<Item> items;
+    auto add = [&](const wchar_t* label, int cmd) { items.push_back({label, cmd}); };
+    auto sep = [&]() { items.push_back({nullptr, 0}); };
+    if (mi == 0) { // 文件
+        add(LStr(L"导入素材…", L"Import media…"), 24);
+        add(LStr(L"清空素材库", L"Clear media bin"), 25);
+        sep();
+        add(LStr(L"退出播控台", L"Exit console"), 9001);
+    } else if (mi == 1) { // 编辑
+        add(LStr(L"删除选中素材", L"Remove selected"), 9002);
+        add(LStr(L"上移一层", L"Move up"), 39);
+        add(LStr(L"下移一层", L"Move down"), 40);
+        sep();
+        add(LStr(L"复位当前素材属性", L"Reset selected style"), 9005);
+    } else if (mi == 2) { // 资源
+        add(LStr(L"全部素材", L"All media"), 59);
+        add(LStr(L"视频输入源", L"Video sources"), 60);
+        add(LStr(L"演示文稿组合", L"Presentation combos"), 61);
+        add(LStr(L"已调特效素材", L"Styled media"), 62);
+        sep();
+        add(LStr(L"在资源管理器中显示", L"Show in Explorer"), 55);
+    } else if (mi == 3) { // 画布
+        add(g_showGuides ? LStr(L"隐藏参考线 / 变换框", L"Hide guides") : LStr(L"显示参考线 / 变换框", L"Show guides"), 54);
+        add(LStr(L"旋转 +90°", L"Rotate +90°"), 33);
+        add(LStr(L"旋转复位", L"Reset rotation"), 34);
+        add(g_propTab == 0 ? LStr(L"保持比例切换", L"Toggle keep aspect") : LStr(L"复位为 1.0x", L"Reset speed"), g_propTab == 0 ? 32 : 56);
+        sep();
+        add(LStr(L"复位当前素材属性", L"Reset selected style"), 9005);
+    } else if (mi == 4) { // 预案
+        add(LStr(L"素材库（全部素材）", L"Library (all media)"), 65);
+        add(LStr(L"预案组 1", L"Preset 1"), 66);
+        add(LStr(L"预案组 2", L"Preset 2"), 67);
+        add(LStr(L"预案组 3", L"Preset 3"), 68);
+        sep();
+        add(g_playlistRows == 2 ? LStr(L"切换为 9 格单行", L"Switch to 9 slots (1 row)") : LStr(L"切换为 18 格双行", L"Switch to 18 slots (2 rows)"), 63);
+    } else if (mi == 5) { // 联机
+        add(LStr(L"复制本机输出地址", L"Copy local output address"), 22);
+        add(g_sendUiOn.load() ? LStr(L"停止播出", L"Stop playout") : LStr(L"开始播出", L"Start playout"), 23);
+        sep();
+        add(LStr(L"刷新监听 / 输出信息", L"Show output info"), 9011);
+    } else if (mi == 6) { // 窗口
+        add(LStr(L"最小化", L"Minimize"), 9009);
+        add(LStr(L"切换窗口置顶", L"Toggle always on top"), 9010);
+        sep();
+        add(LStr(L"关闭播控台", L"Close console"), 9001);
+    } else if (mi == 7) { // 输出
+        add(g_sendUiOn.load() ? LStr(L"停止播出", L"Stop playout") : LStr(L"开始播出", L"Start playout"), 23);
+        add(LStr(L"复制输出地址", L"Copy output address"), 22);
+        sep();
+        add(LStr(L"输出规格与状态…", L"Output spec && status…"), 9011);
+    } else if (mi == 8) { // 工具
+        add(LStr(L"打开播控台配置 (cast.ini)", L"Open cast.ini"), 9012);
+        add(LStr(L"打开运行日志", L"Open runtime log"), 9014);
+        sep();
+        add(LStr(L"清空素材库", L"Clear media bin"), 25);
+    } else if (mi == 9) { // 设置
+        add(LStr(L"复位全部素材属性", L"Reset all styles"), 9015);
+        add(LStr(L"切换 9/18 格预案面板", L"Toggle 9/18 slot panel"), 63);
+        add(LStr(L"切换窗口置顶", L"Toggle always on top"), 9010);
+    } else if (mi == 10) { // 帮助
+        add(LStr(L"快捷键与操作说明…", L"Shortcuts && help…"), 9016);
+        add(LStr(L"关于 3A播控台…", L"About 3A Console…"), 9017);
+    }
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (!items[i].label) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        else AppendMenuW(m, MF_STRING, (UINT_PTR)items[i].cmd, items[i].label);
+    }
+    POINT pt = {};
+    GetCursorPos(&pt);
+    SetForegroundWindow(hw);
+    const int cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, hw, nullptr);
+    DestroyMenu(m);
+    if (cmd <= 0) return;
+    if (cmd == 9001) {
+        if (g_standalone) DestroyWindow(hw); else ShowWindow(hw, SW_HIDE);
+        return;
+    }
+    if (cmd == 9002) { RemoveSelectedFile(hw); return; }
+    if (cmd == 9005) { ResetSelectedStyle(hw); return; }
+    if (cmd == 9009) { ShowWindow(hw, SW_MINIMIZE); return; }
+    if (cmd == 9010) {
+        const LONG_PTR ex = GetWindowLongPtrW(hw, GWL_EXSTYLE);
+        const bool topMost = (ex & WS_EX_TOPMOST) != 0;
+        SetWindowPos(hw, topMost ? HWND_NOTOPMOST : HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        return;
+    }
+    if (cmd == 9011) {
+        bool conn = false; int fps = 0;
+        const std::wstring st = GetSendStatus(conn, fps);
+        std::wstring msg = Fmt(LStr(L"输出规格：1280×720 · 30fps\n本机输出地址：%ls\n播出状态：%ls\n连接状态：%ls",
+                                  L"Output: 1280×720 · 30fps\nAddress: %ls\nPlayout: %ls\nLink: %ls"),
+                               g_localAddr.c_str(), g_sendUiOn.load() ? LStr(L"播出中", L"ON AIR") : LStr(L"已停止", L"Stopped"),
+                               conn ? LStr(L"已连接", L"Connected") : LStr(L"等待连接", L"Waiting"));
+        MessageBoxW(hw, msg.c_str(), L"3A播控台 · 输出信息", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    if (cmd == 9012) {
+        const std::wstring ini = UserCfgFile(L"cast.ini");
+        if (GetFileAttributesW(ini.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            WritePrivateProfileStringW(L"cast", L"port", L"45990", ini.c_str());
+        }
+        OpenWithShell(hw, ini, false);
+        return;
+    }
+    if (cmd == 9014) {
+        std::wstring dir = SelfExePath();
+        const size_t sl = dir.find_last_of(L"\\/");
+        if (sl != std::wstring::npos) dir.resize(sl);
+        const std::wstring logPath = dir + L"\\wallpaper_log.txt";
+        if (GetFileAttributesW(logPath.c_str()) != INVALID_FILE_ATTRIBUTES) OpenWithShell(hw, logPath, false);
+        else MessageBoxW(hw, L"当前目录下没有 wallpaper_log.txt 日志文件。", L"3A播控台", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    if (cmd == 9015) {
+        {
+            std::lock_guard<std::mutex> lk(g_castFileStore->mu);
+            for (auto& f : g_castFileStore->files) f.style = CastStyle();
+        }
+        if (g_previewMode) g_prevStyle = CastStyle();
+        InvalidateRect(hw, nullptr, FALSE);
+        return;
+    }
+    if (cmd == 9016) {
+        MessageBoxW(hw,
+            L"空格：播放 / 暂停（本机预览与节目）\n← / →：上一张 / 下一张\n1~4：切换预案组\n"
+            L"实时 / 预编：预编只改本机画面，点“实时”才上屏\n"
+            L"属性面板：倍速、音量、位置、大小数值框可拖动修改；旋转点数值切换 90°\n"
+            L"素材库：支持搜索、分类页签（本地文件 / 输入源 / 素材组合 / 特效）\n"
+            L"底部预案格：单击切换素材；空槽 + 可导入素材",
+            L"3A播控台 · 快捷键与操作说明", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    if (cmd == 9017) {
+        MessageBoxW(hw, L"3A播控台\nWallMotion 媒体播控模块\n本机预览 · 节目单 · 预案组 · 文件投屏输出", L"关于 3A播控台", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    ExecuteCastAction(hw, cmd);
+}
+
 void ExecuteCastAction(HWND hw, int key) {
-    // 播控台只有节目单操作：复制输出地址 / 开始停止播出 / 导入素材 / 清空 / 上下页 / 选择素材
+    if (key >= 700 && key <= 710) { ShowCastPopupMenu(hw, key - 700); return; }
+    if (key == 711) { g_propTab = 0; InvalidateRect(hw, nullptr, FALSE); return; }
+    if (key == 712) { g_propTab = 1; InvalidateRect(hw, nullptr, FALSE); return; }
     if (key == 22) {
         CopyTextToClipboard(hw, g_localAddr);
         g_copyFlashUntil = GetTickCount() + 1500;
@@ -5014,19 +6318,95 @@ void ExecuteCastAction(HWND hw, int key) {
         return;
     }
     if (key == 23) { ToggleSending(hw); return; }
+    if (key == 28) {
+        if (CastFileCount() > 0) {
+            g_progPaused.store(!g_progPaused.load());
+            InvalidateRect(hw, nullptr, FALSE);
+        }
+        return;
+    }
+    if (key == 30 || key == 31 || key == 35 || key == 36 || key == 37 ||
+        key == 49 || key == 50 || key == 51 || key == 52) {
+        POINT pt = {};
+        GetCursorPos(&pt);
+        ScreenToClient(hw, &pt);
+        ApplyCastSliderFromX(hw, key, pt.x);
+        return;
+    }
+    if (key == 32) { MutateSelectedStyle(0, SelectedCastStyle().keepAspect ? 0 : 1); return; }
+    if (key == 33) { MutateSelectedStyle(2, SelectedCastStyle().rotation + 90); return; }
+    if (key == 34) { MutateSelectedStyle(2, 0); return; }
+    if (key == 38) { MoveSelectedFile(hw, 0); return; }
+    if (key == 39) { MoveSelectedFile(hw, 1); return; }
+    if (key == 40) { MoveSelectedFile(hw, 2); return; }
+    if (key == 41) { MoveSelectedFile(hw, 3); return; }
+    if (key == 42) { SetSelectedAsMain(hw); return; }
+    if (key == 43) { MutateSelectedStyle(8, SelectedCastStyle().playFromStart ? 0 : 1); return; }
+    if (key == 44) { MutateSelectedStyle(11, SelectedCastStyle().trimEnabled ? 0 : 1); return; }
+    if (key == 45) { MutateSelectedStyle(9, SelectedCastStyle().loopOnce ? 0 : 1); return; }
+    if (key == 46) { MutateSelectedStyle(10, SelectedCastStyle().endAutoNext ? 0 : 1); return; }
+    if (key == 47) { MutateSelectedStyle(13, SelectedCastStyle().blendMode + 1); return; }
+    if (key == 48) { MutateSelectedStyle(14, SelectedCastStyle().useAlpha ? 0 : 1); return; }
+    if (key == 54) { g_showGuides = g_showGuides ? 0 : 1; InvalidateRect(hw, nullptr, FALSE); return; }
+    if (key >= 80 && key <= 85) {
+        const int mf[6] = { 19, 15, 16, 17, 18, 20 };
+        const int f = mf[key - 80];
+        const CastStyle st = SelectedCastStyle();
+        const int cur = f == 19 ? st.colorBoost : (f == 15 ? st.mirror : (f == 16 ? st.fitCover : (f == 17 ? st.showTimecode : (f == 18 ? st.border : st.rgbCorrect))));
+        MutateSelectedStyle(f, f == 19 ? (cur + 1) % 3 : (cur ? 0 : 1));
+        return;
+    }
+    if (key >= 90 && key <= 95) {
+        // 兼容旧动作码：复位“更多”快捷效果
+        const int mf[6] = { 19, 15, 16, 17, 18, 20 };
+        MutateSelectedStyle(mf[key - 90], 0);
+        return;
+    }
+    if (key == 55) {
+        std::wstring p;
+        {
+            std::lock_guard<std::mutex> lk(g_castFileStore->mu);
+            auto& files = g_castFileStore->files;
+            if (g_fileSel >= 0 && g_fileSel < (int)files.size()) p = files[(size_t)g_fileSel].path;
+        }
+        if (!p.empty()) OpenWithShell(hw, p, true);
+        return;
+    }
+    if (key == 56) { MutateSelectedStyle(3, 100); return; }
+    if (key == 57) { SwitchMonitorMode(hw, 0); return; }
+    if (key == 58) { SwitchMonitorMode(hw, 1); return; }
+    if (key >= 59 && key <= 62) {
+        g_libTab = key - 59;
+        g_fileScroll = 0;
+        InvalidateRect(hw, nullptr, FALSE);
+        return;
+    }
+    if (key == 63) {
+        g_playlistRows = (g_playlistRows == 2) ? 1 : 2;
+        RECT cr = {}; GetClientRect(hw, &cr);
+        ClampFileScroll(UiLay((int)cr.right, (int)cr.bottom));
+        InvalidateRect(hw, nullptr, FALSE);
+        return;
+    }
+    if (key == 64) { OpenAddFileDialog(hw); return; }
+    if (key >= 65 && key <= 68) { SwitchPresetGroup(hw, key - 65); return; }
     if (key == 24) { OpenAddFileDialog(hw); return; }
     if (key == 25) { ClearCastFiles(hw); return; }
     if (key == 26) { StepCastSlide(-1); return; }
     if (key == 27) { StepCastSlide(1); return; }
-    if (key >= 610) { SelectCastFile(key - 610); return; }
+    if (key >= 610) {
+        const int slot = key - 610;
+        const std::vector<int> rows = GetGroupRowSlots(g_presetGroup);
+        if (slot >= 0 && slot < (int)rows.size()) SelectCastFile(rows[(size_t)slot]);
+        return;
+    }
     if (key >= 600) {
         const int r = key - 600;
-        RECT cr = {};
-        GetClientRect(hw, &cr);
-        const CastUiLayout l = UiLay((int)cr.right, (int)cr.bottom);
-        if (r >= 0 && r < FileListVisibleRows(l)) {
-            const int idx = g_fileScroll + r;
-            if (idx >= 0 && idx < CastFileCount()) SelectCastFile(idx);
+        const std::vector<int> rows = GetGroupRowSlots(g_presetGroup); (void)rows;
+        const std::vector<int> views = GetVisibleFileRows();
+        if (r >= 0) {
+            const int row = g_fileScroll + r;
+            if (row >= 0 && row < (int)views.size()) SelectCastFile(views[(size_t)row]);
         }
         return;
     }
@@ -5114,6 +6494,12 @@ LRESULT CALLBACK CastProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_CTLCOLOREDIT: {
         HDC dc = (HDC)wp;
+        HWND ctl = (HWND)lp;
+        if (g_editSearch && ctl == g_editSearch) {
+            SetTextColor(dc, RGB(230, 232, 238));
+            SetBkColor(dc, RGB(24, 25, 28));
+            return (LRESULT)(g_uiDarkBrush ? g_uiDarkBrush : g_uiEditBrush);
+        }
         SetTextColor(dc, RGB(38, 44, 78));
         SetBkColor(dc, RGB(255, 255, 255));
         return (LRESULT)g_uiEditBrush;
@@ -5121,6 +6507,14 @@ LRESULT CALLBACK CastProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_COMMAND: {
         const int id = LOWORD(wp);
         const int code = HIWORD(wp);
+        if (id == 523 && code == EN_CHANGE) {
+            wchar_t buf[256] = {};
+            ReadSearchEditText(buf, 256);
+            g_fileSearch = buf;
+            g_fileScroll = 0;
+            InvalidateRect(hw, nullptr, FALSE);
+            return 0;
+        }
         if (id == 521 || id == 522) {
             if (code == EN_SETFOCUS || code == EN_KILLFOCUS) InvalidateRect(hw, nullptr, FALSE);
             return 0;
@@ -5133,6 +6527,11 @@ LRESULT CALLBACK CastProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hw, 0 };
             TrackMouseEvent(&tme);
             g_trackingMouse = true;
+        }
+        if (g_press == 30 || g_press == 31 || g_press == 35 || g_press == 36 || g_press == 37 ||
+            g_press == 49 || g_press == 50 || g_press == 51 || g_press == 52) {
+            ApplyCastSliderFromX(hw, g_press, x);
+            return 0;
         }
         UpdateMouseHover(hw, x, y);
         return 0;
@@ -5152,6 +6551,9 @@ LRESULT CALLBACK CastProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         if (key > 0) {
             g_press = key;
             SetCapture(hw);
+            if (key == 30 || key == 31 || key == 35 || key == 36 || key == 37 ||
+                key == 49 || key == 50 || key == 51 || key == 52)
+                ApplyCastSliderFromX(hw, key, x);
             InvalidateRect(hw, nullptr, FALSE);
         }
         return 0;
@@ -5162,6 +6564,12 @@ LRESULT CALLBACK CastProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             const int pressed = g_press;
             g_press = 0;
             const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+            if (pressed == 30 || pressed == 31 || pressed == 35 || pressed == 36 || pressed == 37 ||
+                pressed == 49 || pressed == 50 || pressed == 51 || pressed == 52) {
+                ApplyCastSliderFromX(hw, pressed, x);
+                InvalidateRect(hw, nullptr, FALSE);
+                return 0;
+            }
             RECT cr = {};
             GetClientRect(hw, &cr);
             const CastUiLayout l = UiLay((int)cr.right, (int)cr.bottom);
@@ -5249,6 +6657,11 @@ LRESULT CALLBACK CastProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (wp == 1) {
             bool dirty = false;
+            if (g_editSearch) {
+                wchar_t sbuf[256] = {};
+                ReadSearchEditText(sbuf, 256);
+                if (g_fileSearch != sbuf) { g_fileSearch = sbuf; g_fileScroll = 0; dirty = true; }
+            }
             static std::wstring lastStatus;
             static bool lastConn = false;
             static DWORD lastFlash = 0;
@@ -5284,7 +6697,15 @@ LRESULT CALLBACK CastProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_standalone && wp == VK_ESCAPE) { DestroyWindow(hw); return 0; }
         if (g_tabSel == 0 && g_srcMode == 3) {
             if (wp == VK_LEFT || wp == VK_PRIOR) { StepCastSlide(-1); return 0; }
-            if (wp == VK_RIGHT || wp == VK_NEXT || wp == VK_SPACE) { StepCastSlide(1); return 0; }
+            if (wp == VK_RIGHT || wp == VK_NEXT) { StepCastSlide(1); return 0; }
+            if (wp == VK_SPACE) {
+                if (CastFileCount() > 0) {
+                    g_progPaused.store(!g_progPaused.load());
+                    InvalidateRect(hw, nullptr, FALSE);
+                }
+                return 0;
+            }
+            if (wp >= '1' && wp <= '4') { SwitchPresetGroup(hw, (int)(wp - '1')); return 0; }
         }
         return 0;
     case WM_CLOSE:
@@ -5301,9 +6722,11 @@ LRESULT CALLBACK CastProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         StopSending();
         StopDiscoveryResponder();
         if (g_uiEditBrush) { DeleteObject(g_uiEditBrush); g_uiEditBrush = nullptr; }
+        if (g_uiDarkBrush) { DeleteObject(g_uiDarkBrush); g_uiDarkBrush = nullptr; }
         if (g_uiEditFont) { DeleteObject(g_uiEditFont); g_uiEditFont = nullptr; }
         g_editRecvIp = nullptr;
         g_editRecvPort = nullptr;
+        g_editSearch = nullptr;
         if (g_hwnd == hw) g_hwnd = nullptr;
         if (g_standalone) PostQuitMessage(0);
         return 0;
