@@ -29,6 +29,7 @@
 #include <atomic>
 #include <cstdarg>
 #include <cstdint>
+#include <cwctype>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -2117,6 +2118,360 @@ void StopSendThread() {
     if (g_sendThread.joinable()) g_sendThread.join();
 }
 
+// ---------------------------------------------------------------- 副屏节目输出（播出时在扩展屏全屏显示节目画面）
+
+const wchar_t* kOutClass = L"WmCastOut";
+std::atomic<bool> g_outRun{false};
+std::atomic<bool> g_outReady{false};
+std::atomic<bool> g_outFailed{false};
+std::atomic<HWND> g_outHwnd{nullptr};
+std::thread g_outThread;
+std::mutex g_outInfoMu;
+std::wstring g_outDisplayText;
+bool g_outSecondary = false;
+
+struct OutMonitor {
+    RECT rc = {};
+    std::wstring device;
+    std::wstring name;
+    bool primary = false;
+};
+
+BOOL CALLBACK EnumProgramMonitorProc(HMONITOR hm, HDC, LPRECT, LPARAM lp) {
+    auto* vec = (std::vector<OutMonitor>*)lp;
+    MONITORINFOEXW mi = {};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(hm, &mi)) return TRUE;
+    OutMonitor m;
+    m.rc = mi.rcMonitor;
+    m.device = mi.szDevice;
+    m.primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+    DISPLAY_DEVICEW dd = {};
+    dd.cb = sizeof(dd);
+    if (EnumDisplayDevicesW(mi.szDevice, 0, &dd, 0) && dd.DeviceString[0]) m.name = dd.DeviceString;
+    vec->push_back(m);
+    return TRUE;
+}
+
+std::wstring DisplayLabelFromDevice(const std::wstring& dev, int w, int h) {
+    std::wstring shortName = dev;
+    const size_t pos = shortName.find_last_of(L'\\');
+    if (pos != std::wstring::npos) shortName = shortName.substr(pos + 1);
+    if (shortName.empty()) shortName = L"DISPLAY";
+    return Fmt(L"%ls %d×%d", shortName.c_str(), w, h);
+}
+
+// 优先选择扩展副屏（非主屏）；没有副屏时退回主屏窗口显示
+bool PickProgramMonitor(RECT& rc, std::wstring& label, bool& secondary, bool& primaryWork) {
+    std::vector<OutMonitor> mons;
+    EnumDisplayMonitors(nullptr, nullptr, EnumProgramMonitorProc, (LPARAM)&mons);
+    if (mons.empty()) return false;
+    const OutMonitor* pick = nullptr;
+    for (const auto& m : mons) {
+        if (m.primary) continue;
+        if (!pick) { pick = &m; continue; }
+        const long long a = (long long)(m.rc.right - m.rc.left) * (m.rc.bottom - m.rc.top);
+        const long long b = (long long)(pick->rc.right - pick->rc.left) * (pick->rc.bottom - pick->rc.top);
+        if (a > b) pick = &m;
+    }
+    secondary = (pick != nullptr);
+    if (secondary) {
+        rc = pick->rc;
+        label = DisplayLabelFromDevice(pick->device, rc.right - rc.left, rc.bottom - rc.top);
+        primaryWork = false;
+        return true;
+    }
+    for (const auto& m : mons) {
+        if (m.primary) {
+            rc = m.rc;
+            label = DisplayLabelFromDevice(m.device, rc.right - rc.left, rc.bottom - rc.top);
+            primaryWork = true;
+            return true;
+        }
+    }
+    rc = mons[0].rc;
+    label = DisplayLabelFromDevice(mons[0].device, rc.right - rc.left, rc.bottom - rc.top);
+    primaryWork = true;
+    return true;
+}
+
+struct ProgramOutState {
+    FileCastProducer prod;
+    CapturedFrame cap;
+    const CapturedFrame* view = nullptr;
+    bool painted = false;
+    uint64_t lastPaintTick = 0;
+};
+
+void DrawProgramOutput(HDC dc, const ProgramOutState* st, int cw, int ch) {
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP bmp = CreateCompatibleBitmap(dc, std::max(1, cw), std::max(1, ch));
+    HGDIOBJ old = SelectObject(mem, bmp);
+    RECT full = { 0, 0, cw, ch };
+    HBRUSH black = CreateSolidBrush(RGB(0, 0, 0));
+    FillRect(mem, &full, black);
+    DeleteObject(black);
+    if (st && st->view && st->view->w > 0 && st->view->h > 0 && !st->view->bgra.empty()) {
+        const int fw = st->view->w, fh = st->view->h;
+        const double sc = std::min((double)cw / fw, (double)ch / fh);
+        const int dw = std::max(1, (int)(fw * sc + 0.5));
+        const int dh = std::max(1, (int)(fh * sc + 0.5));
+        const int dx = (cw - dw) / 2;
+        const int dy = (ch - dh) / 2;
+        BITMAPINFO bi = {};
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = fw;
+        bi.bmiHeader.biHeight = -fh;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        SetStretchBltMode(mem, HALFTONE);
+        SetBrushOrgEx(mem, 0, 0, nullptr);
+        StretchDIBits(mem, dx, dy, dw, dh, 0, 0, fw, fh,
+                      st->view->bgra.data(), &bi, DIB_RGB_COLORS, SRCCOPY);
+    }
+    BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, old);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+}
+
+void ProgramOutTick(HWND hw, ProgramOutState* st) {
+    if (!st) return;
+    int srcType = 0;
+    HWND srcHw = nullptr;
+    RECT srcRc = {};
+    uint64_t fileId = 0;
+    int slide = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_srcMu);
+        srcType = g_sendSource;
+        srcHw = g_sendHwnd;
+        srcRc = g_sendRegion;
+        fileId = g_sendFileId;
+        slide = g_sendSlide;
+    }
+    bool updated = false;
+    if (srcType == 3) {
+        bool changed = false;
+        const CapturedFrame* fp = nullptr;
+        GrabFileFrame(st->prod, fileId, slide, changed, fp);
+        if (fp && fp->w > 0 && fp->h > 0 && !fp->bgra.empty()) {
+            st->view = fp;
+            if (changed || !st->painted) updated = true;
+        }
+    } else {
+        CapturedFrame f;
+        std::wstring note;
+        if (GrabSource(srcType, srcHw, srcRc, f, note) && f.w > 0 && f.h > 0 && !f.bgra.empty()) {
+            st->cap = std::move(f);
+            st->view = &st->cap;
+            updated = true;
+        }
+    }
+    if (updated) {
+        st->painted = true;
+        st->lastPaintTick = GetTickCount();
+        InvalidateRect(hw, nullptr, FALSE);
+    }
+}
+
+void PositionProgramWindow(HWND hw) {
+    if (!hw || !IsWindow(hw)) return;
+    RECT monRc = {};
+    std::wstring label;
+    bool secondary = false, primaryWork = false;
+    if (!PickProgramMonitor(monRc, label, secondary, primaryWork)) return;
+    int x = monRc.left, y = monRc.top;
+    int w = monRc.right - monRc.left, h = monRc.bottom - monRc.top;
+    if (primaryWork) {
+        RECT wa = {};
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+        const int aw = std::max(320, (int)(wa.right - wa.left));
+        const int ah = std::max(180, (int)(wa.bottom - wa.top));
+        w = std::min(1280, (int)(aw * 0.82));
+        h = std::min(720, (int)(ah * 0.82));
+        if (w * 9 > h * 16) w = h * 16 / 9;
+        else h = w * 9 / 16;
+        x = wa.left + (aw - w) / 2;
+        y = wa.top + (ah - h) / 2;
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_outInfoMu);
+        g_outSecondary = secondary;
+        g_outDisplayText = secondary
+            ? Fmt(LStr(L"副屏 %ls", L"Display %ls"), label.c_str())
+            : Fmt(LStr(L"主屏窗口 %ls（未检测到副屏）", L"Main window %ls (no secondary display)"), label.c_str());
+    }
+    SetWindowPos(hw, secondary ? HWND_TOPMOST : HWND_NOTOPMOST, x, y, w, h,
+                 SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+}
+
+LRESULT CALLBACK ProgramOutProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
+    ProgramOutState* st = (ProgramOutState*)GetWindowLongPtrW(hw, GWLP_USERDATA);
+    switch (msg) {
+    case WM_NCCREATE: {
+        CREATESTRUCTW* cs = (CREATESTRUCTW*)lp;
+        SetWindowLongPtrW(hw, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+        return TRUE;
+    }
+    case WM_CREATE:
+        SetTimer(hw, 1, 16, nullptr);
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps = {};
+        HDC dc = BeginPaint(hw, &ps);
+        RECT cr = {};
+        GetClientRect(hw, &cr);
+        DrawProgramOutput(dc, st, std::max(1, (int)cr.right), std::max(1, (int)cr.bottom));
+        EndPaint(hw, &ps);
+        return 0;
+    }
+    case WM_TIMER:
+        if (wp == 1) ProgramOutTick(hw, st);
+        return 0;
+    case WM_DISPLAYCHANGE:
+        PositionProgramWindow(hw);
+        InvalidateRect(hw, nullptr, FALSE);
+        return 0;
+    case WM_SETCURSOR:
+        SetCursor(nullptr);
+        return TRUE;
+    case WM_KEYDOWN:
+        return 0;   // 副屏输出窗口不抢占播控台键盘操作
+    case WM_CLOSE:
+        DestroyWindow(hw);
+        return 0;
+    case WM_DESTROY:
+        KillTimer(hw, 1);
+        if (g_outHwnd.load() == hw) g_outHwnd.store(nullptr);
+        PostQuitMessage(0);
+        return 0;
+    case WM_NCDESTROY:
+        SetWindowLongPtrW(hw, GWLP_USERDATA, 0);
+        delete st;
+        return 0;
+    }
+    return DefWindowProcW(hw, msg, wp, lp);
+}
+
+void EnsureProgramOutClass() {
+    static bool reg = false;
+    if (reg) return;
+    HINSTANCE hi = GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = ProgramOutProc;
+    wc.hInstance = hi;
+    wc.hCursor = nullptr;
+    wc.hbrBackground = nullptr;
+    wc.lpszClassName = kOutClass;
+    if (RegisterClassExW(&wc)) reg = true;
+}
+
+void ProgramOutWorker() {
+    EnsureGdiplus();
+    const HRESULT coHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    struct CoFin { HRESULT hr; ~CoFin() { if (SUCCEEDED(hr)) CoUninitialize(); } } coFin{coHr};
+    EnsureProgramOutClass();
+    RECT rc = {};
+    std::wstring label;
+    bool secondary = false, primaryWork = false;
+    if (!PickProgramMonitor(rc, label, secondary, primaryWork)) {
+        g_outFailed.store(true);
+        g_outRun.store(false);
+        return;
+    }
+    int x = rc.left, y = rc.top;
+    int w = rc.right - rc.left, h = rc.bottom - rc.top;
+    if (primaryWork) {
+        RECT wa = {};
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+        const int aw = std::max(320, (int)(wa.right - wa.left));
+        const int ah = std::max(180, (int)(wa.bottom - wa.top));
+        w = std::min(1280, (int)(aw * 0.82));
+        h = std::min(720, (int)(ah * 0.82));
+        if (w * 9 > h * 16) w = h * 16 / 9;
+        else h = w * 9 / 16;
+        x = wa.left + (aw - w) / 2;
+        y = wa.top + (ah - h) / 2;
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_outInfoMu);
+        g_outSecondary = secondary;
+        g_outDisplayText = secondary
+            ? Fmt(LStr(L"副屏 %ls", L"Display %ls"), label.c_str())
+            : Fmt(LStr(L"主屏窗口 %ls（未检测到副屏）", L"Main window %ls (no secondary display)"), label.c_str());
+    }
+    auto* st = new ProgramOutState();
+    const DWORD ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | (secondary ? WS_EX_TOPMOST : 0);
+    HWND hw = CreateWindowExW(ex, kOutClass, L"3A播控台 · 副屏输出", WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
+                              x, y, std::max(320, w), std::max(180, h), nullptr, nullptr,
+                              GetModuleHandleW(nullptr), st);
+    if (!hw) {
+        delete st;
+        g_outFailed.store(true);
+        g_outRun.store(false);
+        return;
+    }
+    g_outHwnd.store(hw);
+    g_outReady.store(true);
+    ShowWindow(hw, SW_SHOWNOACTIVATE);
+    UpdateWindow(hw);
+    MSG msg = {};
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    g_outReady.store(false);
+    g_outHwnd.store(nullptr);
+}
+
+bool StartProgramOutput() {
+    if (g_outRun.load() && g_outHwnd.load()) return true;
+    if (g_outThread.joinable()) g_outThread.join();
+    g_outReady.store(false);
+    g_outFailed.store(false);
+    g_outRun.store(true);
+    g_outThread = std::thread(ProgramOutWorker);
+    for (int i = 0; i < 160; ++i) {
+        if (g_outReady.load() || g_outFailed.load()) break;
+        if (!g_outRun.load()) break;
+        Sleep(10);
+    }
+    if (g_outFailed.load() || !g_outHwnd.load()) {
+        g_outRun.store(false);
+        if (g_outThread.joinable()) g_outThread.join();
+        return false;
+    }
+    if (g_hwnd && IsWindow(g_hwnd)) InvalidateRect(g_hwnd, nullptr, FALSE);
+    return true;
+}
+
+void StopProgramOutput() {
+    if (g_outThread.joinable()) {
+        g_outRun.store(false);
+        HWND hw = g_outHwnd.load();
+        if (hw && IsWindow(hw)) PostMessageW(hw, WM_CLOSE, 0, 0);
+        g_outThread.join();
+    }
+    g_outHwnd.store(nullptr);
+    {
+        std::lock_guard<std::mutex> lk(g_outInfoMu);
+        g_outDisplayText.clear();
+    }
+    if (g_hwnd && IsWindow(g_hwnd)) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+std::wstring GetProgramOutputStatus() {
+    if (!g_outHwnd.load()) return LStr(L"未开启（点击「开始播出」后在副屏显示节目画面）",
+                                        L"Off (click Start Playout to show the program on the secondary display)");
+    std::lock_guard<std::mutex> lk(g_outInfoMu);
+    return g_outDisplayText;
+}
+
 // ---------------------------------------------------------------- 窗口列表
 
 struct WinEnt {
@@ -3466,6 +3821,391 @@ void ClampFileSelectionAndPush() {
     PushSourceToWorker();
 }
 
+// ---------------- 原生 PPT 放映与焦点管控：点击 PPT 用本机 PPT 软件打开放映；点击其它素材切回播控台 / 副屏输出
+
+struct PptNativeEntry {
+    std::wstring path;
+    HWND frameWnd = nullptr;
+    HWND showWnd = nullptr;
+};
+std::vector<PptNativeEntry> g_pptNative;
+std::wstring g_pptPendingPath;
+std::wstring g_pptPendingName;   // 小写文件名（含扩展名），用于匹配窗口标题
+DWORD g_pptPhase = 0;            // 0 空闲 / 1 等待演示软件主窗 / 11 准备 F5 / 2 等待放映窗口
+DWORD g_pptPhaseTick = 0;
+HWND g_pptPendingFrame = nullptr;
+// 已取消但演示软件还在启动中的文件：等它的窗口出现后自动最小化主窗并隐藏放映窗，避免延迟抢焦点
+struct PptCancelWatch { std::wstring nameLower; DWORD until; };
+std::vector<PptCancelWatch> g_pptCancelWatch;
+void WatchCancelledPpt(const std::wstring& nameLower, DWORD keepMs = 16000) {
+    if (nameLower.empty()) return;
+    for (const auto& w : g_pptCancelWatch) if (w.nameLower == nameLower) return;
+    g_pptCancelWatch.push_back({ nameLower, GetTickCount() + keepMs });
+}
+
+std::wstring LowerWide(std::wstring s) {
+    for (auto& c : s) c = (wchar_t)towlower(c);
+    return s;
+}
+
+std::wstring PathFileNameLower(const std::wstring& path) {
+    const size_t pos = path.find_last_of(L"\\/");
+    return LowerWide(pos == std::wstring::npos ? path : path.substr(pos + 1));
+}
+
+std::wstring WindowProcessExeLower(HWND h) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (!pid) return L"";
+    HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!hp) return L"";
+    wchar_t buf[MAX_PATH * 2] = {};
+    DWORD sz = _countof(buf);
+    std::wstring out;
+    if (QueryFullProcessImageNameW(hp, 0, buf, &sz)) {
+        std::wstring full = buf;
+        const size_t pos = full.find_last_of(L"\\/");
+        out = LowerWide(pos == std::wstring::npos ? full : full.substr(pos + 1));
+    }
+    CloseHandle(hp);
+    return out;
+}
+
+bool IsPptProcessName(const std::wstring& exe) {
+    return exe == L"wpp.exe" || exe == L"wps.exe" || exe == L"powerpnt.exe" || exe == L"wpsoffice.exe";
+}
+
+bool TitleHasSlideShow(const std::wstring& titleLower) {
+    return titleLower.find(L"slide show") != std::wstring::npos ||
+           titleLower.find(L"幻灯片放映") != std::wstring::npos ||
+           titleLower.find(L"放映") != std::wstring::npos;
+}
+
+struct PptWindowSearch {
+    std::wstring nameLower;
+    bool wantShow = false;
+    HWND skip = nullptr;
+    HWND found = nullptr;
+};
+
+BOOL CALLBACK EnumPptWindowsProc(HWND h, LPARAM lp) {
+    auto* ctx = (PptWindowSearch*)lp;
+    if (ctx->found) return FALSE;
+    if (h == ctx->skip || !IsWindowVisible(h) || GetParent(h)) return TRUE;
+    if (IsIconic(h)) return TRUE;
+    RECT r = {};
+    if (!GetWindowRect(h, &r) || (r.right - r.left) < 120 || (r.bottom - r.top) < 80) return TRUE;
+    wchar_t title[512] = {};
+    GetWindowTextW(h, title, _countof(title));
+    if (!title[0]) return TRUE;
+    const std::wstring tl = LowerWide(title);
+    if (tl.find(ctx->nameLower) == std::wstring::npos) return TRUE;
+    wchar_t cls[128] = {};
+    GetClassNameW(h, cls, _countof(cls));
+    const bool screenCls = !wcscmp(cls, L"screenClass");
+    const bool ppFrameCls = !wcscmp(cls, L"PP12FrameClass");
+    const std::wstring exe = WindowProcessExeLower(h);
+    const bool pptProc = IsPptProcessName(exe) || ppFrameCls || screenCls;
+    if (!pptProc) return TRUE;
+    const bool isShow = screenCls || TitleHasSlideShow(tl);
+    if (ctx->wantShow) {
+        if (isShow) { ctx->found = h; return FALSE; }
+    } else {
+        if (!isShow && (IsPptProcessName(exe) || ppFrameCls)) { ctx->found = h; return FALSE; }
+    }
+    return TRUE;
+}
+
+HWND FindNativePptWindow(const std::wstring& nameLower, bool showWindow, HWND skip = nullptr) {
+    PptWindowSearch ctx;
+    ctx.nameLower = nameLower;
+    ctx.wantShow = showWindow;
+    ctx.skip = skip;
+    EnumWindows(EnumPptWindowsProc, (LPARAM)&ctx);
+    return ctx.found;
+}
+
+void PollCancelledPpt() {
+    if (g_pptCancelWatch.empty()) return;
+    const DWORD now = GetTickCount();
+    for (size_t i = 0; i < g_pptCancelWatch.size();) {
+        const std::wstring name = g_pptCancelWatch[i].nameLower;
+        HWND show = FindNativePptWindow(name, true, nullptr);
+        if (show && IsWindow(show)) ShowWindow(show, SW_HIDE);
+        HWND frame = FindNativePptWindow(name, false, nullptr);
+        if (frame && IsWindow(frame)) {
+            if (IsWindowVisible(frame) && !IsIconic(frame)) ShowWindow(frame, SW_MINIMIZE);
+            g_pptCancelWatch.erase(g_pptCancelWatch.begin() + (ptrdiff_t)i);
+            continue;
+        }
+        if ((int)(now - g_pptCancelWatch[i].until) > 0)
+            g_pptCancelWatch.erase(g_pptCancelWatch.begin() + (ptrdiff_t)i);
+        else
+            ++i;
+    }
+}
+
+PptNativeEntry* FindPptEntry(const std::wstring& path, bool create) {
+    const std::wstring key = LowerWide(path);
+    for (auto& e : g_pptNative) {
+        if (LowerWide(e.path) == key) return &e;
+    }
+    if (!create) return nullptr;
+    PptNativeEntry e;
+    e.path = path;
+    g_pptNative.push_back(e);
+    return &g_pptNative.back();
+}
+
+void HideProgramOutputForPpt() {
+    HWND oh = g_outHwnd.load();
+    if (oh && IsWindow(oh) && IsWindowVisible(oh)) ShowWindow(oh, SW_HIDE);
+}
+
+void ShowProgramOutputForNonPpt() {
+    // 切走 PPT 焦点：隐藏原生放映窗口，最小化其编辑窗，把副屏交还给节目输出
+    for (auto& e : g_pptNative) {
+        if (e.showWnd && IsWindow(e.showWnd) && IsWindowVisible(e.showWnd)) ShowWindow(e.showWnd, SW_HIDE);
+        if (e.frameWnd && IsWindow(e.frameWnd) && IsWindowVisible(e.frameWnd) && !IsIconic(e.frameWnd))
+            ShowWindow(e.frameWnd, SW_MINIMIZE);
+    }
+    if (g_pptPhase == 1 || g_pptPhase == 2 || g_pptPhase == 11) {
+        // 正在打开 PPT 时又点了其它素材：取消本次待切入焦点；若软件还没启动完，登记观察窗口避免稍后弹出来抢焦点
+        if (g_pptPhase == 1 || g_pptPhase == 2) WatchCancelledPpt(g_pptPendingName);
+        g_pptPhase = 0;
+        g_pptPendingFrame = nullptr;
+    }
+    HWND oh = g_outHwnd.load();
+    if (g_sendUiOn.load() && oh && IsWindow(oh)) {
+        ShowWindow(oh, SW_SHOWNOACTIVATE);
+        SetWindowPos(oh, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+    if (g_hwnd && IsWindow(g_hwnd)) {
+        SetForegroundWindow(g_hwnd);
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+    }
+}
+
+void PositionNativePptShow(HWND sw) {
+    if (!sw || !IsWindow(sw)) return;
+    RECT monRc = {};
+    std::wstring label;
+    bool secondary = false, primaryWork = false;
+    if (PickProgramMonitor(monRc, label, secondary, primaryWork) && secondary) {
+        const int w = std::max(320, (int)(monRc.right - monRc.left));
+        const int h = std::max(180, (int)(monRc.bottom - monRc.top));
+        ShowWindow(sw, SW_SHOW);
+        SetWindowPos(sw, HWND_TOPMOST, monRc.left, monRc.top, w, h, SWP_SHOWWINDOW);
+    } else {
+        ShowWindow(sw, SW_SHOW);
+    }
+    SetForegroundWindow(sw);
+    BringWindowToTop(sw);
+}
+
+void SendPptF5(HWND frame) {
+    if (!frame || !IsWindow(frame)) return;
+    AllowSetForegroundWindow(ASFW_ANY);
+    ShowWindow(frame, SW_RESTORE);
+    SetForegroundWindow(frame);
+    BringWindowToTop(frame);
+    Sleep(90);
+    if (GetForegroundWindow() != frame) {
+        DWORD pid = 0;
+        const DWORD tid = GetWindowThreadProcessId(frame, &pid);
+        const DWORD cur = GetCurrentThreadId();
+        AttachThreadInput(cur, tid, TRUE);
+        SetForegroundWindow(frame);
+        SetFocus(frame);
+        AttachThreadInput(cur, tid, FALSE);
+        Sleep(60);
+    }
+    keybd_event(VK_F5, 0, 0, 0);
+    Sleep(35);
+    keybd_event(VK_F5, 0, KEYEVENTF_KEYUP, 0);
+}
+
+void FocusPptPath(const std::wstring& path) {
+    if (path.empty()) return;
+    const std::wstring nameLower = PathFileNameLower(path);
+    if ((g_pptPhase == 1 || g_pptPhase == 2) && !g_pptPendingName.empty() && g_pptPendingName != nameLower)
+        WatchCancelledPpt(g_pptPendingName);
+    for (auto& e : g_pptNative) {
+        if (LowerWide(e.path) != LowerWide(path)) continue;
+        if (e.showWnd && IsWindow(e.showWnd)) {
+            HideProgramOutputForPpt();
+            PositionNativePptShow(e.showWnd);
+            return;
+        }
+        if (e.frameWnd && IsWindow(e.frameWnd)) {
+            HideProgramOutputForPpt();
+            g_pptPendingPath = path;
+            g_pptPendingName = nameLower;
+            g_pptPendingFrame = e.frameWnd;
+            ShowWindow(e.frameWnd, SW_RESTORE);
+            SetForegroundWindow(e.frameWnd);
+            BringWindowToTop(e.frameWnd);
+            g_pptPhase = 11;
+            g_pptPhaseTick = GetTickCount();
+            return;
+        }
+        e.frameWnd = nullptr;
+        e.showWnd = nullptr;
+    }
+    HideProgramOutputForPpt();
+    g_pptPendingPath = path;
+    g_pptPendingName = nameLower;
+    g_pptPendingFrame = nullptr;
+    g_pptPhase = 1;
+    g_pptPhaseTick = GetTickCount();
+    SHELLEXECUTEINFOW sei = {};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+    sei.lpVerb = L"open";
+    sei.lpFile = path.c_str();
+    sei.nShow = SW_SHOWNORMAL;
+    AllowSetForegroundWindow(ASFW_ANY);
+    if (ShellExecuteExW(&sei)) {
+        if (sei.hProcess) CloseHandle(sei.hProcess);
+    } else {
+        g_pptPhase = 0;
+    }
+}
+
+void PptFocusTick() {
+    if (!g_pptCancelWatch.empty()) PollCancelledPpt();
+    if (g_pptPhase == 0) return;
+    const DWORD now = GetTickCount();
+    if (g_pptPhase == 1) {
+        HWND frame = FindNativePptWindow(g_pptPendingName, false);
+        if (frame) {
+            g_pptPendingFrame = frame;
+            PptNativeEntry* e = FindPptEntry(g_pptPendingPath, true);
+            if (e) e->frameWnd = frame;
+            ShowWindow(frame, SW_RESTORE);
+            SetForegroundWindow(frame);
+            BringWindowToTop(frame);
+            g_pptPhase = 11;
+            g_pptPhaseTick = now;
+        } else if (now - g_pptPhaseTick > 14000) {
+            g_pptPhase = 0;
+            HWND oh = g_outHwnd.load();
+            if (g_sendUiOn.load() && oh && IsWindow(oh)) ShowWindow(oh, SW_SHOWNOACTIVATE);
+        }
+        return;
+    }
+    if (g_pptPhase == 11) {
+        if (now - g_pptPhaseTick >= 420) {
+            SendPptF5(g_pptPendingFrame);
+            g_pptPhase = 2;
+            g_pptPhaseTick = now;
+        }
+        return;
+    }
+    if (g_pptPhase == 2) {
+        HWND show = FindNativePptWindow(g_pptPendingName, true, g_pptPendingFrame);
+        if (show) {
+            PptNativeEntry* e = FindPptEntry(g_pptPendingPath, true);
+            if (e) {
+                e->frameWnd = g_pptPendingFrame;
+                e->showWnd = show;
+            }
+            if (g_pptPendingFrame && IsWindow(g_pptPendingFrame))
+                ShowWindow(g_pptPendingFrame, SW_MINIMIZE);
+            HideProgramOutputForPpt();
+            PositionNativePptShow(show);
+            g_pptPhase = 0;
+            g_pptPendingFrame = nullptr;
+            if (g_hwnd && IsWindow(g_hwnd)) InvalidateRect(g_hwnd, nullptr, FALSE);
+        } else if (now - g_pptPhaseTick > 10000) {
+            // 放映窗口没等到：把演示软件恢复出来，保持焦点仍在该素材上
+            g_pptPhase = 0;
+            if (g_pptPendingFrame && IsWindow(g_pptPendingFrame)) {
+                ShowWindow(g_pptPendingFrame, SW_RESTORE);
+                SetForegroundWindow(g_pptPendingFrame);
+            }
+            g_pptPendingFrame = nullptr;
+        }
+        return;
+    }
+}
+
+void HideAllNativePptShows() {
+    for (auto& e : g_pptNative) {
+        if (e.showWnd && IsWindow(e.showWnd) && IsWindowVisible(e.showWnd)) ShowWindow(e.showWnd, SW_HIDE);
+    }
+}
+
+void ExitAllNativePptShows() {
+    for (auto& e : g_pptNative) {
+        if (e.showWnd && IsWindow(e.showWnd)) {
+            PostMessageW(e.showWnd, WM_KEYDOWN, VK_ESCAPE, 0);
+            PostMessageW(e.showWnd, WM_KEYUP, VK_ESCAPE, 0);
+            ShowWindow(e.showWnd, SW_HIDE);
+        }
+    }
+    g_pptNative.clear();
+    g_pptCancelWatch.clear();
+    g_pptPhase = 0;
+    g_pptPendingFrame = nullptr;
+}
+
+void CloseNativePptForPath(const std::wstring& path) {
+    const std::wstring key = LowerWide(path);
+    for (size_t i = 0; i < g_pptNative.size(); ++i) {
+        if (LowerWide(g_pptNative[i].path) != key) continue;
+        HWND sw = g_pptNative[i].showWnd;
+        if (sw && IsWindow(sw)) {
+            PostMessageW(sw, WM_KEYDOWN, VK_ESCAPE, 0);
+            PostMessageW(sw, WM_KEYUP, VK_ESCAPE, 0);
+            ShowWindow(sw, SW_HIDE);
+        }
+        HWND fw = g_pptNative[i].frameWnd;
+        if (fw && IsWindow(fw) && IsWindowVisible(fw) && !IsIconic(fw)) ShowWindow(fw, SW_MINIMIZE);
+        g_pptNative.erase(g_pptNative.begin() + i);
+        break;
+    }
+    if (LowerWide(g_pptPendingPath) == key) {
+        if (g_pptPhase == 1 || g_pptPhase == 2) WatchCancelledPpt(g_pptPendingName);
+        g_pptPhase = 0;
+        g_pptPendingFrame = nullptr;
+    }
+}
+
+// 用户点击 / 切换到某素材后：PPT 交给本机 PPT 软件打开并放映；其它素材切回播控台副屏节目输出
+void ActivateSelectedMaterialFocus() {
+    if (g_previewMode) return;   // 预编只改本机预览，不切换播出焦点
+    uint64_t id = 0;
+    FileKind kind = FK_OTHER;
+    std::wstring path;
+    {
+        std::lock_guard<std::mutex> lk(g_castFileStore->mu);
+        auto& files = g_castFileStore->files;
+        if (g_fileSel >= 0 && g_fileSel < (int)files.size()) {
+            id = files[(size_t)g_fileSel].id;
+            kind = files[(size_t)g_fileSel].kind;
+            path = files[(size_t)g_fileSel].path;
+        }
+    }
+    (void)id;
+    if (kind == FK_PPT && !path.empty()) {
+        FocusPptPath(path);
+    } else {
+        ShowProgramOutputForNonPpt();
+    }
+}
+
+bool NativePptStep(int dir) {
+    for (auto& e : g_pptNative) {
+        if (e.showWnd && IsWindow(e.showWnd) && IsWindowVisible(e.showWnd)) {
+            PostMessageW(e.showWnd, WM_KEYDOWN, dir >= 0 ? VK_NEXT : VK_PRIOR, 0);
+            PostMessageW(e.showWnd, WM_KEYUP, dir >= 0 ? VK_NEXT : VK_PRIOR, 0);
+            return true;
+        }
+    }
+    return false;
+}
+
 void SelectCastFile(int idx) {
     CastStyle draft;
     uint64_t newId = 0;
@@ -3498,6 +4238,7 @@ void SelectCastFile(int idx) {
     }
     g_progPaused.store(false);
     ApplySourceLive();
+    ActivateSelectedMaterialFocus();
 }
 
 CastStyle SelectedCastStyle() {
@@ -3778,6 +4519,7 @@ void ClearCastFiles(HWND hw) {
     g_progPaused.store(false);
     if (g_previewMode) { g_previewMode = 0; g_prevStyle = CastStyle(); }
     ApplySourceLive();
+    ExitAllNativePptShows();
 }
 
 void OpenAddFileDialog(HWND hw) {
@@ -3839,6 +4581,8 @@ void StartSending(HWND hw) {
     g_localAddr = LocalIPv4() + L":" + std::to_wstring(g_sendPort);
     StartSendThread();
     g_sendUiOn.store(true);
+    StartProgramOutput();
+    if (!g_previewMode) ActivateSelectedMaterialFocus();
     Sleep(50);
     UpdateSendStatusLabel();
 }
@@ -3881,8 +4625,10 @@ void ApplySourceLive() {
 
 void StopSending() {
     g_sendUiOn.store(false);
+    StopProgramOutput();
     StopSendThread();
     g_activeSendPort.store(0);
+    HideAllNativePptShows();
     UpdateSendStatusLabel();
 }
 
@@ -5507,7 +6253,8 @@ void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
         Gp::SolidBrush sbb(Clr(255, 22, 23, 26)); g.FillRectangle(&sbb, sb.X, sb.Y, sb.Width, sb.Height);
         Gp::Pen tl(Clr(255, 47, 49, 55), 1.0f); g.DrawLine(&tl, sb.X, sb.Y, sb.X + sb.Width, sb.Y);
         bool conn = false; int fps = 0;
-        const std::wstring status = GetSendStatus(conn, fps);
+        std::wstring status = GetSendStatus(conn, fps);
+        if (g_sendUiOn.load()) status += L" · " + GetProgramOutputStatus();
         Gp::SolidBrush st(conn ? Clr(255, 88, 200, 120) : Clr(255, 230, 148, 60));
         g.FillEllipse(&st, sb.X + 10.0f, sb.Y + 9.0f, 6.0f, 6.0f);
         CastUiText(g, LStr(L"3A播控台 · 媒体播控", L"3A Broadcast Console"), sb.X + 22.0f, sb.Y, 150.0f, sb.Height, 8.4f, true, Clr(255, 170, 173, 184));
@@ -5993,6 +6740,7 @@ void SwitchMonitorMode(HWND hw, int mode) {
         if (g_previewMode) {
             CommitPreviewIfNeeded();
             ApplySourceLive();
+            ActivateSelectedMaterialFocus();
         }
     } else {
         if (!g_previewMode) {
@@ -6056,6 +6804,7 @@ void SwitchPresetGroup(HWND hw, int g) {
     }
     g_fileScroll = 0;
     ApplySourceLive();
+    ActivateSelectedMaterialFocus();
     if (hw) InvalidateRect(hw, nullptr, FALSE);
 }
 
@@ -6105,6 +6854,7 @@ void SetSelectedAsMain(HWND hw) {
 
 void RemoveSelectedFile(HWND hw) {
     std::wstring cacheDir;
+    std::wstring removedPath;
     uint64_t newMain = 0;
     {
         std::lock_guard<std::mutex> lk(g_castFileStore->mu);
@@ -6112,6 +6862,7 @@ void RemoveSelectedFile(HWND hw) {
         auto& files = store.files;
         if (g_fileSel < 0 || g_fileSel >= (int)files.size()) return;
         const uint64_t rid = files[(size_t)g_fileSel].id;
+        removedPath = files[(size_t)g_fileSel].path;
         if (IsSlideDocKind(files[(size_t)g_fileSel].kind) || files[(size_t)g_fileSel].kind == FK_OTHER) {
             cacheDir = FileCacheRoot() + L"\\doc_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(rid);
         }
@@ -6134,8 +6885,11 @@ void RemoveSelectedFile(HWND hw) {
         (void)newMain;
     }
     if (!cacheDir.empty()) RemoveDirTree(cacheDir);
+    if (!removedPath.empty()) CloseNativePptForPath(removedPath);
     g_progPaused.store(false);
     if (!g_previewMode) ApplySourceLive();
+    if (CastFileCount() == 0) ExitAllNativePptShows();
+    else if (!g_previewMode) ActivateSelectedMaterialFocus();
     if (hw) InvalidateRect(hw, nullptr, FALSE);
 }
 
@@ -6281,10 +7035,11 @@ void ShowCastPopupMenu(HWND hw, int mi) {
     if (cmd == 9011) {
         bool conn = false; int fps = 0;
         const std::wstring st = GetSendStatus(conn, fps);
-        std::wstring msg = Fmt(LStr(L"输出规格：1280×720 · 30fps\n本机输出地址：%ls\n播出状态：%ls\n连接状态：%ls",
-                                  L"Output: 1280×720 · 30fps\nAddress: %ls\nPlayout: %ls\nLink: %ls"),
+        std::wstring msg = Fmt(LStr(L"输出规格：1280×720 · 30fps\n本机输出地址：%ls\n播出状态：%ls\n连接状态：%ls\n副屏输出：%ls",
+                                  L"Output: 1280×720 · 30fps\nAddress: %ls\nPlayout: %ls\nLink: %ls\nSecondary display: %ls"),
                                g_localAddr.c_str(), g_sendUiOn.load() ? LStr(L"播出中", L"ON AIR") : LStr(L"已停止", L"Stopped"),
-                               conn ? LStr(L"已连接", L"Connected") : LStr(L"等待连接", L"Waiting"));
+                               conn ? LStr(L"已连接", L"Connected") : LStr(L"等待连接", L"Waiting"),
+                               GetProgramOutputStatus().c_str());
         MessageBoxW(hw, msg.c_str(), L"3A播控台 · 输出信息", MB_OK | MB_ICONINFORMATION);
         return;
     }
@@ -6388,12 +7143,19 @@ void ExecuteCastAction(HWND hw, int key) {
     }
     if (key == 55) {
         std::wstring p;
+        FileKind kind = FK_OTHER;
         {
             std::lock_guard<std::mutex> lk(g_castFileStore->mu);
             auto& files = g_castFileStore->files;
-            if (g_fileSel >= 0 && g_fileSel < (int)files.size()) p = files[(size_t)g_fileSel].path;
+            if (g_fileSel >= 0 && g_fileSel < (int)files.size()) {
+                p = files[(size_t)g_fileSel].path;
+                kind = files[(size_t)g_fileSel].kind;
+            }
         }
-        if (!p.empty()) OpenWithShell(hw, p, true);
+        if (!p.empty()) {
+            if (kind == FK_PPT) FocusPptPath(p);
+            else OpenWithShell(hw, p, false);
+        }
         return;
     }
     if (key == 56) { MutateSelectedStyle(3, 100); return; }
@@ -6416,8 +7178,8 @@ void ExecuteCastAction(HWND hw, int key) {
     if (key >= 65 && key <= 68) { SwitchPresetGroup(hw, key - 65); return; }
     if (key == 24) { OpenAddFileDialog(hw); return; }
     if (key == 25) { ClearCastFiles(hw); return; }
-    if (key == 26) { StepCastSlide(-1); return; }
-    if (key == 27) { StepCastSlide(1); return; }
+    if (key == 26) { if (!NativePptStep(-1)) StepCastSlide(-1); return; }
+    if (key == 27) { if (!NativePptStep(1)) StepCastSlide(1); return; }
     if (key >= 640 && key < 658) {
         const int slot = key - 640;
         const std::vector<int> rows = GetGroupRowSlots(g_presetGroup);
@@ -6896,6 +7658,7 @@ LRESULT CALLBACK CastProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (wp == 1) {
+            PptFocusTick();
             bool dirty = false;
             if (g_editSearch) {
                 wchar_t sbuf[256] = {};
@@ -6962,6 +7725,7 @@ LRESULT CALLBACK CastProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         DragAcceptFiles(hw, FALSE);
         g_uiVisible.store(false);
         if (g_press) { g_press = 0; ReleaseCapture(); }
+        ExitAllNativePptShows();
         StopWiredCast();
         StopSending();
         StopDiscoveryResponder();
