@@ -2737,7 +2737,8 @@ RectF ModeRect(int i, const CastUiLayout& l) {
 }
 
 RectF SendPanelRect(const CastUiLayout& l) {
-    return RectF(l.pad, 154.0f, l.W - l.pad * 2.0f, l.H - 154.0f - 88.0f);
+    // 纯播控台：取消旧版发送/接收/有线页签与整屏/窗口/区域模式卡片，标题栏下面直接进入播控工作区
+    return RectF(l.pad, 86.0f, l.W - l.pad * 2.0f, l.H - 86.0f - 88.0f);
 }
 
 RectF SendBtnRect(const CastUiLayout& l) {
@@ -2972,86 +2973,23 @@ void ClampWiredWinScroll(const CastUiLayout& l) {
     if (g_winScroll < 0) g_winScroll = 0;
 }
 
-// 发送端 4 张内容卡片从左到右：文件投屏（默认，位于首位）/ 整个主屏幕 / 指定窗口 / 自定义区域
-const int kSendModeOrder[4] = { 3, 0, 1, 2 };
-
-// 命中编码：1..3 顶部页签 / 10..13 内容模式（10+g_srcMode）/ 20 刷新窗口 / 21 框选区域 / 22 复制地址 /
-//           23 开始-停止投屏 / 24 添加文件 / 25 清空文件 / 26 上一页 / 27 下一页 /
-//           30 搜索设备 / 31 连接并投屏 / 40 刷新显示器 / 41 开始-停止有线投屏 /
-//           42 扩展显示 / 43..45 有线内容模式 / 46 刷新窗口 / 47 框选区域 /
-//           100+r 窗口行 / 200+r 设备行 / 300+r 显示器行 / 500+r 有线窗口行 / 600+r 文件行
+// 播控台命中编码：22 复制输出地址 / 23 开始-停止播出 / 24 导入素材 / 25 清空素材 /
+//                26 上一条 / 27 下一条 / 600+r 素材行
 int CastHitKey(const CastUiLayout& l, int x, int y, bool withRows) {
-    for (int i = 0; i < 3; ++i) if (FRHit(TabRect(i, l), x, y)) return 1 + i;
-    if (g_tabSel == 0) {
-        for (int i = 0; i < 4; ++i) {
-            if (FRHit(ModeRect(i, l), x, y)) return 10 + kSendModeOrder[i];
-        }
-        if (FRHit(SendBtnRect(l), x, y)) return 23;
-        if (FRHit(CopyBtnRect(l), x, y)) return 22;
-        if (g_srcMode == 1) {
-            if (FRHit(RefreshBtnRect(l), x, y)) return 20;
-            if (withRows) {
-                const RectF lr = WinListRect(l);
-                if (FRHit(lr, x, y)) {
-                    const int r = (int)((y - lr.Y - 2.0f) / 40.0f);
-                    const int idx = g_winScroll + r;
-                    if (r >= 0 && y >= lr.Y + 2.0f && r < WinListVisibleRows(l) && idx >= 0 && idx < (int)g_wins.size()) return 100 + r;
-                }
-            }
-        } else if (g_srcMode == 2) {
-            if (FRHit(RegionPickBtnRect(l), x, y)) return 21;
-        } else if (g_srcMode == 3) {
-            const int count = CastFileCount();
-            if (FRHit(FileAddBtnRect(l), x, y)) return 24;
-            if (count > 0 && FRHit(FileClearBtnRect(l), x, y)) return 25;
-            if (count > 0 && FRHit(FilePrevBtnRect(l), x, y)) return 26;
-            if (count > 0 && FRHit(FileNextBtnRect(l), x, y)) return 27;
-            if (withRows) {
-                const RectF lr = FileListRect(l);
-                if (FRHit(lr, x, y)) {
-                    if (count == 0) return 24;
-                    const int r = (int)((y - lr.Y - 2.0f) / 42.0f);
-                    const int idx = g_fileScroll + r;
-                    if (r >= 0 && y >= lr.Y + 2.0f && r < FileListVisibleRows(l) && idx >= 0 && idx < count) return 600 + r;
-                }
-            }
-        }
-    } else if (g_tabSel == 1) {
-        if (FRHit(SearchBtnRect(l), x, y)) return 30;
-        if (FRHit(RecvConnectBtnRect(l), x, y)) return 31;
-        if (withRows) {
-            const RectF dr = DevListRect(l);
-            if (FRHit(dr, x, y)) {
-                const int r = (int)((y - dr.Y - 2.0f) / 52.0f);
-                const int idx = g_devScroll + r;
-                if (r >= 0 && y >= dr.Y + 2.0f && r < DevListVisibleRows(l) && idx >= 0 && idx < (int)g_devs.size()) return 200 + r;
-            }
-        }
-    } else {
-        if (FRHit(WiredRefreshBtnRect(l), x, y)) return 40;
-        if (FRHit(WiredExtendBtnRect(l), x, y)) return 42;
-        if (FRHit(WiredStartBtnRect(l), x, y)) return 41;
-        for (int i = 0; i < 3; ++i) if (FRHit(WiredModeRect(i, l), x, y)) return 43 + i;
-        if (g_wiredMode == 1) {
-            if (FRHit(WiredWinRefreshRect(l), x, y)) return 46;
-        } else if (g_wiredMode == 2) {
-            if (FRHit(WiredRegionPickBtnRect(l), x, y)) return 47;
-        }
-        if (withRows) {
-            const RectF ml = MonListRect(l);
-            if (FRHit(ml, x, y)) {
-                const int r = (int)((y - ml.Y - 2.0f) / 46.0f);
-                const int idx = g_monScroll + r;
-                if (r >= 0 && y >= ml.Y + 2.0f && r < MonListVisibleRows(l) && idx >= 0 && idx < (int)g_mons.size()) return 300 + r;
-            }
-            if (g_wiredMode == 1) {
-                const RectF wl = WiredWinListRect(l);
-                if (FRHit(wl, x, y)) {
-                    const int r = (int)((y - wl.Y - 2.0f) / 38.0f);
-                    const int idx = g_winScroll + r;
-                    if (r >= 0 && y >= wl.Y + 2.0f && r < WiredWinVisibleRows(l) && idx >= 0 && idx < (int)g_wins.size()) return 500 + r;
-                }
-            }
+    if (FRHit(SendBtnRect(l), x, y)) return 23;
+    if (FRHit(CopyBtnRect(l), x, y)) return 22;
+    const int count = CastFileCount();
+    if (FRHit(FileAddBtnRect(l), x, y)) return 24;
+    if (count > 0 && FRHit(FileClearBtnRect(l), x, y)) return 25;
+    if (count > 0 && FRHit(FilePrevBtnRect(l), x, y)) return 26;
+    if (count > 0 && FRHit(FileNextBtnRect(l), x, y)) return 27;
+    if (withRows) {
+        const RectF lr = FileListRect(l);
+        if (FRHit(lr, x, y)) {
+            if (count == 0) return 24;
+            const int r = (int)((y - lr.Y - 2.0f) / 42.0f);
+            const int idx = g_fileScroll + r;
+            if (r >= 0 && y >= lr.Y + 2.0f && r < FileListVisibleRows(l) && idx >= 0 && idx < count) return 600 + r;
         }
     }
     return 0;
@@ -3862,25 +3800,34 @@ void DrawBackground(Gp::Graphics& g, const CastUiLayout& l) {
 
 void DrawHeader(Gp::Graphics& g, const CastUiLayout& l) {
     // 图标
-    FillRoundGrad(g, l.pad, 18.0f, 38.0f, 38.0f, 11.0f, Clr(255, 124, 108, 250), Clr(255, 72, 132, 246));
-    DrawCastGlyph(g, l.pad + 19.0f, 37.0f, 24.0f, Clr(255, 255, 255, 255));
-    UiText(g, L"3A屏幕投屏", l.pad + 50.0f, 15.0f, 180.0f, 24.0f, 19.0f, true, Clr(255, 34, 39, 68));
-    const std::wstring sub = LStr(L"网线直连 / 局域网投屏 · 接收端只显示投屏内容", L"Direct cable / LAN casting · receiver shows only the cast content");
-    UiText(g, sub, l.pad + 50.0f, 38.0f, std::max(120.0f, l.W - 50.0f - l.pad - 230.0f), 18.0f, 11.0f, false, Clr(255, 112, 119, 146));
+    FillRoundGrad(g, l.pad, 16.0f, 40.0f, 40.0f, 11.0f, Clr(255, 124, 108, 250), Clr(255, 72, 132, 246));
+    DrawCastGlyph(g, l.pad + 20.0f, 36.0f, 25.0f, Clr(255, 255, 255, 255));
+    UiText(g, LStr(L"3A播控台", L"3A Broadcast Console"), l.pad + 52.0f, 13.0f, 210.0f, 26.0f, 19.5f, true, Clr(255, 30, 36, 66));
+    const std::wstring sub = LStr(L"媒体播控 · 素材库 / 节目画面 / 输出 / 节目单", L"Media playout · Media Bin / Program / Output / Playlist");
+    UiText(g, sub, l.pad + 52.0f, 38.0f, std::max(80.0f, l.W - 52.0f - l.pad - 290.0f), 18.0f, 10.6f, false, Clr(255, 112, 119, 146));
 
-    // 分段页签（发送 / 接收 / 有线直投电视投影仪）
-    const wchar_t* tabNames[3] = { LStr(L"发送投屏", L"Share Screen"), LStr(L"接收投屏", L"Receive Cast"), LStr(L"有线投屏", L"Wired Cast") };
-    for (int i = 0; i < 3; ++i) {
-        const RectF r = TabRect(i, l);
-        const bool cur = (g_tabSel == i);
-        const bool hot = (g_hot == 1 + i);
-        if (cur) {
-            FillRoundGrad(g, r.X, r.Y, r.Width, r.Height, r.Height * 0.5f, Clr(255, 116, 112, 250), Clr(255, 70, 132, 246));
-        } else {
-            FillRound(g, r.X, r.Y, r.Width, r.Height, r.Height * 0.5f, Clr(hot ? 255 : 185, 255, 255, 255));
-            StrokeRound(g, r.X, r.Y, r.Width, r.Height, r.Height * 0.5f, Clr(255, 224, 228, 243));
-        }
-        UiText(g, tabNames[i], r.X, r.Y, r.Width, r.Height, 12.5f, cur, cur ? Clr(255, 255, 255, 255) : Clr(255, 74, 80, 112), 1);
+    // 右侧状态区：播出状态 / 输出规格 / 时钟
+    auto drawPill = [&](float x, float w, const std::wstring& text, const Gp::Color& bg, const Gp::Color& fg, bool border) {
+        FillRound(g, x, 20.0f, w, 30.0f, 15.0f, bg);
+        if (border) StrokeRound(g, x, 20.0f, w, 30.0f, 15.0f, Clr(255, 212, 218, 238));
+        UiText(g, text, x, 20.0f, w, 30.0f, 9.8f, true, fg, 1);
+    };
+    const float right = l.W - l.pad;
+    const float clockW = 72.0f, fmtW = 112.0f, airW = 82.0f;
+    SYSTEMTIME st = {};
+    GetLocalTime(&st);
+    wchar_t tbuf[16] = {};
+    swprintf(tbuf, 16, L"%02d:%02d:%02d", (int)st.wHour, (int)st.wMinute, (int)st.wSecond);
+    const float clkX = right - clockW;
+    FillRound(g, clkX, 20.0f, clockW, 30.0f, 8.0f, Clr(255, 18, 24, 44));
+    UiText(g, tbuf, clkX, 20.0f, clockW, 30.0f, 11.0f, true, Clr(255, 188, 204, 255), 1);
+    const float fmtX = clkX - 8.0f - fmtW;
+    drawPill(fmtX, fmtW, L"OUT 1280×720 · 30", Clr(255, 238, 241, 252), Clr(255, 74, 82, 122), true);
+    const float airX = fmtX - 8.0f - airW;
+    if (g_sendUiOn.load()) {
+        drawPill(airX, airW, L"● ON AIR", Clr(255, 222, 48, 58), Clr(255, 255, 255, 255), false);
+    } else {
+        drawPill(airX, airW, L"STANDBY", Clr(255, 234, 237, 247), Clr(255, 110, 118, 150), true);
     }
 }
 
@@ -4022,7 +3969,8 @@ void DrawLocalPreview(Gp::Graphics& g, const CastUiLayout& l) {
 }
 
 void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
-    DrawModeCards(g, l);
+    // 纯播控台：只保留媒体文件节目单，不再有整屏/窗口/区域屏幕采集模式
+    g_srcMode = 3;
     const RectF p = SendPanelRect(l);
     FillRound(g, p.X, p.Y, p.Width, p.Height, 16.0f, Clr(235, 255, 255, 255));
     StrokeRound(g, p.X, p.Y, p.Width, p.Height, 16.0f, Clr(255, 229, 232, 246));
@@ -4148,26 +4096,26 @@ void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
             }
         }
         const int count = (int)rows.size();
-        UiText(g, LStr(L"文件投屏 · 播控台", L"File Cast · Control Room"),
+        UiText(g, LStr(L"节目播出 · 播控台", L"PROGRAM OUTPUT · CONSOLE"),
                p.X + 16.0f, p.Y + 8.0f, std::max(60.0f, FileClearBtnRect(l).X - 10.0f - (p.X + 16.0f)), 30.0f,
                13.5f, true, Clr(255, 36, 42, 76));
         const float subX = p.X + 170.0f;
         if (subX + 120.0f < FileClearBtnRect(l).X)
-            UiText(g, LStr(L"仅显示拖入软件的素材", L"Only files dropped here are broadcast"),
+            UiText(g, LStr(L"节目画面仅来自本软件素材库", L"Program output comes only from this media bin"),
                    subX, p.Y + 8.0f, FileClearBtnRect(l).X - 12.0f - subX, 30.0f, 10.2f, false, Clr(255, 126, 132, 160), 0);
 
         const RectF ab = FileAddBtnRect(l);
         const bool aHot = (g_hot == 24), aDown = (g_press == 24);
         FillRoundGrad(g, ab.X, ab.Y + (aDown ? 1.0f : 0.0f), ab.Width, ab.Height, 9.0f,
                       Clr(255, 116, 112, 250), Clr(255, 72, 132, 246));
-        UiText(g, LStr(L"+ 添加文件", L"+ Add files"), ab.X, ab.Y, ab.Width, ab.Height, 11.2f, true, Clr(255, 255, 255, 255), 1);
+        UiText(g, LStr(L"+ 导入素材", L"+ Import"), ab.X, ab.Y, ab.Width, ab.Height, 11.2f, true, Clr(255, 255, 255, 255), 1);
 
         if (count > 0) {
             const RectF clb = FileClearBtnRect(l);
             const bool clHot = (g_hot == 25), clDown = (g_press == 25);
             FillRound(g, clb.X, clb.Y, clb.Width, clb.Height, 9.0f, Clr(clHot ? 255 : 236, 239, 242, 253));
             StrokeRound(g, clb.X, clb.Y, clb.Width, clb.Height, 9.0f, Clr(255, 214, 219, 242));
-            UiText(g, LStr(L"清空", L"Clear"), clb.X, clb.Y, clb.Width, clb.Height, 11.0f, false, Clr(255, 76, 82, 120), 1);
+            UiText(g, LStr(L"清空素材", L"Clear All"), clb.X, clb.Y, clb.Width, clb.Height, 11.0f, false, Clr(255, 76, 82, 120), 1);
         }
 
         // ---- 左侧：素材库（媒体库）
@@ -4265,7 +4213,7 @@ void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
             std::vector<PropRow> props;
             props.push_back({ LStr(L"输出画质", L"Format"), L"1280 × 720" });
             props.push_back({ LStr(L"帧率", L"Frame rate"), L"30 fps" });
-            props.push_back({ LStr(L"信号源", L"Source"), LStr(L"文件投屏", L"File Cast") });
+            props.push_back({ LStr(L"信号源", L"Source"), LStr(L"节目单", L"Playlist") });
             std::wstring curName = L"—", curTag = L"—", curPage = L"—";
             if (count > 0 && g_fileSel >= 0 && g_fileSel < count) {
                 const FileRowView& fv = rows[(size_t)g_fileSel];
@@ -4386,7 +4334,7 @@ void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
     const RectF cc = ConnCardRect(l);
     FillRound(g, cc.X, cc.Y, cc.Width, cc.Height, 14.0f, Clr(235, 255, 255, 255));
     StrokeRound(g, cc.X, cc.Y, cc.Width, cc.Height, 14.0f, Clr(255, 228, 231, 245));
-    UiText(g, LStr(L"本机投屏地址（支持网线直连自动发现）", L"Local address (auto-discover over direct cable)"), cc.X + 14.0f, cc.Y + 7.0f, cc.Width - 100.0f, 16.0f, 9.8f, false, Clr(255, 124, 130, 156));
+    UiText(g, LStr(L"播控输出地址 · 接收端自动发现", L"Broadcast output address · receiver auto-discovery"), cc.X + 14.0f, cc.Y + 7.0f, cc.Width - 100.0f, 16.0f, 9.8f, false, Clr(255, 124, 130, 156));
     UiText(g, g_localAddr, cc.X + 14.0f, cc.Y + 24.0f, cc.Width - 100.0f, 24.0f, 14.0f, true, Clr(255, 52, 58, 96));
     const RectF cb = CopyBtnRect(l);
     const bool cHot = (g_hot == 22);
@@ -4402,11 +4350,11 @@ void DrawSendPage(Gp::Graphics& g, const CastUiLayout& l) {
     if (g_sendUiOn.load()) {
         FillRound(g, sb.X, sb.Y, sb.Width, sb.Height, sb.Height * 0.5f, Clr(255, sDown ? 240 : (sHot ? 255 : 248), 242, 252));
         StrokeRound(g, sb.X, sb.Y, sb.Width, sb.Height, sb.Height * 0.5f, Clr(255, 222, 226, 242));
-        UiText(g, LStr(L"停止投屏", L"Stop Casting"), sb.X, sb.Y, sb.Width, sb.Height, 14.0f, true, Clr(255, 76, 82, 120), 1);
+        UiText(g, LStr(L"停止播出", L"Stop Playout"), sb.X, sb.Y, sb.Width, sb.Height, 14.0f, true, Clr(255, 76, 82, 120), 1);
     } else {
         FillRoundGrad(g, sb.X, sb.Y + (sDown ? 1.0f : 0.0f), sb.Width, sb.Height, sb.Height * 0.5f,
                       Clr(255, 126, 112, 250), Clr(255, 64, 130, 246));
-        UiText(g, LStr(L"开始投屏", L"Start Casting"), sb.X, sb.Y, sb.Width, sb.Height, 14.0f, true, Clr(255, 255, 255, 255), 1);
+        UiText(g, LStr(L"开始播出", L"Start Playout"), sb.X, sb.Y, sb.Width, sb.Height, 14.0f, true, Clr(255, 255, 255, 255), 1);
     }
 }
 
@@ -4748,9 +4696,8 @@ void PaintCastUi(HDC outDC, int W, int H) {
         g.SetPixelOffsetMode(Gp::PixelOffsetModeHighQuality);
         DrawBackground(g, l);
         DrawHeader(g, l);
-        if (g_tabSel == 0) DrawSendPage(g, l);
-        else if (g_tabSel == 1) DrawReceivePage(g, l);
-        else DrawWiredPage(g, l);
+        g_tabSel = 0;
+        DrawSendPage(g, l);
     }
     BitBlt(outDC, 0, 0, W, H, mem, 0, 0, SRCCOPY);
     SelectObject(mem, old);
@@ -4764,7 +4711,7 @@ void LayoutEditControls(HWND hw) {
     RECT cr = {};
     GetClientRect(hw, &cr);
     const CastUiLayout l = UiLay((int)cr.right, (int)cr.bottom);
-    const bool show = (g_tabSel == 1);
+    const bool show = false;   // 播控台不再有接收投屏页，隐藏旧的接收端输入框
     const RectF ipf = RecvIpFieldRect(l);
     const RectF ptf = RecvPortFieldRect(l);
     if (g_editRecvIp) {
@@ -4809,7 +4756,6 @@ void CreateCastUi(HWND hw) {
         g_fileSel = g_castFileStore->files.empty() ? -1 : 0;
         g_fileSlide = 0;
     }
-    RefreshWindowList();
     LayoutEditControls(hw);
 }
 
@@ -4818,233 +4764,48 @@ void UpdateMouseHover(HWND hw, int x, int y) {
     GetClientRect(hw, &cr);
     const CastUiLayout l = UiLay((int)cr.right, (int)cr.bottom);
     const int key = CastHitKey(l, x, y, false);
-    int wh = -1;
-    if (g_tabSel == 0 && g_srcMode == 1) {
-        const RectF lr = WinListRect(l);
-        if (FRHit(lr, x, y)) {
-            const int r = (int)((y - lr.Y - 2.0f) / 40.0f);
-            const int idx = g_winScroll + r;
-            if (r >= 0 && y >= lr.Y + 2.0f && r < WinListVisibleRows(l) && idx >= 0 && idx < (int)g_wins.size()) wh = idx;
-        }
-    } else if (g_tabSel == 2 && g_wiredMode == 1) {
-        const RectF lr = WiredWinListRect(l);
-        ClampWiredWinScroll(l);
-        if (FRHit(lr, x, y)) {
-            const int r = (int)((y - lr.Y - 2.0f) / 38.0f);
-            const int idx = g_winScroll + r;
-            if (r >= 0 && y >= lr.Y + 2.0f && r < WiredWinVisibleRows(l) && idx >= 0 && idx < (int)g_wins.size()) wh = idx;
-        }
-    }
-    int dh = -1;
-    if (g_tabSel == 1) {
-        const RectF dr = DevListRect(l);
-        if (FRHit(dr, x, y)) {
-            const int r = (int)((y - dr.Y - 2.0f) / 52.0f);
-            const int idx = g_devScroll + r;
-            if (r >= 0 && y >= dr.Y + 2.0f && r < DevListVisibleRows(l) && idx >= 0 && idx < (int)g_devs.size()) dh = idx;
-        }
-    }
-    int mh = -1;
-    if (g_tabSel == 2) {
-        const RectF ml = MonListRect(l);
-        if (FRHit(ml, x, y)) {
-            const int r = (int)((y - ml.Y - 2.0f) / 46.0f);
-            const int idx = g_monScroll + r;
-            if (r >= 0 && y >= ml.Y + 2.0f && r < MonListVisibleRows(l) && idx >= 0 && idx < (int)g_mons.size()) mh = idx;
-        }
-    }
     int fh = -1;
-    if (g_tabSel == 0 && g_srcMode == 3) {
-        const int count = CastFileCount();
-        ClampFileScroll(l);
-        const RectF lr = FileListRect(l);
-        if (count > 0 && FRHit(lr, x, y)) {
-            const int r = (int)((y - lr.Y - 2.0f) / 42.0f);
-            const int idx = g_fileScroll + r;
-            if (r >= 0 && y >= lr.Y + 2.0f && r < FileListVisibleRows(l) && idx >= 0 && idx < count) fh = idx;
-        }
+    const int count = CastFileCount();
+    ClampFileScroll(l);
+    const RectF lr = FileListRect(l);
+    if (count > 0 && FRHit(lr, x, y)) {
+        const int r = (int)((y - lr.Y - 2.0f) / 42.0f);
+        const int idx = g_fileScroll + r;
+        if (r >= 0 && y >= lr.Y + 2.0f && r < FileListVisibleRows(l) && idx >= 0 && idx < count) fh = idx;
     }
-    if (key != g_hot || wh != g_winHover || dh != g_devHover || mh != g_monHover || fh != g_fileHover) {
-        g_hot = key; g_winHover = wh; g_devHover = dh; g_monHover = mh; g_fileHover = fh;
+    if (key != g_hot || fh != g_fileHover) {
+        g_hot = key; g_fileHover = fh;
         InvalidateRect(hw, nullptr, FALSE);
     }
-    const bool hand = (key > 0) || wh >= 0 || dh >= 0 || mh >= 0 || fh >= 0;
+    const bool hand = (key > 0) || fh >= 0;
     SetCursor(LoadCursorW(nullptr, hand ? IDC_HAND : IDC_ARROW));
 }
 
 void ExecuteCastAction(HWND hw, int key) {
-    if (key >= 1 && key <= 3) {
-        g_tabSel = key - 1;
-        if (g_tabSel == 2) RefreshMonitors();
-        LayoutEditControls(hw);
+    // 播控台只有节目单操作：复制输出地址 / 开始停止播出 / 导入素材 / 清空 / 上下页 / 选择素材
+    if (key == 22) {
+        CopyTextToClipboard(hw, g_localAddr);
+        g_copyFlashUntil = GetTickCount() + 1500;
         InvalidateRect(hw, nullptr, FALSE);
         return;
     }
-    if (g_tabSel == 0) {
-        if (key >= 10 && key <= 13) {
-            const int oldMode = g_srcMode;
-            g_srcMode = key - 10;
-            if (g_srcMode == 1) {
-                if (g_wins.empty()) RefreshWindowList();
-                else if (g_winSel < 0 || g_winSel >= (int)g_wins.size()) { g_winSel = 0; }
-            } else if (g_srcMode == 2 && !g_regionSet) {
-                // 首次点「自定义区域」直接进入框选；取消则回到原内容，不中断正在进行的投屏
-                if (PickScreenRegion(hw)) {
-                    g_region = g_pickRect;
-                    g_regionSet = true;
-                } else {
-                    g_srcMode = oldMode;
-                    InvalidateRect(hw, nullptr, FALSE);
-                    return;
-                }
-            }
-            ApplySourceLive();
-            return;
+    if (key == 23) { ToggleSending(hw); return; }
+    if (key == 24) { OpenAddFileDialog(hw); return; }
+    if (key == 25) { ClearCastFiles(hw); return; }
+    if (key == 26) { StepCastSlide(-1); return; }
+    if (key == 27) { StepCastSlide(1); return; }
+    if (key >= 600) {
+        const int r = key - 600;
+        RECT cr = {};
+        GetClientRect(hw, &cr);
+        const CastUiLayout l = UiLay((int)cr.right, (int)cr.bottom);
+        if (r >= 0 && r < FileListVisibleRows(l)) {
+            const int idx = g_fileScroll + r;
+            if (idx >= 0 && idx < CastFileCount()) SelectCastFile(idx);
         }
-        if (key == 20) { RefreshWindowList(); return; }
-        if (key == 21) {
-            if (PickScreenRegion(hw)) {
-                g_region = g_pickRect;
-                g_regionSet = true;
-                if (g_sendUiOn.load()) g_regionSet = true;
-                g_srcMode = 2;
-                ApplySourceLive();
-            }
-            InvalidateRect(hw, nullptr, FALSE);
-            return;
-        }
-        if (key == 22) {
-            CopyTextToClipboard(hw, g_localAddr);
-            g_copyFlashUntil = GetTickCount() + 1500;
-            InvalidateRect(hw, nullptr, FALSE);
-            return;
-        }
-        if (key == 23) { ToggleSending(hw); return; }
-        if (key == 24) { OpenAddFileDialog(hw); return; }
-        if (key == 25) { ClearCastFiles(hw); return; }
-        if (key == 26) { StepCastSlide(-1); return; }
-        if (key == 27) { StepCastSlide(1); return; }
-        if (key >= 600) {
-            const int r = key - 600;
-            RECT cr = {};
-            GetClientRect(hw, &cr);
-            const CastUiLayout l = UiLay((int)cr.right, (int)cr.bottom);
-            if (r >= 0 && r < FileListVisibleRows(l)) {
-                const int idx = g_fileScroll + r;
-                if (idx >= 0 && idx < CastFileCount()) SelectCastFile(idx);
-            }
-            return;
-        }
-        if (key >= 100) {
-            const int r = key - 100;
-            RECT cr = {};
-            GetClientRect(hw, &cr);
-            const CastUiLayout l = UiLay((int)cr.right, (int)cr.bottom);
-            if (r >= 0 && r < WinListVisibleRows(l)) {
-                const int idx = g_winScroll + r;
-                if (idx >= 0 && idx < (int)g_wins.size()) {
-                    g_winSel = idx;
-                    g_srcMode = 1;
-                    ApplySourceLive();
-                }
-            }
-            return;
-        }
-    } else if (g_tabSel == 1) {
-        if (key == 30) { SearchDevices(hw); return; }
-        if (key == 31) { HandleRecvConnect(hw); return; }
-        if (key >= 200) {
-            const int r = key - 200;
-            RECT cr = {};
-            GetClientRect(hw, &cr);
-            const CastUiLayout l = UiLay((int)cr.right, (int)cr.bottom);
-            if (r >= 0 && r < DevListVisibleRows(l)) {
-                const int idx = g_devScroll + r;
-                if (idx >= 0 && idx < (int)g_devs.size()) {
-                    SelectDevice(idx, true);
-                    InvalidateRect(hw, nullptr, FALSE);
-                }
-            }
-            return;
-        }
-    } else {
-        if (key == 40) { RefreshMonitors(); InvalidateRect(hw, nullptr, FALSE); return; }
-        if (key == 42) { EnableExtendDisplay(hw); return; }
-        if (key == 41) {
-            if (g_wiredOn) {
-                StopWiredCast();
-                g_wiredStatus = LStr(L"有线投屏已停止", L"Wired casting stopped");
-            } else {
-                StartWiredCast(hw);
-            }
-            InvalidateRect(hw, nullptr, FALSE);
-            return;
-        }
-        if (key >= 43 && key <= 45) {
-            const int oldMode = g_wiredMode;
-            g_wiredMode = key - 43;
-            if (g_wiredMode == 1) {
-                if (g_wins.empty()) RefreshWindowList();
-                else if (g_winSel < 0 || g_winSel >= (int)g_wins.size()) g_winSel = 0;
-            } else if (g_wiredMode == 2 && !g_regionSet) {
-                if (PickScreenRegion(hw)) {
-                    g_region = g_pickRect;
-                    g_regionSet = true;
-                } else {
-                    g_wiredMode = oldMode;
-                    InvalidateRect(hw, nullptr, FALSE);
-                    return;
-                }
-            }
-            UpdateWiredSource();
-            InvalidateRect(hw, nullptr, FALSE);
-            return;
-        }
-        if (key == 46) { RefreshWindowList(); UpdateWiredSource(); return; }
-        if (key == 47) {
-            if (PickScreenRegion(hw)) {
-                g_region = g_pickRect;
-                g_regionSet = true;
-                g_wiredMode = 2;
-                UpdateWiredSource();
-            }
-            InvalidateRect(hw, nullptr, FALSE);
-            return;
-        }
-        if (key >= 300 && key < 500) {
-            const int r = key - 300;
-            RECT cr = {};
-            GetClientRect(hw, &cr);
-            const CastUiLayout l = UiLay((int)cr.right, (int)cr.bottom);
-            if (r >= 0 && r < MonListVisibleRows(l)) {
-                const int idx = g_monScroll + r;
-                if (idx >= 0 && idx < (int)g_mons.size()) {
-                    g_monSel = idx;
-                    g_wiredStatus.clear();
-                    InvalidateRect(hw, nullptr, FALSE);
-                }
-            }
-            return;
-        }
-        if (key >= 500) {
-            const int r = key - 500;
-            RECT cr = {};
-            GetClientRect(hw, &cr);
-            const CastUiLayout l = UiLay((int)cr.right, (int)cr.bottom);
-            if (r >= 0 && r < WiredWinVisibleRows(l)) {
-                const int idx = g_winScroll + r;
-                if (idx >= 0 && idx < (int)g_wins.size()) {
-                    g_winSel = idx;
-                    g_wiredMode = 1;
-                    UpdateWiredSource();
-                    InvalidateRect(hw, nullptr, FALSE);
-                }
-            }
-            return;
-        }
+        return;
     }
 }
-
 LRESULT CALLBACK CastProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
     {
         LRESULT capOut = 0;
@@ -5643,7 +5404,7 @@ void ShowEmbedded(HWND owner, const RECT& screenRect) {
     const int h = std::max(160, (int)(screenRect.bottom - screenRect.top));
     if (!g_hwnd || !IsWindow(g_hwnd)) {
         g_standalone = false;
-        HWND hw = CreateWindowExW(WS_EX_TOOLWINDOW, kCastClass, L"3A屏幕投屏",
+        HWND hw = CreateWindowExW(WS_EX_TOOLWINDOW, kCastClass, L"3A播控台",
                                   WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
                                   screenRect.left, screenRect.top, w, h, owner, nullptr,
                                   GetModuleHandleW(nullptr), nullptr);
@@ -5680,7 +5441,7 @@ int RunStandalone() {
     EnsureCastClass();
     g_standalone = true;
     const int W = 1080, H = 720;
-    HWND hw = CreateWindowExW(WS_EX_APPWINDOW, kCastClass, L"3A屏幕投屏",
+    HWND hw = CreateWindowExW(WS_EX_APPWINDOW, kCastClass, L"3A播控台",
                               WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN,
                               CW_USEDEFAULT, CW_USEDEFAULT, W, H, nullptr, nullptr,
                               GetModuleHandleW(nullptr), nullptr);
