@@ -10141,6 +10141,83 @@ static void PollNativeIconMenu()
     }
 }
 
+// 桌面空白处原生右键菜单「新建 → …」：Explorer 创建完新文件后会在真实桌面列表里
+// 启动就地重命名（编辑框属于被我们藏起来的 SysListView32，用户看不见也输不进字，
+// 随后列表被 GuardRealDesktopIconList 再藏一次，编辑控件被强杀，表现为“新建出错/没反应”）。
+// 这里在覆盖层模式下接管：看到隐藏列表冒出编辑框 → 读出当前选中的新项名 → 取消 Explorer
+// 的隐藏编辑 → 同步出新图标 → 弹本程序自己的内联重命名框（和 F2 / 图标菜单重命名一致）。
+static void PollShellNewInlineRename()
+{
+    if (g.icons.NativeDesktop()) return;
+    if (!g.icons.TidyOn() || g.icons.LaunchpadOpen() || g.icons.IconsHidden()) return;
+    if (InterlockedCompareExchange(&g_nativeIconMenuActive, 0, 0)) return;   // 图标菜单会话由 PollNativeIconMenu 接管
+    if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) || (GetAsyncKeyState(VK_RBUTTON) & 0x8000)) return;
+    static DWORD last = 0;
+    const DWORD now = GetTickCount();
+    if (last && now - last < 120) return;
+    last = now;
+    HWND lv = FindDesktopListView();
+    if (!lv) return;
+    const LRESULT ed = LvSendTimeout(lv, LVM_GETEDITCONTROL, 0, 0, 15);
+    if (ed <= 1) return;
+
+    // 先读真实列表里当前选中的项（新建后 Explorer 会选中它并给默认名「新建文件夹 / 新建 文本文档」…）
+    const int sel = (int)LvSendTimeout(lv, LVM_GETNEXTITEM, (WPARAM)-1, LVNI_SELECTED, 30);
+    std::wstring nm;
+    std::vector<std::wstring> names;
+    if (LvReadItems(names, nullptr)) {
+        if (sel >= 0 && sel < (int)names.size()) nm = names[(size_t)sel];
+        if (nm.empty()) {
+            for (const auto& n : names) if (!n.empty()) { nm = n; break; }
+        }
+    }
+    // 取消隐藏列表里的就地编辑（否则它会一直卡着，后续新建/选择都会出问题）
+    LvSendTimeout(lv, LVM_CANCELEDITLABEL, 0, 0, 40);
+    if (nm.empty()) {
+        LogA("shell new item: hidden explorer inline edit cancelled (name unknown)");
+        g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
+        return;
+    }
+    // 立即同步出新图标（RefreshBegin 只增量枚举、不重排已有图标），随后找到它并弹我们自己的重命名框
+    g.icons.RefreshBegin(g.renderer.Device(), g.width, g.height);
+    int hit = -1;
+    for (int i = 0; i < g.icons.Count(); ++i) {
+        if (g.icons.ItemName(i) == nm) { hit = i; break; }
+    }
+    if (hit < 0) {
+        for (int i = 0; i < g.icons.Count(); ++i) {
+            const std::wstring path = g.icons.ItemPath(i);
+            const size_t slash = path.find_last_of(L"\\/");
+            const std::wstring base = (slash == std::wstring::npos) ? path : path.substr(slash + 1);
+            if (base == nm || (!nm.empty() && base.size() > nm.size() &&
+                               _wcsnicmp(base.c_str(), nm.c_str(), nm.size()) == 0 &&
+                               base[nm.size()] == L'.')) {
+                hit = i;
+                break;
+            }
+            const std::wstring disp = g.icons.ItemName(i);
+            if (disp.size() > nm.size() && _wcsnicmp(disp.c_str(), nm.c_str(), nm.size()) == 0 &&
+                disp[nm.size()] == L'.') {
+                hit = i;
+                break;
+            }
+        }
+    }
+    {
+        char b[256] = {};
+        char n8[160] = {};
+        WideCharToMultiByte(CP_UTF8, 0, nm.c_str(), -1, n8, sizeof(n8), nullptr, nullptr);
+        sprintf_s(b, sizeof(b), "shell new item: hidden explorer inline edit cancelled, name=%s hit=%d", n8, hit);
+        LogA(b);
+    }
+    if (hit >= 0) {
+        g.icons.SelectOnly(hit);
+        g.icons.SetKeyboardFocus(hit);
+        g.icons.SetNavAnchor(hit);
+        RenameSelectedDesktopIcon(hit);
+    }
+}
+
 // 读真列表某一项的屏幕矩形（LVM_GETITEMRECT：LVM_GETITEMPOSITION 跨进程拿到的是 0,0 不可用，实测 LVM_GETITEMRECT 可靠）
 static bool LvGetItemRect(HWND lv, int idx, RECT* outScreen)
 {
@@ -11917,6 +11994,7 @@ static void Frame(float dt, bool renderFrame)
     SyncPrankIconTargets();
     GuardRealDesktopIconList();
     PollNativeIconMenu();
+    PollShellNewInlineRename();
     SyncChromeLayer();
     UpdateChromeHotRects();
     if (webwall::IsActive() && chrome::Hwnd()) {
