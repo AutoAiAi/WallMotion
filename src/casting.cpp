@@ -3833,6 +3833,8 @@ std::wstring g_pptPendingPath;
 std::wstring g_pptPendingName;   // 小写文件名（含扩展名），用于匹配窗口标题
 DWORD g_pptPhase = 0;            // 0 空闲 / 1 等待演示软件主窗 / 11 准备 F5 / 2 等待放映窗口
 DWORD g_pptPhaseTick = 0;
+DWORD g_pptPhaseStart = 0;       // 本次切换焦点开始时间（大文件加载较慢，用独立超时）
+int g_pptF5Tries = 0;            // 已尝试发送 F5 的次数（软件未加载完时 F5 会被忽略，需要重试）
 HWND g_pptPendingFrame = nullptr;
 // 已取消但演示软件还在启动中的文件：等它的窗口出现后自动最小化主窗并隐藏放映窗，避免延迟抢焦点
 struct PptCancelWatch { std::wstring nameLower; DWORD until; };
@@ -4047,6 +4049,8 @@ void FocusPptPath(const std::wstring& path) {
             BringWindowToTop(e.frameWnd);
             g_pptPhase = 11;
             g_pptPhaseTick = GetTickCount();
+            g_pptPhaseStart = g_pptPhaseTick;
+            g_pptF5Tries = 0;
             return;
         }
         e.frameWnd = nullptr;
@@ -4058,6 +4062,8 @@ void FocusPptPath(const std::wstring& path) {
     g_pptPendingFrame = nullptr;
     g_pptPhase = 1;
     g_pptPhaseTick = GetTickCount();
+    g_pptPhaseStart = g_pptPhaseTick;
+    g_pptF5Tries = 0;
     SHELLEXECUTEINFOW sei = {};
     sei.cbSize = sizeof(sei);
     sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
@@ -4087,16 +4093,21 @@ void PptFocusTick() {
             BringWindowToTop(frame);
             g_pptPhase = 11;
             g_pptPhaseTick = now;
-        } else if (now - g_pptPhaseTick > 14000) {
+            g_pptPhaseStart = now;
+            g_pptF5Tries = 0;
+        } else if (now - g_pptPhaseStart > 25000) {
             g_pptPhase = 0;
+            g_pptF5Tries = 0;
             HWND oh = g_outHwnd.load();
             if (g_sendUiOn.load() && oh && IsWindow(oh)) ShowWindow(oh, SW_SHOWNOACTIVATE);
         }
         return;
     }
     if (g_pptPhase == 11) {
-        if (now - g_pptPhaseTick >= 420) {
+        const DWORD waitMs = (g_pptF5Tries == 0) ? 900 : 1500;
+        if (now - g_pptPhaseTick >= waitMs) {
             SendPptF5(g_pptPendingFrame);
+            ++g_pptF5Tries;
             g_pptPhase = 2;
             g_pptPhaseTick = now;
         }
@@ -4104,6 +4115,13 @@ void PptFocusTick() {
     }
     if (g_pptPhase == 2) {
         HWND show = FindNativePptWindow(g_pptPendingName, true, g_pptPendingFrame);
+        if (!show && g_pptPendingFrame && !IsWindow(g_pptPendingFrame)) {
+            // 演示软件进程重启后窗口句柄失效，重新查找主窗口
+            g_pptPhase = 1;
+            g_pptPhaseTick = now;
+            g_pptPendingFrame = nullptr;
+            return;
+        }
         if (show) {
             PptNativeEntry* e = FindPptEntry(g_pptPendingPath, true);
             if (e) {
@@ -4115,11 +4133,19 @@ void PptFocusTick() {
             HideProgramOutputForPpt();
             PositionNativePptShow(show);
             g_pptPhase = 0;
+            g_pptF5Tries = 0;
             g_pptPendingFrame = nullptr;
             if (g_hwnd && IsWindow(g_hwnd)) InvalidateRect(g_hwnd, nullptr, FALSE);
-        } else if (now - g_pptPhaseTick > 10000) {
+        } else if (g_pptF5Tries < 6 && now - g_pptPhaseTick >= 1800 && now - g_pptPhaseStart < 18000 &&
+                   g_pptPendingFrame && IsWindow(g_pptPendingFrame)) {
+            // 大文件刚打开时 F5 可能被忽略：间隔重试直到进入放映
+            SendPptF5(g_pptPendingFrame);
+            ++g_pptF5Tries;
+            g_pptPhaseTick = now;
+        } else if (now - g_pptPhaseStart > 20000) {
             // 放映窗口没等到：把演示软件恢复出来，保持焦点仍在该素材上
             g_pptPhase = 0;
+            g_pptF5Tries = 0;
             if (g_pptPendingFrame && IsWindow(g_pptPendingFrame)) {
                 ShowWindow(g_pptPendingFrame, SW_RESTORE);
                 SetForegroundWindow(g_pptPendingFrame);
@@ -4147,6 +4173,7 @@ void ExitAllNativePptShows() {
     g_pptNative.clear();
     g_pptCancelWatch.clear();
     g_pptPhase = 0;
+    g_pptF5Tries = 0;
     g_pptPendingFrame = nullptr;
 }
 
