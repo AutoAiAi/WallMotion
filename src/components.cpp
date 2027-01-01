@@ -3976,7 +3976,7 @@ bool CreateToolDesktopShortcutImpl(int tool) {
         { L"3A驱动安装", L"3A驱动安装", L"--tool-driver", 6 },
         { L"3A定时关机", L"3A定时关机", L"--tool-shutdown", 7 },
         { L"3A保险箱", L"3A保险箱", L"--tool-vault", 2 },
-        { L"3A屏幕投屏", L"3A屏幕投屏", L"--tool-cast", 8 },
+        { L"3A播控台", L"3A播控台", L"--tool-cast", 8 },
     };
     if (tool < 0 || tool > 7) return false;
     const Def& d = defs[tool];
@@ -4000,6 +4000,10 @@ bool CreateToolDesktopShortcutImpl(int tool) {
     const std::wstring script = TempFilePath(L"wm_tool_mkshortcut.ps1");
     if (!WriteUtf8Bom(script, s)) return false;
     DRunHidden(L"\"" + DPowerShellExe() + L"\" -NoProfile -ExecutionPolicy Bypass -File \"" + script + L"\"", 15000);
+    if (tool == 7) {
+        const std::wstring oldLnk = std::wstring(desk) + L"\\3A屏幕投屏.lnk";
+        DeleteFileW(oldLnk.c_str());
+    }
     return PathExists(lnk);
 }
 

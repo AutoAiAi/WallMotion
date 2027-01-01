@@ -63,7 +63,7 @@ with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     if LOADER.exists():
         z.write(LOADER, f"{base}/WebView2Loader.dll")
     if ARCH == "x64":
-        for extra in ("WmCpuTemp.exe", "LibreHardwareMonitorLib.dll", "HidSharp.dll", "WmCpuTemp.sys"):
+        for extra in ("WmCpuTemp.exe", "PawnIO_setup.exe", "LibreHardwareMonitorLib.dll", "HidSharp.dll", "RAMSPDToolkit-NDD.dll", "DiskInfoToolkit.dll", "BlackSharp.Core.dll", "System.Memory.dll", "System.Buffers.dll", "System.Numerics.Vectors.dll", "System.Runtime.CompilerServices.Unsafe.dll", "System.Threading.Tasks.Extensions.dll"):
             p = BUILD / extra
             if p.exists():
                 z.write(p, f"{base}/{extra}")

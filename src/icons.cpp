@@ -214,7 +214,7 @@ static HWND RunningWindowOfPath(const std::wstring& path)
     const std::wstring low = LowerStr(path);
     std::wstring exe;
     if (low.size() > 4 && low.compare(low.size() - 4, 4, L".lnk") == 0) {
-        // 带参数的快捷方式（3A屏幕截图 / 3A软件卸载 / 3A驱动安装 / 3A屏幕投屏 / 3A屏幕录像等）
+        // 带参数的快捷方式（3A屏幕截图 / 3A软件卸载 / 3A驱动安装 / 3A播控台 / 3A屏幕录像等）
         // 与主程序共用同一个 exe，但入口完全不同：不能把已运行的主窗口当目标，否则双击只会唤起主程序
         const std::wstring args = ShortcutArgs(path);
         if (!args.empty()) return nullptr;

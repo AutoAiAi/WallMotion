@@ -5,18 +5,27 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Security.Principal;
+using System.ServiceProcess;
 using System.Threading;
 using LibreHardwareMonitor.Hardware;
 
-// WallMotion CPU 温度辅助程序（通过 LibreHardwareMonitor + WinRing0 驱动读取 CPU 封装温度）
+// WallMotion CPU 温度辅助程序（LibreHardwareMonitor 0.9.6 + PawnIO 签名驱动）
 //
-// 默认：读取一次并打印温度（如 50.6），失败返回非 0。
-// --serve --parent <pid>：常驻模式，驱动只加载一次，每秒向标准输出打印一行温度。
-// --install：以管理员身份注册并启动 WinRing0 内核驱动服务（R0WmCpuTemp，开机自启）。
-// 驱动服务只需安装一次；之后主程序以普通权限即可直接读取温度，不再反复弹 UAC。
+// 旧版使用 WinRing0（WmCpuTemp.sys），会被 Windows“易受攻击驱动程序阻止列表”拦截。
+// 新版改用 LibreHardwareMonitor 0.9.6 支持的 PawnIO 签名驱动，并以 LocalSystem 服务
+// （WmCpuTempSvc）常驻读取 CPU 温度，把最新温度写入 %ProgramData%\3A Wall Motion\cpu_temp.dat，
+// 主程序以普通权限直接读取该文件，无需每次提权。
+//
+// 命令行：
+//   --install [--out file]：管理员执行一次：清理旧 R0WmCpuTemp 漏洞驱动服务，安装 PawnIO，
+//                          并安装/更新/启动 WmCpuTempSvc 服务。
+//   --service             ：由 Windows 服务管理器调用，常驻读取温度并写入 cpu_temp.dat。
+//   无参数                ：读取一次并打印温度（调试用）。
 class WmCpuTemp
 {
-    const string ServiceName = "R0WmCpuTemp";
+    const string ServiceName = "WmCpuTempSvc";
+    const string LegacyServiceName = "R0WmCpuTemp";
+    const string TempFileName = "cpu_temp.dat";
 
     static bool IsAdmin()
     {
@@ -33,12 +42,22 @@ class WmCpuTemp
         return Assembly.GetExecutingAssembly().Location;
     }
 
-    static string DriverPath()
+    static string ExeDir()
     {
-        return Path.Combine(Path.GetDirectoryName(SelfPath()), "WmCpuTemp.sys");
+        return Path.GetDirectoryName(SelfPath()) ?? "";
     }
 
-    static int RunHidden(string exe, string args, out string output)
+    static string DataDir()
+    {
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "3A Wall Motion");
+    }
+
+    static string TempFilePath()
+    {
+        return Path.Combine(DataDir(), TempFileName);
+    }
+
+    static int RunHidden(string exe, string args, out string output, int timeoutMs = 6000)
     {
         output = "";
         try
@@ -53,7 +72,7 @@ class WmCpuTemp
             {
                 if (p == null) return -1;
                 output = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
-                if (!p.WaitForExit(6000))
+                if (!p.WaitForExit(timeoutMs))
                 {
                     try { p.Kill(); } catch { }
                     return -2;
@@ -64,48 +83,58 @@ class WmCpuTemp
         catch { return -1; }
     }
 
-    // 注册持久驱动服务（需管理员）：start= auto，重启后自动加载。
-    // 驱动文件另存到 ProgramData，避免被 LHM 在临时安装/卸载时删除。
-    static bool EnsureDriver()
+    static bool PawnIoInstalled()
     {
-        string src = DriverPath();
-        string dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "3A WallMotion");
-        string drv = Path.Combine(dataDir, "WmCpuTemp.sys");
-        if (File.Exists(src))
-        {
-            try { Directory.CreateDirectory(dataDir); } catch { }
-            try { File.Copy(src, drv, true); } catch { if (!File.Exists(drv)) return false; }
-        }
-        else if (!File.Exists(drv))
-        {
-            return false;
-        }
-        string sc = Path.Combine(Environment.SystemDirectory, "sc.exe");
-        string outText;
-        int q = RunHidden(sc, "query " + ServiceName, out outText);
-        string quoted = "binPath= \"" + drv + "\"";
-        if (q == 0)
-        {
-            RunHidden(sc, "config " + ServiceName + " type= kernel start= auto " + quoted, out outText);
-        }
-        else
-        {
-            int c = RunHidden(sc, "create " + ServiceName + " type= kernel start= auto " + quoted, out outText);
-            if (c != 0) return false;
-        }
-        RunHidden(sc, "start " + ServiceName, out outText);
-        bool running = false;
-        QueryDriver(out running);
-        return running;
+        try { return LibreHardwareMonitor.PawnIo.PawnIo.IsInstalled; }
+        catch { return false; }
     }
 
-    static bool QueryDriver(out bool running)
+    // 清理早期版本安装的 WinRing0 驱动服务与残留文件（Windows 会提示“漏洞驱动拦截”）。
+    static void CleanupLegacyDriver()
     {
-        string sc = Path.Combine(Environment.SystemDirectory, "sc.exe");
-        string outText;
-        int q = RunHidden(sc, "query " + ServiceName, out outText);
-        running = q == 0 && outText != null && outText.IndexOf("RUNNING", StringComparison.OrdinalIgnoreCase) >= 0;
-        return q == 0;
+        try
+        {
+            string sc = Path.Combine(Environment.SystemDirectory, "sc.exe");
+            string outText;
+            RunHidden(sc, "stop " + LegacyServiceName, out outText, 4000);
+            RunHidden(sc, "delete " + LegacyServiceName, out outText, 4000);
+            string oldDrv = Path.Combine(DataDir(), "WmCpuTemp.sys");
+            for (int k = 0; k < 6 && File.Exists(oldDrv); ++k)
+            {
+                try { File.Delete(oldDrv); } catch { Thread.Sleep(150); }
+            }
+        }
+        catch { }
+    }
+
+    // 以当前管理员身份静默运行随程序分发的 PawnIO 安装器（已安装时跳过，避免重复安装报错）。
+    static bool RunPawnIoSetup()
+    {
+        if (PawnIoInstalled()) return true;
+        string setup = Path.Combine(ExeDir(), "PawnIO_setup.exe");
+        if (!File.Exists(setup)) return false;
+        try
+        {
+            ProcessStartInfo psi = new ProcessStartInfo(setup, "-install -silent");
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.WindowStyle = ProcessWindowStyle.Hidden;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            using (Process p = Process.Start(psi))
+            {
+                if (p == null) return false;
+                p.StandardOutput.ReadToEnd();
+                p.StandardError.ReadToEnd();
+                if (!p.WaitForExit(90000))
+                {
+                    try { p.Kill(); } catch { }
+                    return false;
+                }
+            }
+        }
+        catch { return false; }
+        return PawnIoInstalled();
     }
 
     static double PickTemp(Computer c)
@@ -151,162 +180,163 @@ class WmCpuTemp
         double val = -1;
         for (int k = 0; k < 4 && val <= 0; ++k)
         {
-            if (k > 0) Thread.Sleep(200);
+            if (k > 0) Thread.Sleep(150);
             try { val = PickTemp(c); } catch { }
         }
         return val;
     }
 
-    static double ReadOnce(out Computer c)
+    static Computer OpenComputer()
     {
-        c = null;
         try
         {
-            c = new Computer();
+            Computer c = new Computer();
             c.IsCpuEnabled = true;
             c.Open();
+            return c;
         }
-        catch { c = null; return -1; }
+        catch { return null; }
+    }
+
+    static double ReadOnce(out Computer c)
+    {
+        c = OpenComputer();
         return ReadTemp(c);
     }
 
-    static double ParseTempText(string txt)
+    static bool WriteTempFile(double val)
     {
-        if (string.IsNullOrEmpty(txt)) return -1;
-        double v;
-        if (double.TryParse(txt.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out v))
-            return (v > 0 && v < 150) ? v : -1;
-        return -1;
-    }
-
-    // 以管理员身份执行 --install 注册持久驱动服务；成功后返回 true。
-    // 注意：提权进程里不能再用 LHM 读温度（它关闭时会尝试卸载/删除驱动服务），
-    // 温度读取由调用方在普通权限进程里完成（普通权限下 LHM 无法删除已安装的服务）。
-    static bool ElevateInstall()
-    {
-        string tmp = Path.Combine(Path.GetTempPath(), "wmcp_" + Guid.NewGuid().ToString("N") + ".tmp");
-        ProcessStartInfo psi = new ProcessStartInfo(SelfPath(), "--install --out \"" + tmp + "\"");
-        psi.UseShellExecute = true;
-        psi.Verb = "runas";
-        psi.WindowStyle = ProcessWindowStyle.Hidden;
         try
         {
-            using (Process p = Process.Start(psi))
+            string dir = DataDir();
+            Directory.CreateDirectory(dir);
+            string dst = Path.Combine(dir, TempFileName);
+            string tmp = Path.Combine(dir, TempFileName + ".tmp");
+            string text = val.ToString("0.0", CultureInfo.InvariantCulture);
+            File.WriteAllText(tmp, text);
+            if (File.Exists(dst))
             {
-                if (p != null) p.WaitForExit(15000);
+                try { File.Replace(tmp, dst, null); }
+                catch
+                {
+                    try { File.Delete(dst); } catch { }
+                    File.Move(tmp, dst);
+                }
             }
+            else
+            {
+                File.Move(tmp, dst);
+            }
+            return true;
         }
         catch { return false; }
-        bool ok = false;
-        try
-        {
-            if (File.Exists(tmp))
-            {
-                ok = File.ReadAllText(tmp).Trim() == "OK";
-                try { File.Delete(tmp); } catch { }
-            }
-        }
-        catch { }
-        return ok;
     }
 
-    static void Emit(double val, string outFile)
+    // 安装/更新 WmCpuTempSvc 服务（LocalSystem 常驻，有权限访问 PawnIO 设备）。
+    static bool EnsureService()
     {
-        string s = val.ToString("0.0", CultureInfo.InvariantCulture);
-        if (!string.IsNullOrEmpty(outFile))
+        string sc = Path.Combine(Environment.SystemDirectory, "sc.exe");
+        string self = SelfPath();
+        string outText;
+        // sc.exe 参数中的 binPath 需要保留 exe 路径引号
+        string binEsc = "\\\"" + self.Replace("\"", "\\\"") + "\\\" --service";
+        string args = "create " + ServiceName + " binPath= \"" + binEsc + "\" start= auto DisplayName= \"3A CPU Temp Service\"";
+        int rc = RunHidden(sc, args, out outText, 8000);
+        if (rc != 0)
         {
-            try { File.WriteAllText(outFile, s); } catch { }
+            args = "config " + ServiceName + " binPath= \"" + binEsc + "\" start= auto";
+            RunHidden(sc, args, out outText, 8000);
         }
-        Console.WriteLine(s);
-        try { Console.Out.Flush(); } catch { }
+        RunHidden(sc, "stop " + ServiceName, out outText, 6000);
+        Thread.Sleep(700);
+        RunHidden(sc, "start " + ServiceName, out outText, 12000);
+        for (int k = 0; k < 20; ++k)
+        {
+            rc = RunHidden(sc, "query " + ServiceName, out outText, 3000);
+            if (outText.IndexOf("RUNNING", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            Thread.Sleep(250);
+        }
+        return false;
     }
 
     static int RunInstall(string outFile)
     {
         if (!IsAdmin()) return 3;
-        if (!EnsureDriver()) return 2;
+        CleanupLegacyDriver();
+        if (!RunPawnIoSetup()) return 2;
+        if (!EnsureService()) return 4;
+        // 等待服务写出第一拍温度
+        for (int k = 0; k < 20; ++k)
+        {
+            try { if (File.Exists(TempFilePath())) break; } catch { }
+            Thread.Sleep(200);
+        }
         if (!string.IsNullOrEmpty(outFile))
         {
             try { File.WriteAllText(outFile, "OK"); } catch { return 5; }
         }
-        Console.WriteLine("OK");
-        try { Console.Out.Flush(); } catch { }
         return 0;
     }
 
-    static bool ParentAlive(int pid)
+    public class TempService : ServiceBase
     {
-        if (pid <= 0) return true;
-        try
-        {
-            using (Process p = Process.GetProcessById(pid)) return !p.HasExited;
-        }
-        catch { return false; }
-    }
+        readonly ManualResetEvent stopEvent = new ManualResetEvent(false);
+        Thread worker;
 
-    static int RunServe(int parentPid)
-    {
-        // 首次使用：普通权限读不到（驱动未安装）时只提权一次来注册驱动服务
-        Computer c = null;
-        double val = -1;
-        bool running = false;
-        QueryDriver(out running);
-        if (running) val = ReadOnce(out c);
-        if (val <= 0)
+        public TempService()
         {
-            if (c != null) { try { c.Close(); } catch { } c = null; }
-            bool installed = IsAdmin() ? EnsureDriver() : ElevateInstall();
-            if (installed)
+            ServiceName = WmCpuTemp.ServiceName;
+            CanStop = true;
+            CanPauseAndContinue = false;
+            AutoLog = false;
+        }
+
+        protected override void OnStart(string[] args)
+        {
+            stopEvent.Reset();
+            worker = new Thread(Work);
+            worker.IsBackground = true;
+            worker.Start();
+        }
+
+        protected override void OnStop()
+        {
+            stopEvent.Set();
+            try { if (worker != null) worker.Join(5000); } catch { }
+        }
+
+        void Work()
+        {
+            Computer c = OpenComputer();
+            int fails = 0;
+            for (;;)
             {
-                val = ReadOnce(out c);
-                if (IsAdmin() && val > 0)
+                double v = ReadTemp(c);
+                if (v > 0)
                 {
-                    // 管理员进程里 LHM 关闭时会移除驱动服务，补装一次保持常驻
-                    if (c != null) { try { c.Close(); } catch { } c = null; }
-                    EnsureDriver();
-                    val = ReadOnce(out c);
+                    fails = 0;
+                    WriteTempFile(v);
                 }
-            }
-        }
-        if (c == null)
-        {
-            try
-            {
-                c = new Computer();
-                c.IsCpuEnabled = true;
-                c.Open();
-            }
-            catch { c = null; }
-        }
-        int fails = 0;
-        while (ParentAlive(parentPid))
-        {
-            double v = ReadTemp(c);
-            if (v > 0)
-            {
-                fails = 0;
-                Emit(v, null);
-            }
-            else
-            {
-                ++fails;
-                if (fails == 3 && c != null)
+                else
                 {
-                    try { c.Close(); } catch { }
-                    c = null;
-                    try
+                    ++fails;
+                    if (fails >= 3)
                     {
-                        c = new Computer();
-                        c.IsCpuEnabled = true;
-                        c.Open();
+                        if (c != null) { try { c.Close(); } catch { } c = null; }
+                        c = OpenComputer();
+                        fails = 0;
                     }
-                    catch { c = null; }
                 }
+                if (stopEvent.WaitOne(1000)) break;
             }
-            Thread.Sleep(1000);
+            if (c != null) { try { c.Close(); } catch { } }
         }
-        if (c != null) { try { c.Close(); } catch { } }
-        return 0;
+    }
+
+    static void Emit(double val)
+    {
+        Console.WriteLine(val.ToString("0.0", CultureInfo.InvariantCulture));
+        try { Console.Out.Flush(); } catch { }
     }
 
     static int Main(string[] args)
@@ -314,45 +344,34 @@ class WmCpuTemp
         try
         {
             string outFile = null;
-            bool serve = false, install = false;
-            int parentPid = 0;
+            bool serveService = false, install = false;
             for (int i = 0; i < args.Length; ++i)
             {
                 if (args[i] == "--out" && i + 1 < args.Length) outFile = args[++i];
-                else if (args[i] == "--serve") serve = true;
+                else if (args[i] == "--service") serveService = true;
                 else if (args[i] == "--install") install = true;
-                else if (args[i] == "--parent" && i + 1 < args.Length)
-                    int.TryParse(args[++i], out parentPid);
             }
 
             if (install) return RunInstall(outFile);
-            if (serve) return RunServe(parentPid);
+            if (serveService)
+            {
+                ServiceBase.Run(new TempService());
+                return 0;
+            }
 
+            // 调试：单次读取
+            if (!PawnIoInstalled())
+            {
+                if (IsAdmin())
+                {
+                    CleanupLegacyDriver();
+                    RunPawnIoSetup();
+                }
+            }
             Computer c = null;
-            double val = -1;
-            if (IsAdmin())
-            {
-                if (EnsureDriver())
-                {
-                    val = ReadOnce(out c);
-                    if (c != null) { try { c.Close(); } catch { } c = null; }
-                    // LHM 在管理员进程关闭时会移除服务，重新注册以保持常驻
-                    EnsureDriver();
-                }
-            }
-            else
-            {
-                bool running = false;
-                QueryDriver(out running);
-                if (running) val = ReadOnce(out c);
-                if (val <= 0)
-                {
-                    if (c != null) { try { c.Close(); } catch { } c = null; }
-                    if (ElevateInstall()) val = ReadOnce(out c);
-                }
-            }
+            double val = PawnIoInstalled() ? ReadOnce(out c) : -1;
             if (c != null) { try { c.Close(); } catch { } }
-            if (val > 0) { Emit(val, outFile); return 0; }
+            if (val > 0) { Emit(val); return 0; }
             return 2;
         }
         catch

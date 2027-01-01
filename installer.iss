@@ -41,15 +41,29 @@ Source: "F:\动态壁纸\build\WebView2Loader.dll"; DestDir: "{app}"; Flags: ign
 Source: "F:\动态壁纸\build\WmCpuTemp.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "F:\动态壁纸\build\LibreHardwareMonitorLib.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "F:\动态壁纸\build\HidSharp.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "F:\动态壁纸\build\WmCpuTemp.sys"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "F:\动态壁纸\build\PawnIO_setup.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "F:\动态壁纸\build\RAMSPDToolkit-NDD.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "F:\动态壁纸\build\DiskInfoToolkit.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "F:\动态壁纸\build\BlackSharp.Core.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "F:\动态壁纸\build\System.Memory.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "F:\动态壁纸\build\System.Buffers.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "F:\动态壁纸\build\System.Numerics.Vectors.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "F:\动态壁纸\build\System.Runtime.CompilerServices.Unsafe.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "F:\动态壁纸\build\System.Threading.Tasks.Extensions.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "F:\动态壁纸\build\shader_cache\*"; DestDir: "{app}\shader_cache"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
+[InstallDelete]
+Type: files; Name: "{app}\WmCpuTemp.sys"
+
 [Run]
+Filename: "{app}\WmCpuTemp.exe"; Parameters: "--install"; Flags: runhidden; StatusMsg: "Configuring CPU temperature component..."
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
+Filename: "{sys}\sc.exe"; Parameters: "stop WmCpuTempSvc"; Flags: runhidden; RunOnceId: "StopCpuTempSvc"
+Filename: "{sys}\sc.exe"; Parameters: "delete WmCpuTempSvc"; Flags: runhidden; RunOnceId: "DeleteCpuTempSvc"
 Filename: "taskkill.exe"; Parameters: "/F /IM ""{#MyAppExeName}"""; Flags: runhidden; RunOnceId: "KillApp"

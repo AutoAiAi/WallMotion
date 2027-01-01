@@ -89,37 +89,30 @@ try {
   Remove-Item "$root\build\3A WallMotion.exe" -ErrorAction SilentlyContinue
   # 网址导航内嵌浏览器所需的 WebView2 加载器（无此 DLL 时程序会回退为系统浏览器打开）
   Copy-Item "$root\third_party\webview2\WebView2Loader.dll" "$root\build\WebView2Loader.dll" -Force
-  # CPU 温度辅助程序（LibreHardwareMonitor，读取 ACPI/WMI 不可用的 AMD 平台 CPU 温度）
+  # CPU 温度辅助程序（LibreHardwareMonitor 0.9.6 + PawnIO 签名驱动）
+  # 使用 PawnIO 替代旧版 WinRing0，避免被 Windows 易受攻击驱动程序阻止列表拦截。
   $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
   $helperTmp = "$tmp\WmCpuTemp.exe"
-  & $csc /nologo /optimize+ /target:winexe /out:"$helperTmp" /r:"$root\third_party\lhm\LibreHardwareMonitorLib.dll" "$root\tools\WmCpuTemp.cs" | Out-Host
+  & $csc /nologo /optimize+ /target:winexe /out:"$helperTmp" /r:"$root\third_party\lhm\LibreHardwareMonitorLib.dll" /r:System.ServiceProcess.dll "$root\tools\WmCpuTemp.cs" | Out-Host
   if ($LASTEXITCODE -ne 0 -or -not (Test-Path $helperTmp)) {
     Write-Host "CPU temp helper build FAILED"; exit 1
   }
   if (-not (Copy-WithVerify $helperTmp "$root\build\WmCpuTemp.exe")) {
     Write-Host "copy CPU temp helper FAILED (target locked?)"; exit 1
   }
-  Copy-Item "$root\third_party\lhm\LibreHardwareMonitorLib.dll" "$root\build\LibreHardwareMonitorLib.dll" -Force
-  Copy-Item "$root\third_party\lhm\HidSharp.dll" "$root\build\HidSharp.dll" -Force
-  # 从 LHM 库中提取内嵌的 WinRing0x64 驱动（已签名的 1.2.0 版本），随程序分发；
-  # CPU 温度辅助程序首次运行会以此文件注册一次开机自启的驱动服务。
-  $lhmAsm = [Reflection.Assembly]::LoadFrom("$root\third_party\lhm\LibreHardwareMonitorLib.dll")
-  $res = $lhmAsm.GetManifestResourceStream('LibreHardwareMonitor.Resources.WinRing0x64.gz')
-  if (-not $res) { Write-Host "extract WinRing0x64 FAILED (resource missing)"; exit 1 }
-  $ms = New-Object IO.MemoryStream
-  $res.CopyTo($ms); $res.Close()
-  $raw = $ms.ToArray()
-  if ($raw.Length -lt 3 -or $raw[2] -ne 0x8B) { Write-Host "extract WinRing0x64 FAILED (bad payload)"; exit 1 }
-  $gzBytes = New-Object byte[] ($raw.Length - 1)
-  [Array]::Copy($raw, 1, $gzBytes, 0, $gzBytes.Length)
-  $gz = New-Object IO.Compression.GZipStream((New-Object IO.MemoryStream(,$gzBytes)), [IO.Compression.CompressionMode]::Decompress)
-  $sysOut = "$root\build\WmCpuTemp.sys"
-  $fs = [IO.File]::Create($sysOut)
-  try { $gz.CopyTo($fs) } finally { $fs.Close(); $gz.Close() }
-  if (-not (Test-Path $sysOut) -or (Get-Item $sysOut).Length -lt 10000) {
-    Write-Host "extract WinRing0x64 FAILED (empty)"; exit 1
+  $lhmDir = "$root\third_party\lhm"
+  $lhmRuntime = @(
+    "LibreHardwareMonitorLib.dll", "HidSharp.dll", "RAMSPDToolkit-NDD.dll", "DiskInfoToolkit.dll",
+    "BlackSharp.Core.dll", "System.Memory.dll", "System.Buffers.dll", "System.Numerics.Vectors.dll",
+    "System.Runtime.CompilerServices.Unsafe.dll", "System.Threading.Tasks.Extensions.dll"
+  )
+  foreach ($f in $lhmRuntime) {
+    if (-not (Test-Path "$lhmDir\$f")) { Write-Host "missing LHM runtime: $f"; exit 1 }
+    Copy-Item -LiteralPath "$lhmDir\$f" -Destination "$root\build\$f" -Force
   }
-
+  Copy-Item -LiteralPath "$lhmDir\PawnIO_setup.exe" -Destination "$root\build\PawnIO_setup.exe" -Force
+  # 删除旧版 WinRing0 驱动文件，升级后不再释放/加载被拦截的漏洞驱动
+  Remove-Item "$root\build\WmCpuTemp.sys" -ErrorAction SilentlyContinue
   # 预热着色器缓存：让用户第一次启动也不必等 500ms 的 HLSL 编译。
   # 结果写到 build\shader_cache\*.cso，运行时按 exe 同目录查找，随 build 目录一起分发。
   Write-Host "[3/3] warming shader cache ..."

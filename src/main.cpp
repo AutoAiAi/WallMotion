@@ -2560,7 +2560,7 @@ static const ToolMenuRowDef kToolRows[] = {
     { IDM_TOOL_DRIVER,    L"3A驱动安装", L"3A Driver Installer", 10 },
     { IDM_TOOL_SHUTDOWN,  L"3A定时关机", L"3A Scheduled Shutdown", 11 },
     { IDM_TOOL_VAULT,     L"3A保险箱", L"3A Safe Box", 31 },
-    { IDM_TOOL_CAST,      L"3A屏幕投屏", L"3A Screen Cast", 32 },
+    { IDM_TOOL_CAST,      L"3A播控台", L"3A Broadcast Console", 32 },
 };
 // 「桌面宠物」二级分类行：只列皮肤（小橘猫 / 鲸鱼娘）。
 // 「启动/运行中（点击前置）」「退出桌面宠物」两行不再显示（用户要求）；启停改在桌面宠物面板 / 托盘功能开关里。
@@ -7350,7 +7350,7 @@ static ToolPageDef ToolPageAt(int i) {
         { L"驱", L"3A驱动安装", L"检测缺失或异常驱动，在线更新或本地安装" },
         { L"时", L"3A定时关机", L"延时、指定时刻或每日循环定时关机 / 重启，随时可取消" },
         { L"密", L"3A保险箱", L"把文件或文件夹拖入加密保存，只有打开保险箱才能查看，查看前需输入密码" },
-        { L"投", L"3A屏幕投屏", L"把整个屏幕、指定窗口或框选区域实时投到另一台电脑，接收端只显示所投内容" },
+        { L"投", L"3A播控台", L"导入图片、视频与 PPT 到播控台，编排节目单和预案格，支持本机预览与投屏端播出" },
     };
     static const ToolPageDef en[] = {
         { L"N", L"3A New Sticky Note", L"Create a sticky note on the desktop for quick ideas" },
@@ -7360,7 +7360,7 @@ static ToolPageDef ToolPageAt(int i) {
         { L"D", L"3A Driver Installer", L"Detect missing or problematic drivers; update online or install locally" },
         { L"D", L"3A Scheduled Shutdown", L"Delayed, scheduled or daily shutdown / restart, cancellable anytime" },
         { L"V", L"3A Safe Box", L"Drag files or folders into the Safe Box to encrypt them; only visible inside the Safe Box and password required to view" },
-        { L"S", L"3A Screen Cast", L"Cast the whole screen, a window or a selected region to another PC; the receiver shows only the cast content" },
+        { L"S", L"3A Broadcast Console", L"Import images, videos and PPT into the console, arrange the rundown and preset slots, preview locally and output to the cast viewer" },
     };
     i = std::max(0, std::min(7, i));
     return UiIsEN() ? en[i] : zh[i];

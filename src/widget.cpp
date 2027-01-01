@@ -9,6 +9,7 @@
 #include <pdh.h>
 #include <wbemcli.h>
 #include <shlobj.h>
+#include <shellapi.h>
 #include <shlwapi.h>
 #include <commdlg.h>
 #include <mmsystem.h>
@@ -6535,24 +6536,50 @@ static bool ReadCpuTempWmi(float& out) {
     return false;
 }
 
-// CPU 温度辅助程序：随程序分发的 WmCpuTemp.exe（LibreHardwareMonitor + WinRing0 内核驱动）
-// 首次运行注册一次开机自启的 R0WmCpuTemp 驱动服务，之后以普通权限直接读取 CPU 封装温度。
-// 采用常驻 --serve 模式：驱动只加载一次，每秒输出一行温度，避免每 4 秒重复安装/卸载驱动和反复提权。
-static HANDLE g_cpuHelperProc = nullptr;
-static HANDLE g_cpuHelperPipe = nullptr;
-static std::string g_cpuHelperBuf;
-static float g_cpuHelperLast = 0.0f;
-static ULONGLONG g_cpuHelperLastTick = 0;
+// CPU 温度辅助程序：随程序分发的 WmCpuTemp.exe（LibreHardwareMonitor 0.9.6 + PawnIO 签名驱动）。
+// 首次使用时以管理员权限运行一次 WmCpuTemp.exe --install：清理旧版 WinRing0 服务、安装 PawnIO，
+// 并注册常驻服务 WmCpuTempSvc；服务把最新温度写入 ProgramData\3A Wall Motion\cpu_temp.dat。
+// 主程序普通权限即可读取该文件，不再加载旧版会被系统拦截的漏洞驱动。
+static bool g_cpuInstallTried = false;
 
-static void CloseCpuTempHelper() {
-    if (g_cpuHelperPipe) { CloseHandle(g_cpuHelperPipe); g_cpuHelperPipe = nullptr; }
-    if (g_cpuHelperProc) { CloseHandle(g_cpuHelperProc); g_cpuHelperProc = nullptr; }
-    g_cpuHelperBuf.clear();
-    g_cpuHelperLast = 0.0f;
-    g_cpuHelperLastTick = 0;
+static bool CpuTempFilePath(std::wstring& path) {
+    wchar_t pd[MAX_PATH] = {};
+    if (SHGetFolderPathW(nullptr, CSIDL_COMMON_APPDATA, nullptr, 0, pd) != S_OK) return false;
+    path = std::wstring(pd) + L"\\3A Wall Motion\\cpu_temp.dat";
+    return true;
 }
 
-static bool StartCpuTempHelper() {
+static bool ReadCpuTempFile(float& out) {
+    out = 0.0f;
+    std::wstring path;
+    if (!CpuTempFilePath(path)) return false;
+    WIN32_FILE_ATTRIBUTE_DATA fad = {};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) return false;
+    ULARGE_INTEGER ft;
+    ft.LowPart = fad.ftLastWriteTime.dwLowDateTime;
+    ft.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+    ULARGE_INTEGER now;
+    GetSystemTimeAsFileTime(reinterpret_cast<FILETIME*>(&now));
+    if (now.QuadPart < ft.QuadPart || now.QuadPart - ft.QuadPart > 12ULL * 10000000ULL) return false;
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    char buf[64] = {};
+    DWORD got = 0;
+    const BOOL ok = ReadFile(h, buf, sizeof(buf) - 1, &got, nullptr);
+    CloseHandle(h);
+    if (!ok || got == 0) return false;
+    buf[got] = 0;
+    char* endp = nullptr;
+    const double v = strtod(buf, &endp);
+    if (!endp || endp == buf || v <= 1.0 || v >= 130.0) return false;
+    out = (float)v;
+    return true;
+}
+
+static bool EnsureCpuTempService() {
+    if (g_cpuInstallTried) return false;
+    g_cpuInstallTried = true;
     wchar_t exe[MAX_PATH] = {};
     if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) return false;
     wchar_t* slash = wcsrchr(exe, L'\\');
@@ -6560,77 +6587,32 @@ static bool StartCpuTempHelper() {
     *(slash + 1) = 0;
     const std::wstring helper = std::wstring(exe) + L"WmCpuTemp.exe";
     if (GetFileAttributesW(helper.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
-    SECURITY_ATTRIBUTES sa = { sizeof(sa), nullptr, TRUE };
-    HANDLE rd = nullptr, wr = nullptr;
-    if (!CreatePipe(&rd, &wr, &sa, 0)) return false;
-    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
-    STARTUPINFOW si = {};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-    si.hStdOutput = wr;
-    si.hStdError = wr;
-    wchar_t cmd[600] = {};
-    swprintf(cmd, 600, L"\"%ls\" --serve --parent %lu", helper.c_str(), (unsigned long)GetCurrentProcessId());
-    std::vector<wchar_t> cmdbuf(cmd, cmd + wcslen(cmd) + 1);
-    PROCESS_INFORMATION pi = {};
-    const BOOL ok = CreateProcessW(helper.c_str(), cmdbuf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
-    CloseHandle(wr);
-    if (!ok) { CloseHandle(rd); return false; }
-    CloseHandle(pi.hThread);
-    g_cpuHelperProc = pi.hProcess;
-    g_cpuHelperPipe = rd;
-    g_cpuHelperBuf.clear();
-    g_cpuHelperLast = 0.0f;
-    g_cpuHelperLastTick = 0;
-    return true;
-}
-
-// 非阻塞读取管道中的最新温度；首次启动最多等待几秒拿到第一个采样
-static bool DrainCpuTempHelper(ULONGLONG maxWaitMs, float& out) {
-    out = 0.0f;
-    const ULONGLONG start = GetTickCount64();
-    for (;;) {
-        DWORD avail = 0;
-        if (g_cpuHelperPipe && PeekNamedPipe(g_cpuHelperPipe, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
-            char tmp[512];
-            DWORD want = (DWORD)min((size_t)sizeof(tmp), (size_t)avail);
-            DWORD got = 0;
-            if (ReadFile(g_cpuHelperPipe, tmp, want, &got, nullptr) && got > 0) {
-                g_cpuHelperBuf.append(tmp, got);
-                if (g_cpuHelperBuf.size() > 4096) g_cpuHelperBuf.erase(0, g_cpuHelperBuf.size() - 2048);
-            }
-        }
-        size_t nl = 0;
-        while ((nl = g_cpuHelperBuf.find('\n')) != std::string::npos) {
-            std::string line = g_cpuHelperBuf.substr(0, nl);
-            g_cpuHelperBuf.erase(0, nl + 1);
-            while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
-            if (line.empty()) continue;
-            char* endp = nullptr;
-            const double v = strtod(line.c_str(), &endp);
-            if (endp && endp != line.c_str() && v > 1.0 && v < 130.0) {
-                g_cpuHelperLast = (float)v;
-                g_cpuHelperLastTick = GetTickCount64();
-            }
-        }
-        if (g_cpuHelperLastTick && GetTickCount64() - g_cpuHelperLastTick <= 15000) { out = g_cpuHelperLast; return true; }
-        if (GetTickCount64() - start >= maxWaitMs) break;
-        Sleep(40);
+    SHELLEXECUTEINFOW sei = {};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+    sei.lpVerb = L"runas";
+    sei.lpFile = helper.c_str();
+    sei.lpParameters = L"--install";
+    sei.nShow = SW_HIDE;
+    if (!ShellExecuteExW(&sei)) return false;
+    if (sei.hProcess) {
+        WaitForSingleObject(sei.hProcess, 60000);
+        CloseHandle(sei.hProcess);
     }
-    return false;
+    return true;
 }
 
 static bool ReadCpuTempHelper(float& out) {
     out = 0.0f;
-    if (g_cpuHelperProc && WaitForSingleObject(g_cpuHelperProc, 0) != WAIT_TIMEOUT) CloseCpuTempHelper();
-    const bool startedNow = (g_cpuHelperProc == nullptr);
-    if (startedNow && !StartCpuTempHelper()) return false;
-    // 已有常驻进程时立刻取最新值；刚启动时等首拍（含首次安装驱动服务的短暂提权）
-    return DrainCpuTempHelper(startedNow ? 6000 : 0, out);
+    if (ReadCpuTempFile(out)) return true;
+    if (EnsureCpuTempService()) {
+        for (int k = 0; k < 25; ++k) {
+            Sleep(120);
+            if (ReadCpuTempFile(out)) return true;
+        }
+    }
+    return false;
 }
-
 // GPU 温度：调用系统自带 nvidia-smi（NVIDIA 显卡驱动附带），无窗口、带超时
 static bool ReadNvidiaGpuTemp(float& out) {
     out = 0.0f;
