@@ -34,6 +34,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -3998,6 +3999,7 @@ std::wstring SourceDisplayName(int modeOverride = -1) {
 }
 
 void ApplySourceLive();
+void StopSending();
 
 void ClampFileSelectionAndPush() {
     {
@@ -4879,6 +4881,403 @@ void OpenAddFileDialog(HWND hw) {
         }
     }
     AddCastFiles(hw, paths);
+}
+
+// ---------------------------------------------------------------- 播控台工程保存 / 打开
+std::string CastProjEsc(const std::wstring& w) {
+    const std::string u = Utf8FromWide(w);
+    std::string o;
+    o.reserve(u.size() + 8);
+    for (char c : u) {
+        if (c == '\\') o += "\\\\";
+        else if (c == '\n') o += "\\n";
+        else if (c == '\r') o += "\\r";
+        else if (c == '\t') o += "\\t";
+        else o += c;
+    }
+    return o;
+}
+
+std::wstring CastProjUnesc(const std::string& s) {
+    std::string u;
+    u.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '\\' && i + 1 < s.size()) {
+            const char c = s[++i];
+            if (c == 'n') u += '\n';
+            else if (c == 'r') u += '\r';
+            else if (c == 't') u += '\t';
+            else if (c == '\\') u += '\\';
+            else { u += '\\'; u += c; }
+        } else {
+            u += s[i];
+        }
+    }
+    return WideFromUtf8(u);
+}
+
+bool CastProjWriteFile(const std::wstring& path, const std::string& data) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD wr = 0;
+    BOOL ok = data.empty() ? TRUE : WriteFile(h, data.data(), (DWORD)data.size(), &wr, nullptr);
+    if (ok && wr != data.size()) ok = FALSE;
+    if (ok) FlushFileBuffers(h);
+    CloseHandle(h);
+    return ok != FALSE;
+}
+
+bool CastProjReadFile(const std::wstring& path, std::string& out) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER sz = {};
+    bool ok = false;
+    if (GetFileSizeEx(h, &sz) && sz.QuadPart >= 0 && sz.QuadPart <= 32ll * 1024 * 1024) {
+        out.resize((size_t)sz.QuadPart);
+        DWORD rd = 0;
+        BOOL rok = out.empty() ? TRUE : ReadFile(h, &out[0], (DWORD)out.size(), &rd, nullptr);
+        ok = (rok != FALSE && rd == out.size());
+    }
+    CloseHandle(h);
+    return ok;
+}
+
+std::string CastProjStyleCsv(const CastStyle& s) {
+    char buf[512] = {};
+    snprintf(buf, sizeof(buf),
+             "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+             s.keepAspect, s.opacity, s.rotation, s.speedPct, s.posX, s.posY, s.scalePct,
+             s.volume, s.playFromStart, s.loopOnce, s.endAutoNext, s.trimEnabled, s.trimEndPct,
+             s.blendMode, s.useAlpha, s.mirror, s.fitCover, s.showTimecode, s.border, s.colorBoost, s.rgbCorrect);
+    return buf;
+}
+
+bool CastProjParseStyle(const std::string& v, CastStyle& s) {
+    int a[21] = {};
+    int n = 0;
+    size_t pos = 0;
+    while (pos <= v.size() && n < 21) {
+        const size_t e = v.find(',', pos);
+        const std::string tok = (e == std::string::npos) ? v.substr(pos) : v.substr(pos, e - pos);
+        if (!tok.empty()) a[n] = (int)std::strtol(tok.c_str(), nullptr, 10);
+        ++n;
+        if (e == std::string::npos) break;
+        pos = e + 1;
+    }
+    if (n < 21) return false;
+    CastStyle t;
+    t.keepAspect = a[0] ? 1 : 0;
+    t.opacity = std::max(0, std::min(100, a[1]));
+    t.rotation = ((((a[2] % 360) + 360) % 360) / 90) * 90;
+    t.speedPct = std::max(25, std::min(200, a[3]));
+    t.posX = std::max(-1200, std::min(1200, a[4]));
+    t.posY = std::max(-800, std::min(800, a[5]));
+    t.scalePct = std::max(10, std::min(300, a[6]));
+    t.volume = std::max(0, std::min(100, a[7]));
+    t.playFromStart = a[8] ? 1 : 0;
+    t.loopOnce = a[9] ? 1 : 0;
+    t.endAutoNext = a[10] ? 1 : 0;
+    t.trimEnabled = a[11] ? 1 : 0;
+    t.trimEndPct = std::max(10, std::min(100, a[12]));
+    t.blendMode = ((a[13] % 2) + 2) % 2;
+    t.useAlpha = a[14] ? 1 : 0;
+    t.mirror = a[15] ? 1 : 0;
+    t.fitCover = a[16] ? 1 : 0;
+    t.showTimecode = a[17] ? 1 : 0;
+    t.border = a[18] ? 1 : 0;
+    t.colorBoost = ((a[19] % 3) + 3) % 3;
+    t.rgbCorrect = a[20] ? 1 : 0;
+    s = t;
+    return true;
+}
+
+bool SaveCastProjectFile(const std::wstring& path, std::wstring& err) {
+    std::vector<CastFile> files;
+    {
+        std::lock_guard<std::mutex> lk(g_castFileStore->mu);
+        files = g_castFileStore->files;
+    }
+    if (g_previewMode && g_prevFileId != 0) {
+        for (auto& f : files) if (f.id == g_prevFileId) { f.style = g_prevStyle; f.lastSlide = g_fileSlide; }
+    }
+    std::vector<int> oldToNew(files.size(), -1);
+    int fileCount = 0;
+    for (size_t i = 0; i < files.size(); ++i) {
+        if (files[i].kind == FK_WINDOW) continue;   // 窗口句柄无法跨进程保存
+        oldToNew[i] = fileCount++;
+    }
+    auto oldIndexById = [&](uint64_t id) -> int {
+        if (id == 0) return -1;
+        for (size_t i = 0; i < files.size(); ++i) if (files[i].id == id) return (int)i;
+        return -1;
+    };
+    auto mapIdToNew = [&](uint64_t id) -> int {
+        const int oi = oldIndexById(id);
+        return (oi >= 0) ? oldToNew[(size_t)oi] : -1;
+    };
+    std::string out;
+    out.reserve(4096);
+    out += "3A-CAST-PROJECT 1\r\n";
+    out += "preset_group=" + std::to_string(std::max(0, std::min(3, g_presetGroup))) + "\r\n";
+    out += "playlist_rows=" + std::to_string(g_playlistRows == 1 ? 1 : 2) + "\r\n";
+    out += "show_guides=" + std::to_string(g_showGuides ? 1 : 0) + "\r\n";
+    out += "main=" + std::to_string(mapIdToNew(g_mainFileId)) + "\r\n";
+    const int selOld = (g_fileSel >= 0 && g_fileSel < (int)files.size()) ? g_fileSel : -1;
+    const int selNew = (selOld >= 0) ? oldToNew[(size_t)selOld] : -1;
+    out += "selected=" + std::to_string(selNew) + "\r\n";
+    out += "selected_slide=" + std::to_string(std::max(0, g_fileSlide)) + "\r\n";
+    out += "file_count=" + std::to_string(fileCount) + "\r\n";
+    for (size_t i = 0; i < files.size(); ++i) {
+        const int idx = oldToNew[i];
+        if (idx < 0) continue;
+        const std::string pfx = "file." + std::to_string(idx) + ".";
+        const CastFile& f = files[i];
+        out += pfx + "path=" + CastProjEsc(f.path) + "\r\n";
+        out += pfx + "kind=" + std::to_string((int)f.kind) + "\r\n";
+        out += pfx + "style=" + CastProjStyleCsv(f.style) + "\r\n";
+        out += pfx + "last_slide=" + std::to_string(std::max(0, f.lastSlide)) + "\r\n";
+    }
+    for (int g = 0; g < 4; ++g) {
+        const std::string pfx = "group." + std::to_string(g) + ".";
+        out += pfx + "sel=" + std::to_string(mapIdToNew(g_groupSelId[g])) + "\r\n";
+        out += pfx + "slide=" + std::to_string(std::max(0, g_groupSlide[g])) + "\r\n";
+    }
+    for (int g = 1; g < 4; ++g) {
+        std::vector<int> slots;
+        for (uint64_t id : g_groupSlots[g]) {
+            const int ni = mapIdToNew(id);
+            if (ni < 0) continue;
+            if (std::find(slots.begin(), slots.end(), ni) == slots.end()) slots.push_back(ni);
+        }
+        const std::string pfx = "group." + std::to_string(g) + ".";
+        out += pfx + "count=" + std::to_string(slots.size()) + "\r\n";
+        for (size_t k = 0; k < slots.size(); ++k)
+            out += pfx + "slot." + std::to_string(k) + "=" + std::to_string(slots[k]) + "\r\n";
+    }
+    if (!CastProjWriteFile(path, out)) {
+        err = LStr(L"无法写入工程文件，请检查保存路径是否可写。", L"Cannot write project file; check the save path.");
+        return false;
+    }
+    return true;
+}
+
+bool LoadCastProjectFile(const std::wstring& path, std::wstring& err, int& outCount) {
+    outCount = 0;
+    std::string bytes;
+    if (!CastProjReadFile(path, bytes)) {
+        err = LStr(L"无法读取工程文件（文件不存在或没有权限）。", L"Cannot read project file (missing or no permission).");
+        return false;
+    }
+    if (bytes.size() >= 3 && (unsigned char)bytes[0] == 0xEF &&
+        (unsigned char)bytes[1] == 0xBB && (unsigned char)bytes[2] == 0xBF) {
+        bytes.erase(0, 3);
+    }
+    std::map<std::string, std::string> kv;
+    bool headerOk = false;
+    size_t pos = 0;
+    while (pos <= bytes.size()) {
+        size_t e = bytes.find('\n', pos);
+        std::string line = (e == std::string::npos) ? bytes.substr(pos) : bytes.substr(pos, e - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!headerOk) {
+            if (line.rfind("3A-CAST-PROJECT", 0) == 0) headerOk = true;
+            else if (!line.empty()) {
+                err = LStr(L"不是有效的 3A播控台工程文件。", L"Not a valid 3A Console project file.");
+                return false;
+            }
+        } else if (!line.empty()) {
+            const size_t eq = line.find('=');
+            if (eq != std::string::npos) kv[line.substr(0, eq)] = line.substr(eq + 1);
+        }
+        if (e == std::string::npos) break;
+        pos = e + 1;
+    }
+    if (!headerOk) {
+        err = LStr(L"不是有效的 3A播控台工程文件。", L"Not a valid 3A Console project file.");
+        return false;
+    }
+    auto getStr = [&](const std::string& k) -> std::string {
+        auto it = kv.find(k);
+        return (it == kv.end()) ? std::string() : it->second;
+    };
+    auto getInt = [&](const std::string& k, int def) -> int {
+        auto it = kv.find(k);
+        if (it == kv.end() || it->second.empty()) return def;
+        return (int)std::strtol(it->second.c_str(), nullptr, 10);
+    };
+    const int fc = getInt("file_count", 0);
+    if (fc < 0 || fc > 2000) {
+        err = LStr(L"工程文件中的素材数量无效。", L"Invalid media count in project file.");
+        return false;
+    }
+    std::vector<CastFile> nf;
+    nf.reserve((size_t)fc);
+    for (int i = 0; i < fc; ++i) {
+        const std::string pfx = "file." + std::to_string(i) + ".";
+        const std::wstring fp = CastProjUnesc(getStr(pfx + "path"));
+        if (fp.empty()) continue;
+        CastFile f;
+        f.rev = 1;
+        f.path = fp;
+        f.name = FileNameOf(fp);
+        const int k = getInt(pfx + "kind", -1);
+        if (k >= 0 && k <= (int)FK_PDF) f.kind = (FileKind)k;
+        else f.kind = KindOfFile(fp);
+        if (f.kind == FK_WINDOW) continue;
+        CastStyle st;
+        if (CastProjParseStyle(getStr(pfx + "style"), st)) f.style = st;
+        f.lastSlide = std::max(0, getInt(pfx + "last_slide", 0));
+        const DWORD attr = GetFileAttributesW(fp.c_str());
+        const bool exists = (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY));
+        if (!exists) {
+            f.state = 2;
+            f.error = LStr(L"文件不存在（打开工程时未找到）", L"File missing (not found when opening project)");
+            f.status = LStr(L"文件缺失", L"Missing");
+        } else if (f.kind == FK_IMAGE || f.kind == FK_VIDEO) {
+            f.state = 1;
+            f.slides.push_back(fp);
+            f.status = (f.kind == FK_IMAGE) ? LStr(L"图片", L"Image") : LStr(L"视频", L"Video");
+        } else {
+            f.state = 0;   // PPT / PDF / 其它文档：后台重新解析渲染
+        }
+        nf.push_back(std::move(f));
+    }
+    std::vector<std::wstring> oldDirs;
+    {
+        std::lock_guard<std::mutex> lk(g_castFileStore->mu);
+        for (const auto& f : g_castFileStore->files) {
+            if (f.kind == FK_PPT || f.kind == FK_OTHER || f.kind == FK_PDF) {
+                oldDirs.push_back(FileCacheRoot() + L"\\doc_" + std::to_wstring(GetCurrentProcessId()) +
+                                  L"_" + std::to_wstring(f.id));
+            }
+        }
+        for (auto& f : nf) f.id = g_castFileStore->nextId++;
+        g_castFileStore->files = nf;
+        ++g_castFileStore->rev;
+    }
+    if (g_sendUiOn.load()) StopSending();
+    ExitAllNativePptShows();
+    for (const auto& d : oldDirs) RemoveDirTree(d);
+
+    auto oldIndexToId = [&](int idx) -> uint64_t {
+        return (idx >= 0 && idx < (int)nf.size()) ? nf[(size_t)idx].id : 0;
+    };
+    const int mainIdx = getInt("main", -1);
+    g_mainFileId = oldIndexToId(mainIdx);
+    if (g_mainFileId == 0 && !nf.empty()) g_mainFileId = nf[0].id;
+    const int selIdx = getInt("selected", -1);
+    g_fileSel = (selIdx >= 0 && selIdx < (int)nf.size()) ? selIdx : (nf.empty() ? -1 : 0);
+    g_fileSlide = std::max(0, getInt("selected_slide", 0));
+    if (g_fileSel >= 0 && nf[(size_t)g_fileSel].slides.size() <= 1) g_fileSlide = 0;
+    g_presetGroup = std::max(0, std::min(3, getInt("preset_group", 0)));
+    g_playlistRows = (getInt("playlist_rows", 2) == 1) ? 1 : 2;
+    g_showGuides = getInt("show_guides", 1) ? 1 : 0;
+    for (int g = 0; g < 4; ++g) {
+        const std::string pfx = "group." + std::to_string(g) + ".";
+        g_groupSlots[g].clear();
+        g_groupSelId[g] = oldIndexToId(getInt(pfx + "sel", -1));
+        g_groupSlide[g] = std::max(0, getInt(pfx + "slide", 0));
+        if (g > 0) {
+            const int cnt = std::max(0, std::min(18, getInt(pfx + "count", 0)));
+            for (int j = 0; j < cnt; ++j) {
+                const uint64_t id = oldIndexToId(getInt(pfx + "slot." + std::to_string(j), -1));
+                if (id != 0 && std::find(g_groupSlots[g].begin(), g_groupSlots[g].end(), id) == g_groupSlots[g].end())
+                    g_groupSlots[g].push_back(id);
+            }
+        }
+    }
+    if (g_groupSelId[0] == 0 && g_fileSel >= 0 && g_fileSel < (int)nf.size())
+        g_groupSelId[0] = nf[(size_t)g_fileSel].id;
+
+    g_previewMode = 0;
+    g_prevStyle = CastStyle();
+    g_prevFileId = 0;
+    g_prevSlide = 0;
+    g_tabSel = 0;
+    g_srcMode = 3;
+    g_libTab = 0;
+    g_fileSearch.clear();
+    if (g_editSearch) SetWindowTextW(g_editSearch, L"");
+    g_fileHover = -1;
+    g_fileScroll = std::max(0, g_fileSel - 2);
+    g_propTab = 0;
+    g_progPaused.store(false);
+
+    std::shared_ptr<FileCastStore> store = g_castFileStore;
+    for (const auto& f : nf) {
+        if (f.state == 0) {
+            const uint64_t id = f.id;
+            const std::wstring fp = f.path;
+            const FileKind kind = f.kind;
+            std::thread([store, id, fp, kind]() { PrepareDocumentFile(store, id, fp, kind); }).detach();
+        }
+    }
+    LayoutEditControls(g_hwnd);
+    ApplySourceLive();
+    outCount = (int)nf.size();
+    return true;
+}
+
+void SaveCastProject(HWND hw) {
+    std::vector<wchar_t> buf(4096, 0);
+    wcscpy_s(buf.data(), buf.size(), L"播控工程.3acast");
+    std::wstring filter = LStr(L"3A播控台工程 (*.3acast)", L"3A Console Project (*.3acast)");
+    filter.push_back(L'\0');
+    filter += L"*.3acast";
+    filter.push_back(L'\0');
+    filter += LStr(L"所有文件 (*.*)", L"All files (*.*)");
+    filter.push_back(L'\0');
+    filter += L"*.*";
+    filter.push_back(L'\0');
+    filter.push_back(L'\0');
+    OPENFILENAMEW ofn = {};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = hw;
+    ofn.lpstrFilter = filter.c_str();
+    ofn.lpstrFile = buf.data();
+    ofn.nMaxFile = (DWORD)buf.size();
+    ofn.lpstrDefExt = L"3acast";
+    ofn.lpstrTitle = LStr(L"保存播控台工程", L"Save Console Project");
+    ofn.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+    if (!GetSaveFileNameW(&ofn)) return;
+    std::wstring err;
+    if (!SaveCastProjectFile(buf.data(), err)) {
+        MessageBoxW(hw, err.c_str(), L"3A播控台 · 保存工程", MB_OK | MB_ICONERROR);
+        return;
+    }
+    MessageBoxW(hw, L"工程已保存。", L"3A播控台 · 保存工程", MB_OK | MB_ICONINFORMATION);
+    if (hw && IsWindow(hw)) InvalidateRect(hw, nullptr, FALSE);
+    (void)hw;
+}
+
+void OpenCastProject(HWND hw) {
+    std::vector<wchar_t> buf(4096, 0);
+    std::wstring filter = LStr(L"3A播控台工程 (*.3acast)", L"3A Console Project (*.3acast)");
+    filter.push_back(L'\0');
+    filter += L"*.3acast";
+    filter.push_back(L'\0');
+    filter += LStr(L"所有文件 (*.*)", L"All files (*.*)");
+    filter.push_back(L'\0');
+    filter += L"*.*";
+    filter.push_back(L'\0');
+    filter.push_back(L'\0');
+    OPENFILENAMEW ofn = {};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = hw;
+    ofn.lpstrFilter = filter.c_str();
+    ofn.lpstrFile = buf.data();
+    ofn.nMaxFile = (DWORD)buf.size();
+    ofn.lpstrDefExt = L"3acast";
+    ofn.lpstrTitle = LStr(L"打开播控台工程", L"Open Console Project");
+    ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&ofn)) return;
+    std::wstring err;
+    int count = 0;
+    if (!LoadCastProjectFile(buf.data(), err, count)) {
+        MessageBoxW(hw, err.c_str(), L"3A播控台 · 打开工程", MB_OK | MB_ICONERROR);
+        return;
+    }
+    if (hw && IsWindow(hw)) InvalidateRect(hw, nullptr, FALSE);
 }
 
 bool SourceValidForStart() {
@@ -7420,8 +7819,10 @@ void ShowCastPopupMenu(HWND hw, int mi) {
         add(LStr(L"导入素材…", L"Import media…"), 24);
         add(LStr(L"清空素材库", L"Clear media bin"), 25);
         sep();
+        add(LStr(L"保存工程…", L"Save project…"), 9023);
+        add(LStr(L"打开工程…", L"Open project…"), 9024);
+        sep();
         add(LStr(L"退出播控台", L"Exit console"), 9001);
-        add(LStr(L"彻底退出（不重启）", L"Quit without restart"), 9019);
     } else if (mi == 1) { // 编辑
         add(LStr(L"删除选中素材", L"Remove selected"), 9002);
         add(LStr(L"上移一层", L"Move up"), 39);
@@ -7493,6 +7894,8 @@ void ShowCastPopupMenu(HWND hw, int mi) {
         if (g_standalone) DestroyWindow(hw); else ShowWindow(hw, SW_HIDE);
         return;
     }
+    if (cmd == 9023) { SaveCastProject(hw); return; }
+    if (cmd == 9024) { OpenCastProject(hw); return; }
     if (cmd == 9002) { RemoveSelectedFile(hw); return; }
     if (cmd == 9021) { ReturnToMainScreen(hw, true); return; }
     if (cmd == 9005) { ResetSelectedStyle(hw); return; }
@@ -8194,6 +8597,10 @@ LRESULT CALLBACK CastProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_KEYDOWN:
+        if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+            if (wp == 'S') { SaveCastProject(hw); return 0; }
+            if (wp == 'O') { OpenCastProject(hw); return 0; }
+        }
         if (g_standalone && wp == VK_ESCAPE) { DestroyWindow(hw); return 0; }
         if (g_tabSel == 0 && g_srcMode == 3) {
             if (wp == VK_LEFT || wp == VK_PRIOR) { StepCastSlide(-1); return 0; }
