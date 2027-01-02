@@ -5,6 +5,10 @@
 #include <windows.h>
 #include <string>
 #include <vector>
+#include <deque>
+#include <mutex>
+#include <condition_variable>
+#include <atomic>
 
 struct IMFSample;
 struct IMFSourceReader;
@@ -19,6 +23,11 @@ public:
     bool Open(const std::wstring& path);   // 打开并解出首帧
     void Close();
     bool IsOpen() const { return m_openFlag != 0; }
+
+    // 可选音频播放（播控台视频投屏使用）。SetAudioEnabled 需在 Open 之前调用。
+    void SetAudioEnabled(bool on) { m_audioWanted.store(on ? 1 : 0); }
+    void SetAudioVolume(int pct);          // 0..100，可随时调整
+    bool HasAudio() const { return m_audioActive.load(); }
 
     // 推进播放时钟并取出应显示的帧；暂停时 dt 传 0（仍会取出已到期的新帧）
     void Advance(double dtSec);
@@ -47,6 +56,14 @@ private:
     bool ConvertSample(IMFSample* sample, std::vector<BYTE>& dst);
     void Fail(const wchar_t* what, long hr);
 
+    // ---- 音频：单独解码线程 + waveOut 渲染线程（跟随视频主时钟 m_clock）
+    static DWORD WINAPI AudioDecodeEntry(LPVOID p);
+    static DWORD WINAPI AudioPlayEntry(LPVOID p);
+    void AudioDecodeWorker();
+    void AudioPlayWorker();
+    void StartAudio();
+    void StopAudio();
+
     std::wstring m_path;
     std::wstring m_error;
 
@@ -72,4 +89,27 @@ private:
     LONG   m_stride = 0;
     double m_duration = 0.0;
     double m_srcFps = 30.0;
+
+    // ---- 音频状态
+    std::atomic<int>  m_audioWanted{0};
+    std::atomic<int>  m_volPct{100};
+    std::atomic<bool> m_audioActive{false};
+    struct AudioChunk {
+        double pts = 0.0;
+        std::vector<BYTE> data;
+    };
+    std::mutex m_audMu;
+    std::condition_variable m_audCv;
+    std::deque<AudioChunk> m_audQ;
+    double m_audQueuedSec = 0.0;
+    int m_audChannels = 0;
+    int m_audSampleRate = 0;
+    int m_audBits = 0;
+    bool m_audStop = false;
+    bool m_audResetReq = false;
+    bool m_audEof = false;
+    bool m_audOpenTried = false;
+    bool m_audOpenOk = false;
+    HANDLE m_audDecThread = nullptr;
+    HANDLE m_audPlayThread = nullptr;
 };

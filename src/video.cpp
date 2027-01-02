@@ -4,7 +4,9 @@
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <mferror.h>
+#include <mmsystem.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -50,6 +52,7 @@ DWORD WINAPI VideoPlayer::ThreadEntry(LPVOID p)
 void VideoPlayer::Close()
 {
     InterlockedExchange(&m_openFlag, 0);
+    StopAudio();
     EnterCriticalSection(&m_cs);
     m_stop = true;
     WakeAllConditionVariable(&m_cv);
@@ -132,6 +135,8 @@ bool VideoPlayer::Open(const std::wstring& path)
         m_path = path;
         return false;
     }
+    // 视频打开成功后再启动音频解码/播放（仅播控台投屏按需启用）
+    if (m_audioWanted.load()) StartAudio();
     return true;
 }
 
@@ -429,4 +434,393 @@ void VideoPlayer::Advance(double dtSec)
     }
     if (pick >= 0 || dtSec > 0.0) WakeAllConditionVariable(&m_cv);
     LeaveCriticalSection(&m_cs);
+}
+
+// ---------------------------------------------------------------- 可选音频播放
+// 播控台投屏视频时需要声音：独立线程解码音频为 PCM，再用 waveOut 按视频主时钟 m_clock 播放/暂停/循环。
+namespace {
+struct CastWaveSlot {
+    WAVEHDR hdr = {};
+    std::vector<BYTE> mem;
+    bool inUse = false;
+};
+}
+
+void VideoPlayer::SetAudioVolume(int pct) {
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    m_volPct.store(pct);
+}
+
+void VideoPlayer::StartAudio() {
+    {
+        std::lock_guard<std::mutex> lk(m_audMu);
+        m_audStop = false;
+        m_audResetReq = false;
+        m_audEof = false;
+        m_audOpenTried = false;
+        m_audOpenOk = false;
+        m_audQ.clear();
+        m_audQueuedSec = 0.0;
+        m_audChannels = 0;
+        m_audSampleRate = 0;
+        m_audBits = 0;
+    }
+    m_audioActive.store(false);
+    m_audDecThread = CreateThread(nullptr, 0, AudioDecodeEntry, this, 0, nullptr);
+    if (!m_audDecThread) return;
+    m_audPlayThread = CreateThread(nullptr, 0, AudioPlayEntry, this, 0, nullptr);
+    if (!m_audPlayThread) {
+        {
+            std::lock_guard<std::mutex> lk(m_audMu);
+            m_audStop = true;
+        }
+        m_audCv.notify_all();
+        WaitForSingleObject(m_audDecThread, 1500);
+        CloseHandle(m_audDecThread);
+        m_audDecThread = nullptr;
+    }
+}
+
+void VideoPlayer::StopAudio() {
+    {
+        std::lock_guard<std::mutex> lk(m_audMu);
+        m_audStop = true;
+        m_audResetReq = false;
+    }
+    m_audCv.notify_all();
+    if (m_audPlayThread) {
+        WaitForSingleObject(m_audPlayThread, 2000);
+        CloseHandle(m_audPlayThread);
+        m_audPlayThread = nullptr;
+    }
+    if (m_audDecThread) {
+        WaitForSingleObject(m_audDecThread, 2000);
+        CloseHandle(m_audDecThread);
+        m_audDecThread = nullptr;
+    }
+    {
+        std::lock_guard<std::mutex> lk(m_audMu);
+        m_audQ.clear();
+        m_audQueuedSec = 0.0;
+        m_audStop = false;
+        m_audResetReq = false;
+        m_audEof = false;
+        m_audOpenTried = false;
+        m_audOpenOk = false;
+        m_audChannels = 0;
+        m_audSampleRate = 0;
+        m_audBits = 0;
+    }
+    m_audioActive.store(false);
+}
+
+DWORD WINAPI VideoPlayer::AudioDecodeEntry(LPVOID p) {
+    static_cast<VideoPlayer*>(p)->AudioDecodeWorker();
+    return 0;
+}
+DWORD WINAPI VideoPlayer::AudioPlayEntry(LPVOID p) {
+    static_cast<VideoPlayer*>(p)->AudioPlayWorker();
+    return 0;
+}
+
+void VideoPlayer::AudioDecodeWorker() {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    IMFSourceReader* reader = nullptr;
+    int ch = 0, sr = 0, bits = 0;
+    bool okOpen = false;
+    {
+        HRESULT hr = MFCreateSourceReaderFromURL(m_path.c_str(), nullptr, &reader);
+        if (SUCCEEDED(hr) && reader) {
+            hr = reader->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
+            if (SUCCEEDED(hr)) hr = reader->SetStreamSelection((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, TRUE);
+            if (SUCCEEDED(hr)) {
+                IMFMediaType* out = nullptr;
+                hr = MFCreateMediaType(&out);
+                if (SUCCEEDED(hr) && out) {
+                    out->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+                    out->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
+                    out->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+                    hr = reader->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, out);
+                    out->Release();
+                }
+            }
+            if (SUCCEEDED(hr)) {
+                IMFMediaType* cur = nullptr;
+                if (SUCCEEDED(reader->GetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, &cur)) && cur) {
+                    // 注意：MFGetAttributeUINT32 返回属性值，不会写回第三个参数
+                    const UINT32 c = MFGetAttributeUINT32(cur, MF_MT_AUDIO_NUM_CHANNELS, 0);
+                    const UINT32 s = MFGetAttributeUINT32(cur, MF_MT_AUDIO_SAMPLES_PER_SECOND, 0);
+                    const UINT32 b = MFGetAttributeUINT32(cur, MF_MT_AUDIO_BITS_PER_SAMPLE, 0);
+                    cur->Release();
+                    if (c >= 1 && c <= 2 && s >= 8000 && s <= 192000 && b == 16) {
+                        ch = (int)c; sr = (int)s; bits = (int)b;
+                        okOpen = true;
+                    }
+                }
+            }
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lk(m_audMu);
+        m_audOpenTried = true;
+        m_audOpenOk = okOpen;
+        if (okOpen) {
+            m_audChannels = ch;
+            m_audSampleRate = sr;
+            m_audBits = bits;
+        }
+    }
+    m_audCv.notify_all();
+    if (!okOpen) {
+        if (reader) reader->Release();
+        CoUninitialize();
+        return;
+    }
+    m_audioActive.store(true);
+
+    const size_t bytesPerSec = (size_t)sr * (size_t)ch * 2u;
+    const size_t chunkBytes = std::max<size_t>((size_t)ch * 2u * 8u, (bytesPerSec / 50u) & ~((size_t)ch * 2u - 1u)); // ~20ms
+    std::vector<BYTE> pending;
+    bool needSeek = false;
+    double pendingPts = 0.0;
+
+    while (true) {
+        {
+            std::unique_lock<std::mutex> lk(m_audMu);
+            if (m_audResetReq) {
+                m_audResetReq = false;
+                m_audQ.clear();
+                m_audQueuedSec = 0.0;
+                m_audEof = false;
+                needSeek = true;
+                pending.clear();
+            }
+            while (!m_audStop && !needSeek && m_audEof) m_audCv.wait_for(lk, std::chrono::milliseconds(80));
+            if (m_audStop) break;
+            if (m_audResetReq) continue;
+            while (!m_audStop && !needSeek && m_audQueuedSec > 1.2) m_audCv.wait_for(lk, std::chrono::milliseconds(40));
+            if (m_audStop) break;
+            if (m_audResetReq) continue;
+        }
+        if (needSeek) {
+            needSeek = false;
+            PROPVARIANT pos;
+            PropVariantInit(&pos);
+            pos.vt = VT_I8;
+            pos.hVal.QuadPart = 0;
+            reader->SetCurrentPosition(GUID_NULL, pos);
+            PropVariantClear(&pos);
+            pending.clear();
+            pendingPts = 0.0;
+        }
+        DWORD flags = 0;
+        LONGLONG ts = 0;
+        IMFSample* smp = nullptr;
+        HRESULT hr = reader->ReadSample((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, nullptr, &flags, &ts, &smp);
+        if (FAILED(hr)) {
+            if (smp) smp->Release();
+            break;
+        }
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
+            if (smp) smp->Release();
+            {
+                std::lock_guard<std::mutex> lk(m_audMu);
+                m_audEof = true;
+            }
+            m_audCv.notify_all();
+            continue;
+        }
+        if (!smp) {
+            Sleep(4);
+            continue;
+        }
+        std::vector<BYTE> pcm;
+        IMFMediaBuffer* buf = nullptr;
+        if (SUCCEEDED(smp->GetBufferByIndex(0, &buf)) && buf) {
+            BYTE* p = nullptr;
+            DWORD len = 0;
+            if (SUCCEEDED(buf->Lock(&p, nullptr, &len)) && p && len) {
+                pcm.assign(p, p + len);
+                buf->Unlock();
+            }
+            buf->Release();
+        }
+        smp->Release();
+        if (pcm.empty()) continue;
+
+        {
+            std::lock_guard<std::mutex> lk(m_audMu);
+            if (m_audResetReq || m_audStop) continue;   // 丢弃重置前读到的旧数据
+            if (pending.empty()) pendingPts = (double)ts / 1e7;
+            pending.insert(pending.end(), pcm.begin(), pcm.end());
+            size_t off = 0;
+            const double blockSec = (double)chunkBytes / (double)bytesPerSec;
+            while (pending.size() - off >= chunkBytes) {
+                AudioChunk c;
+                c.pts = pendingPts + (double)off / (double)bytesPerSec;
+                c.data.assign(pending.begin() + off, pending.begin() + off + chunkBytes);
+                off += chunkBytes;
+                m_audQueuedSec += (double)c.data.size() / (double)bytesPerSec;
+                m_audQ.push_back(std::move(c));
+            }
+            if (off > 0) pending.erase(pending.begin(), pending.begin() + (std::ptrdiff_t)off);
+            (void)blockSec;
+        }
+        m_audCv.notify_all();
+    }
+    if (reader) reader->Release();
+    CoUninitialize();
+}
+
+void VideoPlayer::AudioPlayWorker() {
+    int ch = 0, sr = 0, bits = 0;
+    {
+        std::unique_lock<std::mutex> lk(m_audMu);
+        while (!m_audStop && !m_audOpenTried) m_audCv.wait_for(lk, std::chrono::milliseconds(50));
+        if (m_audStop || !m_audOpenOk) return;
+        ch = m_audChannels;
+        sr = m_audSampleRate;
+        bits = m_audBits;
+        if (ch < 1 || sr < 8000 || bits != 16) return;
+    }
+    WAVEFORMATEX wf = {};
+    wf.wFormatTag = WAVE_FORMAT_PCM;
+    wf.nChannels = (WORD)ch;
+    wf.nSamplesPerSec = (DWORD)sr;
+    wf.wBitsPerSample = (WORD)bits;
+    wf.nBlockAlign = (WORD)(ch * 2);
+    wf.nAvgBytesPerSec = (DWORD)(sr * ch * 2);
+    wf.cbSize = 0;
+    HWAVEOUT hwo = nullptr;
+    if (waveOutOpen(&hwo, WAVE_MAPPER, &wf, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
+        m_audioActive.store(false);
+        return;
+    }
+    waveOutPause(hwo);
+
+    constexpr int kBufs = 6;
+    CastWaveSlot slots[kBufs];
+    const size_t bytesPerSec = (size_t)sr * (size_t)ch * 2u;
+    auto releaseSlot = [&](int i) {
+        if (!slots[i].inUse) return;
+        // waveOutReset 后缓冲头可能短暂仍处于播放中，必须等预处理释放成功后才能释放内存
+        for (int k = 0; k < 300; ++k) {
+            MMRESULT r = waveOutUnprepareHeader(hwo, &slots[i].hdr, sizeof(WAVEHDR));
+            if (r != WAVERR_STILLPLAYING) break;
+            Sleep(2);
+        }
+        slots[i].inUse = false;
+        slots[i].mem.clear();
+    };
+    auto resetAudio = [&]() {
+        waveOutReset(hwo);
+        for (int i = 0; i < kBufs; ++i) releaseSlot(i);
+        {
+            std::lock_guard<std::mutex> lk(m_audMu);
+            m_audQ.clear();
+            m_audQueuedSec = 0.0;
+            m_audEof = false;
+            m_audResetReq = true;
+        }
+        m_audCv.notify_all();
+        waveOutPause(hwo);
+    };
+
+    double lastClk = 0.0;
+    bool clockMoved = false;
+    ULONGLONG lastMoveTick = GetTickCount64();
+    bool resumed = false;
+
+    while (true) {
+        bool stopNow = false;
+        double clk = 0.0;
+        {
+            std::lock_guard<std::mutex> lk(m_audMu);
+            stopNow = m_audStop;
+        }
+        if (stopNow) break;
+        EnterCriticalSection(&m_cs);
+        clk = m_clock;
+        LeaveCriticalSection(&m_cs);
+
+        const ULONGLONG now = GetTickCount64();
+        if (clockMoved && clk < lastClk - 0.05) {
+            // 视频循环回到开头：音频同步回到起点
+            resetAudio();
+            lastClk = clk;
+            clockMoved = false;
+            lastMoveTick = now;
+            resumed = false;
+            Sleep(8);
+            continue;
+        }
+        if (!clockMoved || clk > lastClk + 0.0005) {
+            clockMoved = true;
+            lastMoveTick = now;
+        }
+        lastClk = clk;
+        const bool moving = clockMoved && (now - lastMoveTick < 160);
+        if (moving && !resumed) {
+            waveOutRestart(hwo);
+            resumed = true;
+        } else if (!moving && resumed) {
+            waveOutPause(hwo);
+            resumed = false;
+        }
+
+        for (int i = 0; i < kBufs; ++i) {
+            if (slots[i].inUse && (slots[i].hdr.dwFlags & WHDR_DONE)) releaseSlot(i);
+        }
+        bool consumed = false;
+        for (int i = 0; i < kBufs; ++i) {
+            if (slots[i].inUse) continue;
+            std::vector<BYTE> pcm;
+            {
+                std::lock_guard<std::mutex> lk(m_audMu);
+                while (!m_audQ.empty()) {
+                    AudioChunk c = std::move(m_audQ.front());
+                    m_audQ.pop_front();
+                    m_audQueuedSec -= (double)c.data.size() / (double)bytesPerSec;
+                    if (c.data.empty()) continue;
+                    pcm = std::move(c.data);
+                    break;
+                }
+            }
+            if (pcm.empty()) break;
+            consumed = true;
+            const int vol = m_volPct.load();
+            if (vol <= 0) {
+                memset(pcm.data(), 0, pcm.size());
+            } else if (vol < 100) {
+                short* s = (short*)pcm.data();
+                const size_t n = pcm.size() / 2;
+                for (size_t k = 0; k < n; ++k) s[k] = (short)((int)s[k] * vol / 100);
+            }
+            CastWaveSlot& sl = slots[i];
+            sl.mem = std::move(pcm);
+            ZeroMemory(&sl.hdr, sizeof(WAVEHDR));
+            sl.hdr.lpData = (LPSTR)sl.mem.data();
+            sl.hdr.dwBufferLength = (DWORD)sl.mem.size();
+            // 缓冲头必须使用稳定地址（slots[i].hdr），不能在栈上 prepare 后拷贝
+            if (waveOutPrepareHeader(hwo, &sl.hdr, sizeof(WAVEHDR)) == MMSYSERR_NOERROR) {
+                if (waveOutWrite(hwo, &sl.hdr, sizeof(WAVEHDR)) == MMSYSERR_NOERROR) {
+                    sl.inUse = true;
+                } else {
+                    for (int k = 0; k < 200; ++k) {
+                        MMRESULT rr = waveOutUnprepareHeader(hwo, &sl.hdr, sizeof(WAVEHDR));
+                        if (rr != WAVERR_STILLPLAYING) break;
+                        Sleep(2);
+                    }
+                    sl.mem.clear();
+                }
+            }
+        }
+        if (consumed) m_audCv.notify_all();
+        Sleep(8);
+    }
+    waveOutReset(hwo);
+    for (int i = 0; i < kBufs; ++i) releaseSlot(i);
+    waveOutClose(hwo);
+    m_audioActive.store(false);
 }
